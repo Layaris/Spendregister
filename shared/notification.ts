@@ -70,6 +70,7 @@ function merchantFromLine(text: string, start: number, end: number): string | nu
   const line = `${text.slice(lineStart, start)} ${text.slice(end, nl < 0 ? text.length : nl)}`;
   const words = line
     .replace(/\b\S+\.\S+\/\S*/g, ' ') // indirizzi tipo ntfy.sh/argomento
+    .replace(/\s\([^)|\n]{0,4}(?=\s*(\||$))/g, ' ') // nome tagliato dalla banca: "COFFEEAROUND (H |" diventa "COFFEEAROUND"
     .split(/[\s|;:,()[\]{}"“”‘’]+/)
     .map((w) => w.replace(/^[^\p{L}\d]+|[^\p{L}\d]+$/gu, '')) // punteggiatura ai bordi, non dentro ("A-A3BL" resta intero)
     .filter((w) => w && !FILLER.has(w.toLowerCase()) && /\p{L}/u.test(w));
@@ -194,9 +195,31 @@ export function parseNotification(
 }
 
 /** Nome pulito: "Grab* A-A359GUFW36UCAV" diventa "Grab", "GOJEK RECURRING NON3DS" diventa "Gojek". */
+/**
+ * Portafogli e casse che mettono il loro nome prima del negozio vero: "WEIXIN*COFFEEAROUND", "Alipay*UNIQLO",
+ * "PAYPAL *NETFLIX", "SQ *BLUE BOTTLE". Il negozio è quello dopo l'asterisco.
+ */
+const WALLET_PREFIX = /^(weixin|wechat\s*pay|wechat|wxpay|tenpay|alipay|zfb|paypal|pp|sq|tst|sumup|zettle|izettle|ztl)\s*\*\s*(.+)$/i;
+const WALLET_NAME: Record<string, string> = { weixin: 'WeChat', wechat: 'WeChat', wechatpay: 'WeChat', wxpay: 'WeChat', tenpay: 'WeChat', alipay: 'Alipay', zfb: 'Alipay' };
+/** Pagamento a un codice QR personale ("QRCode3262", "QR Code-DAo3x3"): il nome non c'è, il codice è del venditore. */
+const QR_CODE = /^(?:qr\s*-?\s*code|qrcode|qr)[\s:_-]*([a-z0-9]{3,})?$/i;
+
+/** Nome di un pagamento a un QR personale di WeChat o Alipay ("WeChat QR DAo3x3"): niente categoria da indovinare. */
+export const isQrMerchant = (name: string | null | undefined) => !!name && /^(WeChat|Alipay) QR\b/.test(name);
+
 export function cleanMerchantName(raw: string | null | undefined): string | null {
   if (!raw) return null;
-  let s = raw.replace(/\*.*$/, '').replace(/\b(recurring|non3ds|3ds|pos|purchase|payment|pembayaran)\b/gi, '');
+  let src = raw.trim();
+  const w = src.match(WALLET_PREFIX);
+  if (w) {
+    // Nome tagliato dalla banca a 20-22 caratteri: "COFFEEAROUND (H" → "COFFEEAROUND".
+    const rest = w[2].replace(/\s*\([^)]*$/, '').trim();
+    const qr = rest.match(QR_CODE);
+    const wallet = WALLET_NAME[w[1].toLowerCase().replace(/\s+/g, '')];
+    if (qr && wallet) return `${wallet} QR${qr[1] ? ` ${qr[1]}` : ''}`;
+    if (rest) src = rest;
+  }
+  let s = src.replace(/\*.*$/, '').replace(/\s*\([^)]*$/, '').replace(/\b(recurring|non3ds|3ds|pos|purchase|payment|pembayaran)\b/gi, '');
   s = s.replace(/\b[A-Z0-9]*\d[A-Z0-9-]{4,}\b/g, '').replace(/[-_]+$/, '').replace(/\s+/g, ' ').trim();
   if (!s) return raw.trim();
   if (s === s.toUpperCase() && s.length > 3) s = s.toLowerCase().replace(/\b\p{L}/gu, (c) => c.toUpperCase());

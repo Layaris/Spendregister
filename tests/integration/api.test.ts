@@ -2366,3 +2366,34 @@ describe('comando iPhone v4: spese salvate sul telefono senza rete', () => {
     expect((await c.req('POST', '/api/in/indirizzo-sbagliato/batch', rec('x', '2026-11-28T09:30:00+08:00', 'Revolut', 'Paid 1,000 IDR at X'), { 'content-type': 'text/plain' })).status).toBe(401);
   });
 });
+
+describe('pagamenti WeChat e Alipay', () => {
+  const note = (amount: string, shop: string) => ({ source: 'ios-shortcut', title: '💳 Card payment', text: `💳 Card payment\n\n${amount} USD | ${shop} | Card payment | Cashback: +$0.86`, can_hint: '1', v: '4' });
+  it('il negozio dopo l\'asterisco, la categoria dal negozio; i QR personali si imparano per codice', async () => {
+    const c = new Client('10.92.0.1');
+    await c.post('/api/guest');
+    const o: Record<string, string> = {};
+    await loadOwn(c, o);
+    const phone = await newDevice(c);
+    const uniqlo = (await c.post(phone, note('42.00', 'Alipay*UNIQLO'))).json;
+    const metro = (await c.post(phone, note('0.70', 'WEIXIN*Yangcheng Tong'))).json;
+    const tx = async (id: string) => (await c.get(`/api/transactions/${id}`)).json;
+    expect(await tx(uniqlo.transaction_id)).toMatchObject({ merchant: 'Uniqlo', category_id: o.cat_shop_clothes });
+    expect(await tx(metro.transaction_id)).toMatchObject({ merchant: 'Yangcheng Tong', category_id: o.cat_transport_public });
+    // Negozio sconosciuto con un nome: si può chiedere ad Apple Intelligence.
+    const cafe = (await c.post(phone, note('7.50', 'WEIXIN*COFFEEAROUND (H'))).json;
+    expect(cafe.hint).toBeTruthy();
+    expect((await tx(cafe.transaction_id)).merchant).toBe('Coffeearound');
+    // QR personale: niente da chiedere, da rivedere col suo codice.
+    const qr = (await c.post(phone, note('12.00', 'WEIXIN*QR Code-DAo3x3'))).json;
+    expect(qr.hint).toBeUndefined();
+    const q1 = await tx(qr.transaction_id);
+    expect(q1).toMatchObject({ merchant: 'WeChat QR DAo3x3', category_id: null, status: 'review' });
+    await c.post(`/api/transactions/${qr.transaction_id}/confirm`, { category_id: o.cat_food_restaurant });
+    // Stesso QR il giorno dopo: stessa categoria da sola. Un altro QR: di nuovo da rivedere (non "tutto WeChat").
+    const again = (await c.post(phone, note('15.00', 'WEIXIN*QR Code-DAo3x3'))).json;
+    expect(await tx(again.transaction_id)).toMatchObject({ category_id: o.cat_food_restaurant, status: 'confirmed' });
+    const other = (await c.post(phone, note('9.00', 'Alipay*QRCode3262'))).json;
+    expect(await tx(other.transaction_id)).toMatchObject({ merchant: 'Alipay QR 3262', category_id: null });
+  });
+});

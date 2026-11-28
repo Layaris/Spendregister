@@ -7,7 +7,7 @@ import { parseMacroBody } from '../shared/macrodroid';
 import { parseShortcutQueue } from '../shared/shortcutQueue';
 import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
-import { cleanMerchantName, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
+import { cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
 import { normalizePostedAt } from '../shared/time';
 import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, randomToken, uid, type AppEnv, type Env } from './lib';
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
@@ -158,7 +158,7 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   if (rules.ask) reasons.push('Scegli la categoria');
   if (parsed.ambiguous) reasons.push('Separatore ambiguo');
   if (!conv) reasons.push('Cambio non disponibile');
-  if (!category && !rules.ask) reasons.push('Categoria da scegliere');
+  if (!category && !rules.ask) reasons.push(isQrMerchant(finalMerchant) ? 'Pagato a un QR: scegli la categoria (la prossima volta allo stesso QR va da sola)' : 'Categoria da scegliere');
   if (parsed.confidence === 'low') reasons.push('Lettura incerta');
   if (rules.review) reasons.push('Da controllare per regola');
   const status = reasons.length ? 'review' : 'confirmed';
@@ -208,7 +208,8 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
     transaction_id: txId,
     summary,
     ...(status === 'review' ? { notify: `Da rivedere: ${summary}` } : {}),
-    ...(!category && !rules.ask ? { needs_ai: true, direction: parsed.direction === 'income' ? 'income' as const : 'expense' as const } : {}),
+    // QR personale di WeChat o Alipay: il nome non c'è, né l'AI né Apple Intelligence possono indovinare.
+    ...(!category && !rules.ask && !isQrMerchant(finalMerchant) ? { needs_ai: true, direction: parsed.direction === 'income' ? 'income' as const : 'expense' as const } : {}),
   };
 }
 

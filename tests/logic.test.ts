@@ -87,6 +87,16 @@ describe('lettura notifiche', () => {
     expect(cleanMerchantName('GOJEK RECURRING NON3DS')).toBe('Gojek');
     expect(cleanMerchantName('KIMBERLY SPA BATU BOLONG')).toBe('Kimberly Spa Batu Bolong');
   });
+  it('WeChat e Alipay: il negozio è dopo l\'asterisco, i QR personali tengono il codice del venditore', () => {
+    expect(cleanMerchantName('WEIXIN*COFFEEAROUND (H')).toBe('Coffeearound');
+    expect(cleanMerchantName('Alipay*UNIQLO')).toBe('Uniqlo');
+    expect(cleanMerchantName('WEIXIN*Yangcheng Tong')).toBe('Yangcheng Tong');
+    expect(cleanMerchantName('WEIXIN*Xikepu Fort (')).toBe('Xikepu Fort');
+    expect(cleanMerchantName('Alipay*QRCode3262')).toBe('Alipay QR 3262');
+    expect(cleanMerchantName('WEIXIN*QR Code-DAo3x3')).toBe('WeChat QR DAo3x3');
+    expect(cleanMerchantName('WEIXIN*QRcode-Bw0EBK')).toBe('WeChat QR Bw0EBK');
+    expect(cleanMerchantName('PAYPAL *NETFLIX')).toBe('Netflix');
+  });
 });
 
 const baseInput: RuleInput = {
