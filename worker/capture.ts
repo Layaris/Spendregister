@@ -4,6 +4,7 @@ import { isLikelyDuplicate, sha256Hex } from '../shared/dedupe';
 import { formatMoney, roundMilli, toMilli } from '../shared/money';
 import { canonicalMerchant } from './merchants';
 import { parseMacroBody } from '../shared/macrodroid';
+import { parseShortcutQueue } from '../shared/shortcutQueue';
 import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
 import { cleanMerchantName, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
@@ -30,6 +31,8 @@ interface CapturePayload {
   /** Versione del comando iPhone (dalla 3). */
   v?: string | null;
   source?: string | null;
+  /** Codice unico dato dal comando v4 alla spesa salvata sul telefono: un reinvio (anche ore dopo) non la duplica. */
+  ref?: string | null;
 }
 
 export async function loadParsers(db: D1Database, userId: string): Promise<ParserDef[]> {
@@ -74,7 +77,8 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   const text = (p.text ?? '').toString().trim().slice(0, 4000);
   if (!text) bad('Testo della notifica mancante');
   const hint: AiHint | null = p.hint ?? (p.amount != null ? { amount: p.amount, currency: p.currency, merchant: p.merchant, category: p.category } : null);
-  const hash = await sha256Hex(`${p.app ?? ''}|${p.title ?? ''}|${text}`);
+  const ref = p.ref ? String(p.ref).slice(0, 80) : null;
+  const hash = await sha256Hex(ref ? `ref|${ref}` : `${p.app ?? ''}|${p.title ?? ''}|${text}`);
   const captureId = existingCaptureId ?? newId('cap');
   const received = nowIso();
 
@@ -89,6 +93,12 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
     }
   };
 
+  if (!existingCaptureId && ref) {
+    // Spesa dalla coda del comando già arrivata (la risposta si era persa senza rete): niente di nuovo.
+    const seen = await db.prepare('SELECT id, transaction_id, status FROM captures WHERE user_id = ? AND hash = ? LIMIT 1').bind(userId, hash)
+      .first<{ id: string; transaction_id: string | null; status: string }>();
+    if (seen) return { status: 'duplicate', capture_id: seen.id, transaction_id: seen.transaction_id ?? undefined };
+  }
   if (!existingCaptureId) {
     const since = new Date(Date.now() - 30 * 60_000).toISOString();
     const dup = await db
@@ -354,6 +364,39 @@ export async function drainInbound(env: Env, ctx: Pick<ExecutionContext, 'waitUn
   }
   return done;
 }
+
+/**
+ * Comando iPhone v4: il file della coda con una o più spese salvate sul telefono (shared/shortcutQueue.ts). Ognuna
+ * passa come una notifica normale, con la sua ora; il codice unico evita i doppioni se il file torna di nuovo.
+ * L'ultima è quella appena arrivata: solo per lei il comando può chiedere la categoria ad Apple Intelligence.
+ */
+inboundApi.post('/:token/batch', async (c) => {
+  const raw = (await c.req.text()).slice(0, 400_000);
+  const tokenHash = await sha256Hex(c.req.param('token'));
+  const items = parseShortcutQueue(raw);
+  if (!items.length) {
+    await deviceByHash(c.env.DB, tokenHash); // indirizzo sbagliato o revocato: 401 come per le notifiche
+    return c.json({ status: 'empty', count: 0 });
+  }
+  const v = String(c.req.query('v') ?? '').slice(0, 10) || null;
+  let last: Record<string, unknown> = {};
+  let queued = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const payload = JSON.stringify({ source: 'ios-shortcut', title: it.title, text: it.text, posted_at: it.posted_at, ref: it.ref, v, ...(i === items.length - 1 ? { can_hint: '1' } : {}) });
+    try {
+      last = await receive(c.env, c.executionCtx, tokenHash, 'application/json', payload);
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      // Database non disponibile: in coda sul server, con la sua ora (posted_at), come le notifiche singole.
+      await c.env.DB.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) VALUES (?, ?, ?, ?)').bind(tokenHash, 'application/json', payload, nowIso()).run();
+      queued++;
+      last = { status: 'queued' };
+    }
+  }
+  if (!queued) c.executionCtx.waitUntil(drainInbound(c.env, c.executionCtx).catch(() => {}));
+  return c.json({ ...last, count: items.length, queued }, queued ? 202 : 200);
+});
 
 inboundApi.post('/:token/ping', async (c) => {
   const dev = await deviceForToken(c.env.DB, c.req.param('token'));

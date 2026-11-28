@@ -2323,3 +2323,46 @@ describe('copia completa sul telefono', () => {
     expect((await c.get('/api/sync?since=999999999')).json.reset).toBe(true);
   });
 });
+
+describe('comando iPhone v4: spese salvate sul telefono senza rete', () => {
+  const rec = (ref: string, at: string, title: string, body: string) => `=====LEDGY=====\nledgy-q1\n${ref}\n${at}\n${title}\n${title}\n\n${body}\n`;
+  it('la coda arriva tutta insieme, ogni spesa con la sua ora, e rimandarla non crea doppioni', async () => {
+    const c = new Client('10.91.0.1');
+    await c.post('/api/guest');
+    const phone = await newDevice(c);
+    const file = rec('2026-11-28T02:11:00+08:00-111', '2026-11-28T02:11:00+08:00', 'Revolut', 'Paid 120,000 IDR at Pepito Canggu')
+      + rec('2026-11-28T04:05:00+08:00-222', '2026-11-28T04:05:00+08:00', 'Revolut', 'Paid 45,000 IDR at Starbucks Seminyak');
+    const r = await c.req('POST', `${phone}/batch?v=4`, file, { 'content-type': 'text/plain' });
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject({ count: 2, queued: 0 });
+    let items = (await c.get('/api/transactions?limit=10')).json.items;
+    expect(items.map((t: any) => [t.amount, t.occurred_at])).toEqual([
+      [-45_000_000, '2026-11-28T04:05:00+08:00'],
+      [-120_000_000, '2026-11-28T02:11:00+08:00'],
+    ]);
+    // La risposta si era persa: il telefono rimanda lo stesso file più una spesa nuova.
+    const again = await c.req('POST', `${phone}/batch?v=4`, file + rec('2026-11-28T09:30:00+08:00-333', '2026-11-28T09:30:00+08:00', 'Revolut', 'Paid 45,000 IDR at Starbucks Seminyak'), { 'content-type': 'text/plain' });
+    expect(again.json.count).toBe(3);
+    items = (await c.get('/api/transactions?limit=10')).json.items;
+    expect(items).toHaveLength(3); // la terza è un caffè uguale ma vero (altro codice), non un doppione
+    expect((await c.get('/api/capture/devices')).json.items[0].client_version).toBe('4');
+  });
+  it('col database giù la coda resta sul server e si registra dopo, con l\'ora vera', async () => {
+    const c = new Client('10.91.0.2');
+    await c.post('/api/guest');
+    const phone = await newDevice(c);
+    const r = await c.req('POST', `${phone}/batch?v=4`, rec('2026-11-27T21:00:00+08:00-444', '2026-11-27T21:00:00+08:00', 'Revolut', `Paid 30,000 IDR at Bintang ${TEST_DB_DOWN}`), { 'content-type': 'text/plain' });
+    expect(r.status).toBe(202);
+    await c.get('/api/bootstrap'); // all'apertura dell'app le notifiche in coda si registrano
+    await new Promise((res) => setTimeout(res, 300));
+    const items = (await c.get('/api/transactions?limit=10')).json.items;
+    expect(items.map((t: any) => t.occurred_at)).toEqual(['2026-11-27T21:00:00+08:00']);
+  });
+  it('un file vuoto o un indirizzo sbagliato non fanno danni', async () => {
+    const c = new Client('10.91.0.3');
+    await c.post('/api/guest');
+    const phone = await newDevice(c);
+    expect((await c.req('POST', `${phone}/batch`, '', { 'content-type': 'text/plain' })).json.count).toBe(0);
+    expect((await c.req('POST', '/api/in/indirizzo-sbagliato/batch', rec('x', '2026-11-28T09:30:00+08:00', 'Revolut', 'Paid 1,000 IDR at X'), { 'content-type': 'text/plain' })).status).toBe(401);
+  });
+});

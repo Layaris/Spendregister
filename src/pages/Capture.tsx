@@ -10,7 +10,7 @@ import { relativeTime } from '../util';
 interface Device { id: string; name: string; platform: string; method: string; token_hint: string; last_seen_at: string | null; last_capture_at: string | null; client_version: string | null }
 
 /** Versione del comando iPhone servito a /ledgy.shortcut (uguale a VERSION in tools/shortcut/build_shortcut.py). */
-const SHORTCUT_VERSION = 3;
+const SHORTCUT_VERSION = 4;
 interface Capture { id: string; received_at: string; app: string | null; title: string | null; text: string; status: string; detail: string | null; transaction_id: string | null; card?: string | null }
 interface Parser { id: string; name: string; app: string; pattern: string; default_currency: string | null; sample: string | null; enabled: number }
 
@@ -121,7 +121,7 @@ export function Capture() {
       {hasShortcut && (
         <section className="card">
           <div className="row between"><h2 className="h2">Comando iPhone</h2><span className="chip">versione {SHORTCUT_VERSION}</span></div>
-          <span className="muted" style={{ fontSize: 14 }}>Manda subito la spesa a Ledgy; chiede la categoria ad Apple Intelligence solo se Ledgy non la trova. Nessuna notifica.</span>
+          <span className="muted" style={{ fontSize: 14 }}>Manda subito la spesa a Ledgy; chiede la categoria ad Apple Intelligence solo se Ledgy non la trova. Nessuna notifica. Dalla versione 4, senza rete la spesa resta salvata sul telefono e parte appena può.</span>
           <a className="btn primary" href="/ledgy.shortcut" download="Ledgy.shortcut"><Icon name="download" size={18} />Scarica il comando</a>
           <details>
             <summary className="muted" style={{ fontSize: 14, cursor: 'pointer' }}>Come aggiornarlo o reinstallarlo</summary>
@@ -215,6 +215,7 @@ function IosSteps({ url, hasShortcut }: { url: string; hasShortcut: boolean }) {
       <li>{hasShortcut ? <><a href="/ledgy.shortcut" download="Ledgy.shortcut">Scarica il comando Ledgy</a>, poi aprilo dai download di Safari: si apre Comandi. Quando chiede l'indirizzo, incolla quello copiato.</> : <>Il comando Ledgy firmato non è ancora caricato sul server. Nel frattempo puoi usare il tuo comando attuale sostituendo l'ultima azione (quella di Wallet) con “Ottieni contenuto URL”: metodo POST, corpo JSON con il campo <code>text</code> (il testo della notifica), indirizzo <code>{url.slice(0, 40)}…</code></>}</li>
       <li>Apri Comandi → Automazione → + → <b>Notifica</b>. Scegli l'app della banca (Revolut, Wise, Jago…), scegli <b>Esegui subito</b>, spegni <b>Notifica all'esecuzione</b> e come azione <b>Esegui comando: Ledgy</b>. Ripeti per ogni app.</li>
       <li>Per il segnale giornaliero: Automazione → + → <b>Ora del giorno</b> 09:00 → Esegui subito, senza notifica all'esecuzione → <b>Esegui comando: Ledgy</b>. Senza notifica il comando manda solo il segnale.</li>
+      <li>Senza rete la spesa non si perde: il comando la salva sul telefono (file <code>Ledgy-coda.txt</code> in Comandi) e la manda con la notifica dopo o con il segnale del mattino. iOS può mostrare “Tempo di richiesta scaduto”: è solo l'invio, la spesa resta salvata. Per mandarla appena torna internet: Automazione → + → <b>Wi-Fi</b> → Qualsiasi rete, “Si connette” → Esegui subito → <b>Esegui comando: Ledgy</b>.</li>
     </ol>
   );
 }

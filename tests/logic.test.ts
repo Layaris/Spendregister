@@ -382,3 +382,17 @@ describe('prossimo addebito di una ricorrente', () => {
     expect(nextDue('month', 1, null, '2026-09-05', '2026-11-01')).toEqual({ next: '2026-11-05', fromTx: false });
   });
 });
+
+describe('coda del comando iPhone v4', () => {
+  it('legge più spese dal file, anche con testo su più righe, e salta i pezzi rotti', async () => {
+    const { parseShortcutQueue } = await import('../shared/shortcutQueue');
+    const file = '\n=====LEDGY=====\nledgy-q1\n2026-11-28T04:05:00+08:00-123456789\n2026-11-28T04:05:00+08:00\nJago\nJago\n\nPembayaran Rp 88.000 ke WARUNG\nberhasil\n'
+      + '=====LEDGY=====\nledgy-q1\n2026-11-28T09:01:00+08:00-987654321\n2026-11-28T09:01:00+08:00\nRevolut\nRevolut\n\nPaid 120,000 IDR at Pepito\n'
+      + '=====LEDGY=====\nrotto\n';
+    expect(parseShortcutQueue(file)).toEqual([
+      { ref: '2026-11-28T04:05:00+08:00-123456789', posted_at: '2026-11-28T04:05:00+08:00', title: 'Jago', text: 'Jago\n\nPembayaran Rp 88.000 ke WARUNG\nberhasil' },
+      { ref: '2026-11-28T09:01:00+08:00-987654321', posted_at: '2026-11-28T09:01:00+08:00', title: 'Revolut', text: 'Revolut\n\nPaid 120,000 IDR at Pepito' },
+    ]);
+    expect(parseShortcutQueue('')).toEqual([]);
+  });
+});
