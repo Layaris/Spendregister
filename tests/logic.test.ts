@@ -95,7 +95,9 @@ describe('lettura notifiche', () => {
     expect(cleanMerchantName('Alipay*QRCode3262')).toBe('Alipay QR 3262');
     expect(cleanMerchantName('WEIXIN*QR Code-DAo3x3')).toBe('WeChat QR DAo3x3');
     expect(cleanMerchantName('WEIXIN*QRcode-Bw0EBK')).toBe('WeChat QR Bw0EBK');
-    expect(cleanMerchantName('PAYPAL *NETFLIX')).toBe('Netflix');
+    // Gli altri nomi con l'asterisco restano come prima.
+    expect(cleanMerchantName('PAYPAL *NETFLIX')).toBe('Paypal');
+    expect(cleanMerchantName('Grab* A-A359GUFW36UCAV')).toBe('Grab');
   });
 });
 
@@ -404,5 +406,14 @@ describe('coda del comando iPhone v4', () => {
       { ref: '2026-11-28T09:01:00+08:00-987654321', posted_at: '2026-11-28T09:01:00+08:00', title: 'Revolut', text: 'Revolut\n\nPaid 120,000 IDR at Pepito' },
     ]);
     expect(parseShortcutQueue('')).toEqual([]);
+  });
+});
+
+describe('nomi tagliati dalla banca', () => {
+  it('solo per WeChat e Alipay si toglie il pezzo tagliato; gli altri negozi restano come prima', () => {
+    const a = parseNotification({ app: null, title: '💳 Card payment', text: '💳 Card payment\n\n7.50 USD | WEIXIN*COFFEEAROUND (H | Card payment', hint: null }, []);
+    expect(a?.merchant).toBe('WEIXIN*COFFEEAROUND');
+    const b = parseNotification({ app: null, title: '💳 Card payment', text: '💳 Card payment\n\n7.50 USD | SOME SHOP (H | Card payment', hint: null }, []);
+    expect(b?.merchant).toBe('SOME SHOP H');
   });
 });
