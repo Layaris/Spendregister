@@ -73,13 +73,15 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST https://ledgy.<sottodominio>.wo
   -H 'content-type: application/json' -d '{"email":"nessuno@example.com","password":"prova-sbagliata"}'   # 401; 500 = migrazione mancante
 ```
 
-Tabelle attese: accounts, captures, categories, devices, fx_rates, labels, login_attempts, parsers, rules, sessions, settings, transaction_labels, transactions, users (più le tabelle interne `d1_migrations` e `_cf_KV`).
+Tabelle attese (28 novembre 2026, ultima migrazione `0019_lighter_writes`): account_totals, accounts, ai_settings, budgets, capture_sources, captures, card_settings, categories, devices, favorites, fx_rates, inbound_queue, labels, login_attempts, merchant_aliases, notify_queue, parsers, push_subscriptions, recurring, rules, sessions, settings, sync_log, transaction_labels, transactions, trip_items, trips, users, write_quota (più le tabelle interne `d1_migrations` e `_cf_KV`).
 
 ## Problemi tipici
 
 | Sintomo | Causa | Rimedio |
 |---|---|---|
-| L'app resta su "Caricamento…" o mostra "Errore interno del server" | Codice nuovo senza le migrazioni (fino a `0008_ai_home`) | `npx wrangler d1 migrations apply ledgy --remote` |
+| L'app resta su "Caricamento…" o mostra "Errore interno del server" | Codice nuovo senza le migrazioni (fino a `0019_lighter_writes`) | `npx wrangler d1 migrations apply ledgy --remote` |
+| Svuota, import da Wallet, ripristino o regola sullo storico rispondono "per oggi Ledgy ha già scritto quasi tutte le righe…" | Freno di Ledgy sulle operazioni grandi (60.000 righe al giorno, vedi "Limiti del piano gratuito") | Riprovare il giorno dopo, dalle 8 di mattina a Bali: riparte da dove si era fermato, senza doppioni |
+| Ledgy, Multifolio e PackSnap smettono insieme di salvare fino alle 8 di mattina (Bali) | Superate le 100.000 righe scritte o i 5 milioni lette del giorno, per tutto l'account Cloudflare | Aspettare mezzanotte UTC; in Metrics dei database D1 si vede chi le ha usate |
 | `git pull` si ferma per modifiche locali | `wrangler.jsonc` modificato a mano | `git reset --hard origin/claude/friendly-johnson-c89c0f` |
 | Due database "ledgy" o id diverso in `wrangler.jsonc` | `d1 create` rifatto per errore | Tenere quello con id `48dc70af-…`; l'altro si cancella solo se vuoto |
 | L'app mostra la versione vecchia | `npm run deploy` non eseguito dopo l'aggiornamento | `npm run deploy` |
@@ -99,9 +101,46 @@ Tabelle attese: accounts, captures, categories, devices, fx_rates, labels, login
 - **Esci**: il browser torna ospite, vuoto; i dati restano nell'account.
 - Nessuna email viene inviata: l'email serve solo come nome dell'account. Ogni account vede solo i propri dati.
 - **Recupero, come in Multifolio**: in Altro → Impostazioni si crea un *codice di recupero* (24 caratteri, mostrato una volta sola). Se si dimentica la password: Entra → "Password dimenticata?" → email + codice + nuova password.
-- Limiti contro gli abusi: 10 errori in 15 minuti dallo stesso indirizzo IP o sulla stessa email bloccano per 15 minuti; al massimo 5 account e 20 ospiti nuovi all'ora dalla stessa rete.
-- Pulizia notturna (Cron, 01:00 UTC): si tolgono gli ospiti rimasti vuoti (nessun movimento né telefono) dopo 7 giorni e quelli che nessun browser può più aprire (senza sessioni). Gli account con email non si toccano mai.
+- Limiti contro gli abusi: 10 errori in 15 minuti dallo stesso indirizzo IP o sulla stessa email bloccano per 15 minuti; al massimo 5 account e 5 ospiti nuovi all'ora dalla stessa rete, e 15 ospiti nuovi al giorno in tutto (ogni ospite scrive circa 900 righe tra categorie, regole e conto: senza questo freno un robot poteva esaurire le scritture del giorno di tutto l'account). Se il server rifiuta l'ospite, l'app mostra comunque l'accesso all'account.
+- Giro del mattino (Cron, 01:00 UTC, le 9 a Bali): registra le notifiche rimaste in coda e le spese ricorrenti pagate fuori dall'app, manda gli avvisi del mattino, accorcia il registro della copia sul telefono (45 giorni) e il contatore delle scritture, e toglie gli ospiti rimasti vuoti (nessun movimento né telefono) dopo 7 giorni e quelli che nessun browser può più aprire (senza sessioni). Gli account con email non si toccano mai.
 - Altro → "Elimina account" cancella l'account e tutti i suoi dati (serve la password).
+
+## Limiti del piano gratuito
+
+Valgono per tutto l'account Cloudflare, quindi per Ledgy, Multifolio e PackSnap insieme:
+
+- D1: **5 milioni di righe lette e 100.000 scritte al giorno**. Superato uno dei due, i database smettono di funzionare fino a mezzanotte UTC (le 8 di mattina a Bali).
+- Workers: 100.000 richieste al giorno e 10 ms di CPU per richiesta (per questo export, import e lavori sullo storico vanno a pagine guidate dal browser).
+
+Uso reale a fine novembre 2026: Ledgy scrive 100-500 righe al giorno e ne legge di solito 10.000-20.000; Multifolio e PackSnap insieme circa 3.000 scritte e 50.000 lette. L'unica volta oltre il limite è stato l'import da Wallet del 17 novembre (7 milioni di righe lette), poi corretto.
+
+Righe scritte, misurate su D1 il 28 novembre 2026: un INSERT conta la riga, ogni indice e il contatore di AUTOINCREMENT; un UPDATE la riga e gli indici delle colonne cambiate; un DELETE solo la riga. Un movimento nuovo ne costa circa 11 (riga, 7 indici, totale del conto, registro della copia sul telefono), uno tolto circa 4.
+
+Le operazioni grandi (svuota il bilancio, import da Wallet, ripristino del backup, regole sullo storico) stimano prima le righe che scriveranno e si fermano con un messaggio chiaro se Ledgy ha già usato 60.000 righe nel giorno (`worker/quota.ts`, tabella `write_quota`): il resto resta per l'uso normale e per le altre app.
+
+Dove vedere i consumi: dashboard Cloudflare → Storage & Databases → D1 → **ledgy** → Metrics (lo stesso per `multifolio` e `packsnap-sync`). Oppure, da riga di comando, il totale per giorno e per database:
+
+```bash
+curl -s https://api.cloudflare.com/client/v4/graphql -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'content-type: application/json' \
+  --data '{"query":"{viewer{accounts(filter:{accountTag:\"'$CLOUDFLARE_ACCOUNT_ID'\"}){d1AnalyticsAdaptiveGroups(limit:100,filter:{date_geq:\"2026-11-20\"},orderBy:[date_ASC]){sum{rowsRead rowsWritten} dimensions{date databaseId}}}}}"}'
+```
+
+## Ripristinare i dati
+
+**Dall'app** (il caso normale): Altro → Backup → *Importa un backup…*, si sceglie il file scaricato con *Esporta backup*:
+
+- *Aggiungi ai dati attuali*: aggiunge solo ciò che manca.
+- *Sostituisci i dati attuali*: l'account torna uguale al file. L'app confronta il file con i dati attuali e riscrive solo le differenze: un backup recente costa poche righe, un account svuotato del tutto circa 55.000 (dati di fine novembre 2026). Se non ci sta nelle scritture rimaste oggi ma ci starebbe in un giorno intero, si rifiuta senza toccare niente; se è più grande di un giorno, ne fa una parte e il giorno dopo, riaprendo lo stesso file, riparte da dove si era fermato, senza doppioni. Se si ferma a metà, l'app scarica una copia di sicurezza dei dati di prima.
+
+**Tutto il database a un minuto preciso** (Time Travel di D1): Cloudflare tiene la storia del database per **7 giorni** sul piano gratuito (30 su quello a pagamento), senza costi. Riporta *tutto* il database, quindi tutti gli account, a quel minuto: quello arrivato dopo si perde (si può rimettere con un backup in *Aggiungi*).
+
+```bash
+npx wrangler d1 time-travel info ledgy --timestamp=2026-11-28T10:00:00+08:00      # controlla il punto scelto
+npx wrangler d1 time-travel restore ledgy --timestamp=2026-11-28T10:00:00+08:00   # stampa anche il segnalibro per annullare
+npx wrangler d1 time-travel restore ledgy --bookmark=<segnalibro stampato prima>  # annulla il ripristino
+```
+
+A ogni pubblicazione il workflow *Pubblica* stampa il punto di ripristino del momento, prima di applicare le migrazioni.
 
 ## Pulizia di Cloudflare
 
@@ -128,4 +167,4 @@ Dashboard Cloudflare → Workers & Pages → ledgy → Settings → Domains & Ro
 - Ospite, registrazione, accesso e recupero sono pubblici; tutto il resto dell'API richiede una sessione (ospite o account) e lavora solo sui dati di quell'account.
 - Il database si esporta in qualsiasi momento da Altro → Backup (file JSON reimportabile, oppure CSV), oppure con `npx wrangler d1 export ledgy --remote --output backup.sql`.
 - Il piano gratuito concede 10 ms di CPU per richiesta: per questo export, import e applicazione delle regole allo storico lavorano a pagine, e il file di backup si compone nel browser.
-- D1 tiene in automatico la cronologia (7 giorni sul piano gratuito, 30 su quello a pagamento): per tornare indietro `npx wrangler d1 time-travel restore ledgy --timestamp <data ISO>`.
+- Per tornare indietro nel tempo: vedi "Ripristinare i dati".

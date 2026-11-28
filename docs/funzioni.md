@@ -2,6 +2,29 @@
 
 Brainstorm concluso il 15 novembre 2026. Il proprietario ha scelto ogni funzione su una pagina di selezione; qui sotto c'è il risultato, con le decisioni e le note tecniche raccolte nella ricerca.
 
+## A che punto siamo (28 novembre 2026)
+
+Web app installabile (PWA) e server su Cloudflare, nel piano gratuito, pubblicati a https://ledgy.tyrigi.workers.dev. Le app Android e iPhone non ci sono ancora. I dettagli tecnici di ogni funzione sono in `CLAUDE.md`.
+
+**Fatto**
+
+- Cattura: un indirizzo privato per ogni telefono. Su iPhone il comando di Comandi (versione 4: senza rete la spesa resta in un file sul telefono e parte appena può); su Android il file pronto per MacroDroid (da provare su un telefono vero). Lettori per banca, regole, parole chiave e migliaia di negozi e marche, storico delle tue correzioni, poi l'AI (Gemini, NanoGPT di riserva); lista "Da rivedere"; doppioni; prelievi verso i contanti; WeChat e Alipay (negozio vero dopo l'asterisco, QR personali imparati per codice); avviso se un telefono smette di mandare spese.
+- Le basi: conti con valuta propria e correzione del saldo, categorie con gruppi facoltativi, etichette, preferiti, ricerca e filtri, Home a schede personalizzabile, temi (Salvia, Acqua 1, Acqua 2, Navy, Minimal, Sakura Pop), importi nascosti.
+- Pianificazione: budget mensile totale e per categoria, spese ricorrenti (proposte, aggiunte a mano, registrate da sole se le paghi fuori dalle carte lette), promemoria degli abbonamenti (facoltativo), previsione di fine mese, avvisi.
+- Statistiche: come Wallet, mese per mese per categoria, spese per paese, costi bancari e del cambio per carta, negozi con nomi diversi uniti, spesa divisa in più categorie, viaggi.
+- Assistente AI: domande sulle spese, spese scritte o dettate, scontrini e screenshot.
+- Dati: import da Wallet con l'API ufficiale; backup JSON e CSV, con ripristino che riscrive solo le differenze; "Svuota il bilancio"; account come Multifolio (si usa subito come ospite, poi account con codice di recupero); copia completa dei dati sul telefono, che si apre subito e funziona anche senza rete; notifiche dell'app installata.
+- Server: pubblicazione automatica con le prove prima; difese contro i limiti gratuiti di Cloudflare (revisione del codice del 28 novembre).
+
+**Cambiato rispetto alle scelte del 15 novembre**
+
+- `u-split` (un movimento su più categorie) era tra le escluse: fatta il 18 novembre su richiesta del proprietario (spesa divisa).
+- `x-trip`: viaggi con luogo e date scelti a mano, più le spese per paese con i soggiorni all'estero trovati da soli, al posto dei viaggi automatici (scelta del proprietario).
+- Tema scuro: tolto dalla scelta il 18 novembre finché non viene rifatto.
+- Comando iPhone: l'indirizzo privato si chiede quando si importa il comando (non lo passa la web app); Apple Intelligence si usa solo se il server non trova la categoria.
+
+**Prossimi passi** (ordine deciso il 19 novembre): app Android, poi app iPhone, poi widget e aggiornamenti in background. Le altre voci dell'elenco qui sotto non ancora fatte restano in programma.
+
 ## Decisioni
 
 - **Nome**: Ledgy, provvisorio. Nome e logo possono cambiare.
@@ -74,7 +97,7 @@ Prese prima di fare APK e IPA, per farle uscire nel modo migliore. Valgono finch
 #### Comando Ledgy e installazione con un tocco
 
 - Il comando Ledgy riparte da quello attuale: tiene la lettura con Apple Intelligence, ma invece di Wallet invia al webhook il testo grezzo, l'app di provenienza, l'ora e la lettura di Apple Intelligence. Il server applica i suoi lettori per banca, i controlli, le regole, il cambio e l'anti-duplicati. Così su iPhone non si consuma la quota Gemini.
-- Se l'invio fallisce, il comando salva la spesa in un file sul telefono e la rimanda alla volta successiva.
+- Se l'invio fallisce, il comando salva la spesa in un file sul telefono e la rimanda alla volta successiva. Fatto nella versione 4 (28 novembre 2026): la spesa va prima nel file `Ledgy-coda.txt` (iCloud Drive, cartella di Comandi), poi parte tutto il file; se la rete manca resta lì e parte con la notifica dopo, il segnale del mattino o l'automazione Wi-Fi. Il server riconosce i reinvii dal codice di ogni spesa.
 - Il file firmato è generico, senza token. Dopo l'installazione la web app passa il token al comando (pulsante "Attiva" che lo esegue con il token come input) e il comando lo salva sul telefono. Il token non passa da servizi di terzi.
 - Da iOS 27 un file di comando può contenere anche la sua automazione (`WFWorkflowTriggers`, per esempio `WFNotificationTrigger` con `SelectedApps`): un utente ha verificato a settembre 2026 che reimportando il file l'automazione funziona. Fonte: https://github.com/electrikmilk/cherri/issues/214
 - Firma: HubSign di RoutineHub (richiede l'abbonamento Developer di RoutineHub) firma via API o modulo web, ma a novembre 2026 toglie `WFWorkflowTriggers`: con HubSign l'automazione va creata a mano, con una guida. Firmando su un Mac con macOS 27 l'automazione resta nel file.
@@ -104,6 +127,10 @@ Prese prima di fare APK e IPA, per farle uscire nel modo migliore. Valgono finch
 
 - Workers: 100.000 richieste al giorno, 10 ms di CPU per richiesta, 5 Cron Triggers per account.
 - D1: 5 milioni di righe lette e 100.000 scritte al giorno, 5 GB in totale. Un import molto grande da Wallet può dover essere diviso su più giorni.
+- I limiti valgono per tutto l'account Cloudflare (Ledgy, Multifolio e PackSnap insieme): superati, tutti i database smettono di funzionare fino a mezzanotte UTC, le 8 di mattina a Bali. È successo una volta, con l'import da Wallet del 17 novembre.
+- Uso reale a fine novembre 2026: Ledgy scrive 100-500 righe al giorno e ne legge 10.000-20.000; Multifolio e PackSnap insieme circa 3.000 scritte e 50.000 lette.
+- Difese (28 novembre 2026): al massimo 15 ospiti nuovi al giorno; le operazioni grandi (svuota, import da Wallet, ripristino del backup, regole sullo storico) si fermano prima di superare 60.000 righe scritte nel giorno e riprendono il giorno dopo; il ripristino riscrive solo le differenze. Costi misurati: un movimento nuovo scrive circa 11 righe, uno tolto circa 4.
+- Time Travel di D1: il database si può riportare a qualsiasi minuto degli ultimi 7 giorni (piano gratuito), senza costi. Come si fa: `docs/DEPLOY.md`, "Ripristinare i dati".
 - R2: 10 GB al mese di spazio, uscita gratuita.
 
 ## MVP (prima versione) — 73
@@ -265,7 +292,7 @@ Prese prima di fare APK e IPA, per farle uscire nel modo migliore. Valgono finch
 
 ### Velocità ed esperienza
 
-- `u-split` Un movimento su più categorie
+- `u-split` Un movimento su più categorie (poi fatta il 18 novembre 2026 su richiesta del proprietario: spesa divisa)
 - `u-watch` Apple Watch e tasto Azione
 
 ### Dati, import ed export
