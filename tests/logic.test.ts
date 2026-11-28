@@ -4,6 +4,7 @@ import { amountAppearsInText, formatMoney, parseAmount, roundMilli, toMilli } fr
 import { cleanMerchantName, parseFromHint, parseGeneric, parseNotification, parseWithParser, suggestPattern } from '../shared/notification';
 import { evaluateRules, type Rule, type RuleInput } from '../shared/rules';
 import { isLikelyDuplicate } from '../shared/dedupe';
+import { restorePlan, rowKey, sameValue } from '../shared/restore';
 
 describe('parseAmount', () => {
   it('legge le rupie con il punto delle migliaia', () => {
@@ -415,5 +416,47 @@ describe('nomi tagliati dalla banca', () => {
     expect(a?.merchant).toBe('WEIXIN*COFFEEAROUND');
     const b = parseNotification({ app: null, title: '💳 Card payment', text: '💳 Card payment\n\n7.50 USD | SOME SHOP (H | Card payment', hint: null }, []);
     expect(b?.merchant).toBe('SOME SHOP H');
+  });
+});
+
+describe('ripristino a differenze', () => {
+  const backup = (tables: Record<string, Array<Record<string, unknown>>>) => ({ format: 'ledgy-backup', version: 1, tables });
+  it('valori uguali per il database anche se scritti diversi', () => {
+    expect(sameValue(1, '1')).toBe(true);
+    expect(sameValue(true, 1)).toBe(true);
+    expect(sameValue(undefined, null)).toBe(true);
+    expect(sameValue({ a: 1 }, '{"a":1}')).toBe(true);
+    expect(sameValue(0, null)).toBe(false);
+    expect(sameValue('', null)).toBe(false);
+    expect(sameValue(1.5, 1.25)).toBe(false);
+  });
+  it('manda solo le righe nuove o cambiate e toglie quelle che il backup non ha', () => {
+    const now = backup({
+      transactions: [{ id: 'a', amount: -100 }, { id: 'b', amount: -200 }, { id: 'dopo', amount: -1 }],
+      transaction_labels: [{ transaction_id: 'a', label_id: 'x' }, { transaction_id: 'dopo', label_id: 'x' }],
+      budgets: [{ category_id: '*', amount: 10 }],
+    });
+    const old = backup({
+      transactions: [{ id: 'a', amount: -100 }, { id: 'b', amount: -250 }, { id: 'c', amount: -3 }],
+      transaction_labels: [{ transaction_id: 'a', label_id: 'x' }],
+      budgets: [{ category_id: '*', amount: 10 }],
+    });
+    const p = restorePlan(old, now);
+    expect(p.send.transactions.map((r) => r.id)).toEqual(['b', 'c']);
+    expect(p.remove.transactions).toEqual(['dopo']);
+    expect(p.remove.transaction_labels).toEqual([['dopo', 'x']]);
+    expect(p.send.budgets).toEqual([]);
+    expect(p.same).toBe(3);
+    expect(p.writes.transactions).toBe(2);
+    expect(p.deletes.transactions).toBe(1);
+  });
+  it('categorie: madri prima delle figlie da scrivere, figlie prima delle madri da togliere', () => {
+    const now = backup({ categories: [{ id: 'madre', parent_id: null }, { id: 'figlia', parent_id: 'madre' }] });
+    const old = backup({ categories: [{ id: 'nuova-figlia', parent_id: 'nuova-madre' }, { id: 'nuova-madre', parent_id: null }] });
+    const p = restorePlan(old, now);
+    expect(p.send.categories.map((r) => r.id)).toEqual(['nuova-madre', 'nuova-figlia']);
+    expect(p.remove.categories).toEqual(['figlia', 'madre']);
+    expect(rowKey('trip_items', { trip_id: 't', transaction_id: 'x', mode: 'in' })).toEqual(['t', 'x']);
+    expect(rowKey('merchant_aliases', { alias: 'starbucks seminyak', merchant: 'Starbucks' })).toBe('starbucks seminyak');
   });
 });

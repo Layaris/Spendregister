@@ -42,7 +42,7 @@ statsApi.get('/', async (c) => {
                 FROM transactions WHERE ${base} GROUP BY day ORDER BY day`).bind(...args(from, to))
       .all<{ day: string; spent: number; income: number; must: number; need: number; want: number }>(),
     db.prepare(`SELECT merchant, SUM(-amount_eur) AS total, COUNT(*) AS count FROM transactions
-                WHERE amount_eur < 0 AND merchant IS NOT NULL AND ${base} GROUP BY merchant ORDER BY total DESC LIMIT 10`).bind(...args(from, to))
+                WHERE amount_eur < 0 AND merchant IS NOT NULL AND ${base} GROUP BY merchant ORDER BY total DESC, merchant LIMIT 10`).bind(...args(from, to))
       .all<{ merchant: string; total: number; count: number }>(),
     db.prepare(`SELECT COALESCE(SUM(CASE WHEN amount_eur < 0 THEN -amount_eur ELSE 0 END), 0) AS spent,
                        COALESCE(SUM(CASE WHEN amount_eur > 0 THEN amount_eur ELSE 0 END), 0) AS income FROM transactions WHERE ${base}`)
@@ -234,8 +234,10 @@ statsApi.get('/months', async (c) => {
     arr[i] += r.total;
     by.set(k, arr);
   }
+  // A parità di totale in ordine di id (senza categoria prima): uguale alla copia sul telefono (shared/local.ts).
+  const id = (x: { category_id: string | null }) => x.category_id ?? '';
   const categories = [...by].map(([category_id, values]) => ({ category_id: category_id || null, values, total: values.reduce((a, b) => a + b, 0) }))
-    .sort((a, b) => b.total - a.total);
+    .sort((a, b) => b.total - a.total || (id(a) < id(b) ? -1 : id(a) > id(b) ? 1 : 0));
   const totals = months.map((_, i) => categories.reduce((a, x) => a + x.values[i], 0));
   return c.json({ months, categories, totals, current_partial: true });
 });

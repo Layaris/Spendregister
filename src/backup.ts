@@ -1,5 +1,6 @@
 // Backup locali: il file si compone e si legge qui nel browser, il server lavora a pagine.
-import { api } from './api';
+import { runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
+import { api, ApiError } from './api';
 
 export const TABLE_ORDER = ['settings', 'accounts', 'categories', 'labels', 'rules', 'parsers', 'devices', 'transactions', 'transaction_labels', 'captures', 'favorites', 'capture_sources', 'budgets', 'trips', 'trip_items', 'recurring', 'card_settings', 'merchant_aliases'] as const;
 type Row = Record<string, unknown>;
@@ -12,11 +13,6 @@ export interface Backup {
 }
 
 export type Progress = (label: string) => void;
-
-const TABLE_LABEL: Record<string, string> = {
-  settings: 'impostazioni', accounts: 'conti', categories: 'categorie', labels: 'etichette', rules: 'regole', parsers: 'lettori',
-  devices: 'telefoni', transactions: 'movimenti', transaction_labels: 'etichette dei movimenti', captures: 'notifiche ricevute', favorites: 'preferiti', capture_sources: 'carte riconosciute', budgets: 'budget', trips: 'viaggi', trip_items: 'movimenti dei viaggi', recurring: 'spese ricorrenti', card_settings: 'ricarichi delle carte', merchant_aliases: 'nomi dei negozi uniti',
-};
 
 export async function exportBackup(onProgress: Progress = () => {}): Promise<Backup> {
   const tables: Record<string, Row[]> = {};
@@ -93,19 +89,11 @@ export function summarize(b: Backup): string {
   return `${t.transactions.length} movimenti, ${t.accounts.length} conti, ${t.categories.length} categorie, ${t.rules.length} regole`;
 }
 
-export interface ImportResult { inserted: number; skipped: number }
+export interface ImportResult { inserted: number; skipped: number; updated?: number; removed?: number; unchanged?: number }
 
-/** Il server ha rifiutato l'inizio (es. limite di scritture di oggi): niente è stato cancellato. */
-class NotStarted extends Error {}
-
-async function sendAll(b: Backup, mode: 'merge' | 'replace', onProgress: Progress): Promise<ImportResult> {
-  // Quante righe arrivano: per "sostituisci" il server controlla prima di cancellare che tutto stia nel limite di oggi.
-  const rows = Object.fromEntries(Object.entries(b.tables).map(([t, r]) => [t, Array.isArray(r) ? r.length : 0]));
-  try {
-    await api('/backup/import/begin', { method: 'POST', json: { mode, format: b.format, version: b.version, rows } });
-  } catch (e) {
-    throw new NotStarted((e as Error).message);
-  }
+/** "Aggiungi": manda tutto il backup, il server inserisce solo ciò che manca. */
+async function sendAll(b: Backup, onProgress: Progress): Promise<ImportResult> {
+  await api('/backup/import/begin', { method: 'POST', json: { mode: 'merge', format: b.format, version: b.version } });
   const maps: Record<string, Record<string, string>> = {};
   const total: ImportResult = { inserted: 0, skipped: 0 };
   for (const table of TABLE_ORDER) {
@@ -113,7 +101,7 @@ async function sendAll(b: Backup, mode: 'merge' | 'replace', onProgress: Progres
     if (table === 'categories') rows = [...rows].sort((x, y) => (x.parent_id ? 1 : 0) - (y.parent_id ? 1 : 0));
     for (let i = 0; i < rows.length; i += 200) {
       const r = await api<ImportResult & { map?: Record<string, string> }>('/backup/import/chunk', {
-        method: 'POST', json: { mode, table, rows: rows.slice(i, i + 200), maps },
+        method: 'POST', json: { mode: 'merge', table, rows: rows.slice(i, i + 200), maps },
       });
       if (r.map) maps[table] = { ...(maps[table] ?? {}), ...r.map };
       total.inserted += r.inserted;
@@ -124,27 +112,37 @@ async function sendAll(b: Backup, mode: 'merge' | 'replace', onProgress: Progres
   return total;
 }
 
+const post: Post = (path, json) => api(path, { method: 'POST', json });
+
 /**
- * Importa un backup. "merge" aggiunge ai dati attuali senza toccare ciò che esiste già;
- * "replace" cancella i dati attuali e mette quelli del backup. In "replace", se qualcosa
- * va storto a metà, rimette i dati di prima (copiati in memoria all'inizio).
+ * Importa un backup. "merge" aggiunge ai dati attuali senza toccare ciò che esiste già; "replace" rende l'account
+ * uguale al backup riscrivendo solo le differenze (shared/restore.ts). In "replace", se qualcosa va storto a metà,
+ * rimette i dati di prima (copiati all'inizio); se finisce il limite di scritture di oggi, si riprende domani.
  */
 export async function importBackup(b: Backup, mode: 'merge' | 'replace', onProgress: Progress = () => {}): Promise<ImportResult> {
-  if (mode === 'merge') return sendAll(b, 'merge', onProgress);
+  if (mode === 'merge') return sendAll(b, onProgress);
   onProgress('Copia di sicurezza dei dati attuali…');
   const before = await exportBackup(onProgress);
+  const safety = () => downloadFile(`ledgy-copia-di-sicurezza-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(before), 'application/json');
   try {
-    return await sendAll(b, 'replace', onProgress);
+    const r = await runRestore(b, before, post, onProgress);
+    return { inserted: r.inserted, skipped: 0, updated: r.updated, removed: r.removed, unchanged: r.unchanged };
   } catch (err) {
-    // Rifiutato all'inizio (prima di cancellare): i dati di prima sono ancora lì, non c'è niente da rimettere.
-    if (err instanceof NotStarted) throw new Error(`Import non iniziato, i tuoi dati non sono stati toccati. ${err.message}`);
-    onProgress('Errore: ripristino dei dati di prima…');
+    // Rifiutato all'inizio: non è stato toccato niente, non c'è niente da rimettere.
+    if (err instanceof RestoreNotStarted) throw new Error(`Import non iniziato, i tuoi dati non sono stati toccati. ${err.message}`);
+    if (err instanceof ApiError && err.status === 429 && (err.data as { quota?: boolean } | undefined)?.quota) {
+      safety();
+      throw new Error('Ripristino a metà: per oggi è finito il limite gratuito di scritture di Cloudflare. Domani dopo le 8 di mattina (ora di Bali) '
+        + 'riapri lo stesso file e scegli di nuovo «Sostituisci»: riparte da dove si era fermato, senza doppioni. Per sicurezza ho scaricato la copia dei dati di prima.');
+    }
+    onProgress('Errore: rimetto i dati di prima…');
     try {
-      await sendAll(before, 'replace', onProgress);
+      const now = await exportBackup(onProgress);
+      await runRestore(before, now, post, onProgress);
     } catch {
-      downloadFile(`ledgy-copia-di-sicurezza-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(before), 'application/json');
+      safety();
       throw new Error(`Import non riuscito e ripristino non riuscito: ho scaricato la copia di sicurezza dei dati di prima. Dettaglio: ${(err as Error).message}`);
     }
-    throw new Error(`Import non riuscito, i dati di prima sono stati ripristinati. Dettaglio: ${(err as Error).message}`);
+    throw new Error(`Import non riuscito, i dati di prima sono stati rimessi. Dettaglio: ${(err as Error).message}`);
   }
 }

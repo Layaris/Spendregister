@@ -43,7 +43,7 @@ insightsApi.get('/', async (c) => {
       // Commissioni bancarie del mese, per carta.
       db.prepare(`SELECT COALESCE(t.card, '') AS card, -SUM(t.amount_eur) AS total FROM transactions t INDEXED BY tx_user_occurred
         WHERE ${LIVE} AND t.type = 'expense' AND t.occurred_at >= ?2 AND (t.category_id = ?3 OR t.category_id IN (SELECT id FROM categories WHERE parent_id = ?3 AND user_id = ?1))
-        GROUP BY t.card ORDER BY total DESC`).bind(u, monthStart(today), seedId('cat_fin_fees', u)).all<{ card: string; total: number }>(),
+        GROUP BY t.card ORDER BY total DESC, card`).bind(u, monthStart(today), seedId('cat_fin_fees', u)).all<{ card: string; total: number }>(),
       budgetView(db, u, today.slice(0, 7), today),
     ]);
     // Cattura ferma: un telefono che mandava spese non ne manda da più di 2 giorni (batteria, comando rotto, permessi).
@@ -116,7 +116,7 @@ insightsApi.get('/', async (c) => {
       db.prepare(`SELECT COALESCE(-SUM(t.amount_eur), 0) AS spent FROM transactions t INDEXED BY tx_user_occurred WHERE ${LIVE} AND t.type = 'expense'
         AND t.occurred_at >= date(?2, '+1 day') AND t.occurred_at < date(?3, '+1 day')`).bind(u, shift(today, -14), shift(today, -7)).first<{ spent: number }>(),
       db.prepare(`SELECT t.category_id, -SUM(t.amount_eur) AS total FROM transactions t INDEXED BY tx_user_occurred WHERE ${LIVE} AND t.type = 'expense'
-        AND t.occurred_at >= date(?2, '+1 day') AND t.occurred_at < date(?3, '+1 day') GROUP BY t.category_id ORDER BY total DESC LIMIT 3`).bind(u, shift(today, -7), today).all<{ category_id: string | null; total: number }>(),
+        AND t.occurred_at >= date(?2, '+1 day') AND t.occurred_at < date(?3, '+1 day') GROUP BY t.category_id ORDER BY total DESC, t.category_id LIMIT 3`).bind(u, shift(today, -7), today).all<{ category_id: string | null; total: number }>(),
     ]);
     out.week = { from: shift(today, -6), to: today, spent: w?.spent ?? 0, count: w?.n ?? 0, previous: prev?.spent ?? 0, top: top.results };
   }

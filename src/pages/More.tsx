@@ -333,7 +333,9 @@ function BackupSection() {
     setPending(null);
     setConfirmReplace(false);
     await store.refresh();
-    store.toast(mode === 'merge' ? `Aggiunti ${r.inserted} elementi, ${r.skipped} già presenti` : 'Backup ripristinato');
+    store.toast(mode === 'merge'
+      ? `Aggiunti ${r.inserted} elementi, ${r.skipped} già presenti`
+      : `Backup ripristinato: ${r.inserted} aggiunti, ${r.updated ?? 0} aggiornati, ${r.removed ?? 0} tolti, ${r.unchanged ?? 0} erano già uguali`);
   });
 
   return (
@@ -358,7 +360,7 @@ function BackupSection() {
             <button className="btn" disabled={busy} onClick={() => setConfirmReplace(true)}>Sostituisci i dati attuali…</button>
           ) : (
             <div className="stack" style={{ gap: 8 }}>
-              <span className="error">Cancella tutti i dati attuali del tuo account e mette quelli del backup. I telefoni collegati dopo la data del backup andranno ricollegati. Se qualcosa va storto, i dati di prima vengono rimessi.</span>
+              <span className="error">Il tuo account diventa uguale al backup: tolgo ciò che nel backup non c’è e riscrivo solo ciò che è diverso. Quello che hai aggiunto dopo la data del backup sparisce e i telefoni collegati dopo andranno ricollegati. Se qualcosa va storto, i dati di prima vengono rimessi.</span>
               <div className="row" style={{ gap: 8 }}>
                 <button className="btn grow" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }} disabled={busy} onClick={() => doImport('replace')}>Sì, sostituisci tutto</button>
                 <button className="btn" disabled={busy} onClick={() => setConfirmReplace(false)}>Annulla</button>

@@ -1,0 +1,159 @@
+// Ripristino di un backup ("Sostituisci") che riscrive solo le differenze. Il piano gratuito di D1 concede 100.000
+// righe scritte al giorno per tutto l'account Cloudflare: cancellare tutto e riscrivere un archivio di 4.800 movimenti
+// ne chiedeva circa 85.000. Qui il browser confronta il backup con i dati attuali (che scarica comunque come copia di
+// sicurezza) e manda solo ciò che manca o è diverso; il server riconfronta ogni riga e aggiorna solo le colonne
+// cambiate. Rimettere un backup di ieri costa poche righe; un account svuotato del tutto solo gli inserimenti.
+// Se il limite di oggi finisce a metà, il giorno dopo si riapre lo stesso file: quello già rimesso risulta uguale e
+// non si riscrive, quindi riparte da dove si era fermato, senza doppioni.
+// Stesso codice nel browser (src/backup.ts) e nella prova del server (tests/integration).
+
+export type Row = Record<string, unknown>;
+export interface BackupLike { format: string; version: number; tables: Record<string, Row[]> }
+
+/** Ordine di scrittura: prima le righe a cui le altre fanno riferimento. */
+export const RESTORE_ORDER = ['settings', 'accounts', 'categories', 'labels', 'rules', 'parsers', 'devices', 'transactions', 'transaction_labels', 'captures', 'favorites', 'capture_sources', 'budgets', 'trips', 'trip_items', 'recurring', 'card_settings', 'merchant_aliases'] as const;
+/** Si tolgono prima di scrivere (liberano codici e nomi unici, es. il codice di Wallet di un movimento): figli prima. */
+export const REMOVE_EARLY = ['card_settings', 'merchant_aliases', 'trip_items', 'trips', 'recurring', 'budgets', 'capture_sources', 'favorites', 'captures', 'transaction_labels', 'transactions', 'rules', 'parsers', 'labels'] as const;
+/** Si tolgono dopo aver scritto: movimenti e notifiche tenuti puntano già a conti, categorie e telefoni del backup. */
+export const REMOVE_LATE = ['devices', 'categories', 'accounts'] as const;
+
+export const TABLE_LABEL: Record<string, string> = {
+  settings: 'impostazioni', accounts: 'conti', categories: 'categorie', labels: 'etichette', rules: 'regole', parsers: 'lettori',
+  devices: 'telefoni', transactions: 'movimenti', transaction_labels: 'etichette dei movimenti', captures: 'notifiche ricevute', favorites: 'preferiti',
+  capture_sources: 'carte riconosciute', budgets: 'budget', trips: 'viaggi', trip_items: 'movimenti dei viaggi', recurring: 'spese ricorrenti',
+  card_settings: 'ricarichi delle carte', merchant_aliases: 'nomi dei negozi uniti',
+};
+
+/** Colonna che identifica una riga dentro l'account (di base `id`). */
+export const KEY_COLUMN: Record<string, string> = { budgets: 'category_id', capture_sources: 'key', card_settings: 'card', merchant_aliases: 'alias' };
+/** Tabelle con chiave doppia: si mandano come coppie. */
+export const PAIR_KEY: Record<string, [string, string]> = { transaction_labels: ['transaction_id', 'label_id'], trip_items: ['trip_id', 'transaction_id'] };
+
+export type Key = string | [string, string];
+
+export function rowKey(table: string, r: Row): Key {
+  const pair = PAIR_KEY[table];
+  if (pair) return [String(r[pair[0]] ?? ''), String(r[pair[1]] ?? '')];
+  return String(r[KEY_COLUMN[table] ?? 'id'] ?? '');
+}
+const keyText = (k: Key) => (Array.isArray(k) ? `${k[0]}\u0000${k[1]}` : k);
+
+const norm = (v: unknown): unknown => {
+  if (v === undefined) return null;
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  if (v !== null && typeof v === 'object') return JSON.stringify(v);
+  return v;
+};
+
+/** Stesso valore per il database: 1 e "1" sono uguali (affinità delle colonne), null e assente pure. */
+export function sameValue(a: unknown, b: unknown): boolean {
+  const x = norm(a);
+  const y = norm(b);
+  if (x === y) return true;
+  if (x === null || y === null) return false;
+  return String(x) === String(y);
+}
+
+export function sameRow(a: Row, b: Row): boolean {
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (!sameValue(a[k], b[k])) return false;
+  return true;
+}
+
+export interface RestorePlan {
+  /** Righe del backup da mandare: nuove o diverse da quelle attuali. */
+  send: Record<string, Row[]>;
+  /** Chiavi delle righe attuali che nel backup non ci sono. */
+  remove: Record<string, Key[]>;
+  /** Quante righe si scriveranno e toglieranno, per tabella (il server stima le righe del limite di oggi). */
+  writes: Record<string, number>;
+  deletes: Record<string, number>;
+  /** Righe del backup già uguali ai dati attuali (non si mandano). */
+  same: number;
+  /** Chiavi di quelle righe uguali, per tabella. */
+  kept: Record<string, string[]>;
+}
+
+/** Confronta il backup con i dati attuali dell'account (esportati nello stesso formato). */
+export function restorePlan(backup: BackupLike, current: BackupLike): RestorePlan {
+  const plan: RestorePlan = { send: {}, remove: {}, writes: {}, deletes: {}, same: 0, kept: {} };
+  for (const table of RESTORE_ORDER) {
+    if (table === 'settings') continue;
+    const rows = backup.tables[table] ?? [];
+    const now = new Map((current.tables[table] ?? []).map((r) => [keyText(rowKey(table, r)), r]));
+    const keep = new Set<string>();
+    const send: Row[] = [];
+    plan.kept[table] = [];
+    for (const r of rows) {
+      const k = keyText(rowKey(table, r));
+      keep.add(k);
+      const old = now.get(k);
+      if (old && sameRow(old, r)) { plan.same++; plan.kept[table].push(k); } else send.push(r);
+    }
+    const gone = (current.tables[table] ?? []).filter((r) => !keep.has(keyText(rowKey(table, r))));
+    plan.send[table] = table === 'categories' ? [...send].sort((x, y) => (x.parent_id ? 1 : 0) - (y.parent_id ? 1 : 0)) : send;
+    plan.remove[table] = removalOrder(table, gone).map((r) => rowKey(table, r));
+    plan.writes[table] = send.length;
+    plan.deletes[table] = gone.length;
+  }
+  return plan;
+}
+
+/** Sottocategorie prima delle loro categorie madri. */
+function removalOrder(table: string, rows: Row[]): Row[] {
+  return table === 'categories' ? [...rows].sort((x, y) => (y.parent_id ? 1 : 0) - (x.parent_id ? 1 : 0)) : rows;
+}
+
+export interface RestoreResult { inserted: number; updated: number; removed: number; unchanged: number; parts: boolean }
+
+/** Il server non ha accettato l'inizio: niente è stato toccato. */
+export class RestoreNotStarted extends Error {}
+
+/** Una richiesta POST all'API che restituisce il JSON o lancia un errore. */
+export type Post = <T>(path: string, json: unknown) => Promise<T>;
+
+const BLOCK = 200;
+
+/**
+ * Rende l'account uguale al backup: toglie ciò che il backup non ha (prima le righe "foglia", alla fine telefoni,
+ * categorie e conti), scrive solo righe nuove o diverse. `current` sono i dati attuali appena esportati.
+ */
+export async function runRestore(backup: BackupLike, current: BackupLike, post: Post, onProgress: (text: string) => void = () => {}): Promise<RestoreResult> {
+  onProgress('Confronto il backup con i dati attuali…');
+  const plan = restorePlan(backup, current);
+  let begin: { parts?: boolean };
+  try {
+    begin = await post<{ parts?: boolean }>('/backup/import/begin', { mode: 'restore', format: backup.format, version: backup.version, plan: { writes: plan.writes, deletes: plan.deletes } });
+  } catch (e) {
+    throw new RestoreNotStarted((e as Error).message);
+  }
+  const out: RestoreResult = { inserted: 0, updated: 0, removed: 0, unchanged: plan.same, parts: !!begin.parts };
+  if (out.parts) onProgress('Ripristino grande: più di quanto Cloudflare concede gratis in un giorno. Oggi ne faccio una parte, il resto domani…');
+  const remove = async (table: string, keys: Key[]) => {
+    for (let i = 0; i < keys.length; i += BLOCK) {
+      out.removed += (await post<{ removed: number }>('/backup/import/remove', { table, keys: keys.slice(i, i + BLOCK) })).removed;
+      onProgress(`Tolgo ${TABLE_LABEL[table]} che nel backup non ci sono: ${Math.min(i + BLOCK, keys.length)} di ${keys.length}`);
+    }
+  };
+  for (const table of REMOVE_EARLY) await remove(table, plan.remove[table] ?? []);
+  // Conti, categorie e telefoni si tolgono alla fine e solo se nessuna riga del backup li usa: le chiavi tenute sono
+  // quelle già uguali più quelle che il server ha scritto (se un id era di un altro account, il server lo cambia).
+  const kept: Record<string, Set<string>> = Object.fromEntries(REMOVE_LATE.map((t) => [t, new Set(plan.kept[t] ?? [])]));
+  for (const table of RESTORE_ORDER) {
+    const rows = table === 'settings' ? backup.tables.settings ?? [] : plan.send[table] ?? [];
+    for (let i = 0; i < rows.length; i += BLOCK) {
+      const r = await post<{ inserted: number; updated?: number; unchanged?: number; keys?: string[] }>('/backup/import/chunk', { mode: 'restore', table, rows: rows.slice(i, i + BLOCK), maps: {} });
+      for (const k of r.keys ?? []) kept[table]?.add(k);
+      if (table !== 'settings') {
+        out.inserted += r.inserted;
+        out.updated += r.updated ?? 0;
+        out.unchanged += r.unchanged ?? 0;
+      }
+      onProgress(`Scrittura ${TABLE_LABEL[table]}: ${Math.min(i + BLOCK, rows.length)} di ${rows.length}`);
+    }
+  }
+  for (const table of REMOVE_LATE) {
+    const gone = (current.tables[table] ?? []).filter((r) => !kept[table].has(keyText(rowKey(table, r))));
+    await remove(table, removalOrder(table, gone).map((r) => rowKey(table, r)));
+  }
+  return out;
+}

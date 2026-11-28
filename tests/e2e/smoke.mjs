@@ -225,6 +225,16 @@ await page.waitForSelector('text=Come vuoi importarlo?');
 await page.click('button:has-text("Aggiungi ai dati attuali")');
 await page.waitForSelector('text=già presenti', { timeout: 20000 });
 check((await api('/api/transactions?limit=500')).items.length === before, '"aggiungi" con lo stesso backup non duplica');
+// "Sostituisci": l'account torna uguale al backup riscrivendo solo le differenze (la spesa aggiunta dopo sparisce).
+await api('/api/transactions', json({ amount: 3, currency: 'EUR', merchant: 'Dopo il backup E2E' }));
+await page.setInputFiles('input[type=file]', file);
+await page.waitForSelector('text=Come vuoi importarlo?');
+await page.click('button:has-text("Sostituisci i dati attuali")');
+await page.click('button:has-text("Sì, sostituisci tutto")');
+await page.waitForSelector('text=Backup ripristinato', { timeout: 30000 });
+const restored = (await api('/api/transactions?limit=500')).items;
+check(restored.length === before && !restored.some((t) => t.merchant === 'Dopo il backup E2E') && await page.isVisible('text=1 tolti'),
+  '"sostituisci" rimette il backup e toglie solo la spesa aggiunta dopo');
 
 // Esce: l'app torna ospite, vuota. Una spesa da ospite, poi rientra e la aggiunge all'account.
 await page.goto(`${BASE}/#/altro`);

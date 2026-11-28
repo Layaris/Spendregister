@@ -459,7 +459,7 @@ export class LocalDb {
       by.set(k, arr);
     }
     const categories = [...by].map(([category_id, values]) => ({ category_id: category_id || null, values, total: values.reduce((a, b) => a + b, 0) }))
-      .sort((a, b) => b.total - a.total);
+      .sort((a, b) => b.total - a.total || cmpNull(a.category_id, b.category_id));
     return { months, categories, totals: months.map((_, i) => sumBy(categories, (x) => x.values[i])), current_partial: true };
   }
 
@@ -533,7 +533,7 @@ export class LocalDb {
         const k = t.card ?? '';
         feeBy.set(k, (feeBy.get(k) ?? 0) - t.amount_eur);
       }
-      const fees = [...feeBy].map(([card, total]) => ({ card, total })).sort((a, b) => b.total - a.total);
+      const fees = [...feeBy].map(([card, total]) => ({ card, total })).sort((a, b) => b.total - a.total || cmp(a.card, b.card));
       const feeTotal = sumBy(fees, (f) => f.total);
       if (feeTotal >= 1000) out.alerts.push({ id: `fees:${today.slice(0, 7)}`, kind: 'fees', amount: feeTotal, cards: fees.filter((f) => f.card) });
       const budget = this.budgetView(today.slice(0, 7), today);
@@ -592,7 +592,7 @@ export class LocalDb {
       const prev = this.period(shift(today, -13), shift(today, -6)).filter((t) => L(t) && t.type === 'expense');
       const byCat = new Map<string | null, number>();
       for (const t of week) byCat.set(t.category_id, (byCat.get(t.category_id) ?? 0) - t.amount_eur);
-      const top = [...byCat].map(([category_id, total]) => ({ category_id, total })).sort((a, b) => b.total - a.total).slice(0, 3);
+      const top = [...byCat].map(([category_id, total]) => ({ category_id, total })).sort((a, b) => b.total - a.total || cmpNull(a.category_id, b.category_id)).slice(0, 3);
       out.week = { from: shift(today, -6), to: today, spent: -sumBy(week, (t) => t.amount_eur) || 0, count: week.length, previous: -sumBy(prev, (t) => t.amount_eur) || 0, top };
     }
     return out;

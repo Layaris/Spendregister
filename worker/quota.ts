@@ -6,10 +6,19 @@
 // (spese nuove, modifiche) non passa da qui.
 import { HttpError, type Env } from './lib';
 
-/** Righe scritte per un movimento: la riga, 8 indici, il totale del conto e il registro della copia sul telefono. */
-export const ROWS_PER_TX = 14;
-/** Righe scritte per una riga delle altre tabelle (riga, indici, registro della copia). */
+// Righe scritte misurate su D1 (28 nov 2026, `rows_written` delle risposte): un INSERT conta la riga, ogni indice e il
+// contatore di AUTOINCREMENT; un UPDATE la riga e gli indici delle colonne cambiate; un DELETE solo la riga. I trigger
+// (totali dei conti, registro della copia sul telefono: riga + contatore) contano a parte.
+/** Movimento nuovo: riga, id, 6 indici, totale del conto, registro (2). Con un po' di margine. */
+export const ROWS_PER_TX = 12;
+/** Movimento cambiato: riga, qualche indice, totale del conto, registro. */
+export const ROWS_PER_TX_UPDATE = 6;
+/** Movimento tolto: riga, totale del conto, registro (2). */
+export const ROWS_PER_TX_DELETE = 4;
+/** Riga nuova delle altre tabelle (riga, indici, registro della copia). */
 export const ROWS_PER_ROW = 5;
+/** Riga cambiata o tolta delle altre tabelle. */
+export const ROWS_PER_ROW_CHANGE = 3;
 /** Quanto possono scrivere al giorno le operazioni grandi di Ledgy: il resto resta per l'uso normale e le altre app. */
 const DEFAULT_BUDGET = 60_000;
 
@@ -20,7 +29,9 @@ export class QuotaError extends HttpError {
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
-const budget = (env: Env) => Number(env.WRITE_BUDGET) || DEFAULT_BUDGET;
+/** Tetto giornaliero delle operazioni grandi. */
+export const dailyBudget = (env: Env) => Number(env.WRITE_BUDGET) || DEFAULT_BUDGET;
+const budget = dailyBudget;
 
 /** Righe già usate oggi dalle operazioni grandi. */
 export async function writesToday(env: Env): Promise<number> {

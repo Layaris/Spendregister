@@ -22,7 +22,7 @@ import { recurringApi, runRecurring } from './recurring';
 import { insightsApi } from './insights';
 import { assistantApi } from './assistant';
 import { countingDb } from './rows';
-import { addWrites, checkWrites, QuotaError } from './quota';
+import { addWrites, checkWrites, QuotaError, ROWS_PER_TX_DELETE } from './quota';
 
 const app = new Hono<AppEnv>();
 
@@ -101,17 +101,19 @@ priv.post('/account/wipe-transactions', async (c) => {
   if (b.confirm !== 'SVUOTA') return c.json({ error: 'Conferma mancante' }, 400);
   const db = c.env.DB;
   const u = c.get('userId');
-  const n = (await db.prepare('SELECT COUNT(*) AS n FROM transactions INDEXED BY tx_user_occurred WHERE user_id = ? AND deleted_at IS NULL').bind(u).first<{ n: number }>())?.n ?? 0;
-  const caps = (await db.prepare('SELECT COUNT(*) AS n FROM captures WHERE user_id = ?').bind(u).first<{ n: number }>())?.n ?? 0;
-  // Movimenti segnati come cancellati (come la cancellazione di uno solo) invece di tolti: per l'app è lo stesso, ma
-  // si scrivono circa 5 righe a movimento invece di 14 (indici). Il codice esterno si libera per reimportare da Wallet.
-  const estimate = n * 5 + caps * 3;
+  const counts = await db.prepare(`SELECT (SELECT COUNT(*) FROM transactions INDEXED BY tx_user_occurred WHERE user_id = ?1) AS all_tx,
+      (SELECT COUNT(*) FROM transactions INDEXED BY tx_user_occurred WHERE user_id = ?1 AND deleted_at IS NULL) AS live,
+      (SELECT COUNT(*) FROM captures WHERE user_id = ?1) AS caps`).bind(u).first<{ all_tx: number; live: number; caps: number }>();
+  const n = counts?.live ?? 0;
+  // Movimenti tolti davvero (anche quelli già cancellati uno per uno): un DELETE su D1 conta solo la riga, più totale
+  // del conto e registro (circa 4 righe), meno che segnarli come cancellati (5, e restavano a pesare su ogni lettura).
+  const estimate = (counts?.all_tx ?? 0) * ROWS_PER_TX_DELETE + (counts?.caps ?? 0);
   await checkWrites(c.env, estimate, 'Svuota il bilancio');
-  const now = new Date().toISOString();
   await db.batch([
-    db.prepare('UPDATE transactions SET deleted_at = ?, external_id = NULL, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL').bind(now, now, u),
-    db.prepare('DELETE FROM captures WHERE user_id = ?').bind(u),
+    db.prepare('DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ?)').bind(u),
     db.prepare('DELETE FROM trip_items WHERE user_id = ?').bind(u),
+    db.prepare('DELETE FROM transactions WHERE user_id = ?').bind(u),
+    db.prepare('DELETE FROM captures WHERE user_id = ?').bind(u),
     db.prepare('UPDATE devices SET last_capture_at = NULL WHERE user_id = ?').bind(u),
   ]);
   await addWrites(c.env, estimate);

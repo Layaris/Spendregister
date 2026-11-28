@@ -5,6 +5,7 @@ import { beforeAll, describe, expect, inject, it } from 'vitest';
 import { suggestPattern } from '../../shared/notification';
 import { AI_PORT, OLD, TEST_DB_DOWN, V1_CATEGORIES } from './server';
 import { LOCAL_TABLES, LocalDb } from '../../shared/local';
+import { RESTORE_ORDER, runRestore, type Post } from '../../shared/restore';
 
 const BASE = inject('baseUrl');
 const EMAIL = 'anna@example.com';
@@ -2166,6 +2167,45 @@ describe('spese ricorrenti senza doppioni', () => {
   });
 });
 
+/** Un account con un po' di tutto: conti in valute diverse, etichette, carte, divise, viaggi, ricorrenti, budget, doppioni. */
+async function richAccount(): Promise<Client> {
+  const c = new Client('10.90.0.2');
+  await c.post('/api/guest');
+  const o: Record<string, string> = {};
+  await loadOwn(c, o);
+  const today = new Date().toISOString().slice(0, 10);
+  const d = (n: number) => new Date(Date.now() - n * 86400_000).toISOString().slice(0, 10);
+  const usd = (await c.post('/api/accounts', { name: 'Wise USD', currency: 'USD', initial_balance: 500 })).json.id;
+  const ids: string[] = [];
+  const add = async (b: any) => { const id = (await c.post('/api/transactions', b)).json.id; ids.push(id); return id; };
+  for (let i = 0; i < 40; i++) {
+    await add({ amount: 50_000 + i * 1000, currency: 'IDR', merchant: ['Pepito', 'Starbucks', 'Grab', 'STARBUCKS SEMINYAK'][i % 4], occurred_at: `${d(i * 3)}T1${i % 10}:00:00+08:00`, labels: i % 5 ? [] : ['casa', 'bali'] });
+  }
+  await add({ amount: 12, currency: 'USD', merchant: 'Netflix', account_id: usd, category_id: o.cat_bills ?? null, occurred_at: `${d(2)}T08:00:00+08:00` });
+  await add({ amount: 300, currency: 'THB', merchant: 'Pad thai', occurred_at: `${d(10)}T12:00:00+07:00` });
+  await add({ amount: 300, currency: 'THB', merchant: 'Pad thai', occurred_at: `${d(11)}T12:00:00+07:00` });
+  await add({ amount: 2500, currency: 'EUR', merchant: 'Stipendio', type: 'income', occurred_at: `${d(5)}T08:00:00+08:00` });
+  await add({ amount: 2.5, currency: 'EUR', merchant: 'Biaya admin', category_id: o.cat_fin_fees, occurred_at: `${today}T07:00:00+08:00` });
+  await c.put(`/api/transactions/${ids[1]}`, { card: 'Revolut' });
+  await c.put(`/api/transactions/${ids[5]}`, { card: 'Revolut' });
+  await c.post('/api/cards/calibrate', { tx_id: ids[1], charged: 3.0, currency: 'USD' });
+  await c.post(`/api/transactions/${ids[2]}/split`, { parts: [{ amount: 30_000, category_id: o.cat_food }, { amount: 22_000, category_id: o.cat_home }] });
+  const trip = (await c.post('/api/trips', { name: 'Bangkok', start_date: d(12), end_date: d(9) })).json.id;
+  await c.put(`/api/trips/of/${ids[0]}`, { trip_id: trip });
+  await c.put('/api/budgets', { category_id: '*', amount: 400_000 });
+  await c.put('/api/budgets', { category_id: o.cat_food, amount: 50_000 });
+  await c.post('/api/recurring', { merchant: 'Netflix', period: 'month', every: 1, amount_eur: -10_800, status: 'confirmed', next_date: d(-20), auto_add: true });
+  await c.post('/api/merchants/merge', { into: 'Starbucks', names: ['Starbucks', 'STARBUCKS SEMINYAK'] });
+  await c.post(`/api/accounts/${usd}/adjust`, { balance: 480 });
+  await c.del(`/api/transactions/${ids[3]}`);
+  // Notifiche: una da rivedere e un doppione da un secondo telefono.
+  const phone = await newDevice(c);
+  await c.post(phone, { title: 'Jago', text: `Pembayaran Rp 88.000 ke TOKO SCONOSCIUTO XYZ berhasil` });
+  await c.post(phone, { title: 'Jago', text: `Pembayaran Rp 88.000 ke TOKO SCONOSCIUTO XYZ berhasil` });
+  await c.put('/api/settings', { features: { weekly_summary: true } });
+  return c;
+}
+
 describe('copia completa sul telefono', () => {
   /** Scarica tutto come farà l'app: /sync dice "da capo", poi ogni tabella a pagine. */
   async function download(c: Client): Promise<LocalDb> {
@@ -2253,45 +2293,6 @@ describe('copia completa sul telefono', () => {
     expect(Object.keys(again.json.changes)).toEqual([]);
     expect(again.rows).toBeLessThan(60);
   });
-
-  /** Un account con un po' di tutto: conti in valute diverse, etichette, carte, divise, viaggi, ricorrenti, budget, doppioni. */
-  async function richAccount(): Promise<Client> {
-    const c = new Client('10.90.0.2');
-    await c.post('/api/guest');
-    const o: Record<string, string> = {};
-    await loadOwn(c, o);
-    const today = new Date().toISOString().slice(0, 10);
-    const d = (n: number) => new Date(Date.now() - n * 86400_000).toISOString().slice(0, 10);
-    const usd = (await c.post('/api/accounts', { name: 'Wise USD', currency: 'USD', initial_balance: 500 })).json.id;
-    const ids: string[] = [];
-    const add = async (b: any) => { const id = (await c.post('/api/transactions', b)).json.id; ids.push(id); return id; };
-    for (let i = 0; i < 40; i++) {
-      await add({ amount: 50_000 + i * 1000, currency: 'IDR', merchant: ['Pepito', 'Starbucks', 'Grab', 'STARBUCKS SEMINYAK'][i % 4], occurred_at: `${d(i * 3)}T1${i % 10}:00:00+08:00`, labels: i % 5 ? [] : ['casa', 'bali'] });
-    }
-    await add({ amount: 12, currency: 'USD', merchant: 'Netflix', account_id: usd, category_id: o.cat_bills ?? null, occurred_at: `${d(2)}T08:00:00+08:00` });
-    await add({ amount: 300, currency: 'THB', merchant: 'Pad thai', occurred_at: `${d(10)}T12:00:00+07:00` });
-    await add({ amount: 300, currency: 'THB', merchant: 'Pad thai', occurred_at: `${d(11)}T12:00:00+07:00` });
-    await add({ amount: 2500, currency: 'EUR', merchant: 'Stipendio', type: 'income', occurred_at: `${d(5)}T08:00:00+08:00` });
-    await add({ amount: 2.5, currency: 'EUR', merchant: 'Biaya admin', category_id: o.cat_fin_fees, occurred_at: `${today}T07:00:00+08:00` });
-    await c.put(`/api/transactions/${ids[1]}`, { card: 'Revolut' });
-    await c.put(`/api/transactions/${ids[5]}`, { card: 'Revolut' });
-    await c.post('/api/cards/calibrate', { tx_id: ids[1], charged: 3.0, currency: 'USD' });
-    await c.post(`/api/transactions/${ids[2]}/split`, { parts: [{ amount: 30_000, category_id: o.cat_food }, { amount: 22_000, category_id: o.cat_home }] });
-    const trip = (await c.post('/api/trips', { name: 'Bangkok', start_date: d(12), end_date: d(9) })).json.id;
-    await c.put(`/api/trips/of/${ids[0]}`, { trip_id: trip });
-    await c.put('/api/budgets', { category_id: '*', amount: 400_000 });
-    await c.put('/api/budgets', { category_id: o.cat_food, amount: 50_000 });
-    await c.post('/api/recurring', { merchant: 'Netflix', period: 'month', every: 1, amount_eur: -10_800, status: 'confirmed', next_date: d(-20), auto_add: true });
-    await c.post('/api/merchants/merge', { into: 'Starbucks', names: ['Starbucks', 'STARBUCKS SEMINYAK'] });
-    await c.post(`/api/accounts/${usd}/adjust`, { balance: 480 });
-    await c.del(`/api/transactions/${ids[3]}`);
-    // Notifiche: una da rivedere e un doppione da un secondo telefono.
-    const phone = await newDevice(c);
-    await c.post(phone, { title: 'Jago', text: `Pembayaran Rp 88.000 ke TOKO SCONOSCIUTO XYZ berhasil` });
-    await c.post(phone, { title: 'Jago', text: `Pembayaran Rp 88.000 ke TOKO SCONOSCIUTO XYZ berhasil` });
-    await c.put('/api/settings', { features: { weekly_summary: true } });
-    return c;
-  }
 
   it('account con tutto (viaggi, etichette, divise, ricorrenti, carte, budget): uguale anche dopo le modifiche, scaricando solo i cambi', async () => {
     const me = await richAccount();
@@ -2474,7 +2475,7 @@ describe('revisione del 28 novembre: limite di scritture del piano gratuito', ()
     // Niente è stato cancellato.
     expect((await c.get('/api/stats?from=2000-01-01&to=2100-01-01')).json.count).toBe(5000);
   });
-  it('"svuota il bilancio" segna i movimenti come cancellati: liberi per un nuovo import, invisibili ovunque', async () => {
+  it('"svuota il bilancio" toglie davvero i movimenti (anche quelli già cancellati): niente resta a pesare sulle letture', async () => {
     const c = new Client('10.94.0.2');
     await c.post('/api/guest');
     await c.post('/api/transactions', { amount: 5, currency: 'EUR', merchant: 'Caffè' });
@@ -2484,5 +2485,133 @@ describe('revisione del 28 novembre: limite di scritture del piano gratuito', ()
     expect((await c.get('/api/bootstrap')).json.accounts[0].balance).toBe(0);
     // Svuotare di nuovo non conta quelli già tolti.
     expect((await c.post('/api/account/wipe-transactions', { confirm: 'SVUOTA' })).json.deleted).toBe(0);
+  });
+});
+
+describe('ripristino del backup a differenze ("sostituisci")', () => {
+  /** Tutte le tabelle del backup, come le esporta l'app. */
+  async function fullExport(c: Client) {
+    const tables: Record<string, any[]> = {};
+    for (const t of RESTORE_ORDER) {
+      tables[t] = [];
+      for (let after = 0; ;) {
+        const r = (await c.get(`/api/backup/export?table=${t}&after=${after}&limit=1000`)).json;
+        tables[t].push(...r.rows);
+        if (r.next == null) break;
+        after = r.next;
+      }
+    }
+    return { format: 'ledgy-backup', version: 1, exported_at: new Date().toISOString(), tables };
+  }
+  const poster = (c: Client): Post => (async (path: string, json: unknown) => {
+    const r = await c.post(`/api${path}`, json);
+    if (r.status !== 200) throw Object.assign(new Error(r.json?.error ?? `HTTP ${r.status}`), { status: r.status, data: r.json });
+    return r.json;
+  }) as Post;
+  // Come fa l'app: prima esporta i dati attuali (copia di sicurezza), poi confronta e manda solo le differenze.
+  const restore = async (c: Client, b: any, post: Post = poster(c)) => runRestore(b, await fullExport(c), post);
+  /** Le tabelle come insiemi di righe (l'ordine non conta). */
+  const rowsOf = (b: any) => Object.fromEntries(RESTORE_ORDER.filter((t) => t !== 'settings')
+    .map((t) => [t, b.tables[t].map((r: any) => JSON.stringify(Object.entries(r).sort(([x], [y]) => x.localeCompare(y)))).sort()]));
+  const balances = async (c: Client) => (await c.get('/api/bootstrap')).json.accounts.map((a: any) => [a.id, a.balance]).sort();
+
+  let c: Client;
+  let backup: any;
+  let money: unknown;
+  beforeAll(async () => {
+    c = await richAccount();
+    backup = await fullExport(c);
+    money = await balances(c);
+  });
+
+  it('lo stesso backup rimesso subito non scrive niente', async () => {
+    const r = await restore(c, backup);
+    expect(r).toMatchObject({ inserted: 0, updated: 0, removed: 0, parts: false });
+    expect(r.unchanged).toBeGreaterThan(200);
+    expect(rowsOf(await fullExport(c))).toEqual(rowsOf(backup));
+  });
+
+  it('dopo modifiche di ogni tipo torna esattamente il backup, riscrivendo solo le differenze', async () => {
+    const live = backup.tables.transactions.filter((t: any) => !t.deleted_at && t.type === 'expense' && !t.split_group && t.source === 'manual');
+    const added = (await c.post('/api/transactions', { amount: 9, currency: 'EUR', merchant: 'Dopo il backup', labels: ['nuova etichetta'] })).json.id;
+    await c.put(`/api/transactions/${live[0].id}`, { amount: 99, currency: 'EUR', note: 'cambiata dopo il backup' });
+    await c.del(`/api/transactions/${live[1].id}`);
+    // Una categoria nuova, usata da un movimento che nel backup aveva un'altra categoria: si toglie solo alla fine.
+    const cat = (await c.post('/api/categories', { name: 'Categoria dopo il backup', kind: 'expense' })).json.id;
+    await c.put(`/api/transactions/${live[2].id}`, { category_id: cat });
+    await c.put('/api/budgets', { category_id: '*', amount: 999_000 });
+    await c.post('/api/accounts', { name: 'Conto dopo il backup', currency: 'EUR', initial_balance: 5 });
+    await c.put('/api/settings', { theme: 'navy' });
+    expect(rowsOf(await fullExport(c))).not.toEqual(rowsOf(backup));
+
+    const r = await restore(c, backup);
+    expect(rowsOf(await fullExport(c))).toEqual(rowsOf(backup));
+    expect((await c.get(`/api/transactions/${added}`)).status).toBe(404);
+    expect((await c.get('/api/bootstrap')).json.categories.some((x: any) => x.id === cat)).toBe(false);
+    expect((await c.get('/api/bootstrap')).json.settings.theme).not.toBe('navy');
+    expect(await balances(c)).toEqual(money);
+    // Tolti: movimento, etichetta e loro collegamento, categoria e conto nuovi. Riscritti: i 3 movimenti, il budget.
+    expect(r.removed).toBe(5);
+    expect(r.inserted + r.updated).toBeLessThanOrEqual(5);
+    expect(r.unchanged).toBeGreaterThan(200);
+  });
+
+  it("un account svuotato torna com'era, con saldi e totali giusti", async () => {
+    expect((await c.post('/api/account/wipe-transactions', { confirm: 'SVUOTA' })).json.ok).toBe(true);
+    expect((await c.get('/api/transactions')).json.items).toEqual([]);
+    const r = await restore(c, backup);
+    expect(r.inserted).toBe(backup.tables.transactions.length + backup.tables.transaction_labels.length + backup.tables.captures.length + backup.tables.trip_items.length);
+    expect(rowsOf(await fullExport(c))).toEqual(rowsOf(backup));
+    expect(await balances(c)).toEqual(money);
+  });
+
+  it('fermato a metà (es. limite di oggi finito) riparte da dove era arrivato, senza doppioni', async () => {
+    await c.post('/api/account/wipe-transactions', { confirm: 'SVUOTA' });
+    const stop: Post = (async (path: string, json: any) => {
+      if (path === '/backup/import/chunk' && json.table === 'transaction_labels') throw Object.assign(new Error('limite di oggi finito'), { status: 429 });
+      return poster(c)(path, json);
+    }) as Post;
+    await expect(restore(c, backup, stop)).rejects.toThrow('limite di oggi finito');
+    const half = await fullExport(c);
+    expect(half.tables.transactions.length).toBe(backup.tables.transactions.length);
+    expect(half.tables.transaction_labels.length).toBe(0);
+    // Il giorno dopo: stesso file. I movimenti già rimessi sono uguali e non si riscrivono.
+    const r = await restore(c, backup);
+    expect(r.unchanged).toBeGreaterThanOrEqual(backup.tables.transactions.length);
+    expect(r.inserted).toBe(backup.tables.transaction_labels.length + backup.tables.captures.length + backup.tables.trip_items.length);
+    expect(rowsOf(await fullExport(c))).toEqual(rowsOf(backup));
+    expect(await balances(c)).toEqual(money);
+  });
+
+  it("prima di toccare qualcosa controlla il limite: oggi no se ci sta domani, a più giorni se è più grande di un giorno", async () => {
+    const begin = (plan: unknown) => c.post('/api/backup/import/begin', { mode: 'restore', format: 'ledgy-backup', version: 1, plan });
+    const r0 = await begin({ writes: {}, deletes: {} });
+    expect(r0.json).toMatchObject({ ok: true, parts: false });
+    const { used, budget } = r0.json;
+    expect(used).toBeGreaterThan(0); // gli svuotamenti e i ripristini qui sopra
+    const r1 = await begin({ writes: {}, deletes: { transactions: Math.ceil((budget - used + 1) / 4) } });
+    expect(r1.status).toBe(429);
+    expect(r1.json.quota).toBe(true);
+    const r2 = await begin({ writes: { transactions: Math.ceil((budget + 1) / 12) }, deletes: {} });
+    expect(r2.json).toMatchObject({ ok: true, parts: true });
+    // L'inizio non tocca niente.
+    expect(rowsOf(await fullExport(c))).toEqual(rowsOf(backup));
+  });
+
+  it("il backup di un altro account si rimette con id propri, anche due volte, senza toccare l'altro", async () => {
+    const d = new Client('10.95.0.9');
+    await d.post('/api/guest');
+    const mine = (await d.get('/api/bootstrap')).json.categories.length;
+    expect(mine).toBeGreaterThan(50);
+    for (let i = 0; i < 2; i++) {
+      await restore(d, backup);
+      const got = await fullExport(d);
+      // I telefoni no: il loro indirizzo resta dell'altro account (le notifiche continuano ad andare a lui).
+      for (const t of RESTORE_ORDER.filter((x) => x !== 'settings' && x !== 'devices')) expect([t, got.tables[t].length]).toEqual([t, backup.tables[t].length]);
+      expect(got.tables.devices).toEqual([]);
+      // Le categorie di partenza dell'ospite non ci sono più: l'account è uguale al backup.
+      expect((await d.get('/api/bootstrap')).json.categories.length).toBe(backup.tables.categories.filter((x: any) => !x.archived).length);
+    }
+    expect(rowsOf(await fullExport(c))).toEqual(rowsOf(backup));
   });
 });
