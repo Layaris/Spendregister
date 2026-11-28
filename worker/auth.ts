@@ -15,7 +15,11 @@ const WINDOW_MIN = 15;
 const MAX_PER_IP = 10;
 const MAX_PER_EMAIL = 10;
 const MAX_SIGNUPS_PER_IP_HOUR = 5;
-const MAX_GUESTS_PER_IP_HOUR = 20;
+// Ogni ospite nuovo scrive circa 900 righe (categorie, regole, conto) e il piano gratuito di D1 ne concede 100.000
+// al giorno per tutto l'account Cloudflare: con 20 ospiti all'ora per rete bastava un robot per bloccare tutto.
+// App personale: pochi ospiti per rete e un tetto per tutti (revisione del 28 nov 2026).
+const MAX_GUESTS_PER_IP_HOUR = 5;
+const MAX_GUESTS_PER_DAY = 15;
 export const MIN_PASSWORD = 10;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -156,11 +160,17 @@ export async function startGuest(c: AppContext): Promise<boolean> {
   if (await sessionUser(c)) return false;
   const db = c.env.DB;
   const key = `guest:${ipKey(c)}`;
-  if ((await recentAttempts(db, key, 60)) >= MAX_GUESTS_PER_IP_HOUR) throw new HttpError(429, 'Troppe richieste da questa rete. Riprova tra un’ora.');
+  const perIp = Number(c.env.GUEST_LIMITS?.split(',')[0]) || MAX_GUESTS_PER_IP_HOUR;
+  const perDay = Number(c.env.GUEST_LIMITS?.split(',')[1]) || MAX_GUESTS_PER_DAY;
+  if ((await recentAttempts(db, key, 60)) >= perIp) throw new HttpError(429, 'Troppe richieste da questa rete. Riprova tra un’ora.');
+  if ((await recentAttempts(db, 'guest:*', 24 * 60)) >= perDay) {
+    throw new HttpError(429, 'Oggi non si possono creare altri accessi senza account. Se hai già un account, entra; altrimenti riprova domani.');
+  }
   const id = newId('usr');
   await db.batch([
     db.prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)').bind(id, nowIso()),
     db.prepare('INSERT INTO login_attempts (key, at) VALUES (?, ?)').bind(key, nowIso()),
+    db.prepare("INSERT INTO login_attempts (key, at) VALUES ('guest:*', ?)").bind(nowIso()),
   ]);
   await seedUser(db, id);
   await startSession(c, id);

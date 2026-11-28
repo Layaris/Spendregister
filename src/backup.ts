@@ -95,8 +95,17 @@ export function summarize(b: Backup): string {
 
 export interface ImportResult { inserted: number; skipped: number }
 
+/** Il server ha rifiutato l'inizio (es. limite di scritture di oggi): niente è stato cancellato. */
+class NotStarted extends Error {}
+
 async function sendAll(b: Backup, mode: 'merge' | 'replace', onProgress: Progress): Promise<ImportResult> {
-  await api('/backup/import/begin', { method: 'POST', json: { mode, format: b.format, version: b.version } });
+  // Quante righe arrivano: per "sostituisci" il server controlla prima di cancellare che tutto stia nel limite di oggi.
+  const rows = Object.fromEntries(Object.entries(b.tables).map(([t, r]) => [t, Array.isArray(r) ? r.length : 0]));
+  try {
+    await api('/backup/import/begin', { method: 'POST', json: { mode, format: b.format, version: b.version, rows } });
+  } catch (e) {
+    throw new NotStarted((e as Error).message);
+  }
   const maps: Record<string, Record<string, string>> = {};
   const total: ImportResult = { inserted: 0, skipped: 0 };
   for (const table of TABLE_ORDER) {
@@ -127,6 +136,8 @@ export async function importBackup(b: Backup, mode: 'merge' | 'replace', onProgr
   try {
     return await sendAll(b, 'replace', onProgress);
   } catch (err) {
+    // Rifiutato all'inizio (prima di cancellare): i dati di prima sono ancora lì, non c'è niente da rimettere.
+    if (err instanceof NotStarted) throw new Error(`Import non iniziato, i tuoi dati non sono stati toccati. ${err.message}`);
     onProgress('Errore: ripristino dei dati di prima…');
     try {
       await sendAll(before, 'replace', onProgress);

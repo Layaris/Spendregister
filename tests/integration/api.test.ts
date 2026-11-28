@@ -2028,6 +2028,8 @@ describe('notifiche dell\'app installata', () => {
     expect(key).toMatch(/^[A-Za-z0-9_-]{87}$/);
     expect((await c.get('/api/push/key')).json.key).toBe(key); // chiavi del server stabili
     expect((await c.post('/api/push/subscribe', { endpoint: 'ftp://x' })).status).toBe(400);
+    // Solo i servizi di notifica veri: il server non manda richieste a indirizzi qualsiasi.
+    expect((await c.post('/api/push/subscribe', { endpoint: 'https://example.com/raccogli' })).status).toBe(400);
     const ep = `http://127.0.0.1:${AI_PORT}/push/telefono-1`;
     await c.post('/api/push/subscribe', { endpoint: ep });
     await c.post('/api/push/subscribe', { endpoint: `http://127.0.0.1:${AI_PORT}/push/scaduta` });
@@ -2232,6 +2234,15 @@ describe('copia completa sul telefono', () => {
     await c.get('/api/sync?since=0'); // primo avvio dell'account: crea le categorie
     const r0 = await c.get('/api/sync?since=0');
     expect(r0.rows).toBeLessThan(200); // chiedere "da capo" non legge l'archivio
+    let fullRows = 0;
+    for (let after = 0; ;) {
+      const p = await c.get(`/api/sync/full?table=transactions&after=${after}&limit=1000`);
+      fullRows += p.rows;
+      if (p.json.next == null) break;
+      after = p.json.next;
+    }
+    // Primo scaricamento della copia sul telefono: circa una riga letta per movimento (prima 45.000 per 5.000).
+    expect(fullRows).toBeLessThan(8000);
     const db = await download(c);
     expect(db.tables.transactions.size).toBe(5000);
     const today = new Date().toISOString().slice(0, 10);
@@ -2352,7 +2363,8 @@ describe('comando iPhone v4: spese salvate sul telefono senza rete', () => {
     await c.post('/api/guest');
     const phone = await newDevice(c);
     const r = await c.req('POST', `${phone}/batch?v=4`, rec('2026-11-27T21:00:00+08:00-444', '2026-11-27T21:00:00+08:00', 'Revolut', `Paid 30,000 IDR at Bintang ${TEST_DB_DOWN}`), { 'content-type': 'text/plain' });
-    expect(r.status).toBe(202);
+    expect(r.status).toBe(200); // il telefono svuota il file: la spesa è al sicuro nella coda del server
+    expect(r.json.queued).toBe(1);
     await c.get('/api/bootstrap'); // all'apertura dell'app le notifiche in coda si registrano
     await new Promise((res) => setTimeout(res, 300));
     const items = (await c.get('/api/transactions?limit=10')).json.items;
@@ -2395,5 +2407,82 @@ describe('pagamenti WeChat e Alipay', () => {
     expect(await tx(again.transaction_id)).toMatchObject({ category_id: o.cat_food_restaurant, status: 'confirmed' });
     const other = (await c.post(phone, note('9.00', 'Alipay*QRCode3262'))).json;
     expect(await tx(other.transaction_id)).toMatchObject({ merchant: 'Alipay QR 3262', category_id: null });
+  });
+});
+
+describe('revisione del 28 novembre: la cattura non si blocca mai', () => {
+  const rec = (ref: string, at: string, body: string) => `=====LEDGY=====\nledgy-q1\n${ref}\n${at}\nRevolut\nRevolut\n\n${body}\n`;
+  const openApp = async (c: Client, times: number) => {
+    for (let i = 0; i < times; i++) { await c.get('/api/sync?since=0'); await new Promise((r) => setTimeout(r, 150)); }
+  };
+
+  it('una notifica che fa sempre fallire il server non blocca la coda: le altre si registrano, lei finisce tra le non registrate', async () => {
+    const c = new Client('10.93.0.1');
+    await c.post('/api/guest');
+    const phone = await newDevice(c);
+    const bad = await c.post(phone, { title: 'Revolut', text: `Paid 10.00 USD at Veleno ${TEST_DB_DOWN}-SEMPRE` });
+    expect(bad.status).toBe(202);
+    const ok = await c.post(phone, { title: 'Revolut', text: `Paid 20.00 USD at Pepito ${TEST_DB_DOWN}` });
+    expect(ok.status).toBe(202);
+    await openApp(c, 7);
+    const items = (await c.get('/api/transactions?limit=10')).json.items;
+    expect(items.map((t: any) => t.amount)).toEqual([-20_000]);
+    const caps = (await c.get('/api/capture/captures?limit=30')).json.items;
+    const lost = caps.find((x: any) => String(x.text).includes('Veleno'));
+    expect(lost).toMatchObject({ status: 'unrecognized' });
+    expect(lost.detail).toContain('Non registrata dopo 5 tentativi');
+  });
+
+  it('un\'ora mandata come numero da un\'automazione non fa più fallire la notifica', async () => {
+    const c = new Client('10.93.0.2');
+    await c.post('/api/guest');
+    const phone = await newDevice(c);
+    const r = await c.post(phone, { title: 'Revolut', text: 'Paid 7.00 USD at Pepito', posted_at: 1764291600 });
+    expect(r.status).toBe(200);
+    expect(r.json.status).toBe('created');
+  });
+
+  it('un file del comando iPhone con tante spese accumulate si svuota subito e le spese arrivano tutte, con la loro ora', async () => {
+    const c = new Client('10.93.0.3');
+    await c.post('/api/guest');
+    const phone = await newDevice(c);
+    const file = Array.from({ length: 12 }, (_, i) => rec(`2026-11-2${i % 9}T1${i % 10}:00:00+08:00-${i}`, `2026-11-20T${String(10 + i).padStart(2, '0')}:00:00+08:00`, `Paid ${i + 1}.00 USD at Negozio ${i}`)).join('');
+    const r = await c.req('POST', `${phone}/batch?v=4`, file, { 'content-type': 'text/plain' });
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject({ count: 12, queued: 11 });
+    await openApp(c, 4);
+    const items = (await c.get('/api/transactions?limit=50')).json.items;
+    expect(items).toHaveLength(12);
+    expect(items.at(-1).occurred_at).toBe('2026-11-20T10:00:00+08:00');
+    // Rimandare lo stesso file (risposta persa) non crea doppioni.
+    await c.req('POST', `${phone}/batch?v=4`, file, { 'content-type': 'text/plain' });
+    await openApp(c, 4);
+    expect((await c.get('/api/transactions?limit=50')).json.items).toHaveLength(12);
+  });
+});
+
+describe('revisione del 28 novembre: limite di scritture del piano gratuito', () => {
+  it('un ripristino "sostituisci" troppo grande per oggi si ferma prima di cancellare qualunque cosa', async () => {
+    const c = new Client('10.94.0.1');
+    c.cookie = `ledgy_session=${OLD.perfSession}`;
+    const before = (await c.get('/api/stats?from=2000-01-01&to=2100-01-01')).json.count;
+    expect(before).toBe(5000);
+    const r = await c.post('/api/backup/import/begin', { mode: 'replace', format: 'ledgy-backup', version: 1, rows: { transactions: 5000 } });
+    expect(r.status).toBe(429);
+    expect(r.json.quota).toBe(true);
+    expect(r.json.error).toContain('Riprova domani');
+    // Niente è stato cancellato.
+    expect((await c.get('/api/stats?from=2000-01-01&to=2100-01-01')).json.count).toBe(5000);
+  });
+  it('"svuota il bilancio" segna i movimenti come cancellati: liberi per un nuovo import, invisibili ovunque', async () => {
+    const c = new Client('10.94.0.2');
+    await c.post('/api/guest');
+    await c.post('/api/transactions', { amount: 5, currency: 'EUR', merchant: 'Caffè' });
+    const r = await c.post('/api/account/wipe-transactions', { confirm: 'SVUOTA' });
+    expect(r.json).toMatchObject({ ok: true, deleted: 1 });
+    expect((await c.get('/api/stats?from=2000-01-01&to=2100-01-01')).json.count).toBe(0);
+    expect((await c.get('/api/bootstrap')).json.accounts[0].balance).toBe(0);
+    // Svuotare di nuovo non conta quelli già tolti.
+    expect((await c.post('/api/account/wipe-transactions', { confirm: 'SVUOTA' })).json.deleted).toBe(0);
   });
 });

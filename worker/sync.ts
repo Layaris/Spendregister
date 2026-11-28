@@ -114,7 +114,9 @@ syncApi.get('/full', async (c) => {
   const after = Number(c.req.query('after')) || 0;
   const limit = Math.min(Math.max(Number(c.req.query('limit')) || 1000, 1), 2000);
   const alias = t.from.endsWith(' t') ? 't.' : '';
-  const { results } = await c.env.DB.prepare(`SELECT ${alias}rowid AS _rowid, ${t.select} FROM ${t.from} WHERE ${alias}user_id = ? AND ${alias}rowid > ? ORDER BY ${alias}rowid LIMIT ?`)
+  // NOT INDEXED: si scorre la tabella in ordine di rowid e ci si ferma a `limit` righe. Con l'indice per utente
+  // SQLite rileggeva e riordinava tutte le righe dell'account a ogni pagina (45.000 righe lette per 5.000 movimenti).
+  const { results } = await c.env.DB.prepare(`SELECT ${alias}rowid AS _rowid, ${t.select} FROM ${t.from} NOT INDEXED WHERE ${alias}user_id = ? AND ${alias}rowid > ? ORDER BY ${alias}rowid LIMIT ?`)
     .bind(uid(c), after, limit).all<Record<string, unknown> & { _rowid: number }>();
   const next = results.length === limit ? results[results.length - 1]._rowid : null;
   return c.json({ rows: results.map(({ _rowid, ...r }) => { void _rowid; return r; }), next });

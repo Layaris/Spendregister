@@ -242,7 +242,9 @@ async function readPayload(type: string, raw: string): Promise<CapturePayload> {
 }
 
 async function receive(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, tokenHash: string, type: string, raw: string, receivedAt?: string) {
-  if (env.TEST_DB_DOWN && !receivedAt && raw.includes(env.TEST_DB_DOWN)) throw new Error('D1_ERROR: database finto giù');
+  // Solo test: il testo marcato fa finta che il database sia giù (dalla coda no: è tornato); con "-SEMPRE" l'errore
+  // resta anche dalla coda, come una notifica che fa sempre fallire il server.
+  if (env.TEST_DB_DOWN && raw.includes(env.TEST_DB_DOWN) && (!receivedAt || raw.includes(`${env.TEST_DB_DOWN}-SEMPRE`))) throw new Error('D1_ERROR: database finto giù');
   const dev = await deviceByHash(env.DB, tokenHash);
   const payload = await readPayload(type, raw);
   // Versione del comando: la v3 la manda; il comando vecchio (v1) si riconosce dai campi letti con Apple Intelligence.
@@ -348,22 +350,55 @@ export async function pendingHints(env: Env, ctx: Pick<ExecutionContext, 'waitUn
   }
 }
 
-/** Registra le notifiche rimaste in coda (al massimo 20 per volta, le più vecchie prima). */
-export async function drainInbound(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>): Promise<number> {
-  const { results } = await env.DB.prepare('SELECT id, token_hash, content_type, body, received_at FROM inbound_queue ORDER BY id LIMIT 20')
-    .all<{ id: number; token_hash: string; content_type: string | null; body: string; received_at: string }>();
+/** Tentativi prima di dare per persa una notifica in coda che dà sempre errore. */
+const MAX_QUEUE_TRIES = 5;
+/** Spese del file del comando iPhone elaborate subito; le altre passano dalla coda. */
+const BATCH_NOW = 5;
+
+/**
+ * Registra le notifiche rimaste in coda, le più vecchie prima, poche per volta (limite di CPU del piano gratuito).
+ * Una notifica che dà sempre lo stesso errore non blocca le altre: dopo 5 tentativi finisce tra le notifiche
+ * ricevute come "non registrata" (si può riprovare dall'app) e la coda va avanti. Se il database è ancora giù
+ * (non si riesce nemmeno a segnare il tentativo) ci si ferma e si riprova dopo.
+ */
+export async function drainInbound(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, max = 5): Promise<number> {
+  const { results } = await env.DB.prepare('SELECT id, token_hash, content_type, body, received_at, tries FROM inbound_queue ORDER BY id LIMIT ?')
+    .bind(max).all<{ id: number; token_hash: string; content_type: string | null; body: string; received_at: string; tries: number }>();
   let done = 0;
   for (const q of results) {
     try {
       await receive(env, ctx, q.token_hash, q.content_type ?? '', q.body, q.received_at);
     } catch (e) {
-      // Errori veri (token revocato, testo vuoto) si scartano; se il database è ancora giù si riprova dopo.
-      if (!(e instanceof HttpError)) break;
+      if (!(e instanceof HttpError)) {
+        const error = String((e as Error)?.message ?? e).slice(0, 300);
+        try {
+          await env.DB.prepare('UPDATE inbound_queue SET tries = tries + 1, last_error = ? WHERE id = ?').bind(error, q.id).run();
+        } catch {
+          break; // database ancora giù: si riprova più tardi
+        }
+        if (q.tries + 1 < MAX_QUEUE_TRIES) continue; // errore di questa notifica: le altre vanno avanti
+        await giveUp(env.DB, q, error).catch(() => {});
+      }
+      // Errori veri (indirizzo revocato, testo vuoto) o troppi tentativi: si toglie dalla coda.
     }
     await env.DB.prepare('DELETE FROM inbound_queue WHERE id = ?').bind(q.id).run();
     done++;
   }
   return done;
+}
+
+/** Notifica in coda che non si riesce a registrare: resta visibile tra le notifiche ricevute, da riprovare a mano. */
+async function giveUp(db: D1Database, q: { token_hash: string; content_type: string | null; body: string; received_at: string }, error: string) {
+  const dev = await db.prepare('SELECT id, user_id FROM devices WHERE token_hash = ?').bind(q.token_hash).first<{ id: string; user_id: string }>();
+  if (!dev) return;
+  let p: CapturePayload = { text: q.body };
+  try { p = await readPayload(q.content_type ?? '', q.body); } catch { /* resta il testo grezzo */ }
+  const text = String(p.text ?? q.body).slice(0, 4000) || '(vuota)';
+  await db.prepare(`INSERT INTO captures (id, user_id, device_id, received_at, posted_at, app, title, text, hint, hash, status, detail, transaction_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'unrecognized', ?, NULL)`)
+    .bind(newId('cap'), dev.user_id, dev.id, q.received_at, p.posted_at ?? q.received_at, p.app ?? null, p.title ?? null, text,
+      await sha256Hex(`errore|${q.received_at}|${text}`), `Non registrata dopo ${MAX_QUEUE_TRIES} tentativi: ${error}. Puoi riprovare da qui.`)
+    .run();
 }
 
 /**
@@ -380,11 +415,28 @@ inboundApi.post('/:token/batch', async (c) => {
     return c.json({ status: 'empty', count: 0 });
   }
   const v = String(c.req.query('v') ?? '').slice(0, 10) || null;
+  const payloadOf = (it: (typeof items)[number], i: number) =>
+    JSON.stringify({ source: 'ios-shortcut', title: it.title, text: it.text, posted_at: it.posted_at, ref: it.ref, v, ...(i === items.length - 1 ? { can_hint: '1' } : {}) });
   let last: Record<string, unknown> = {};
   let queued = 0;
-  for (let i = 0; i < items.length; i++) {
+  let start = 0;
+  // Tante spese accumulate senza rete: elaborarle tutte qui supererebbe i 10 ms di CPU del piano gratuito, la richiesta
+  // fallirebbe e il file sul telefono non si svuoterebbe più. Le più vecchie vanno in coda (un INSERT l'una) e si
+  // registrano a gruppi poco dopo; qui si elabora solo l'ultima, quella appena arrivata.
+  if (items.length > BATCH_NOW) {
+    await deviceByHash(c.env.DB, tokenHash); // indirizzo sbagliato o revocato: 401 prima di mettere in coda
+    const now = nowIso();
+    const older = items.slice(0, -1);
+    for (let i = 0; i < older.length; i += 50) {
+      await c.env.DB.batch(older.slice(i, i + 50).map((it, k) => c.env.DB.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) VALUES (?, ?, ?, ?)')
+        .bind(tokenHash, 'application/json', payloadOf(it, i + k), now)));
+    }
+    queued = older.length;
+    start = items.length - 1;
+  }
+  for (let i = start; i < items.length; i++) {
     const it = items[i];
-    const payload = JSON.stringify({ source: 'ios-shortcut', title: it.title, text: it.text, posted_at: it.posted_at, ref: it.ref, v, ...(i === items.length - 1 ? { can_hint: '1' } : {}) });
+    const payload = payloadOf(it, i);
     try {
       last = await receive(c.env, c.executionCtx, tokenHash, 'application/json', payload);
     } catch (e) {
@@ -395,8 +447,8 @@ inboundApi.post('/:token/batch', async (c) => {
       last = { status: 'queued' };
     }
   }
-  if (!queued) c.executionCtx.waitUntil(drainInbound(c.env, c.executionCtx).catch(() => {}));
-  return c.json({ ...last, count: items.length, queued }, queued ? 202 : 200);
+  c.executionCtx.waitUntil(drainInbound(c.env, c.executionCtx).catch(() => 0));
+  return c.json({ ...last, count: items.length, queued }, 200);
 });
 
 inboundApi.post('/:token/ping', async (c) => {

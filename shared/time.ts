@@ -59,8 +59,9 @@ export function zonedIso(at: Date, timeZone: string): string {
  * - senza fuso ("2026-11-15 14:32:08", tipico di MacroDroid) è già ora locale del fuso scelto;
  * - mancante o illeggibile: adesso, nel fuso scelto.
  */
-export function normalizePostedAt(input: string | null | undefined, timeZone: string, now = new Date()): string {
-  const s = (input ?? '').trim();
+export function normalizePostedAt(input: string | number | null | undefined, timeZone: string, now = new Date()): string {
+  // Anche un numero (epoch) mandato da un'automazione senza virgolette: prima faceva fallire la notifica.
+  const s = String(input ?? '').trim();
   if (!s) return zonedIso(now, timeZone);
   if (/^\d{10}(\d{3})?$/.test(s)) return zonedIso(new Date(s.length === 10 ? Number(s) * 1000 : Number(s)), timeZone);
   const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(Z|[+-]\d{2}:?\d{2})?$/i);

@@ -6,6 +6,7 @@ import { isValidTimeZone } from '../shared/time';
 import { accountInfo, FEATURE_DEFAULTS } from './auth';
 import { getEurRate } from './fx';
 import { upgradeCatalog } from './seed';
+import { addWrites, checkWrites } from './quota';
 import { bad, body, getTimeZone, newId, notFound, nowIso, runBatch, uid, type AppEnv } from './lib';
 import { checkOwned, convertToEur, insertTransaction, loadRules, ruleInputFromTx, type TxRow } from './transactions';
 import { zonedIso } from '../shared/time';
@@ -392,8 +393,10 @@ catalogApi.post('/rules/:id/apply', async (c) => {
   if (!r) notFound();
   const { changes, next } = await historyPage(c.env.DB, uid(c), JSON.parse(r.definition), r.id, Number(b.after) || 0);
   const now = nowIso();
+  await checkWrites(c.env, changes.length * 6, 'Regola sullo storico');
   await runBatch(c.env.DB, changes.map((ch) =>
     c.env.DB.prepare('UPDATE transactions SET category_id = ?, nature = COALESCE(?, nature), updated_at = ? WHERE id = ? AND user_id = ?').bind(ch.to, ch.nature ?? null, now, ch.id, uid(c))));
+  await addWrites(c.env, changes.length * 6);
   return c.json({ changed: changes.length, next });
 });
 

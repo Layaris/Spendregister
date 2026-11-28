@@ -22,6 +22,7 @@ import { recurringApi, runRecurring } from './recurring';
 import { insightsApi } from './insights';
 import { assistantApi } from './assistant';
 import { countingDb } from './rows';
+import { addWrites, checkWrites, QuotaError } from './quota';
 
 const app = new Hono<AppEnv>();
 
@@ -36,6 +37,7 @@ app.use('*', async (c, next) => {
 
 app.onError((err, c) => {
   if (err instanceof ChoiceNeeded) return c.json({ error: err.message, choice: err.choice, local: err.local }, 409);
+  if (err instanceof QuotaError) return c.json({ error: err.message, quota: true }, 429);
   if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
   console.error(err);
   return c.json({ error: 'Errore interno del server' }, 500);
@@ -99,15 +101,21 @@ priv.post('/account/wipe-transactions', async (c) => {
   if (b.confirm !== 'SVUOTA') return c.json({ error: 'Conferma mancante' }, 400);
   const db = c.env.DB;
   const u = c.get('userId');
-  const n = await db.prepare('SELECT COUNT(*) AS n FROM transactions WHERE user_id = ?').bind(u).first<{ n: number }>();
+  const n = (await db.prepare('SELECT COUNT(*) AS n FROM transactions INDEXED BY tx_user_occurred WHERE user_id = ? AND deleted_at IS NULL').bind(u).first<{ n: number }>())?.n ?? 0;
+  const caps = (await db.prepare('SELECT COUNT(*) AS n FROM captures WHERE user_id = ?').bind(u).first<{ n: number }>())?.n ?? 0;
+  // Movimenti segnati come cancellati (come la cancellazione di uno solo) invece di tolti: per l'app è lo stesso, ma
+  // si scrivono circa 5 righe a movimento invece di 14 (indici). Il codice esterno si libera per reimportare da Wallet.
+  const estimate = n * 5 + caps * 3;
+  await checkWrites(c.env, estimate, 'Svuota il bilancio');
+  const now = new Date().toISOString();
   await db.batch([
-    db.prepare('DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ?)').bind(u),
+    db.prepare('UPDATE transactions SET deleted_at = ?, external_id = NULL, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL').bind(now, now, u),
     db.prepare('DELETE FROM captures WHERE user_id = ?').bind(u),
     db.prepare('DELETE FROM trip_items WHERE user_id = ?').bind(u),
-    db.prepare('DELETE FROM transactions WHERE user_id = ?').bind(u),
     db.prepare('UPDATE devices SET last_capture_at = NULL WHERE user_id = ?').bind(u),
   ]);
-  return c.json({ ok: true, deleted: n?.n ?? 0 });
+  await addWrites(c.env, estimate);
+  return c.json({ ok: true, deleted: n });
 });
 priv.post('/account/delete', async (c) => {
   const b = await body<{ password?: string }>(c);
@@ -151,6 +159,7 @@ export default {
       env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now),
       env.DB.prepare('DELETE FROM login_attempts WHERE at < ?').bind(day),
       env.DB.prepare("DELETE FROM captures WHERE received_at < ? AND status IN ('duplicate', 'ignored', 'unrecognized')").bind(old),
+      env.DB.prepare('DELETE FROM write_quota WHERE day < ?').bind(week.slice(0, 10)),
     ]);
     // Ospiti da togliere: senza più nessuna sessione (nessuno può più vedere i dati), oppure vuoti da una settimana.
     const doomed = `SELECT u.id FROM users u WHERE u.email IS NULL AND (

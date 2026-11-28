@@ -11,6 +11,8 @@ const STORE = 'copy';
 const KEY = 'v1';
 
 let db: LocalDb | null = null;
+/** Cresce a ogni cambio della copia (anche senza cambio di cursore, es. dopo un riscaricamento). */
+let version = 0;
 let running: Promise<void> | null = null;
 let again = false;
 let lastSync = 0;
@@ -24,7 +26,7 @@ const statusListeners = new Set<(ok: boolean, since: string | null) => void>();
 export function onLocalChange(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
 /** Rete: `ok` false se l'ultima sincronizzazione non ha raggiunto il server (`since` = ora dei dati mostrati). */
 export function onSyncStatus(fn: (ok: boolean, since: string | null) => void) { statusListeners.add(fn); return () => { statusListeners.delete(fn); }; }
-const emit = () => { for (const l of listeners) l(); };
+const emit = () => { version++; for (const l of listeners) l(); };
 const status = (ok: boolean) => { for (const l of statusListeners) l(ok, ok ? null : lastOk); };
 
 // ---- IndexedDB (in una finestra privata può mancare: allora la copia vive solo in memoria) ----
@@ -91,13 +93,22 @@ function provisional(): Row[] {
     };
   });
 }
+// La copia con le spese in attesa si ricostruisce solo quando cambiano copia o spese in attesa (prima a ogni lettura:
+// con qualche spesa offline e 8 riquadri nella Home erano 8 copie da migliaia di righe a ogni disegno).
+let pendingKey = '';
+let pendingDb: LocalDb | null = null;
 function withPending(): LocalDb | null {
   if (!db) return null;
   const extra = provisional();
   if (!extra.length) return db;
-  const snap = db.snapshot();
-  snap.tables.transactions = [...snap.tables.transactions, ...extra];
-  return new LocalDb(snap);
+  const key = `${db.cursor}|${version}|${JSON.stringify(extra.map((r) => [r.id, r.amount, r.occurred_at]))}`;
+  if (key !== pendingKey || !pendingDb) {
+    const snap = db.snapshot();
+    snap.tables.transactions = [...snap.tables.transactions, ...extra];
+    pendingDb = new LocalDb(snap);
+    pendingKey = key;
+  }
+  return pendingDb;
 }
 
 /** Risposta dalla copia per un GET dell'API, o `undefined` (allora si chiede al server). */

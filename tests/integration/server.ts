@@ -174,7 +174,7 @@ export default async function setup(project: TestProject) {
   proc = spawn('npx', [
     'wrangler', 'dev', '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', dir, '--env-file', join(dir, 'none.env'),
     '--test-scheduled', '--var', `AI_ENDPOINTS:${JSON.stringify({ gemini: `http://127.0.0.1:${AI_PORT}/gemini`, nanogpt: `http://127.0.0.1:${AI_PORT}/nanogpt` })}`, '--var', 'FX_FIXED:IDR:0.00005,SGD:0.7,USD:0.9,AED:0.25', '--var', `WALLET_API:http://127.0.0.1:${AI_PORT}/wallet/v1/api`,
-    '--var', 'D1_ROWS:1', '--var', `TEST_DB_DOWN:${TEST_DB_DOWN}`, '--var', 'PUSH_HTTP:1',
+    '--var', 'D1_ROWS:1', '--var', `TEST_DB_DOWN:${TEST_DB_DOWN}`, '--var', 'PUSH_HTTP:1', '--var', 'GUEST_LIMITS:1000,100000',
   ], { stdio: 'ignore', env: { ...process.env, CI: '1' }, detached: true });
   const base = `http://127.0.0.1:${PORT}`;
   let ready = false;

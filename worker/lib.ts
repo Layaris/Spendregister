@@ -16,6 +16,10 @@ export interface Env {
   TEST_DB_DOWN?: string;
   /** Solo per i test: accetta iscrizioni alle notifiche su http (servizio di push finto). */
   PUSH_HTTP?: string;
+  /** Solo per i test: limiti agli ospiti nuovi "per rete all'ora,al giorno in tutto" (es. "1000,100000"). */
+  GUEST_LIMITS?: string;
+  /** Solo per i test: righe che le operazioni grandi possono scrivere al giorno (di base 60.000). */
+  WRITE_BUDGET?: string;
 }
 
 export async function getSetting(db: D1Database, key: string): Promise<string | null> {

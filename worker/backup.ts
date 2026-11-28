@@ -5,7 +5,8 @@
 // già a un altro account, la riga riceve un id nuovo (id~account) e i riferimenti seguono lo stesso cambio.
 import { Hono } from 'hono';
 import { isValidTimeZone } from '../shared/time';
-import { bad, body, nowIso, uid, type AppEnv } from './lib';
+import { bad, body, nowIso, uid, type AppEnv, type AppContext } from './lib';
+import { addWrites, checkWrites, ROWS_PER_ROW, ROWS_PER_TX } from './quota';
 import { toUtc } from './transactions';
 
 export const BACKUP_FORMAT = 'ledgy-backup';
@@ -74,14 +75,24 @@ backupApi.get('/export', async (c) => {
 });
 
 /** Inizio import: in modalità "sostituisci" cancella i dati dell'account (non password né sessioni). */
+/** Righe scritte stimate per `n` righe di una tabella (i movimenti pesano di più: indici, totali, registro). */
+const writesFor = (table: string, n: number) => n * (table === 'transactions' ? ROWS_PER_TX : ROWS_PER_ROW);
+
 backupApi.post('/import/begin', async (c) => {
-  const b = await body<{ mode?: string; format?: string; version?: number }>(c);
+  const b = await body<{ mode?: string; format?: string; version?: number; rows?: Record<string, number> }>(c);
   if (b.format !== BACKUP_FORMAT) bad('Questo file non è un backup di Ledgy');
   if ((b.version ?? 0) > BACKUP_VERSION) bad("Il backup viene da una versione più recente di Ledgy: aggiorna l'app");
   if (b.mode !== 'merge' && b.mode !== 'replace') bad('Modalità non valida');
   if (b.mode === 'replace') {
     const db = c.env.DB;
     const u = uid(c);
+    // Prima di cancellare qualunque cosa: cancellare tutto e riscrivere il backup deve stare nel limite di oggi.
+    // Se no ci si ferma qui e i dati restano come sono (prima si fermava a metà, con l'account mezzo vuoto).
+    const counts = await db.batch(ACCOUNT_DATA.map((t) => db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE user_id = ?`).bind(u)));
+    const existing = ACCOUNT_DATA.reduce((s, t, i) => s + writesFor(t, Number((counts[i].results[0] as { n: number } | undefined)?.n ?? 0)), 0);
+    const incoming = Object.entries(b.rows ?? {}).reduce((s, [t, n]) => s + (TABLES[t] ? writesFor(t, Math.max(0, Number(n) || 0)) : 0), 0);
+    await checkWrites(c.env, existing + incoming, 'Ripristino del backup (sostituisci)');
+    await addWrites(c.env, existing + incoming); // prenotate: i blocchi di questo ripristino non si fermano a metà
     await db.batch([
       db.prepare('DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ?)').bind(u),
       ...ACCOUNT_DATA.map((t) => db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(u)),
@@ -161,6 +172,20 @@ async function insertAll(db: D1Database, table: string, cols: string[], rows: Ro
 
 /** Un blocco di righe di una tabella. In "aggiungi" restituisce come sono stati abbinati gli id per nome. */
 backupApi.post('/import/chunk', async (c) => {
+  const b = await c.req.json<{ mode?: string; table?: string; rows?: unknown[] }>().catch(() => ({} as { mode?: string; table?: string; rows?: unknown[] }));
+  const table = String(b.table ?? '');
+  const n = Array.isArray(b.rows) ? b.rows.length : 0;
+  // "Aggiungi": ogni blocco controlla il limite di oggi; "sostituisci" ha già prenotato tutto all'inizio.
+  if (b.mode === 'merge') await checkWrites(c.env, writesFor(table, n), 'Import del backup');
+  const res = await importChunk(c);
+  if (b.mode === 'merge') {
+    const r = (await res.clone().json().catch(() => ({}))) as { inserted?: number };
+    await addWrites(c.env, writesFor(table, Number(r.inserted) || 0));
+  }
+  return res;
+});
+
+async function importChunk(c: AppContext): Promise<Response> {
   const b = await body<{ mode?: 'merge' | 'replace'; table?: string; rows?: Row[]; maps?: Maps }>(c);
   const table = b.table ?? '';
   const cols = TABLES[table];
@@ -349,4 +374,4 @@ backupApi.post('/import/chunk', async (c) => {
   }
   const inserted = await insertAll(db, table, cols, out, u);
   return c.json({ inserted, skipped: out.length - inserted });
-});
+}

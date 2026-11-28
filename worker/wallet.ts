@@ -13,6 +13,7 @@ import { bad, body, getTimeZone, HttpError, newId, nowIso, uid, type AppContext,
 import { seedId } from './seed';
 import { convertToEur } from './transactions';
 import { accountBalance } from './catalog';
+import { addWrites, checkWrites, ROWS_PER_TX } from './quota';
 
 export const walletApi = new Hono<AppEnv>();
 
@@ -204,10 +205,15 @@ walletApi.post('/page', async (c) => {
       isTx.push(false);
     }
   }
+  // Limite di scritture di oggi (worker/quota.ts): se manca spazio ci si ferma qui; rifacendo l'import domani riparte da
+  // dove si era fermato (le spese già importate hanno il loro codice e si saltano).
+  const txCount = isTx.filter(Boolean).length;
+  await checkWrites(c.env, txCount * ROWS_PER_TX, 'Import da Wallet');
   const results = stmts.length ? await db.batch(stmts) : [];
   let imported = 0;
   let already = 0;
   results.forEach((res, i) => { if (isTx[i]) { if (res.meta.changes) imported++; else already++; } });
+  await addWrites(c.env, imported * ROWS_PER_TX + (stmts.length - txCount) * 3);
   return c.json({ imported, already, skipped, next: page.nextOffset ?? null });
 });
 

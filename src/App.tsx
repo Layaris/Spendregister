@@ -26,7 +26,7 @@ import { StoreProvider, useStore } from './store';
 
 /** Niente schermata di accesso: senza sessione l'app crea un ospite e si usa subito. */
 export function App() {
-  const [state, setState] = useState<'checking' | 'ready' | 'error'>('checking');
+  const [state, setState] = useState<'checking' | 'ready' | 'error' | 'login'>('checking');
   const [error, setError] = useState('');
   const [generation, setGeneration] = useState(0);
   const entering = useRef(false);
@@ -44,7 +44,8 @@ export function App() {
       setState('ready');
     } catch (e) {
       setError((e as Error).message);
-      setState('error');
+      // Accesso senza account rifiutato (limite di ospiti nuovi): si può sempre entrare nel proprio account.
+      setState(e instanceof ApiError && e.status === 429 ? 'login' : 'error');
     } finally {
       entering.current = false;
     }
@@ -56,6 +57,14 @@ export function App() {
   }, [enter]);
 
   if (state === 'checking') return <main className="app"><div className="empty">Caricamento…</div></main>;
+  if (state === 'login') {
+    return (
+      <main className="app">
+        <div className="card"><p className="muted" style={{ margin: 0 }}>{error}</p></div>
+        <Login initial="login" onDone={() => { clearCache(); void clearLocal().then(() => sync()); enter(); }} />
+      </main>
+    );
+  }
   if (state === 'error') {
     return (
       <main className="app" style={{ justifyContent: 'center', minHeight: '100vh' }}>

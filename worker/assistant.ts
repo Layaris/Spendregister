@@ -43,7 +43,7 @@ async function contextFor(db: D1Database, u: string, today: string, cur: string)
   ]);
   const names = new Map<string, string>();
   for (const b of budget.categories) {
-    const r = await db.prepare('SELECT name FROM categories WHERE id = ?').bind(b.category_id).first<{ name: string }>();
+    const r = await db.prepare('SELECT name FROM categories WHERE id = ? AND user_id = ?').bind(b.category_id, u).first<{ name: string }>();
     names.set(b.category_id, r?.name ?? '?');
   }
   return {

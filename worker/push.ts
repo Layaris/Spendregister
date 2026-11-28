@@ -169,10 +169,16 @@ pushApi.get('/status', async (c) => {
   return c.json({ devices: r?.n ?? 0 });
 });
 
+/** Servizi di notifica dei browser: l'iscrizione può puntare solo a loro (il server ci manda le spinte). */
+const PUSH_HOSTS = ['push.apple.com', 'fcm.googleapis.com', 'android.googleapis.com', 'push.services.mozilla.com', 'notify.windows.com'];
+
 const validEndpoint = (e: string | undefined, allowHttp: boolean): string => {
   try {
     const u = new URL(e ?? '');
-    if ((u.protocol !== 'https:' && !(allowHttp && u.protocol === 'http:')) || e!.length > 1000) throw new Error();
+    if (allowHttp && u.protocol === 'http:' && e!.length <= 1000) return u.toString(); // solo test: servizio di push finto
+    const known = PUSH_HOSTS.some((h) => u.hostname === h || u.hostname.endsWith(`.${h}`));
+    // Solo i servizi di notifica veri: altrimenti chiunque poteva far mandare richieste dal server a indirizzi a sua scelta.
+    if (u.protocol !== 'https:' || !known || e!.length > 1000) throw new Error();
     return u.toString();
   } catch {
     bad('Iscrizione alle notifiche non valida');

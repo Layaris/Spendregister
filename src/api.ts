@@ -111,7 +111,8 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
     // prima di rispondere, così la schermata che si ridisegna subito dopo vede già il cambiamento.
     if (AUTH_PATHS.includes(path) || path === '/logout') { await clearLocal(); void sync(); }
     else if (BULK.test(path)) void sync();
-    else await sync().catch(() => {});
+    // Al massimo 4 secondi: con la rete lenta la modifica è già salvata sul server, la copia si aggiorna dopo.
+    else await Promise.race([sync().catch(() => {}), new Promise((ok) => setTimeout(ok, 4000))]);
   }
   return data as T;
 }
