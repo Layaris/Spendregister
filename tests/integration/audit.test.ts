@@ -1,7 +1,8 @@
 // Regressioni del registro dell'audit del 30 novembre 2026 (docs/audit-completo-2026-11-30.md).
 // Ogni prova porta il numero del caso; dati sintetici, Worker e D1 locali, cambi fissi (IDR, SGD, USD, AED).
 import { describe, expect, it } from 'vitest';
-import { balances, Client, guest, items, own, phone, spent } from './helpers';
+import { RESTORE_ORDER, runRestore } from '../../shared/restore';
+import { balances, BASE, Client, guest, items, own, phone, spent } from './helpers';
 
 const send = (c: Client, url: string, b: unknown) => c.post(url, b);
 
@@ -391,7 +392,7 @@ describe('audit 30 nov · spese ricorrenti', () => {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date());
   const day = (n: number) => new Date(Date.parse(`${today}T12:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
   const at = (n: number, h = '10:00') => `${day(n)}T${h}:00+08:00`;
-  const cron = async () => expect((await fetch(`${(await import('./helpers')).BASE}/__scheduled?cron=0+1+*+*+*`)).status).toBe(200);
+  const cron = async () => expect((await fetch(`${BASE}/__scheduled?cron=0+1+*+*+*`)).status).toBe(200);
   const of = async (c: Client, m: string) => (await items(c, `&q=${encodeURIComponent(m)}`));
   const view = async (c: Client) => (await c.get(`/api/recurring?today=${today}`)).json;
   const auto = (c: Client, merchant: string, amount_eur: number, extra: Record<string, unknown> = {}) =>
@@ -592,5 +593,127 @@ describe('audit 30 nov · spese ricorrenti', () => {
     await auto(c, 'Apple TV', -7_990, { account_id: b });
     await cron();
     expect((await items(c)).map((t) => t.amount).sort((a, b) => a - b)).toEqual([-10_990, -7_990]);
+  });
+});
+
+describe('audit 30 nov · backup, ripristino e passaggio fra profili', () => {
+  const exportAll = async (c: Client) => {
+    const tables: Record<string, any[]> = {};
+    for (const t of RESTORE_ORDER) {
+      tables[t] = [];
+      for (let after = 0; ;) {
+        const r = (await c.get(`/api/backup/export?table=${t}&after=${after}&limit=1000`)).json;
+        tables[t].push(...r.rows);
+        if (r.next == null) break;
+        after = r.next;
+      }
+    }
+    return { format: 'ledgy-backup', version: 1, exported_at: new Date().toISOString(), tables };
+  };
+  const post = (c: Client) => (async (path: string, json: unknown) => {
+    const r = await c.post(`/api${path}`, json);
+    if (r.status !== 200) throw new Error(r.json?.error ?? `HTTP ${r.status}`);
+    return r.json;
+  }) as any;
+  const merge = async (c: Client, b: any) => {
+    await c.post('/api/backup/import/begin', { mode: 'merge', format: b.format, version: b.version });
+    const maps: Record<string, Record<string, string>> = {};
+    for (const table of RESTORE_ORDER) {
+      const rows = b.tables[table] ?? [];
+      if (!rows.length) continue;
+      const r = await c.post('/api/backup/import/chunk', { mode: 'merge', table, rows, maps });
+      expect(r.status).toBe(200);
+      if (r.json.map) maps[table] = { ...(maps[table] ?? {}), ...r.json.map };
+    }
+  };
+
+  it('89 · conti omonimi in valute diverse restano due conti con i loro saldi (backup e ospite)', async () => {
+    const a = await guest();
+    const v = (await a.post('/api/accounts', { name: 'Viaggio', currency: 'SGD', initial_balance: 100 })).json.id;
+    await a.post('/api/transactions', { amount: 10, currency: 'SGD', merchant: 'Kopi', account_id: v });
+    const b = await guest();
+    await b.post('/api/accounts', { name: 'Viaggio', currency: 'EUR', initial_balance: 100 });
+    await merge(b, await exportAll(a));
+    const accs = (await b.get('/api/bootstrap')).json.accounts.filter((x: any) => x.name === 'Viaggio');
+    expect(accs.map((x: any) => [x.currency, x.balance]).sort()).toEqual([['EUR', 100_000], ['SGD', 90_000]]);
+  });
+
+  it('90 · le preferenze predefinite del file tornano predefinite con «Sostituisci»', async () => {
+    const c = await guest();
+    const file = await exportAll(c);
+    expect(file.tables.settings.find((r: any) => r.key === 'home_layout').value).toBeNull();
+    await c.put('/api/settings', { home_layout: ['hero'], features: { weekly_summary: true } });
+    await runRestore(file as any, await exportAll(c) as any, post(c));
+    const s = (await c.get('/api/bootstrap')).json.settings;
+    expect(s.home_layout).toBeNull();
+    expect(s.features.weekly_summary).toBeFalsy();
+  });
+
+  it('91 · scelte di categoria e regole applicate seguono il movimento in un altro profilo', async () => {
+    const a = await guest();
+    const url = await phone(a);
+    const o = await own(a);
+    const rule = (await a.post('/api/rules', { name: 'Grab fascia', definition: { conditions: [{ field: 'merchant', op: 'contains', value: 'Grab' }], actions: { ask: [o.cat_food_restaurant, o.cat_food_bar] } } })).json.id;
+    await a.post(url, { title: 'Grab', text: 'Hai pagato Rp45.000 a Grab* A-91', ref: 'g91' });
+    const b = await guest();
+    await runRestore(await exportAll(a) as any, await exportAll(b) as any, post(b));
+    const t = (await items(b)).find((x) => x.merchant?.startsWith('Grab'));
+    const cats = new Set((await b.get('/api/bootstrap')).json.categories.map((x: any) => x.id));
+    expect(t.review_choices.length).toBe(2);
+    expect(t.review_choices.every((x: string) => cats.has(x))).toBe(true);
+    expect((await b.post(`/api/transactions/${t.id}/confirm`, { category_id: t.review_choices[0] })).status).toBe(200);
+    expect(rule).toBeTruthy();
+    const ruleIds = new Set((await b.get('/api/rules')).json.items.map((x: any) => x.id));
+    expect(t.rule_ids.length > 0 && t.rule_ids.every((x: string) => ruleIds.has(x))).toBe(true);
+  });
+
+  it('92 · aggiungere il backup di un altro profilo non duplica le regole iniziali', async () => {
+    const a = await guest();
+    const b = await guest();
+    const before = (await b.get('/api/rules')).json.items.length;
+    await a.post('/api/rules', { name: 'Mia regola', definition: { conditions: [{ field: 'merchant', op: 'contains', value: 'Zeta' }], actions: { category_id: null, labels: ['zeta'] } } });
+    await merge(b, await exportAll(a));
+    expect((await b.get('/api/rules')).json.items.length).toBe(before + 1);
+  });
+
+  it('93 · rimettere due volte lo stesso backup di un altro profilo non riscrive niente la seconda volta', async () => {
+    const a = await guest();
+    await a.post('/api/transactions', { amount: 7, currency: 'EUR', merchant: 'Una spesa', labels: ['etichetta'] });
+    const file = await exportAll(a);
+    const b = await guest();
+    await runRestore(file as any, await exportAll(b) as any, post(b));
+    const second = await runRestore(file as any, await exportAll(b) as any, post(b));
+    expect(second).toMatchObject({ inserted: 0, updated: 0, removed: 0 });
+  });
+
+  it('94 · un ospite con conto, budget e preferito ma senza movimenti deve scegliere prima di entrare', async () => {
+    const owner = new Client('10.161.0.1');
+    expect((await owner.post('/api/register', { email: `a94-${Date.now()}@example.com`, password: 'password-lunga-94' })).status).toBe(201);
+    const email = (await owner.get('/api/me')).json.email;
+    const g = await guest();
+    await g.post('/api/accounts', { name: 'Risparmi', currency: 'EUR', initial_balance: 250 });
+    await g.put('/api/budgets', { category_id: '*', amount: 80_000 });
+    const r = await g.post('/api/login', { email, password: 'password-lunga-94' });
+    expect(r.status).toBe(409);
+  });
+
+  it('95 · aggiungere un backup aggancia etichette e viaggi ai movimenti Wallet già presenti', async () => {
+    const rows = [1, 2, 3].map((i) => ({ id: `tx_w${i}_${Date.now()}`, type: 'expense', amount: -i * 1000, currency: 'EUR', amount_eur: -i * 1000, fx_rate: 1, occurred_at: `2026-10-0${i}T10:00:00+08:00`, merchant: `W${i}`, source: 'wallet', status: 'confirmed', external_id: `wallet:rec${i}-95` }));
+    const a = await guest();
+    const b = await guest();
+    for (const c of [a, b]) {
+      await c.post('/api/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 });
+      await c.post('/api/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: rows.map((r) => ({ ...r, id: `${r.id}_${c.ip}` })), maps: {} });
+    }
+    const t = (await items(a)).find((x) => x.merchant === 'W1');
+    await a.put(`/api/transactions/${t.id}`, { labels: ['Rimborso lavoro'] });
+    const trip = (await a.post('/api/trips', { name: 'Fiera', start_date: '2026-11-01', end_date: '2026-11-03' })).json.id;
+    await a.put(`/api/trips/of/${t.id}`, { trip_id: trip });
+    await merge(b, await exportAll(a));
+    const mine = (await items(b)).find((x) => x.merchant === 'W1');
+    expect(await items(b)).toHaveLength(3);
+    expect(mine.labels).toEqual(['Rimborso lavoro']);
+    const bt = (await b.get('/api/trips')).json.items.find((x: any) => x.name === 'Fiera');
+    expect(bt.spent).toBe(1000);
   });
 });

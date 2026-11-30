@@ -43,7 +43,7 @@ const OWNED = ['accounts', 'categories', 'labels', 'rules', 'parsers', 'devices'
 type Owned = (typeof OWNED)[number];
 
 type Row = Record<string, unknown>;
-type Maps = { categories?: Record<string, string>; accounts?: Record<string, string>; labels?: Record<string, string> };
+type Maps = { categories?: Record<string, string>; accounts?: Record<string, string>; labels?: Record<string, string>; transactions?: Record<string, string> };
 
 export const backupApi = new Hono<AppEnv>();
 
@@ -120,6 +120,20 @@ backupApi.post('/import/begin', async (c) => {
   }
   return c.json({ ok: true });
 });
+
+/** Elenco di id salvato come testo JSON (review_choices, rule_ids). */
+function parseList(v: unknown): string[] {
+  if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string');
+  if (typeof v !== 'string' || !v) return [];
+  try { const a = JSON.parse(v); return Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
+}
+
+/** Le righe che puntano a categorie o conti mancanti perdono il riferimento invece di far fallire il blocco. */
+async function keepRefs(db: D1Database, u: string, out: Row[]): Promise<Row[]> {
+  const cats = new Set((await db.prepare('SELECT id FROM categories WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
+  const accs = new Set((await db.prepare('SELECT id FROM accounts WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
+  return out.map((r) => ({ ...r, category_id: r.category_id && cats.has(String(r.category_id)) ? r.category_id : null, account_id: r.account_id && accs.has(String(r.account_id)) ? r.account_id : null }));
+}
 
 function pick(row: Row, cols: string[]): unknown[] {
   return cols.map((k) => {
@@ -355,6 +369,11 @@ async function importChunk(c: AppContext): Promise<Response> {
       if (typeof cur === 'string' && /^[A-Z]{3}$/.test(cur)) await db.prepare('UPDATE users SET display_currency = ? WHERE id = ? AND display_currency IS NOT ?').bind(cur, u, cur).run();
       const theme = get('theme');
       if (typeof theme === 'string' && ['light', 'aqua1', 'blue', 'navy', 'minimal', 'sakura', 'dark', 'system'].includes(theme)) await db.prepare('UPDATE users SET theme = ? WHERE id = ? AND theme IS NOT ?').bind(theme, u, theme).run();
+      // Valore predefinito dichiarato nel file (null): si rimette il predefinito; una chiave assente non tocca niente (caso 90).
+      const has = (k: string) => rows.some((r) => r.key === k);
+      for (const k of ['home_layout', 'features', 'hero_style']) {
+        if (has(k) && get(k) === null) await db.prepare(`UPDATE users SET ${k} = NULL WHERE id = ? AND ${k} IS NOT NULL`).bind(u).run();
+      }
       const home = get('home_layout');
       if (typeof home === 'string') {
         try { if (Array.isArray(JSON.parse(home))) await db.prepare('UPDATE users SET home_layout = ? WHERE id = ? AND home_layout IS NOT ?').bind(home, u, home).run(); } catch { /* ignora */ }
@@ -383,15 +402,17 @@ async function importChunk(c: AppContext): Promise<Response> {
     const tr = await translator(db, table, rows.map((r) => r.id), u);
     const parentTr = table === 'categories' ? await translator(db, 'categories', rows.map((r) => r.parent_id), u, maps.categories) : null;
     // Abbinamento con ciò che l'account ha già: per id e, in "aggiungi", per nome (e categoria madre).
-    const existing = (await db.prepare(table === 'categories' ? 'SELECT id, name, parent_id FROM categories WHERE user_id = ?' : `SELECT id, name FROM ${table} WHERE user_id = ?`)
+    const existing = (await db.prepare(table === 'categories' ? 'SELECT id, name, parent_id FROM categories WHERE user_id = ?'
+      : table === 'accounts' ? 'SELECT id, name, currency AS parent_id FROM accounts WHERE user_id = ?' : `SELECT id, name FROM ${table} WHERE user_id = ?`)
       .bind(u).all<{ id: string; name: string; parent_id?: string | null }>()).results;
     const byId = new Set(existing.map((e) => e.id));
-    const key = (name: unknown, parent: unknown) => `${String(name).trim().toLowerCase()}|${parent ?? ''}`;
+    // Un conto si riconosce per nome solo con la stessa valuta (caso 89: "Viaggio" in SGD non è "Viaggio" in EUR).
+    const key = (name: unknown, parent: unknown) => `${String(name).trim().toLocaleLowerCase()}|${parent ?? ''}`;
     const byName = new Map(existing.map((e) => [key(e.name, e.parent_id ?? null), e.id]));
     for (const r of rows) {
       const original = String(r.id);
       const id = tr(original)!;
-      const parent = parentTr && r.parent_id ? (map[String(r.parent_id)] ?? parentTr(r.parent_id)) : null;
+      const parent = parentTr && r.parent_id ? (map[String(r.parent_id)] ?? parentTr(r.parent_id)) : table === 'accounts' ? String(r.currency ?? 'EUR').toUpperCase() : null;
       const found = byId.has(id) ? id : merge ? byName.get(key(r.name, parent)) : undefined;
       if (found) { map[original] = found; skipped++; continue; }
       toInsert.push({ ...r, id, ...(table === 'categories' ? { parent_id: parent } : {}) });
@@ -412,26 +433,50 @@ async function importChunk(c: AppContext): Promise<Response> {
     const cat = await catTr(refs.flatMap((x) => x.cats));
     const acc = await accTr(refs.flatMap((x) => x.accs));
     const id = await translator(db, 'rules', rows.map((r) => r.id), u);
-    out = rows.map((r) => ({ ...r, id: id(r.id), definition: remapDefinition(r.definition, cat, acc) }));
+    // Regole iniziali (id "base~account"): se questo account ha già la sua copia, non se ne aggiunge un'altra (caso 92).
+    const mine = new Set((await db.prepare('SELECT id FROM rules WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((r) => r.id));
+    const seeded = (rid: unknown) => typeof rid === 'string' && rid.includes('~') && mine.has(`${rid.split('~')[0]}~${u}`);
+    out = rows.filter((r) => !(merge && seeded(r.id))).map((r) => ({ ...r, id: id(r.id), definition: remapDefinition(r.definition, cat, acc) }));
   } else if (table === 'parsers' || table === 'devices') {
     const id = await translator(db, table, rows.map((r) => r.id), u);
     out = rows.map((r) => ({ ...r, id: id(r.id) }));
   } else if (table === 'transactions') {
-    const id = await translator(db, 'transactions', rows.flatMap((r) => [r.id, r.duplicate_of]), u);
+    // Movimenti che l'account ha già con lo stesso id esterno (es. lo stesso import da Wallet): si usa la sua riga, così
+    // etichette e viaggi del backup si agganciano a lei (caso 95).
+    const ext = rows.map((r) => r.external_id).filter((x): x is string => typeof x === 'string' && !!x);
+    const known = new Map<string, string>();
+    for (let i = 0; i < ext.length; i += 90) {
+      const part = ext.slice(i, i + 90);
+      for (const r of (await db.prepare(`SELECT id, external_id FROM transactions WHERE user_id = ? AND external_id IN (${part.map(() => '?').join(',')})`).bind(u, ...part)
+        .all<{ id: string; external_id: string }>()).results) known.set(r.external_id, r.id);
+    }
+    const txMap: Record<string, string> = { ...(maps.transactions ?? {}) };
+    for (const r of rows) { const k = known.get(String(r.external_id ?? '')); if (k && k !== r.id) txMap[String(r.id)] = k; }
+    const id = await translator(db, 'transactions', rows.flatMap((r) => [r.id, r.duplicate_of]), u, txMap);
     const cap = await translator(db, 'captures', rows.map((r) => r.capture_id), u);
-    const cat = await catTr(rows.map((r) => r.category_id));
+    // Le scelte "chiedimi" e le regole applicate sono id dentro il testo: si traducono come categorie e regole (caso 91).
+    const choices = rows.map((r) => parseList(r.review_choices));
+    const ruleIdsIn = rows.map((r) => parseList(r.rule_ids));
+    const cat = await catTr([...rows.map((r) => r.category_id), ...choices.flat()]);
     const acc = await accTr(rows.map((r) => r.account_id));
-    out = rows.map((r) => ({
+    const rul = await translator(db, 'rules', ruleIdsIn.flat(), u);
+    out = rows.map((r, i) => ({
       ...r,
       id: id(r.id),
       duplicate_of: id(r.duplicate_of),
       capture_id: cap(r.capture_id),
       account_id: acc(r.account_id),
       category_id: cat(r.category_id),
+      review_choices: choices[i].length ? JSON.stringify(choices[i].map(cat)) : r.review_choices ?? null,
+      rule_ids: ruleIdsIn[i].length ? JSON.stringify(ruleIdsIn[i].map(rul)) : r.rule_ids ?? null,
       occurred_utc: r.occurred_utc ?? toUtc(String(r.occurred_at)),
       updated_at: r.updated_at ?? nowIso(),
       created_at: r.created_at ?? nowIso(),
     }));
+    if (merge) {
+      const inserted = await insertAll(db, table, cols, (await keepRefs(db, u, out)).filter((r) => !known.has(String(r.external_id ?? ''))), u);
+      return c.json({ inserted, skipped: out.length - inserted, map: txMap });
+    }
   } else if (table === 'favorites') {
     const id = await translator(db, 'favorites', rows.map((r) => r.id), u);
     const cat = await catTr(rows.map((r) => r.category_id));
@@ -458,7 +503,7 @@ async function importChunk(c: AppContext): Promise<Response> {
   } else if (table === 'trip_items') {
     // Solo se viaggio e movimento esistono e sono dell'account.
     const trip = await translator(db, 'trips', rows.map((r) => r.trip_id), u);
-    const txId = await translator(db, 'transactions', rows.map((r) => r.transaction_id), u);
+    const txId = await translator(db, 'transactions', rows.map((r) => r.transaction_id), u, maps.transactions);
     const stmts = rows.map((r) => {
       const t = trip(r.trip_id);
       const x = txId(r.transaction_id);
@@ -489,7 +534,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     });
   } else if (table === 'transaction_labels') {
     // Collega solo se movimento ed etichetta esistono e sono dell'account.
-    const txId = await translator(db, 'transactions', rows.map((r) => r.transaction_id), u);
+    const txId = await translator(db, 'transactions', rows.map((r) => r.transaction_id), u, maps.transactions);
     const lab = await translator(db, 'labels', rows.map((r) => r.label_id), u, maps.labels);
     const stmts = rows.map((r) => {
       const t = txId(r.transaction_id);
@@ -504,11 +549,7 @@ async function importChunk(c: AppContext): Promise<Response> {
   }
 
   // Le righe che puntano a categorie o conti mancanti perdono il riferimento invece di far fallire il blocco.
-  if (table === 'transactions' || table === 'favorites' || table === 'capture_sources') {
-    const cats = new Set((await db.prepare('SELECT id FROM categories WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
-    const accs = new Set((await db.prepare('SELECT id FROM accounts WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
-    out = out.map((r) => ({ ...r, category_id: r.category_id && cats.has(String(r.category_id)) ? r.category_id : null, account_id: r.account_id && accs.has(String(r.account_id)) ? r.account_id : null }));
-  }
+  if (table === 'transactions' || table === 'favorites' || table === 'capture_sources') out = await keepRefs(db, u, out);
   if (restore) return c.json(await upsertAll(c.env, db, table, cols, out, u));
   const inserted = await insertAll(db, table, cols, out, u);
   return c.json({ inserted, skipped: out.length - inserted });

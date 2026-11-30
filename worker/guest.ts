@@ -5,18 +5,27 @@ import { runBatch } from './lib';
 export type LoginChoice = 'account' | 'merge' | 'replace';
 export type RegisterChoice = 'keep' | 'fresh';
 
-export interface LocalData { transactions: number; devices: number }
+export interface LocalData { transactions: number; devices: number; other?: number }
 
-/** Quanti dati ha l'ospite: se non ha nulla non serve chiedere niente. */
+/**
+ * Quanti dati ha l'ospite: se non ha nulla non serve chiedere niente. Contano anche conti, budget, preferiti,
+ * ricorrenti, viaggi, etichette e categorie o regole create a mano prima del primo movimento (caso 94).
+ */
 export async function localData(db: D1Database, userId: string): Promise<LocalData> {
   const r = await db.prepare(
     `SELECT (SELECT COUNT(*) FROM transactions WHERE user_id = ?1 AND deleted_at IS NULL) AS transactions,
-            (SELECT COUNT(*) FROM devices WHERE user_id = ?1 AND revoked_at IS NULL) AS devices`,
+            (SELECT COUNT(*) FROM devices WHERE user_id = ?1 AND revoked_at IS NULL) AS devices,
+            (SELECT COUNT(*) FROM budgets WHERE user_id = ?1) + (SELECT COUNT(*) FROM favorites WHERE user_id = ?1)
+              + (SELECT COUNT(*) FROM recurring WHERE user_id = ?1) + (SELECT COUNT(*) FROM trips WHERE user_id = ?1)
+              + (SELECT COUNT(*) FROM labels WHERE user_id = ?1)
+              + (SELECT COUNT(*) FROM accounts WHERE user_id = ?1 AND (instr(id, '~') = 0 OR initial_balance <> 0))
+              + (SELECT COUNT(*) FROM categories WHERE user_id = ?1 AND instr(id, '~') = 0)
+              + (SELECT COUNT(*) FROM rules WHERE user_id = ?1 AND instr(id, '~') = 0) AS other`,
   ).bind(userId).first<LocalData>();
-  return { transactions: r?.transactions ?? 0, devices: r?.devices ?? 0 };
+  return { transactions: r?.transactions ?? 0, devices: r?.devices ?? 0, other: r?.other ?? 0 };
 }
 
-export const hasData = (d: LocalData) => d.transactions + d.devices > 0;
+export const hasData = (d: LocalData) => d.transactions + d.devices + (d.other ?? 0) > 0;
 
 const DATA_TABLES = ['card_settings', 'merchant_aliases', 'trip_items', 'trips', 'recurring', 'budgets', 'capture_sources', 'favorites', 'captures', 'transactions', 'rules', 'parsers', 'devices', 'labels', 'categories', 'accounts'];
 
@@ -41,7 +50,7 @@ function swap(id: string, from: string, to: string): string {
 }
 
 interface Cat { id: string; name: string; parent_id: string | null; kind: string }
-interface Named { id: string; name: string }
+interface Named { id: string; name: string; currency?: string }
 interface RuleRow { id: string; definition: string }
 
 /**
@@ -70,8 +79,8 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   const [gCats, aCats, gAcc, aAcc, gLab, aLab, gRules, aRules] = await Promise.all([
     all<Cat>('SELECT id, name, parent_id, kind FROM categories WHERE user_id = ? ORDER BY parent_id IS NOT NULL', g),
     all<Cat>('SELECT id, name, parent_id, kind FROM categories WHERE user_id = ?', a),
-    all<Named>('SELECT id, name FROM accounts WHERE user_id = ?', g),
-    all<Named>('SELECT id, name FROM accounts WHERE user_id = ?', a),
+    all<Named>('SELECT id, name, currency FROM accounts WHERE user_id = ?', g),
+    all<Named>('SELECT id, name, currency FROM accounts WHERE user_id = ?', a),
     all<Named>('SELECT id, name FROM labels WHERE user_id = ?', g),
     all<Named>('SELECT id, name FROM labels WHERE user_id = ?', a),
     all<RuleRow>('SELECT id, definition FROM rules WHERE user_id = ?', g),
@@ -99,11 +108,14 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   // Conti ed etichette: stesso id iniziale o stesso nome.
   const byName = (gRows: Named[], aRows: Named[], table: string) => {
     const ids = new Set(aRows.map((r) => r.id));
-    const names = new Map(aRows.map((r) => [norm(r.name), r.id]));
+    // Conti: stesso nome e stessa valuta (caso 89); etichette: stesso nome.
+    const nameKey = (r: Named) => `${norm(r.name)}|${r.currency ?? ''}`;
+    const names = new Map(aRows.map((r) => [nameKey(r), r.id]));
     const map = new Map<string, string>();
     for (const r of gRows) {
       const same = swap(r.id, g, a);
-      const target = (same !== r.id && ids.has(same) ? same : null) ?? names.get(norm(r.name));
+      const sameCur = !r.currency || aRows.find((x) => x.id === same)?.currency === r.currency;
+      const target = (same !== r.id && ids.has(same) && sameCur ? same : null) ?? names.get(nameKey(r));
       if (target) map.set(r.id, target);
       else stmts.push(db.prepare(`UPDATE ${table} SET user_id = ? WHERE id = ?`).bind(a, r.id));
     }

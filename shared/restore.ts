@@ -73,9 +73,31 @@ export interface RestorePlan {
   kept: Record<string, string[]>;
 }
 
+/**
+ * Il backup di un altro account ha id che qui il server ha già cambiato in "id~account": se l'account ha già quella
+ * riga, la chiave è quella (caso 93: una seconda sostituzione non toglie e rimette tutto).
+ */
+function translatorFor(current: BackupLike): (k: string) => string {
+  const ids = new Set<string>();
+  const suffixes = new Map<string, number>();
+  for (const [table, rows] of Object.entries(current.tables)) {
+    for (const r of rows ?? []) {
+      const k = rowKey(table, r);
+      if (Array.isArray(k)) k.forEach((x) => ids.add(x));
+      else ids.add(k);
+      const m = typeof r.id === 'string' ? r.id.match(/~(usr_[A-Za-z0-9]+)$/) : null;
+      if (m) suffixes.set(m[1], (suffixes.get(m[1]) ?? 0) + 1);
+    }
+  }
+  const me = [...suffixes].sort((a, b) => b[1] - a[1])[0]?.[0];
+  return (k: string) => (ids.has(k) || !me || !ids.has(`${k}~${me}`) ? k : `${k}~${me}`);
+}
+
 /** Confronta il backup con i dati attuali dell'account (esportati nello stesso formato). */
 export function restorePlan(backup: BackupLike, current: BackupLike): RestorePlan {
   const plan: RestorePlan = { send: {}, remove: {}, writes: {}, deletes: {}, same: 0, kept: {} };
+  const tr = translatorFor(current);
+  const key = (table: string, r: Row) => { const k = rowKey(table, r); return keyText(Array.isArray(k) ? [tr(k[0]), tr(k[1])] : tr(k)); };
   for (const table of RESTORE_ORDER) {
     if (table === 'settings') continue;
     const rows = backup.tables[table] ?? [];
@@ -84,7 +106,7 @@ export function restorePlan(backup: BackupLike, current: BackupLike): RestorePla
     const send: Row[] = [];
     plan.kept[table] = [];
     for (const r of rows) {
-      const k = keyText(rowKey(table, r));
+      const k = key(table, r);
       keep.add(k);
       const old = now.get(k);
       if (old && sameRow(old, r)) { plan.same++; plan.kept[table].push(k); } else send.push(r);
