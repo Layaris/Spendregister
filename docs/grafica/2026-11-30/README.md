@@ -24,6 +24,7 @@ A sinistra compare la schermata di partenza. A destra compare un prototipo della
 
 La tavola confronta i precedenti simboli Lucide con i disegni Ledgy alla stessa dimensione. La famiglia copre le 68 chiavi usate da `src/icons.tsx` in `5fdba88` e aggiunge la tazzina `coffee` per Bar e caffè. I 69 file SVG hanno una griglia di 24 unità e seguono il colore del tema. Il catalogo mostra anche l’effetto nella barra di navigazione e nelle righe dei movimenti. Il marchio a quaderno con angolo a foglia è una decisione separata.
 
+- [Icone installate nella schermata Movimenti](icone-nell-app.jpg)
 - [Anteprima prima e dopo](icone-prima-dopo.png)
 - [Catalogo completo di sei pagine](catalogo-icone-ledgy.pdf)
 - [69 SVG, sprite, indice e marchio facoltativo](set-ledgy-69-svg.zip)
