@@ -48,6 +48,18 @@ type Maps = { categories?: Record<string, string>; accounts?: Record<string, str
 export const backupApi = new Hono<AppEnv>();
 
 /** Una pagina di una tabella dell'account, in ordine di inserimento. */
+/**
+ * Segno dell'ultima modifica dell'account (registro della copia sul telefono): l'app lo legge prima e dopo
+ * l'esportazione e, se è cambiato, rilegge. Così un file non mescola righe prese prima e dopo una modifica fatta da un
+ * altro telefono a metà lettura (caso 162: due quote riunite tra due pagine lasciavano 60 € di una spesa da 100 €).
+ * Si guarda solo la coda recente del registro: una modifica durante l'esportazione è per forza lì.
+ */
+backupApi.get('/stamp', async (c) => {
+  const r = await c.env.DB.prepare('SELECT MAX(seq) AS seq FROM (SELECT seq, user_id FROM sync_log ORDER BY seq DESC LIMIT 5000) WHERE user_id = ?')
+    .bind(uid(c)).first<{ seq: number | null }>();
+  return c.json({ stamp: r?.seq ?? 0 });
+});
+
 backupApi.get('/export', async (c) => {
   const table = c.req.query('table') ?? '';
   const cols = TABLES[table];

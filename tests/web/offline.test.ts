@@ -131,7 +131,7 @@ describe('backup e ripristino', () => {
     const post = vi.fn(async () => ({ removed: 0, inserted: 0 })) as any;
     await expect(runRestore(b, { format: 'ledgy-backup', version: 1, tables: { accounts: [], categories: [] } }, post)).rejects.toBeInstanceOf(RestoreNotStarted);
     expect(post).not.toHaveBeenCalled();
-    expect(restoreGaps(b, { ...b, tables: { ...b.tables, transactions: [{ id: 'tx_a' }, { id: 'tx_b' }] } })).toEqual({ missing: [], extra: ['tx_b'] });
+    expect(restoreGaps(b, { ...b, tables: { ...b.tables, transactions: [{ id: 'tx_a' }, { id: 'tx_b' }] } })).toEqual({ missing: [], extra: ['tx_b'], concurrent: [] });
     const reread = async () => ({ ...b, tables: { ...b.tables, transactions: [{ id: 'tx_a' }, { id: 'tx_b' }] } });
     const now = { ...b, tables: { ...b.tables, transactions: [{ id: 'tx_a' }, { id: 'tx_b' }] } };
     await expect(runRestore(b, now, post, () => {}, reread)).rejects.toThrow('Ripristino incompleto');
@@ -204,5 +204,26 @@ describe('modifiche fatte senza rete', () => {
     expect(calls.filter((c) => c.path === '/transactions/tx_1').map((c) => c.body)).toEqual([{ note: 'Nota scritta in viaggio' }, { note: 'Nota scritta in viaggio' }]);
     expect(ob.pendingEdits()).toEqual([]);
     expect(await ob.flushEdits()).toBe(0);
+  });
+});
+
+describe('backup a pagine con modifiche in corso', () => {
+  it('162 · se l’account cambia durante la lettura (quote riunite fra due pagine) il backup rilegge e tiene i 100 €', async () => {
+    const { exportBackup } = await import('../../src/backup');
+    let stamp = 7;
+    let round = 0;
+    const page = (rows: unknown[], next: number | null = null) => ({ status: 200, body: { rows, next } });
+    handler = (p) => {
+      if (p.startsWith('/backup/stamp')) return { status: 200, body: { stamp } };
+      if (p.includes('table=settings')) round++;
+      if (!p.includes('table=transactions')) return page([]);
+      // Primo giro: pagina 1 con la quota da 60; prima della pagina 2 l'altro telefono riunisce (la quota da 40 sparisce).
+      if (round === 1 && p.includes('after=0')) { stamp = 8; return page([{ id: 'q1', amount_eur: -60_000 }], 1); }
+      if (round === 1) return page([]);
+      return page([{ id: 'q1', amount_eur: -100_000 }]);
+    };
+    const b = await exportBackup();
+    expect(round).toBe(2);
+    expect(b.tables.transactions.reduce((a, t) => a + Number(t.amount_eur), 0)).toBe(-100_000);
   });
 });

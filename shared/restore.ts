@@ -68,12 +68,39 @@ export function missingRefs(tables: Record<string, Row[] | undefined>): string[]
  * Dopo un ripristino completo: i movimenti attivi devono essere esattamente quelli del file (caso 07). Restituisce le
  * chiavi in più e quelle mancanti (vuote se tutto torna).
  */
-export function restoreGaps(backup: BackupLike, after: BackupLike): { missing: string[]; extra: string[] } {
+export function restoreGaps(backup: BackupLike, after: BackupLike, current?: BackupLike): { missing: string[]; extra: string[]; concurrent: string[] } {
   const tr = translatorFor(after);
   const live = (rows: Row[] | undefined) => (rows ?? []).filter((r) => !r.deleted_at);
   const want = new Set(live(backup.tables.transactions).map((r) => tr(String(r.id))));
   const have = new Set(live(after.tables.transactions).map((r) => String(r.id)));
-  return { missing: [...want].filter((k) => !have.has(k)), extra: [...have].filter((k) => !want.has(k)) };
+  // Movimenti nuovi, assenti sia dal file sia dai dati letti all'inizio: li ha scritti un altro telefono durante il
+  // ripristino. Non sono un errore e non si tolgono (caso 161: l'annullamento cancellava un acquisto già confermato).
+  const before = current ? new Set((current.tables.transactions ?? []).map((r) => String(r.id))) : null;
+  const extra = [...have].filter((k) => !want.has(k));
+  return {
+    missing: [...want].filter((k) => !have.has(k)),
+    extra: before ? extra.filter((k) => before.has(k)) : extra,
+    concurrent: before ? extra.filter((k) => !before.has(k)) : [],
+  };
+}
+
+/**
+ * Dati da rimettere annullando un ripristino: quelli di prima più le righe scritte nel frattempo da un altro
+ * dispositivo (assenti sia dai dati di prima sia dal file). Così l'annullamento non cancella un acquisto confermato
+ * altrove durante l'operazione (caso 161).
+ */
+export function rollbackTarget(before: BackupLike, backup: BackupLike, now: BackupLike): BackupLike {
+  const tr = translatorFor(now);
+  const keyText2 = (table: string, r: Row) => { const k = rowKey(table, r); return Array.isArray(k) ? `${k[0]}\u0000${k[1]}` : k; };
+  const keyTr = (table: string, r: Row) => { const k = rowKey(table, r); return Array.isArray(k) ? `${tr(k[0])}\u0000${tr(k[1])}` : tr(k); };
+  const tables: Record<string, Row[]> = {};
+  for (const [table, rows] of Object.entries(before.tables)) {
+    if (table === 'settings') { tables[table] = rows; continue; }
+    const known = new Set([...(rows ?? []).map((r) => keyText2(table, r)), ...(backup.tables[table] ?? []).map((r) => keyTr(table, r))]);
+    const fresh = (now.tables[table] ?? []).filter((r) => !known.has(keyText2(table, r)));
+    tables[table] = [...(rows ?? []), ...fresh];
+  }
+  return { ...before, tables };
 }
 
 /** Colonna che identifica una riga dentro l'account (di base `id`). */
@@ -235,7 +262,7 @@ export async function runRestore(backup: BackupLike, current: BackupLike, post: 
   // Controllo finale con una lettura nuova: i movimenti attivi sono quelli del file (non se il lavoro continua domani).
   if (reread && !out.parts) {
     onProgress('Controllo che i movimenti siano quelli del backup…');
-    const gaps = restoreGaps(backup, await reread());
+    const gaps = restoreGaps(backup, await reread(), current);
     if (gaps.missing.length || gaps.extra.length) {
       throw new Error(`Ripristino incompleto: ${gaps.missing.length} movimenti del backup mancano e ${gaps.extra.length} non dovrebbero esserci`);
     }

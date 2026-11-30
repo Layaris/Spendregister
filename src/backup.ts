@@ -1,5 +1,5 @@
 // Backup locali: il file si compone e si legge qui nel browser, il server lavora a pagine.
-import { backupProblem, missingRefs, runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
+import { backupProblem, missingRefs, rollbackTarget, runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
 import { api, ApiError } from './api';
 
 export const TABLE_ORDER = ['settings', 'accounts', 'categories', 'labels', 'rules', 'parsers', 'devices', 'transactions', 'transaction_labels', 'captures', 'favorites', 'capture_sources', 'budgets', 'trips', 'trip_items', 'recurring', 'card_settings', 'merchant_aliases'] as const;
@@ -18,9 +18,14 @@ export async function exportBackup(onProgress: Progress = () => {}): Promise<Bac
   // Se durante la lettura un altro dispositivo aggiunge un conto e una spesa, il file avrebbe la spesa senza il conto:
   // si rilegge, e se non torna ancora ci si ferma invece di consegnare un file incoerente (caso 88).
   for (let attempt = 0; ; attempt++) {
+    // Il segno dell'ultima modifica prima e dopo: se cambia, qualcosa è stato scritto a metà lettura (caso 162).
+    const stamp = async () => (await api<{ stamp: number }>('/backup/stamp', { fresh: true })).stamp;
+    const s0 = await stamp();
     const b = await readAll(onProgress);
+    const moved = (await stamp()) !== s0;
     const gaps = missingRefs(b.tables);
-    if (!gaps.length) return b;
+    if (!gaps.length && !moved) return b;
+    if (attempt >= 2 && moved && !gaps.length) throw new Error('Backup interrotto: i dati cambiano mentre li leggo (un altro telefono sta scrivendo). Riprova tra poco.');
     if (attempt >= 2) throw new Error(`Backup interrotto: i dati sono cambiati durante la copia (${gaps.slice(0, 3).join(', ')}). Riprova tra poco.`);
     onProgress('I dati sono cambiati durante la copia: rileggo…');
   }
@@ -157,7 +162,8 @@ export async function importBackup(b: Backup, mode: 'merge' | 'replace', onProgr
     onProgress('Errore: rimetto i dati di prima…');
     try {
       const now = await exportBackup(onProgress);
-      await runRestore(before, now, post, onProgress);
+      // Si rimette lo stato di prima, ma senza togliere quello che un altro telefono ha scritto nel frattempo (caso 161).
+      await runRestore(rollbackTarget(before, b, now), now, post, onProgress);
     } catch {
       safety();
       throw new Error(`Import non riuscito e ripristino non riuscito: ho scaricato la copia di sicurezza dei dati di prima. Dettaglio: ${(err as Error).message}`);
