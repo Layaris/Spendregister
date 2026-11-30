@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { checkManualEntry } from './manual-entry.mjs';
 
 // Playwright può essere installato globalmente: lo si cerca anche in NODE_PATH.
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -301,6 +302,9 @@ await page.click('[aria-label="Seleziona periodo"] button:has-text("Questo mese"
 await page.waitForSelector('.hero-card >> text=Disponibili');
 await page.goto(`${BASE}/#/altro`);
 check(await page.waitForSelector('a[href="#/cattura"] >> text=/Attiva su|Nessun telefono|nessun segnale/', { timeout: 5000 }).then(() => true, () => false), 'lo stato della cattura è in Altro');
+
+await checkManualEntry(browser, BASE, await page.context().storageState());
+check(true, 'inserimento manuale: importi, fusi, preferito, spazio esaurito e reinvio della coda');
 
 // Svuota il bilancio: chiede conferma, toglie solo i movimenti, tiene conti, categorie e impostazioni.
 const accountsBefore = (await api('/api/bootstrap')).accounts.length;
