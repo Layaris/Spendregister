@@ -78,9 +78,34 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   if (!text) bad('Testo della notifica mancante');
   const hint: AiHint | null = p.hint ?? (p.amount != null ? { amount: p.amount, currency: p.currency, merchant: p.merchant, category: p.category } : null);
   const ref = p.ref ? String(p.ref).slice(0, 80) : null;
-  const hash = await sha256Hex(ref ? `ref|${ref}` : `${p.app ?? ''}|${p.title ?? ''}|${text}`);
+  // Con l'ora della notifica, due pagamenti uguali in momenti diversi sono due eventi (caso 104); il reinvio dello
+  // stesso evento porta la stessa ora o lo stesso codice.
+  const posted = p.posted_at != null && String(p.posted_at).trim() ? String(p.posted_at).trim().slice(0, 40) : null;
+  const hash = await sha256Hex(ref ? `ref|${ref}` : `${p.app ?? ''}|${p.title ?? ''}|${text}${posted ? `|${posted}` : ''}`);
   const captureId = existingCaptureId ?? newId('cap');
   const received = nowIso();
+  // Un evento riconoscibile (codice o ora) si "prenota" in modo atomico: due consegne simultanee non creano due
+  // spese (caso 108). Se l'elaborazione fallisce la prenotazione si toglie, così il reinvio non va perso.
+  const claim = !existingCaptureId && (ref || posted);
+  if (claim) {
+    const got = await db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?) RETURNING 1').bind(userId, hash, received).all();
+    if (!got.results.length) {
+      const seen = await db.prepare('SELECT id, transaction_id FROM captures WHERE user_id = ? AND hash = ? ORDER BY received_at LIMIT 1').bind(userId, hash)
+        .first<{ id: string; transaction_id: string | null }>();
+      return { status: 'duplicate', capture_id: seen?.id ?? captureId, transaction_id: seen?.transaction_id ?? undefined };
+    }
+    try {
+      return await processClaimed(db, userId, deviceId, p, text, hint, ref, hash, captureId, received, existingCaptureId);
+    } catch (e) {
+      await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, hash).run().catch(() => {});
+      throw e;
+    }
+  }
+  return processClaimed(db, userId, deviceId, p, text, hint, ref, hash, captureId, received, existingCaptureId);
+}
+
+async function processClaimed(db: D1Database, userId: string, deviceId: string | null, p: CapturePayload & { title: string | null; app: string | null }, text: string,
+  hint: AiHint | null, ref: string | null, hash: string, captureId: string, received: string, existingCaptureId?: string): Promise<CaptureResult> {
 
   const save = async (status: string, detail: string | null, txId: string | null = null) => {
     if (existingCaptureId) {

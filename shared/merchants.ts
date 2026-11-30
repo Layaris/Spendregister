@@ -10,7 +10,8 @@ export function merchantKey(name: string | null | undefined): string {
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
+    // Lettere di ogni alfabeto (caso 71: "广州地铁月票" prima diventava vuoto).
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .split(' ')
     .filter((w) => w && !LEGAL.has(w) && !/^\d+$/.test(w) && !/^[a-z]?\d{2,}[a-z]?$/.test(w));
   return words.join(' ');

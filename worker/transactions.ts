@@ -382,11 +382,21 @@ transactionsApi.post('/', async (c) => {
     ruleIds.push(...r.matched);
   }
   nature = nature ?? (await defaultNature(c.env.DB, category));
-  const id = await insertTransaction(c.env.DB, userId, {
-    type, account_id: b.account_id ?? (await defaultAccountId(c.env.DB, userId)), amount: milli, currency, occurred_at: occurred, merchant_raw: merchantRaw,
-    merchant: merchant ?? merchantRaw, note: b.note ?? null, category_id: category, nature, source: 'manual', labels, rule_ids: ruleIds, place: b.place ?? null,
-    external_id: externalId,
-  });
+  let id: string;
+  try {
+    id = await insertTransaction(c.env.DB, userId, {
+      type, account_id: b.account_id ?? (await defaultAccountId(c.env.DB, userId)), amount: milli, currency, occurred_at: occurred, merchant_raw: merchantRaw,
+      merchant: merchant ?? merchantRaw, note: b.note ?? null, category_id: category, nature, source: 'manual', labels, rule_ids: ruleIds, place: b.place ?? null,
+      external_id: externalId,
+    });
+  } catch (e) {
+    // Due invii simultanei della stessa spesa in coda (caso 97): il secondo trova il codice già usato e riceve lo stesso movimento.
+    const seen = externalId && /UNIQUE/i.test(String(e))
+      ? await c.env.DB.prepare('SELECT id FROM transactions WHERE user_id = ? AND external_id = ?').bind(userId, externalId).first<{ id: string }>()
+      : null;
+    if (seen) return c.json({ id: seen.id, repeated: true });
+    throw e;
+  }
   if (type === 'expense') {
     await replaceAutoTwin(c.env.DB, userId, id);
     c.executionCtx.waitUntil(budgetPush(c.env, userId).catch(() => {}));

@@ -160,6 +160,7 @@ export default {
     await env.DB.batch([
       env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now),
       env.DB.prepare('DELETE FROM login_attempts WHERE at < ?').bind(day),
+      env.DB.prepare('DELETE FROM capture_claims WHERE created_at < ?').bind(old),
       env.DB.prepare("DELETE FROM captures WHERE received_at < ? AND status IN ('duplicate', 'ignored', 'unrecognized')").bind(old),
       env.DB.prepare('DELETE FROM write_quota WHERE day < ?').bind(week.slice(0, 10)),
     ]);
@@ -168,7 +169,7 @@ export default {
       (u.created_at < ?1 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = u.id))
       OR (u.created_at < ?2 AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.user_id = u.id)
           AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.user_id = u.id AND d.revoked_at IS NULL)))`;
-    const tables = ['ai_settings', 'card_settings', 'merchant_aliases', 'push_subscriptions', 'notify_queue', 'trip_items', 'trips', 'recurring', 'budgets', 'capture_sources', 'favorites', 'captures', 'transactions', 'rules', 'parsers', 'devices', 'labels', 'categories', 'accounts', 'sessions', 'sync_log'];
+    const tables = ['ai_settings', 'card_settings', 'merchant_aliases', 'push_subscriptions', 'notify_queue', 'trip_items', 'trips', 'recurring', 'budgets', 'capture_sources', 'favorites', 'captures', 'transactions', 'rules', 'parsers', 'devices', 'labels', 'categories', 'accounts', 'sessions', 'sync_log', 'capture_claims'];
     await env.DB.batch([
       env.DB.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id IN (${doomed}))`).bind(day, week),
       ...tables.map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE user_id IN (${doomed})`).bind(day, week)),
