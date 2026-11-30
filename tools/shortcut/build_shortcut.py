@@ -26,6 +26,9 @@ banca e fa controlli, cambio, regole, categoria e anti-duplicati.
   la notifica dopo, il segnale del mattino o l'automazione "Wi-Fi" (tutte eseguono Ledgy, che svuota la coda).
   Dopo l'invio dal file si toglie solo il testo mandato (se nel frattempo è arrivata un'altra spesa, resta).
   Il server scarta i doppioni con il codice unico.
+- Versione 5 (30 nov 2026): il file della coda non si cancella più (iOS chiedeva «Vuoi consentire a Ledgy di
+  eliminare 1 file?» e l'automazione restava ferma); si riscrive. E si svuota solo se il server risponde con
+  `count`: con un errore o un indirizzo sbagliato le spese restano nel file.
 
 Il file va firmato (HubSign o un Mac) prima di poterlo installare su iPhone.
 Uso: python3 tools/shortcut/build_shortcut.py [cartella_di_uscita]
@@ -37,7 +40,7 @@ from pathlib import Path
 
 OBJ = '￼'
 # Versione del comando: va anche in SHORTCUT_VERSION (src/pages/Capture.tsx), così l'app avvisa chi ha quella vecchia.
-VERSION = '4'
+VERSION = '5'
 
 
 def new_uuid() -> str:
@@ -101,24 +104,31 @@ def get_file(uid: str, name: str) -> dict:
 
 
 def send_and_clear(url: dict) -> list:
-    """Manda il file della coda a <indirizzo>/batch e toglie dal file quello che è stato mandato."""
-    u_q, u_resp, u_again, u_rest = new_uuid(), new_uuid(), new_uuid(), new_uuid()
-    g_rest = new_uuid()
+    """Manda il file della coda a <indirizzo>/batch e, solo se il server conferma, toglie dal file quello mandato.
+
+    Versione 5: il file non si cancella mai (iOS chiede conferma per ogni eliminazione e un'automazione non può
+    rispondere: il comando restava fermo lì); si riscrive con quello che resta. E si svuota solo se la risposta ha
+    `count`, cioè se il server ha letto il file: con un indirizzo sbagliato o un errore le spese restano nel file.
+    """
+    u_q, u_resp, u_count, u_again, u_rest, u_keep = new_uuid(), new_uuid(), new_uuid(), new_uuid(), new_uuid(), new_uuid()
+    g_ok = new_uuid()
     queue = output_ref(u_q, 'Coda Ledgy')
+    resp = output_ref(u_resp, 'Risposta Ledgy')
     return [
         get_file(u_q, 'Coda Ledgy'),
         action('downloadurl', UUID=u_resp, CustomOutputName='Risposta Ledgy', WFURL=token([url, f'/batch?v={VERSION}']), WFHTTPMethod='POST',
                WFHTTPBodyType='File', WFRequestVariable=attachment(queue)),
+        action('getvalueforkey', UUID=u_count, CustomOutputName='Spese lette', WFDictionaryKey='count', WFGetDictionaryValueType='Value', WFInput=attachment(resp)),
+        action('conditional', GroupingIdentifier=g_ok, WFControlFlowMode=0, WFCondition=100,
+               WFInput={'Type': 'Variable', 'Variable': attachment(output_ref(u_count, 'Spese lette'))}),
         get_file(u_again, 'Coda dopo l’invio'),
         action('text.replace', UUID=u_rest, CustomOutputName='Coda rimasta', WFInput=attachment(output_ref(u_again, 'Coda dopo l’invio')),
                WFReplaceTextFind=token([queue]), WFReplaceTextReplace=text(''), WFReplaceTextCaseSensitive=True, WFReplaceTextRegularExpression=False),
-        action('conditional', GroupingIdentifier=g_rest, WFControlFlowMode=0, WFCondition=100,
-               WFInput={'Type': 'Variable', 'Variable': attachment(output_ref(u_rest, 'Coda rimasta'))}),
-        action('documentpicker.save', UUID=new_uuid(), WFInput=attachment(output_ref(u_rest, 'Coda rimasta')), WFAskWhereToSave=False,
+        # Un a capo in più: il testo da salvare non è mai vuoto (salvare un testo vuoto è un errore per iOS).
+        action('gettext', UUID=u_keep, CustomOutputName='Coda da tenere', WFTextActionText=token([output_ref(u_rest, 'Coda rimasta'), '\n'])),
+        action('documentpicker.save', UUID=new_uuid(), WFInput=attachment(output_ref(u_keep, 'Coda da tenere')), WFAskWhereToSave=False,
                WFFileDestinationPath=text(QUEUE_FILE), WFSaveFileOverwrite=True),
-        action('conditional', GroupingIdentifier=g_rest, WFControlFlowMode=1, UUID=new_uuid()),
-        action('file.delete', UUID=new_uuid(), WFInput=attachment(output_ref(u_again, 'Coda dopo l’invio')), WFDeleteFileConfirmDeletion=False),
-        action('conditional', GroupingIdentifier=g_rest, WFControlFlowMode=2, UUID=new_uuid()),
+        action('conditional', GroupingIdentifier=g_ok, WFControlFlowMode=2, UUID=new_uuid()),
     ], u_resp
 
 
