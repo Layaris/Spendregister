@@ -2,7 +2,7 @@
 // Dati sintetici su Worker e D1 locali, cambi fissi (IDR 0,00005, SGD 0,7, USD 0,9, AED 0,25; CHF e VND senza cambio).
 import { describe, expect, it } from 'vitest';
 import { RESTORE_ORDER, rollbackTarget, runRestore } from '../../shared/restore';
-import { BASE, Client, guest, items, own, phone } from './helpers';
+import { BASE, balances, Client, guest, items, own, phone } from './helpers';
 
 export const exportAll = async (c: Client) => {
   const tables: Record<string, any[]> = {};
@@ -182,5 +182,31 @@ describe('verifica 30 nov · comando iPhone v4/v5 (file della coda)', () => {
     const r = await c.req('POST', `${url}/batch?v=5`, rec('big', '2026-11-20T10:00:00+08:00', `Paid 1.00 USD at X${' '.repeat(5_100_000)}`), { 'content-type': 'text/plain' });
     expect(r.status).toBe(413);
     expect(r.json.count).toBeUndefined();
+  });
+});
+
+describe('verifica 30 nov · scritture interrotte nella cattura', () => {
+  const DOPO = 'SIMULA-DATABASE-DOPO';
+  const drain = async (c: Client) => { for (let i = 0; i < 4; i++) { await c.get('/api/bootstrap'); await new Promise((r) => setTimeout(r, 150)); } };
+  it('190 · prelievo da 40 € con un errore dopo la scrittura: dopo il reinvio un solo addebito e un solo accredito', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    const r = await c.post(url, { title: 'Nuova banca', text: `Cash withdrawal 40.00 EUR ATM CENTRO ${DOPO}`, ref: 'atm-190' });
+    expect(r.status).toBe(202); // database «giù» a metà: la notifica resta in coda sul server
+    expect((await items(c)).filter((t) => t.type === 'transfer')).toHaveLength(0); // niente lati a metà
+    await drain(c);
+    await c.post(url, { title: 'Nuova banca', text: `Cash withdrawal 40.00 EUR ATM CENTRO ${DOPO}`, ref: 'atm-190' }); // il telefono riprova
+    const legs = (await items(c)).filter((t) => t.type === 'transfer').map((t) => t.amount).sort((a, b) => a - b);
+    expect(legs).toEqual([-40_000, 40_000]);
+    const b = await balances(c);
+    expect(b['Contanti']).toBe(40_000);
+  });
+  it('190 · lo stesso per una spesa normale: un solo movimento', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    expect((await c.post(url, { title: 'Revolut', text: `Hai pagato 12,00 EUR a Pizzeria Sole ${DOPO}`, ref: 'sp-190' })).status).toBe(202);
+    await drain(c);
+    await c.post(url, { title: 'Revolut', text: `Hai pagato 12,00 EUR a Pizzeria Sole ${DOPO}`, ref: 'sp-190' });
+    expect((await items(c)).map((t) => t.amount)).toEqual([-12_000]);
   });
 });

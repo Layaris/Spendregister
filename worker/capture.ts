@@ -14,7 +14,7 @@ import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource } from './cards';
 import { accountInfo } from './auth';
 import { seedId } from './seed';
-import { categoryFromWords, classify, convertToEur, defaultAccountId, insertTransaction } from './transactions';
+import { categoryFromWords, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, type NewTx } from './transactions';
 
 interface CapturePayload {
   text?: string;
@@ -72,7 +72,11 @@ export interface CaptureResult {
 }
 
 /** Dalla notifica al movimento: lettura, cambio, regole, doppioni. */
-export async function processCapture(db: D1Database, userId: string, deviceId: string | null, payload: CapturePayload, existingCaptureId?: string): Promise<CaptureResult> {
+/** Solo test: `failAfterInsert` fa fallire l'elaborazione dopo aver scritto il movimento (casi 190, 191). */
+export interface CaptureOptions { failAfterInsert?: boolean }
+
+export async function processCapture(db: D1Database, userId: string, deviceId: string | null, payload: CapturePayload, existingCaptureId?: string,
+  opts: CaptureOptions = {}): Promise<CaptureResult> {
   const p = { ...payload, title: payload.title ? String(payload.title).slice(0, 300) : null, app: payload.app ? String(payload.app).slice(0, 200) : guessAppFromTitle(payload.title) };
   const text = (p.text ?? '').toString().trim().slice(0, 4000);
   if (!text) bad('Testo della notifica mancante');
@@ -94,18 +98,30 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
         .first<{ id: string; transaction_id: string | null }>();
       return { status: 'duplicate', capture_id: seen?.id ?? captureId, transaction_id: seen?.transaction_id ?? undefined };
     }
-    try {
-      return await processClaimed(db, userId, deviceId, p, text, hint, ref, hash, captureId, received, existingCaptureId);
-    } catch (e) {
-      await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, hash).run().catch(() => {});
-      throw e;
-    }
   }
-  return processClaimed(db, userId, deviceId, p, text, hint, ref, hash, captureId, received, existingCaptureId);
+  try {
+    return await processClaimed(db, userId, deviceId, p, text, hint, ref, hash, captureId, received, existingCaptureId, opts);
+  } catch (e) {
+    // Elaborazione fallita a metà: si toglie ciò che questo tentativo ha scritto, così il reinvio (dalla coda del server o
+    // dal telefono) riparte pulito e non aggiunge una seconda copia (caso 190: tre accrediti da 40 € e un addebito).
+    if (!(e instanceof HttpError)) await undoAttempt(db, userId, captureId, received, !existingCaptureId).catch(() => {});
+    if (claim) await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, hash).run().catch(() => {});
+    throw e;
+  }
+}
+
+/** Toglie i movimenti (con le etichette) e la notifica ricevuta scritti da un tentativo fallito. */
+async function undoAttempt(db: D1Database, userId: string, captureId: string, since: string, dropCapture: boolean) {
+  const own = 'SELECT id FROM transactions WHERE user_id = ? AND capture_id = ? AND created_at >= ?';
+  await db.batch([
+    db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (${own})`).bind(userId, captureId, since),
+    db.prepare('DELETE FROM transactions WHERE user_id = ? AND capture_id = ? AND created_at >= ?').bind(userId, captureId, since),
+    ...(dropCapture ? [db.prepare('DELETE FROM captures WHERE id = ? AND user_id = ?').bind(captureId, userId)] : []),
+  ]);
 }
 
 async function processClaimed(db: D1Database, userId: string, deviceId: string | null, p: CapturePayload & { title: string | null; app: string | null }, text: string,
-  hint: AiHint | null, ref: string | null, hash: string, captureId: string, received: string, existingCaptureId?: string): Promise<CaptureResult> {
+  hint: AiHint | null, ref: string | null, hash: string, captureId: string, received: string, existingCaptureId?: string, opts: CaptureOptions = {}): Promise<CaptureResult> {
 
   const save = async (status: string, detail: string | null, txId: string | null = null) => {
     if (existingCaptureId) {
@@ -202,7 +218,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
     const group = newId('trf');
     const abs = Math.abs(amount);
     const absEur = conv ? Math.abs(conv.amount_eur) : 0;
-    const leg = (account: string | null, sign: number) => insertTransaction(db, userId, {
+    const leg = (account: string | null, sign: number): NewTx => ({
       type: 'transfer', account_id: account, amount: abs * sign, currency: parsed.currency, occurred_at: occurred,
       merchant_raw: merchantRaw, merchant: sign > 0 ? `Prelievo ${finalMerchant ?? ''}`.trim() : finalMerchant ?? 'Prelievo', category_id: null, nature: null, card,
       source: 'capture', status: legReasons.length ? 'review' : 'confirmed', review_reason: legReasons.join(' · ') || null, transfer_group: group,
@@ -210,8 +226,9 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
       duplicate_of: twin?.id ?? null, capture_id: captureId, rule_ids: rules.matched, labels: [],
       ...(conv ? { amount_eur: absEur * sign, fx_rate: conv.fx_rate, fx_date: conv.fx_date } : { amount_eur: 0 }),
     });
-    const inId = await leg(cash, 1);
-    await leg(from, -1);
+    // I due lati insieme, in un solo batch: mai l'accredito senza l'addebito (caso 190).
+    const [inId] = await insertTransactions(db, userId, [leg(cash, 1), leg(from, -1)]);
+    if (opts.failAfterInsert) throw new Error('D1_ERROR: scrittura finta fallita');
     await save(legReasons.length ? 'review' : 'created', [parsed.via, `prelievo verso ${parsed.currency === 'EUR' ? 'Contanti' : `Contanti ${parsed.currency}`}`].filter(Boolean).join(' · '), inId);
     if (deviceId) await db.prepare('UPDATE devices SET last_capture_at = ? WHERE id = ?').bind(nowIso(), deviceId).run();
     return { status: legReasons.length ? 'review' : 'created', capture_id: captureId, transaction_id: inId, summary: `Prelievo ${formatMoney(abs, parsed.currency)}` };
@@ -227,6 +244,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
     duplicate_of: twin?.id ?? null, capture_id: captureId, rule_ids: rules.matched, labels: rules.labels,
     ...(conv ?? {}),
   });
+  if (opts.failAfterInsert) throw new Error('D1_ERROR: scrittura finta fallita');
   if (!rules.nature && category) {
     await db.prepare('UPDATE transactions SET nature = (SELECT COALESCE(c.nature, p.nature) FROM categories c LEFT JOIN categories p ON p.id = c.parent_id WHERE c.id = ?) WHERE id = ?')
       .bind(category, txId).run();
@@ -318,7 +336,9 @@ async function receive(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, token
   await env.DB.prepare('UPDATE devices SET last_seen_at = ?, client_version = COALESCE(?, client_version) WHERE id = ?').bind(nowIso(), version, dev.id).run();
   // Dalla coda: l'ora della spesa è quella in cui la notifica era arrivata, non quella in cui si registra.
   if (receivedAt && !payload.posted_at) payload.posted_at = receivedAt;
-  const { needs_ai: needsAi, direction, ...result } = await processCapture(env.DB, dev.user_id, dev.id, payload);
+  // Solo test: «-DOPO» nel testo fa fallire la prima elaborazione dopo aver scritto il movimento (non quella dalla coda).
+  const failAfterInsert = !!env.TEST_DB_DOWN && raw.includes(`${env.TEST_DB_DOWN.replace('GIU', 'DOPO')}`) && !receivedAt;
+  const { needs_ai: needsAi, direction, ...result } = await processCapture(env.DB, dev.user_id, dev.id, payload, undefined, { failAfterInsert });
   // Spesa ricorrente già registrata da sola nei giorni vicini: vale questa vera (niente doppione), con la sua categoria.
   // Solo per una spesa nuova: il reinvio della stessa ricevuta («duplicate», stesso movimento) non tocca altre rate (caso 185).
   const twin = result.transaction_id && direction !== 'income' && result.status !== 'duplicate' ? await replaceAutoTwin(env.DB, dev.user_id, result.transaction_id) : null;

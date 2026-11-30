@@ -221,6 +221,27 @@ async function ensureLabels(db: D1Database, userId: string, names: string[]): Pr
 }
 
 export async function insertTransaction(db: D1Database, userId: string, t: NewTx, guard?: { sql: string; binds: unknown[] }): Promise<string> {
+  const { id, stmt } = await prepareInsert(db, userId, t, guard);
+  const done = await stmt.all();
+  if (!done.results.length) throw new HttpError(409, 'I dati sono cambiati nel frattempo: riprova');
+  if (t.labels?.length) {
+    const ids = await ensureLabels(db, userId, t.labels);
+    await runBatch(db, ids.map((l) => db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) VALUES (?, ?)').bind(id, l)));
+  }
+  return id;
+}
+
+/**
+ * Più movimenti senza etichette scritti insieme (un solo batch di D1, quindi tutti o nessuno): i due lati di un prelievo
+ * non restano mai a metà (caso 190).
+ */
+export async function insertTransactions(db: D1Database, userId: string, list: NewTx[]): Promise<string[]> {
+  const prepared = await Promise.all(list.map((t) => prepareInsert(db, userId, t)));
+  await db.batch(prepared.map((p) => p.stmt));
+  return prepared.map((p) => p.id);
+}
+
+async function prepareInsert(db: D1Database, userId: string, t: NewTx, guard?: { sql: string; binds: unknown[] }) {
   const id = newId('tx');
   const now = nowIso();
   let fx = t.amount_eur != null ? { amount_eur: t.amount_eur, fx_rate: t.fx_rate ?? null, fx_date: t.fx_date ?? null } : null;
@@ -232,7 +253,7 @@ export async function insertTransaction(db: D1Database, userId: string, t: NewTx
   if (missing && !reasons.includes(FX_MISSING)) reasons.push(FX_MISSING);
   const reason = reasons.join(' · ') || null;
   // Con `guard` l'inserimento avviene solo se la condizione vale ancora in quell'istante (una sola istruzione: atomica).
-  const done = await db
+  const stmt = db
     .prepare(`INSERT INTO transactions (id, user_id, type, account_id, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc, merchant_raw, merchant,
               note, category_id, nature, card, source, status, review_reason, review_choices, transfer_group, duplicate_of, capture_id, rule_ids,
               place, external_id, created_at, updated_at)
@@ -242,14 +263,8 @@ export async function insertTransaction(db: D1Database, userId: string, t: NewTx
       t.merchant_raw ?? null, t.merchant ?? null, t.note ?? null, t.category_id ?? null, t.nature ?? null, t.card ?? null, t.source,
       status, reason, t.review_choices?.length ? JSON.stringify(t.review_choices) : null, t.transfer_group ?? null, t.duplicate_of ?? null,
       t.capture_id ?? null, t.rule_ids?.length ? JSON.stringify(t.rule_ids) : null, t.place ?? null, t.external_id ?? null, now, now, ...(guard?.binds ?? []),
-    )
-    .all();
-  if (!done.results.length) throw new HttpError(409, 'I dati sono cambiati nel frattempo: riprova');
-  if (t.labels?.length) {
-    const ids = await ensureLabels(db, userId, t.labels);
-    await runBatch(db, ids.map((l) => db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) VALUES (?, ?)').bind(id, l)));
-  }
-  return id;
+    );
+  return { id, stmt };
 }
 
 async function defaultNature(db: D1Database, categoryId: string | null | undefined): Promise<string | null> {
