@@ -114,7 +114,17 @@ statsApi.get('/balance', async (c) => {
   }
   const inActive = active ? ' AND account_id IN (SELECT id FROM accounts WHERE user_id = ?1 AND archived = 0)' : '';
   // Saldo prima dell'inizio = totale di sempre (tabella dei totali) − movimenti da `start` in poi: niente somma di tutto lo storico.
-  const all = await db.prepare(`SELECT COALESCE(SUM(amount_eur), 0) AS v FROM account_totals WHERE user_id = ?1${inActive}`).bind(u).first<{ v: number }>();
+  // Oggi la curva vale quanto i conti nella Home: i movimenti nella valuta del loro conto al cambio di oggi, gli altri col
+  // loro controvalore (caso 221: +100 USD valutati 70 € e −100 USD valutati 90 € davano −20 € invece di zero).
+  const { results: groups } = await db.prepare(`SELECT t.currency AS cur, a.currency AS acur, SUM(t.amount) AS amount, SUM(t.amount_eur) AS eur FROM account_totals t
+      LEFT JOIN accounts a ON a.id = t.account_id AND a.user_id = t.user_id WHERE t.user_id = ?1${inActive.replace('account_id', 't.account_id')} GROUP BY t.currency, a.currency`)
+    .bind(u).all<{ cur: string; acur: string | null; amount: number; eur: number }>();
+  let now = 0;
+  for (const g of groups) {
+    const rate = g.cur === g.acur && g.cur !== 'EUR' ? (await getEurRate(db, g.cur, new Date().toISOString().slice(0, 10)))?.eurPerUnit : null;
+    now += rate ? Math.round(g.amount * rate) : g.eur;
+  }
+  const all = { v: now };
   const { results } = await db
     .prepare(`SELECT substr(occurred_at, 1, 10) AS day, SUM(amount_eur) AS delta FROM transactions WHERE user_id = ?1 AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at >= ?2${inActive} GROUP BY day ORDER BY day`)
     .bind(u, range.start).all<{ day: string; delta: number }>();

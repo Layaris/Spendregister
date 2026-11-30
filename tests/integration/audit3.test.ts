@@ -1,7 +1,7 @@
 // Regressioni della terza verifica del 30 nov / 1 dic 2026 (casi 196-232, docs/verifica-196-232.md).
 // Dati sintetici su Worker e D1 locali, cambi fissi (IDR 0,00005, SGD 0,7, USD 0,9, AED 0,25; CHF, VND e CNY senza cambio).
 import { describe, expect, it } from 'vitest';
-import { BASE, balances, Client, guest, items, phone } from './helpers';
+import { BASE, balances, Client, guest, items, phone, same } from './helpers';
 
 const acc = async (c: Client, name: string, currency: string, initial: number) => (await c.post('/api/accounts', { name, currency, initial_balance: initial })).json.id as string;
 let sessions = 0;
@@ -350,6 +350,14 @@ describe('verifica 1 dic · Wallet', () => {
     const active = await chfAccounts(c);
     expect(active.map((a: any) => a.id)).toEqual([map2['v3-chf']]);
     expect((await items(c)).find((t) => t.currency === 'CHF')?.account_id).toBe(map2['v3-chf']);
+  });
+  it('221 · Statistiche finisce a zero per un conto USD vuoto con entrata e uscita valutate a cambi diversi', async () => {
+    const c = await guest();
+    const map = await run(c, { 'v3-usd': 'new' });
+    const home = (await c.get('/api/bootstrap')).json.accounts.find((a: any) => a.id === map['v3-usd']);
+    expect(home.balance).toBe(0);
+    const s = await same(c, '/stats/balance?days=30');
+    expect(s.series.at(-1).value ?? s.series.at(-1).balance ?? s.series.at(-1)[1]).toBe((await c.get('/api/bootstrap')).json.accounts.reduce((x: number, a: any) => x + (a.balance_eur ?? 0), 0));
   });
   it('231 · il cambio dato da Wallet vale anche per importi arrotondati: 100 SGD a 0,65 sono 65 €', async () => {
     const c = await guest();

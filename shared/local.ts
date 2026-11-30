@@ -385,7 +385,22 @@ export class LocalDb {
       const rate = a.currency === 'EUR' ? 1 : this.extras.rates[a.currency] ?? null;
       initial += rate ? Math.round(a.initial_balance * rate) : 0;
     }
-    const all = sumBy(this.rows('transactions').filter((t) => live(t) && inScope(t)), (t) => t.amount_eur);
+    // Come worker/stats.ts: oggi la curva vale quanto i conti (caso 221).
+    const accCur = new Map(this.rows('accounts').map((a) => [a.id, a.currency]));
+    const groups = new Map<string, { cur: string; acur: string | null; amount: number; eur: number }>();
+    for (const t of this.rows('transactions')) {
+      if (!live(t) || !inScope(t)) continue;
+      const acur = (t.account_id && accCur.get(t.account_id)) ?? null;
+      const k = `${t.currency}|${acur ?? ''}`;
+      const g = groups.get(k) ?? { cur: t.currency, acur, amount: 0, eur: 0 };
+      g.amount += t.amount; g.eur += t.amount_eur;
+      groups.set(k, g);
+    }
+    let all = 0;
+    for (const g of groups.values()) {
+      const rate = g.cur === g.acur && g.cur !== 'EUR' ? this.extras.rates[g.cur] ?? null : null;
+      all += rate ? Math.round(g.amount * rate) : g.eur;
+    }
     const deltas = new Map<string, number>();
     let after = 0;
     for (const t of this.period(range.start, null)) {
