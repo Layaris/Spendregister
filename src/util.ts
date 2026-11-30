@@ -1,6 +1,12 @@
-import { formatMoney, formatMovementAmount, missingExchangeRate, type MovementAmount } from '../shared/money';
+import { formatMoney as formatMoneyRaw, formatMovementAmount, missingExchangeRate, type MovementAmount } from '../shared/money';
 
-export { formatMoney, missingExchangeRate };
+export { missingExchangeRate };
+
+// «Nascondi gli importi»: le cifre spariscono da ogni testo, non solo dagli importi grandi sfocati (caso 138).
+let hidden = false;
+export function setHiddenAmounts(v: boolean) { hidden = v; }
+export const maskAmount = (s: string) => (hidden ? s.replace(/[−+-]?\d[\d.,\u00a0\u202f ]*\d|[−+-]?\d/g, '••••') : s);
+export const formatMoney: typeof formatMoneyRaw = (...args) => maskAmount(formatMoneyRaw(...args));
 
 // Valuta di visualizzazione (Impostazioni): i totali sono in euro sul server e si convertono qui, al tasso di oggi.
 let display = { currency: 'EUR', perEur: 1 };
@@ -12,7 +18,7 @@ export const displayCurrency = () => display.currency;
 export const toDisplay = (milli: number) => Math.round(milli * display.perEur);
 /** Un importo in millesimi di euro, mostrato nella valuta scelta nelle Impostazioni. */
 export const eur = (milli: number, sign = false) => formatMoney(toDisplay(milli), display.currency, { sign });
-export const movementAmount = (t: MovementAmount) => formatMovementAmount(t, display.currency, display.perEur);
+export const movementAmount = (t: MovementAmount) => maskAmount(formatMovementAmount(t, display.currency, display.perEur));
 /** Da un importo nella valuta di visualizzazione ai millesimi di euro. */
 export const fromDisplay = (milli: number) => Math.round(milli / display.perEur);
 /** Carattere più piccolo per gli importi lunghi, così stanno su una riga: base fino a 9 caratteri, poi scende. */
@@ -73,7 +79,8 @@ export function relativeTime(iso: string | null): string {
 
 export const NATURE_LABEL: Record<string, string> = { must: 'Devo', need: 'Ho bisogno', want: 'Voglio' };
 
-export const CURRENCIES = ['EUR', 'IDR', 'USD', 'SGD', 'MYR', 'THB', 'VND', 'PHP', 'AUD', 'GBP', 'JPY', 'CHF'];
+// Tutte quelle scelte per i totali ci sono anche per spese e conti (caso 147: lo yuan mancava).
+export const CURRENCIES = ['EUR', 'IDR', 'USD', 'SGD', 'MYR', 'THB', 'VND', 'PHP', 'CNY', 'AED', 'HKD', 'KRW', 'INR', 'AUD', 'NZD', 'GBP', 'JPY', 'CHF', 'CAD', 'KHR', 'LAK', 'MMK', 'TWD', 'KWD'];
 
 export function pct(part: number, total: number): number {
   return total > 0 ? Math.round((part / total) * 100) : 0;

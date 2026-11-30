@@ -39,3 +39,21 @@ describe('collegamenti dalle statistiche', () => {
     expect(catLink(null, '2026-11-01', '2026-12-01')).toBe('/movimenti/-?from=2026-11-01&to=2026-11-30');
   });
 });
+
+describe('nascondi gli importi', () => {
+  it('138 · con la modalità discreta nessuna cifra resta leggibile nei testi; tolta, tornano', async () => {
+    const u = await import('../../src/util');
+    u.setHiddenAmounts(true);
+    const text = `Ti restano ${u.eur(10_000)} · ${u.formatMoney(90_000, 'EUR')} di ${u.formatMoney(100_000, 'EUR')}`;
+    expect(text).not.toMatch(/\d/);
+    u.setHiddenAmounts(false);
+    expect(u.eur(10_000)).toMatch(/10,00/);
+  });
+});
+
+describe('valute', () => {
+  it('147 · le valute dei totali si possono usare anche per spese e conti', async () => {
+    const { CURRENCIES } = await import('../../src/util');
+    for (const c of ['EUR', 'USD', 'AED', 'PHP', 'IDR', 'SGD', 'CNY', 'THB']) expect(CURRENCIES).toContain(c);
+  });
+});

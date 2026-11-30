@@ -3,6 +3,7 @@
 // /api/push/pending cosa mostrare. Così niente cifratura del contenuto da fare qui e niente testo nei server di Apple/Google.
 // Cosa avvisa: budget all'80% e superato (subito, alla spesa), cattura ferma, movimenti da rivedere e, se acceso,
 // promemoria degli abbonamenti il giorno prima (dal cron del mattino). Ogni avviso ha una chiave: mai due volte.
+import { silentDevices } from '../shared/insights';
 import { Hono } from 'hono';
 import { formatMoney } from '../shared/money';
 import { nextDue, type Period } from '../shared/recurring';
@@ -65,11 +66,15 @@ export interface Note { kind: string; dedupe: string; title: string; body: strin
 
 /** Mette in coda un avviso (una volta sola per chiave) e sveglia i telefoni. */
 export async function notify(env: Env, userId: string, n: Note): Promise<boolean> {
+  return (await notifyCount(env, userId, n)) != null;
+}
+
+/** Come notify, ma dice a quanti telefoni il servizio di push ha accettato la spinta (null: avviso già dato). */
+async function notifyCount(env: Env, userId: string, n: Note): Promise<number | null> {
   const r = await env.DB.prepare(`INSERT OR IGNORE INTO notify_queue (id, user_id, kind, dedupe, title, body, url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(newId('ntf'), userId, n.kind, n.dedupe, n.title.slice(0, 120), n.body.slice(0, 300), n.url ?? '/', nowIso()).run();
-  if (!(r.meta.changes ?? 0)) return false;
-  await pushUser(env, userId);
-  return true;
+  if (!(r.meta.changes ?? 0)) return null;
+  return pushUser(env, userId);
 }
 
 interface PushUser { id: string; features: string | null; display_currency: string | null; timezone: string | null }
@@ -130,10 +135,10 @@ export async function dailyPush(env: Env): Promise<void> {
       const today = zonedIso(new Date(), u.timezone ?? 'Asia/Makassar').slice(0, 10);
       if (f.push_capture) {
         const { results: devs } = await db.prepare('SELECT name, last_capture_at FROM devices WHERE user_id = ? AND revoked_at IS NULL AND last_capture_at IS NOT NULL').bind(u.id).all<{ name: string; last_capture_at: string }>();
-        const last = devs.reduce<{ name: string; last_capture_at: string } | null>((m, d) => (!m || d.last_capture_at > m.last_capture_at ? d : m), null);
-        if (last && Date.now() - Date.parse(last.last_capture_at) >= 2 * 86400_000) {
-          await notify(env, u.id, { kind: 'capture_silent', dedupe: `silent:${last.last_capture_at.slice(0, 10)}`, title: 'La cattura delle spese è ferma',
-            body: `${last.name} non manda spese da ${Math.floor((Date.now() - Date.parse(last.last_capture_at)) / 86400_000)} giorni: controlla il comando o i permessi.`, url: '/#/cattura' });
+        // Ogni telefono per conto suo: uno che manda spese non nasconde un altro fermo (caso 142).
+        for (const a of silentDevices(devs, today)) {
+          await notify(env, u.id, { kind: 'capture_silent', dedupe: a.id, title: 'La cattura delle spese è ferma',
+            body: `${a.device} non manda spese da ${a.days} giorni: controlla il comando o i permessi.`, url: '/#/cattura' });
         }
       }
       if (f.push_review) {
@@ -205,9 +210,12 @@ pushApi.post('/unsubscribe', async (c) => {
   return c.json({ ok: true });
 });
 
+// La prova dice se almeno un telefono l'ha davvero ricevuta (caso 144): con l'unica iscrizione scaduta (410) il
+// server la toglie e risponde `sent: 0, subscriptions: 0`, così l'app propone di riattivare.
 pushApi.post('/test', async (c) => {
-  const ok = await notify(c.env, uid(c), { kind: 'test', dedupe: `test:${Date.now()}`, title: 'Notifiche attive', body: 'Da ora Ledgy ti avvisa qui.', url: '/#/altro' });
-  return c.json({ ok });
+  const sent = await notifyCount(c.env, uid(c), { kind: 'test', dedupe: `test:${Date.now()}`, title: 'Notifiche attive', body: 'Da ora Ledgy ti avvisa qui.', url: '/#/altro' });
+  const left = (await c.env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?').bind(uid(c)).first<{ n: number }>())?.n ?? 0;
+  return c.json({ ok: !!sent, sent: sent ?? 0, subscriptions: left });
 });
 
 /**

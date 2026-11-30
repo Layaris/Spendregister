@@ -5,9 +5,10 @@ import { BrandMark, BudgetWallet } from '../Brand';
 import { setPeriod, usePeriodSpec } from '../period';
 import { PeriodSheet, periodArrows } from '../PeriodSheet';
 import { useApi, useStore } from '../store';
+import { outboxOwner } from '../outbox';
 import { ThemePicker } from '../ThemePicker';
 import { CategoryIcon, TxRow } from '../ui';
-import { eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf } from '../util';
+import { eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, movementAmount } from '../util';
 import { BudgetBar, budgetTone, type BudgetView } from './Budget';
 import { SuggestionCard, useRecurring } from './Recurring';
 
@@ -85,7 +86,10 @@ export function Home() {
     const saved = store.settings.home_layout;
     if (done || !store.loaded || !saved) return;
     try { localStorage.setItem('ledgy-home-v3', '1'); } catch { /* niente */ }
-    if (MOCKUP_TOP.every((k, i) => saved[i] === k)) return;
+    // Una disposizione già fatta su un altro telefono dopo questo cambio (le schede del mockup presenti sono in cima e
+    // nell'ordine del mockup, anche se qualcuna è stata nascosta) non si tocca (caso 145).
+    const present = MOCKUP_TOP.filter((k) => saved.includes(k));
+    if (present.every((k, i) => saved[i] === k)) return;
     api('/settings', { method: 'PUT', json: { home_layout: [...MOCKUP_TOP, ...saved.filter((k) => !MOCKUP_TOP.includes(k))] } }).then(() => store.refresh()).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.loaded]);
@@ -94,11 +98,13 @@ export function Home() {
   const budget = useApi<BudgetView>(on('budget') || on('hero') ? `/budgets?today=${today}` : null, [store.review_count]);
   const recurring = useRecurring(on('recurring'));
   const insights = useApi<Insights>(`/insights?today=${today}`, [store.review_count]);
-  const [dismissed, setDismissed] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('ledgy-dismissed') ?? '[]') as string[]; } catch { return []; } });
+  // Avvisi nascosti per profilo: nascondere un avviso di un bilancio non lo nasconde a un altro sullo stesso telefono (caso 143).
+  const dismissKey = `ledgy-dismissed:${outboxOwner() ?? 'ospite'}`;
+  const [dismissed, setDismissed] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem(dismissKey) ?? '[]') as string[]; } catch { return []; } });
   const dismiss = (id: string) => {
     const next = [...dismissed, id].slice(-200);
     setDismissed(next);
-    try { localStorage.setItem('ledgy-dismissed', JSON.stringify(next)); } catch { /* ignora */ }
+    try { localStorage.setItem(dismissKey, JSON.stringify(next)); } catch { /* ignora */ }
   };
   const alertList = insights.data?.alerts.filter((a) => !dismissed.includes(a.id)) ?? [];
   const alertCount = alertList.length;
@@ -310,7 +316,7 @@ export function Home() {
         <div className="row">
           <CategoryIcon id={firstReview.category_id} />
           <div className="grow stack" style={{ gap: 2 }}>
-            <span style={{ fontWeight: 600 }}>{firstReview.merchant ?? 'Spesa'} · <span className="num money">{eur(firstReview.amount_eur)}</span></span>
+            <span style={{ fontWeight: 600 }}>{firstReview.merchant ?? 'Spesa'} · <span className="num money">{movementAmount(firstReview)}</span></span>
             <span className="muted" style={{ fontSize: 13 }}>{firstReview.review_reason}</span>
           </div>
         </div>
@@ -476,6 +482,8 @@ function CustomizeHome({ layout, onClose }: { layout: string[]; onClose: () => v
       setEnabled(nextOn);
     } catch (err) {
       setError((err as Error).message);
+      // Anche a pannello chiuso il messaggio si vede (caso 146).
+      store.toast(`Preferenza non salvata, riprova: ${(err as Error).message}`);
     } finally {
       setSaving(false);
     }
@@ -491,7 +499,7 @@ function CustomizeHome({ layout, onClose }: { layout: string[]; onClose: () => v
     <dialog ref={dialog} className="customize-dialog" aria-label="Personalizza la Home" onCancel={(e) => { e.preventDefault(); dismiss(); }}
       onClick={(e) => { if (e.target === e.currentTarget) dismiss(); }}>
       <div className="customize-panel">
-        <header className="row between"><h2>Personalizza la Home</h2><button className="btn ghost" onClick={dismiss}>Fatto</button></header>
+        <header className="row between"><h2>Personalizza la Home</h2><button className="btn ghost" disabled={saving} onClick={dismiss}>{saving ? "Salvo…" : "Fatto"}</button></header>
         <div className="customize-content">
           <h3>Tema</h3>
           <ThemePicker />

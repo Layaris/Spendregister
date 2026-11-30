@@ -1,7 +1,7 @@
 import { localSession, onLocalChange, rememberHomeAppearance } from './localcopy';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, type Bootstrap, type Category, type HomeAppearance, type Theme } from './api';
-import { setDisplayCurrency } from './util';
+import { setDisplayCurrency, setHiddenAmounts } from './util';
 
 interface Store extends Bootstrap {
   loaded: boolean;
@@ -21,7 +21,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<Bootstrap>({ accounts: [], categories: [], labels: [], review_count: 0, settings: { timezone: 'Asia/Makassar', recovery_created_at: null, display_currency: 'EUR', theme: 'light', home_layout: null }, account: { email: null } });
   const [loaded, setLoaded] = useState(false);
   const [discreet, setDiscreetState] = useState(() => {
-    try { return localStorage.getItem('ledgy-discreet') === '1'; } catch { return false; }
+    let v = false;
+    try { v = localStorage.getItem('ledgy-discreet') === '1'; } catch { /* niente */ }
+    setHiddenAmounts(v);
+    return v;
   });
   const [message, setMessage] = useState<string | null>(null);
 
@@ -71,7 +74,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       parentOf: (id) => { const c = cat(id); return c?.parent_id ? cat(c.parent_id) : c; },
       catName: (id) => cat(id)?.name ?? (id ? off.get(id)?.name : undefined) ?? 'Senza categoria',
       discreet,
-      setDiscreet: (v) => { setDiscreetState(v); try { localStorage.setItem('ledgy-discreet', v ? '1' : '0'); } catch { /* ignora */ } },
+      setDiscreet: (v) => { setHiddenAmounts(v); setDiscreetState(v); try { localStorage.setItem('ledgy-discreet', v ? '1' : '0'); } catch { /* ignora */ } },
       toast: setMessage,
     };
   }, [data, loaded, refresh, saveAppearance, discreet]);

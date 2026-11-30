@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { api, type Category } from '../api';
 import { useApi, useStore } from '../store';
-import { CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
+import { CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
 
 type Item = Category & { archived: number; count: number };
 
@@ -120,7 +120,7 @@ function RemoveDialog({ item, items, onClose, onConfirm }: { item: Item; items: 
   const kids = items.filter((c) => c.parent_id === item.id);
   const total = item.count + kids.reduce((a, c) => a + c.count, 0);
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <SheetDialog label="Eliminare la categoria" onClose={onClose}>
       <div className="modal card" role="alertdialog" aria-modal="true" aria-labelledby="del-title" onClick={(e) => e.stopPropagation()}>
         <h2 className="h2" id="del-title">Eliminare “{item.name}”?</h2>
         <p style={{ margin: 0 }}>
@@ -137,7 +137,7 @@ function RemoveDialog({ item, items, onClose, onConfirm }: { item: Item; items: 
           </button>
         </div>
       </div>
-    </div>
+    </SheetDialog>
   );
 }
 

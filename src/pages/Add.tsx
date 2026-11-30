@@ -5,7 +5,7 @@ import { dropPending, enqueue, newClientId, pending } from '../outbox';
 import { Icon } from '../icons';
 import { back, go } from '../router';
 import { useApi, useStore } from '../store';
-import { CategoryIcon, CategorySheet, ErrorBox } from '../ui';
+import { CategoryIcon, CategorySheet, ErrorBox, SheetDialog } from '../ui';
 import { CURRENCIES, displayCurrency, eur, formatMoney, formatWhen, localIso } from '../util';
 
 type Kind = 'expense' | 'income';
@@ -92,6 +92,21 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
       return next.length <= 13 && Number.isSafeInteger(toMilli(Number(next.replace(',', '.')))) ? next : d;
     });
   };
+  // Tastiera fisica: cifre, virgola o punto e cancellazione scrivono l'importo come il tastierino (caso 152),
+  // tranne quando si sta scrivendo in un campo di testo.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (e.metaKey || e.ctrlKey || e.altKey || el?.closest('input, textarea, select, dialog')) return;
+      if (/^\d$/.test(e.key)) press(e.key);
+      else if (e.key === ',' || e.key === '.') press(',');
+      else if (e.key === 'Backspace') press('del');
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
   const [intPart, decPart] = digits.split(',');
   const display = digits ? `${(intPart || '0').replace(/\B(?=(\d{3})+(?!\d))/g, '.')}${decPart !== undefined ? `,${decPart}` : ''}` : '0';
 
@@ -108,10 +123,25 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     else if (f.account_id) store.toast('Il conto di questo preferito è archiviato: uso il conto mostrato qui');
     setNote(f.note ?? '');
     setDigits(f.amount ? String(fromMilli(roundMilli(toMilli(Math.abs(f.amount)), f.currency))).replace('.', ',') : '');
-    setShowFavs(false);
-    setEditFav(false);
+    closeFavs();
     setPad(true);
   };
+  // Il tasto Indietro del telefono chiude i preferiti invece di lasciare Aggiungi con la bozza (caso 151).
+  const openFavs = () => {
+    setEditFav(false);
+    setShowFavs(true);
+    try { history.pushState({ ...(history.state ?? {}), ledgyFavs: true }, ''); } catch { /* niente */ }
+  };
+  const closeFavs = () => {
+    setShowFavs(false);
+    setEditFav(false);
+    if (history.state?.ledgyFavs) history.back();
+  };
+  useEffect(() => {
+    const onPop = () => { if (!history.state?.ledgyFavs) { setShowFavs(false); setEditFav(false); } };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
   const removeFav = async (f: Favorite) => {
     await api(`/favorites/${f.id}`, { method: 'DELETE' });
     favs.reload();
@@ -170,7 +200,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
         <button className="iconbtn" aria-label="Chiudi" onClick={() => back('/')}><Icon name="close" /></button>
         <h1>{kind === 'expense' ? 'Nuova spesa' : 'Nuova entrata'}</h1>
         {/* Si apre sempre per usare i preferiti, non nella modalità cancellazione lasciata aperta (caso 122). */}
-        <button className="iconbtn" aria-label="Preferiti" onClick={() => { setEditFav(false); setShowFavs(true); }}><Icon name="star" size={19} /></button>
+        <button className="iconbtn" aria-label="Preferiti" onClick={openFavs}><Icon name="star" size={19} /></button>
       </header>
 
       <div className="seg movement-kind" role="group" aria-label="Tipo di movimento">
@@ -184,7 +214,8 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
         <label className="cur-chip">
           {currency}<Icon name="down" size={14} />
           <select aria-label="Valuta" value={currency} onChange={(e) => changeCurrency(e.target.value)}>
-            {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+            {/* Anche la valuta di un preferito o di un conto fuori elenco: il menu mostra quella usata davvero (caso 147). */}
+            {[...new Set([...CURRENCIES, currency, ...store.accounts.map((a) => a.currency)])].map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
         </label>
         <button className="amount-edit" onClick={() => setPad(true)} aria-label="Scrivi l'importo">
@@ -269,13 +300,14 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
       )}
 
       {showFavs && (
-        <div className="modal-backdrop" onClick={() => { setShowFavs(false); setEditFav(false); }}>
+        // Finestra vera: tiene il focus, si chiude con Escape e col tasto Indietro senza lasciare Aggiungi (caso 151).
+        <SheetDialog label="Preferiti" onClose={closeFavs}>
           <div className="modal card sheet" role="dialog" aria-modal="true" aria-label="Preferiti" onClick={(e) => e.stopPropagation()}>
             <div className="row between">
               <h2 className="h2">Preferiti</h2>
               <div className="row" style={{ gap: 16 }}>
                 {(favs.data?.items.length ?? 0) > 0 && <button className="btn ghost" onClick={() => setEditFav(!editFav)}>{editFav ? 'Fatto' : 'Modifica'}</button>}
-                <button className="btn ghost" onClick={() => { setShowFavs(false); setEditFav(false); }}>Chiudi</button>
+                <button className="btn ghost" onClick={closeFavs}>Chiudi</button>
               </div>
             </div>
             {!favs.data?.items.length && <p className="muted" style={{ margin: 0 }}>Nessun preferito. Quando salvi un movimento tocca la stella ☆ e lo ritrovi qui, pronto con un tap.</p>}
@@ -292,7 +324,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
               ))}
             </div>
           </div>
-        </div>
+        </SheetDialog>
       )}
     </div>
   );

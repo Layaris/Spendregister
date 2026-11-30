@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-// Casi 12, 14 e 21 dell'audit del 30 novembre 2026 nell'interfaccia vera.
+// Casi 12, 14, 21, 151 e 152 dell'audit del 30 novembre 2026 nell'interfaccia vera.
 export async function checkAuditDetail(browser, base, storageState) {
   const context = await browser.newContext({ baseURL: base, storageState, serviceWorkers: 'block', viewport: { width: 390, height: 844 } });
   try {
@@ -50,6 +50,23 @@ export async function checkAuditDetail(browser, base, storageState) {
     await page.waitForTimeout(500);
     await page.goto(`${base}/#/movimenti`);
     await page.getByRole('button', { name: 'Togli filtro Entrate' }).waitFor({ timeout: 5000 });
+
+    // 152 · la tastiera fisica scrive l'importo; 151 · Preferiti si chiude con Escape e con Indietro senza perdere la bozza.
+    await page.goto(`${base}/#/aggiungi`);
+    await page.getByLabel('Valuta', { exact: true }).selectOption('EUR');
+    await page.getByRole('button', { name: "Scrivi l'importo" }).focus();
+    await page.keyboard.type('25,50');
+    assert.equal(await page.locator('.hero-amount').textContent(), '−25,50', '152: importo dalla tastiera');
+    await page.getByRole('button', { name: 'Preferiti', exact: true }).click();
+    await page.getByRole('heading', { name: 'Preferiti' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('heading', { name: 'Preferiti' }).waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Preferiti', exact: true }).click();
+    await page.getByRole('heading', { name: 'Preferiti' }).waitFor();
+    await page.goBack();
+    await page.getByRole('heading', { name: 'Preferiti' }).waitFor({ state: 'hidden' });
+    assert.equal(new URL(page.url()).hash, '#/aggiungi', '151: Indietro chiude i preferiti e resta in Aggiungi');
+    assert.equal(await page.locator('.hero-amount').textContent(), '−25,50', '151: la bozza resta');
   } finally {
     await context.close();
   }

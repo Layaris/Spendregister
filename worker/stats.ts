@@ -173,7 +173,9 @@ statsApi.get('/countries', async (c) => {
   const u = uid(c);
   const homeFrom = new Date(Date.parse(`${to}T00:00:00Z`) - 183 * 86400_000).toISOString().slice(0, 10);
   const start = homeFrom < from ? homeFrom : from;
-  const rows = (await c.env.DB.prepare(`SELECT currency, substr(occurred_at, 1, 10) AS day, SUM(-amount_eur) AS spent, COUNT(*) AS count
+  // Anche l'importo nella valuta del paese e quante spese non hanno il cambio: 300 CNY non diventano «0,00 €» (caso 155).
+  const rows = (await c.env.DB.prepare(`SELECT currency, substr(occurred_at, 1, 10) AS day, SUM(-amount_eur) AS spent, COUNT(*) AS count,
+        SUM(-amount) AS amount, COUNT(CASE WHEN currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 THEN 1 END) AS missing
       FROM transactions INDEXED BY tx_user_occurred
       WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND type = 'expense' AND occurred_at >= ? AND occurred_at < ?
       GROUP BY currency, day`).bind(u, start, to).all<DayRow>()).results;
@@ -187,6 +189,7 @@ statsApi.get('/countries', async (c) => {
     const count = days.reduce((a, d) => a + d.count, 0);
     return {
       currency, ...countryOf(currency), home: currency === home, spent, count, days: days.length,
+      amount: days.reduce((a, d) => a + (d.amount ?? 0), 0), missing: days.reduce((a, d) => a + (d.missing ?? 0), 0),
       per_day: Math.round(spent / Math.max(1, days.length)),
       stays: currency === home ? [] : staysOf(days),
     };

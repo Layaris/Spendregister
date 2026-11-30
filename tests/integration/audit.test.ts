@@ -1236,3 +1236,62 @@ describe('audit 30 nov · preferiti e categorie', () => {
     expect((await c.post('/api/categories', { name: 'Figlia', kind: 'expense', parent_id: off })).status).toBe(400);
   });
 });
+
+describe('audit 30 nov · avvisi, impostazioni e paesi', () => {
+  const inFuture = (days: number) => new Date(Date.now() + days * 86400_000).toISOString().slice(0, 10);
+  it('139 · due modifiche insieme a funzioni diverse restano entrambe (anche in sequenza)', async () => {
+    const c = await guest();
+    for (let i = 0; i < 5; i++) {
+      await c.put('/api/settings', { features: { alerts: true, forecast: true } });
+      await Promise.all([c.put('/api/settings', { features: { alerts: false } }), c.put('/api/settings', { features: { forecast: false } })]);
+      const f = (await c.get('/api/bootstrap')).json.settings.features;
+      expect([f.alerts, f.forecast]).toEqual([false, false]);
+    }
+  });
+  it('140 · le due metà di una spesa divisa non sono doppioni; due pagamenti uguali sì', async () => {
+    const c = await guest();
+    const today = inFuture(0);
+    const id = (await c.post('/api/transactions', { amount: 100, currency: 'EUR', merchant: 'Scontrino 140', occurred_at: `${today} 10:00:00` })).json.id;
+    await c.post(`/api/transactions/${id}/split`, { parts: [{ amount: 50 }, { amount: 50 }] });
+    let a = await same(c, `/insights?today=${today}`);
+    expect(a.alerts.filter((x: any) => x.kind === 'duplicate')).toEqual([]);
+    await c.post('/api/transactions', { amount: 7, currency: 'EUR', merchant: 'Caffè 140', occurred_at: `${today} 11:00:00` });
+    await c.post('/api/transactions', { amount: 7, currency: 'EUR', merchant: 'Caffè 140', occurred_at: `${today} 11:10:00` });
+    a = await same(c, `/insights?today=${today}`);
+    expect(a.alerts.filter((x: any) => x.kind === 'duplicate')).toHaveLength(1);
+  });
+  it('141 · l’avviso commissioni del mese non conta quelle con data futura (server e telefono)', async () => {
+    const c = await guest();
+    const o = await own(c);
+    await c.post('/api/transactions', { amount: 12, currency: 'EUR', merchant: 'Banca', category_id: o.cat_fin_fees, occurred_at: '2026-12-17 10:00:00' });
+    const a = await same(c, '/insights?today=2026-12-10');
+    expect(a.alerts.filter((x: any) => x.kind === 'fees')).toEqual([]);
+    const later = await same(c, '/insights?today=2026-12-20');
+    expect(later.alerts.filter((x: any) => x.kind === 'fees')).toHaveLength(1);
+  });
+  it('142 · ogni telefono fermo ha il suo avviso, anche se un altro manda spese (server e telefono)', async () => {
+    const c = await guest();
+    const u1 = (await c.post('/api/capture/devices', { name: 'Telefono A', platform: 'android', method: 'macrodroid' })).json.url.replace(BASE, '');
+    const u2 = (await c.post('/api/capture/devices', { name: 'Telefono B', platform: 'ios', method: 'shortcut' })).json.url.replace(BASE, '');
+    await send(c, u1, { title: 'Revolut', text: 'Paid 3.00 EUR at Uno 142', ref: 'a142' });
+    await send(c, u2, { title: 'Revolut', text: 'Paid 4.00 EUR at Due 142', ref: 'b142' });
+    const a = await same(c, `/insights?today=${inFuture(5)}`);
+    expect(a.alerts.filter((x: any) => x.kind === 'capture_silent').map((x: any) => x.device).sort()).toEqual(['Telefono A', 'Telefono B']);
+  });
+  it('144 · la prova delle notifiche dice se è arrivata davvero (iscrizione scaduta: no)', async () => {
+    const c = await guest();
+    const { AI_PORT } = await import('./server');
+    await c.post('/api/push/subscribe', { endpoint: `http://127.0.0.1:${AI_PORT}/push/scaduta` });
+    const t = (await c.post('/api/push/test')).json;
+    expect(t).toMatchObject({ ok: false, sent: 0, subscriptions: 0 });
+    await c.post('/api/push/subscribe', { endpoint: `http://127.0.0.1:${AI_PORT}/push/telefono-144` });
+    expect((await c.post('/api/push/test')).json).toMatchObject({ ok: true, sent: 1, subscriptions: 1 });
+  });
+  it('155 · una spesa in yuan senza cambio si vede nel paese con l’importo originale (server e telefono)', async () => {
+    const c = await guest();
+    await c.post('/api/transactions', { amount: 300, currency: 'CNY', merchant: 'Guangzhou', occurred_at: '2026-11-20 10:00:00' });
+    const r = await same(c, '/stats/countries?from=2026-11-01&to=2026-12-01');
+    expect(r.countries.find((x: any) => x.currency === 'CNY')).toMatchObject({ spent: 0, amount: 300_000, missing: 1 });
+    expect((await same(c, '/stats?from=2026-11-01&to=2026-12-01&today=2026-11-30')).missing_fx).toBe(1);
+  });
+});

@@ -8,7 +8,7 @@ import { PeriodSheet, periodArrows } from '../PeriodSheet';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar, TxRow } from '../ui';
-import { bucketize, displayCurrency, eur, localDay, NATURE_LABEL, PERIOD_KINDS, periodOf, type PeriodKind } from '../util';
+import { bucketize, displayCurrency, eur, formatMoney, localDay, NATURE_LABEL, PERIOD_KINDS, periodOf, type PeriodKind } from '../util';
 
 const NATURE_COLOR: Record<string, string> = { must: '#D9483B', need: '#F09A2E', want: '#2BB673', none: '#A9B6C7' };
 const GREY = '#A9B6C7';
@@ -143,14 +143,19 @@ function Spending({ s }: { s: StatsData }) {
         ] }))} max={max} />
         <div className="row wrap" style={{ gap: 14, fontSize: 13 }}>
           {(['must', 'need', 'want'] as const).map((n) => <Legend key={n} color={NATURE_COLOR[n]} label={`${NATURE_LABEL[n]} ${eur(s.by_nature.find((x) => x.nature === n)?.total ?? 0)}`} />)}
+          {/* Il grigio delle barre: spese senza natura, con il loro totale (caso 149). */}
+          {(() => { const none = s.by_nature.filter((x) => !x.nature).reduce((a, x) => a + x.total, 0); return none > 0 ? <Legend color={NATURE_COLOR.none} label={`Natura non assegnata ${eur(none)}`} /> : null; })()}
         </div>
       </section>
       <section className="card">
         <span className="label">Per categoria</span>
-        {s.by_category.length === 0 && <p className="empty" style={{ padding: 8 }}>Nessuna spesa in questo periodo.</p>}
+        {/* Spese senza cambio non sono «nessuna spesa» (caso 155). */}
+        {s.by_category.length === 0 && <p className="empty" style={{ padding: 8 }}>{s.missing_fx ? `${s.missing_fx === 1 ? 'Una spesa' : `${s.missing_fx} spese`} senza cambio: non ${s.missing_fx === 1 ? 'è contata' : 'sono contate'} nei totali finché il cambio non arriva.` : 'Nessuna spesa in questo periodo.'}</p>}
         {s.by_category.map((c) => {
           const id = c.category_id ?? 'none';
           const subs = s.by_subcategory.filter((x) => (x.parent_id ?? 'none') === id && x.category_id !== c.category_id);
+          // Spese messe direttamente sul gruppo: una riga a parte, così le figlie più questa fanno il totale (caso 148).
+          const direct = subs.length ? s.by_subcategory.find((x) => x.category_id === c.category_id && c.category_id) : undefined;
           return (
             <div key={id} className="stack" style={{ gap: 8 }}>
               <button onClick={() => (subs.length ? setOpen(open === id ? null : id) : go(catLink(c.category_id, s.from, s.to)))}
@@ -161,6 +166,12 @@ function Spending({ s }: { s: StatsData }) {
                 </span>
                 <span className="bar" style={{ height: 12, borderRadius: 6 }}><span style={{ display: 'block', height: '100%', borderRadius: 6, width: `${(c.total / s.by_category[0].total) * 100}%`, background: store.cat(c.category_id)?.color ?? GREY }} /></span>
               </button>
+              {open === id && direct && (
+                <a href={`#${catLink(c.category_id, s.from, s.to)}`} className="row between" style={{ fontSize: 15, paddingLeft: 12, textDecoration: 'none', color: 'inherit' }}>
+                  <span>{store.catName(c.category_id)} senza sottocategoria <span className="muted">· {direct.count}</span></span>
+                  <span className="num money">{eur(direct.total)}</span>
+                </a>
+              )}
               {open === id && subs.map((x) => (
                 <a key={x.category_id ?? 'n'} href={`#${catLink(x.category_id, s.from, s.to)}`} className="row between" style={{ fontSize: 15, paddingLeft: 12, textDecoration: 'none', color: 'inherit' }}>
                   <span>{store.catName(x.category_id)} <span className="muted">· {x.count}</span></span>
@@ -474,7 +485,9 @@ function Months() {
   const [n, setN] = useState(6);
   const r = useApi<{ months: string[]; categories: Array<{ category_id: string | null; values: number[]; total: number }>; totals: number[] }>(`/stats/months?months=${n}&today=${localDay()}`, [store.review_count]);
   const label = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString('it-IT', { month: 'short', timeZone: 'UTC' }).replace('.', '');
-  const short = (v: number) => (v ? eur(v).replace(/,\d+(?=\D*$)/, '') : '–');
+  // Senza decimali solo dove l'arrotondamento non cambia la cifra: 0,75 € resta 0,75 € (caso 150).
+  const short = (v: number) => (!v ? '–' : v % 1000 === 0 || v >= 100_000 ? eur(v).replace(/,\d+(?=\D*$)/, '') : eur(v));
+  const SHOWN = 12;
   return (
     <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 24 }}>
       <TopBar title="Mese per mese" backTo="/statistiche" />
@@ -490,7 +503,7 @@ function Months() {
                 <tr><th>Categoria</th>{r.data.months.map((m, i) => <th key={m} className="num">{label(m)}{i === r.data!.months.length - 1 ? '*' : ''}</th>)}<th className="num">Ultimo</th></tr>
               </thead>
               <tbody>
-                {r.data.categories.slice(0, 12).map((c) => {
+                {r.data.categories.slice(0, SHOWN).map((c) => {
                   // Ultimo mese intero contro la media dei mesi interi prima: il mese in corso non è finito e non conta.
                   const full = c.values.slice(0, -1);
                   const lastFull = full.at(-1) ?? 0;
@@ -499,13 +512,18 @@ function Months() {
                   const pct = avg > 0 ? Math.round(((lastFull - avg) / avg) * 100) : null;
                   const max = Math.max(...c.values, 1);
                   return (
-                    <tr key={c.category_id ?? 'none'} onClick={() => c.category_id && go(`/movimenti/${c.category_id}`)}>
-                      <td><span className="row" style={{ gap: 8 }}><span className="dot" style={{ background: store.cat(c.category_id)?.color ?? GREY }} />{store.catName(c.category_id)}</span></td>
+                    <tr key={c.category_id ?? 'none'} onClick={() => go(`/movimenti/${c.category_id ? encodeURIComponent(c.category_id) : '-'}`)}>
+                      {/* Un collegamento vero: si raggiunge con Tab e si apre con Invio (caso 153). */}
+                      <td><a href={`#/movimenti/${c.category_id ? encodeURIComponent(c.category_id) : '-'}`} className="row" style={{ gap: 8, color: 'inherit', textDecoration: 'none' }} onClick={(e) => e.stopPropagation()}><span className="dot" style={{ background: store.cat(c.category_id)?.color ?? GREY }} />{store.catName(c.category_id)}</a></td>
                       {c.values.map((v, i) => <td key={i} className="num money" style={{ background: v ? `color-mix(in srgb, ${store.cat(c.category_id)?.color ?? GREY} ${Math.round((v / max) * 22)}%, transparent)` : undefined }}>{short(v)}</td>)}
                       <td className="num">{pct == null ? '' : <span style={{ color: pct > 10 ? 'var(--neg)' : pct < -10 ? 'var(--pos)' : 'var(--muted)', fontWeight: 600 }}>{pct > 0 ? '+' : ''}{pct}%</span>}</td>
                     </tr>
                   );
                 })}
+                {/* Le categorie oltre le prime 12 non spariscono dal conto: una riga «Altre» le somma (caso 154). */}
+                {r.data.categories.length > SHOWN && (
+                  <tr className="other"><td>Altre {r.data.categories.length - SHOWN} categorie</td>{r.data.months.map((_, i) => <td key={i} className="num money">{short(r.data!.categories.slice(SHOWN).reduce((a, c) => a + c.values[i], 0))}</td>)}<td /></tr>
+                )}
                 <tr className="total"><td>Totale</td>{r.data.totals.map((v, i) => <td key={i} className="num money">{short(v)}</td>)}<td /></tr>
               </tbody>
             </table>
@@ -519,7 +537,7 @@ function Months() {
 
 interface CountriesData {
   home: string | null;
-  countries: Array<{ currency: string; name: string; flag: string; home: boolean; spent: number; count: number; days: number; per_day: number; stays: Array<{ from: string; to: string; days: number; spent: number; count: number }> }>;
+  countries: Array<{ currency: string; name: string; flag: string; home: boolean; spent: number; count: number; days: number; per_day: number; amount: number; missing: number; stays: Array<{ from: string; to: string; days: number; spent: number; count: number }> }>;
 }
 
 const dayShort = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', timeZone: 'UTC' }).replace('.', '');
@@ -566,7 +584,10 @@ function Countries() {
               <b style={{ fontSize: 17 }}>{c.flag} {c.name}{c.home && <span className="muted" style={{ fontWeight: 400 }}> · casa</span>}</b>
               <span className="muted" style={{ fontSize: 13 }}>{c.days} {c.days === 1 ? 'giorno' : 'giorni'} con spese · {eur(c.per_day)} al giorno · {c.count} spese</span>
             </span>
-            <b className="num money" style={{ fontSize: 18 }}>{eur(c.spent)}</b>
+            <span className="stack" style={{ gap: 2, alignItems: 'flex-end' }}>
+              <b className="num money" style={{ fontSize: 18 }}>{eur(c.spent)}</b>
+              {c.missing > 0 && <span className="muted num money" style={{ fontSize: 12 }}>{formatMoney(c.amount, c.currency)} · {c.missing === 1 ? '1 senza cambio' : `${c.missing} senza cambio`}</span>}
+            </span>
           </button>
           {c.stays.length > 0 && (
             <div className="stack" style={{ gap: 4 }}>

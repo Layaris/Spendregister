@@ -530,9 +530,13 @@ catalogApi.put('/settings', async (c) => {
   }
   if (b.features !== undefined) {
     if (!b.features || typeof b.features !== 'object') bad('Funzioni non valide');
-    const now = (await accountInfo(db, uid(c))).features;
-    for (const [k, v] of Object.entries(b.features)) if (k in FEATURE_DEFAULTS && typeof v === 'boolean') now[k] = v;
-    await db.prepare('UPDATE users SET features = ? WHERE id = ?').bind(JSON.stringify(now), uid(c)).run();
+    // Ogni funzione si scrive da sola nel JSON salvato, nella stessa istruzione: due modifiche insieme a funzioni
+    // diverse non si sovrascrivono (caso 139: prima si rileggeva tutto, si cambiava e si riscriveva).
+    const set = Object.entries(b.features).filter(([k, v]) => k in FEATURE_DEFAULTS && typeof v === 'boolean');
+    if (set.length) {
+      const expr = set.reduce((e) => `json_set(${e}, ?, json(?))`, "COALESCE(CASE WHEN json_valid(features) THEN features END, '{}')");
+      await db.prepare(`UPDATE users SET features = ${expr} WHERE id = ?`).bind(...set.flatMap(([k, v]) => [`$.${k}`, v ? 'true' : 'false']), uid(c)).run();
+    }
   }
   return c.json({ ok: true });
 });

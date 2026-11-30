@@ -9,7 +9,7 @@ import { balanceRange, balanceSeries } from './balance';
 import { civilToday, periodForecast, previousPeriod, zonedIso } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { countryOf, staysOf, type DayRow } from './countries';
-import { findDuplicates, type Alert } from './insights';
+import { findDuplicates, silentDevices, type Alert } from './insights';
 import { groupOccurrences, recurringView, type Period } from './recurring';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -435,8 +435,8 @@ export class LocalDb {
       if (!live(t) || t.type !== 'expense') continue;
       const day = t.occurred_at.slice(0, 10);
       const k = `${t.currency}\u0000${day}`;
-      const g = grouped.get(k) ?? { currency: t.currency, day, spent: 0, count: 0 };
-      g.spent += -t.amount_eur; g.count += 1; grouped.set(k, g);
+      const g = grouped.get(k) ?? { currency: t.currency, day, spent: 0, count: 0, amount: 0, missing: 0 };
+      g.spent += -t.amount_eur; g.count += 1; g.amount! += -t.amount; g.missing! += fxMissingRow(t) ? 1 : 0; grouped.set(k, g);
     }
     const rows = [...grouped.values()].sort((a, b) => cmp(a.currency, b.currency) || cmp(a.day, b.day));
     const homeDays = new Map<string, number>();
@@ -448,6 +448,7 @@ export class LocalDb {
       const spent = sumBy(days, (d) => d.spent);
       return {
         currency, ...countryOf(currency), home: currency === home, spent, count: sumBy(days, (d) => d.count), days: days.length,
+        amount: sumBy(days, (d) => d.amount ?? 0), missing: sumBy(days, (d) => d.missing ?? 0),
         per_day: Math.round(spent / Math.max(1, days.length)), stays: currency === home ? [] : staysOf(days),
       };
     }).sort((a, b) => b.spent - a.spent);
@@ -521,12 +522,7 @@ export class LocalDb {
     const out: { alerts: Alert[]; forecast: unknown; week: unknown } = { alerts: [], forecast: null, week: null };
     const L = (t: Row) => live(t);
     if (features.alerts) {
-      const last = this.extras.devices.filter((d) => d.last_capture_at)
-        .reduce<{ name: string; last_capture_at: string } | null>((m, d) => (!m || d.last_capture_at! > m.last_capture_at ? (d as { name: string; last_capture_at: string }) : m), null);
-      if (last) {
-        const days = Math.floor((Date.parse(`${today}T23:59:59Z`) - Date.parse(last.last_capture_at)) / 86400_000);
-        if (days >= 2) out.alerts.push({ id: `silent:${last.last_capture_at.slice(0, 10)}`, kind: 'capture_silent', days, device: last.name });
-      }
+      out.alerts.push(...silentDevices(this.extras.devices as Array<{ name: string; last_capture_at: string | null }>, today));
       // Spesa insolita: almeno il doppio della media dello stesso negozio (almeno 3 spese prima) e 10 € in più.
       const recent = this.period(shift(today, -7), null).filter((t) => L(t) && t.type === 'expense' && t.merchant != null)
         .sort((a, b) => cmp(b.occurred_at, a.occurred_at)).slice(0, 40).sort((a, b) => cmp(a.id, b.id));
@@ -544,11 +540,12 @@ export class LocalDb {
         }
       }
       const dups = this.period(shift(today, -15), null).filter((t) => L(t) && t.type !== 'transfer').slice(0, 2000)
-        .map((t) => ({ id: t.id, merchant: t.merchant, amount: t.amount, currency: t.currency, type: t.type, amount_eur: t.amount_eur, occurred_utc: t.occurred_utc }));
+        .map((t) => ({ id: t.id, merchant: t.merchant, amount: t.amount, currency: t.currency, type: t.type, amount_eur: t.amount_eur, occurred_utc: t.occurred_utc, split_group: t.split_group }));
       for (const d of findDuplicates(dups, shift(today, -14))) out.alerts.push(d);
       const feeCats = this.withChildren(this.seed('cat_fin_fees'));
       const feeBy = new Map<string, number>();
-      for (const t of this.period(monthStart(today), null)) {
+      // Solo fino a oggi: una commissione con data futura non è «di questo mese» già pagata (caso 141).
+      for (const t of this.period(monthStart(today), plusDay(today))) {
         if (!L(t) || t.type !== 'expense' || !feeCats.has(t.category_id)) continue;
         const k = t.card ?? '';
         feeBy.set(k, (feeBy.get(k) ?? 0) - t.amount_eur);

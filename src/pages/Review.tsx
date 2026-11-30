@@ -3,7 +3,7 @@ import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, CategorySelect, ErrorBox, Loading, Money, TopBar } from '../ui';
-import { formatMoney, formatWhen } from '../util';
+import { formatMoney, formatWhen, missingExchangeRate } from '../util';
 
 export function Review() {
   const store = useStore();
@@ -76,7 +76,8 @@ function ReviewCard({ t, onConfirm, onMerge, onKeep, onDelete }: { t: Tx; onConf
           <span className="muted" style={{ fontSize: 13 }}>{t.review_reason}</span>
         </div>
         <div className="stack" style={{ gap: 2, alignItems: 'flex-end' }}>
-          <Money milli={t.amount_eur} className="" />
+          {/* Senza cambio si vede l'importo originale, non «0,00 €» (caso 155). */}
+          {missingExchangeRate(t) ? <span className="num money">{formatMoney(t.amount, t.currency)}</span> : <Money milli={t.amount_eur} className="" />}
           {t.currency !== 'EUR' && <span className="muted num money" style={{ fontSize: 12 }}>{formatMoney(Math.abs(t.amount), t.currency)}</span>}
         </div>
       </a>

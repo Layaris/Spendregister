@@ -1,12 +1,12 @@
 import { countryOf } from '../../shared/countries';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { formatMoney, parseAmount } from '../../shared/money';
+import { parseAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { onLocalChange } from '../localcopy';
 import { useApi, useStore } from '../store';
 import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow } from '../ui';
-import { displayCurrency, eur, formatDayShort, formatWhen, localDay, monthPeriod } from '../util';
+import { displayCurrency, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod } from '../util';
 
 const PAGE = 60;
 

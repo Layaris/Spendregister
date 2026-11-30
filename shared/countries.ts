@@ -24,7 +24,7 @@ export function countryOf(currency: string): Country {
   return c ? { name: c[0], flag: c[1] } : { name: currency.toUpperCase(), flag: '🌐' };
 }
 
-export interface DayRow { currency: string; day: string; spent: number; count: number }
+export interface DayRow { currency: string; day: string; spent: number; count: number; amount?: number; missing?: number }
 export interface Stay { from: string; to: string; days: number; spent: number; count: number }
 
 const dayNum = (d: string) => Math.round(Date.parse(`${d}T00:00:00Z`) / 86400_000);

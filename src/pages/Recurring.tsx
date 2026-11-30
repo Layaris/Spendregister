@@ -5,7 +5,7 @@ import { everyLabel, FREQUENCIES, nextDate } from '../../shared/recurring';
 import { api } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
-import { CategoryIcon, CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
+import { CategoryIcon, CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
 import { displayCurrency, eur, formatDayShort, formatMoney, fromDisplay, localDay } from '../util';
 
 type Period = 'week' | 'month' | 'year';
@@ -258,7 +258,7 @@ function RecurringSheet({ t, item, onClose, onSaved }: { t: Parameters<typeof Re
     onSaved();
   };
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <SheetDialog label="Spesa ricorrente" onClose={onClose}>
       <div className="modal card sheet" role="dialog" aria-modal="true" aria-label="Spesa ricorrente" onClick={(e) => e.stopPropagation()} style={{ overflowY: 'auto', gap: 12 }}>
         <div className="row between"><h2 className="h2">Spesa ricorrente</h2><button className="btn ghost" onClick={onClose}>Chiudi</button></div>
         {t.merchant
@@ -275,6 +275,6 @@ function RecurringSheet({ t, item, onClose, onSaved }: { t: Parameters<typeof Re
         <button className="btn primary" onClick={save}>{item ? 'Salva' : 'È ricorrente'}</button>
         {item && <button className="btn ghost" style={{ color: 'var(--danger)' }} onClick={remove}>Non è più ricorrente</button>}
       </div>
-    </div>
+    </SheetDialog>
   );
 }

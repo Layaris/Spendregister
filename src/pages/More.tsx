@@ -468,9 +468,9 @@ function NotificationsSection() {
       const { key } = await api<{ key: string }>('/push/key');
       const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) as BufferSource });
       await api('/push/subscribe', { method: 'POST', json: { endpoint: s.endpoint } });
-      await api('/push/test', { method: 'POST' });
+      const t = await api<{ sent: number }>('/push/test', { method: 'POST' });
       setSub(s);
-      store.toast('Notifiche attive su questo telefono');
+      store.toast(t.sent ? 'Notifiche attive su questo telefono' : 'Iscrizione fatta, ma il servizio di notifiche non ha accettato la prova: riprova tra poco');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -501,7 +501,12 @@ function NotificationsSection() {
           <>
             <span style={{ fontSize: 15 }}><b>Attive su questo telefono.</b> <span className="muted">Scegli qui sotto per cosa.</span></span>
             <div className="row" style={{ gap: 8 }}>
-              <button className="btn" disabled={busy} onClick={() => api('/push/test', { method: 'POST' }).then(() => store.toast('Notifica di prova mandata'))}>Prova</button>
+              <button className="btn" disabled={busy} onClick={() => api<{ sent: number; subscriptions: number }>('/push/test', { method: 'POST' }).then(async (t) => {
+                if (t.sent) { store.toast('Notifica di prova mandata'); return; }
+                // L'iscrizione di questo telefono è scaduta: la si toglie anche qui, così si può riattivare.
+                if (!t.subscriptions) { await sub?.unsubscribe().catch(() => false); setSub(null); }
+                store.toast(t.subscriptions ? 'Il servizio di notifiche non ha accettato la prova: riprova tra poco' : 'Le notifiche di questo telefono sono scadute: riattivale');
+              }, (e: Error) => store.toast(e.message))}>Prova</button>
               <button className="btn ghost" disabled={busy} onClick={disable}>Disattiva qui</button>
             </div>
           </>
