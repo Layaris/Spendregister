@@ -21,7 +21,7 @@ export const SYNC_TABLES: Record<string, { select: string; key: string; from: st
     key: 't.id', from: 'transactions t',
   },
   budgets: { select: 'category_id, amount, percent, updated_at', key: 'category_id', from: 'budgets' },
-  recurring: { select: 'id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, created_at, updated_at', key: 'id', from: 'recurring' },
+  recurring: { select: 'id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, day, created_at, updated_at', key: 'id', from: 'recurring' },
   trips: { select: 'id, name, place, start_date, end_date, created_at', key: 'id', from: 'trips' },
   trip_items: { select: "trip_id, transaction_id, mode, trip_id || '|' || transaction_id AS k", key: "trip_id || '|' || transaction_id", from: 'trip_items' },
   card_settings: { select: 'card, currency, markup_bp, sample_tx_id, sample_charged, updated_at', key: 'card', from: 'card_settings' },

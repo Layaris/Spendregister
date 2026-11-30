@@ -32,7 +32,7 @@ export const TABLES: Record<string, string[]> = {
   budgets: ['category_id', 'amount', 'percent', 'updated_at'],
   trips: ['id', 'name', 'place', 'start_date', 'end_date', 'created_at'],
   trip_items: ['trip_id', 'transaction_id', 'mode'],
-  recurring: ['id', 'merchant', 'category_id', 'amount_eur', 'period', 'every', 'status', 'last_date', 'auto_add', 'account_id', 'amount', 'currency', 'created_at', 'updated_at'],
+  recurring: ['id', 'merchant', 'category_id', 'amount_eur', 'period', 'every', 'status', 'last_date', 'auto_add', 'account_id', 'amount', 'currency', 'day', 'created_at', 'updated_at'],
   card_settings: ['card', 'currency', 'markup_bp', 'sample_tx_id', 'sample_charged', 'updated_at'],
   merchant_aliases: ['alias', 'merchant', 'created_at'],
 };

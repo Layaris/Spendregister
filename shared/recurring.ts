@@ -117,17 +117,17 @@ export function detectRecurring(rows: Occurrence[], today: string, skip: Set<str
  * Giorno del mese da tenere: quello della data scelta se il pagamento è caduto a fine mese solo perché il mese è corto
  * (il 31 → 28 febbraio, caso 75); altrimenti quello del pagamento (un addebito arrivato il 10 riparte dal 10).
  */
-export function domFor(anchor: string | null, ref: string | null, period: Period): number | undefined {
-  if (!anchor || !ref || period === 'week') return undefined;
-  const want = Number(anchor.slice(8, 10));
+export function domFor(anchor: string | null, ref: string | null, period: Period, day?: number | null): number | undefined {
+  if ((!anchor && !day) || !ref || period === 'week') return undefined;
+  const want = day || Number(anchor!.slice(8, 10));
   const [y, m, d] = ref.split('-').map(Number);
   const monthEnd = new Date(Date.UTC(y, m, 0)).getUTCDate();
   return d === monthEnd && want > d ? want : undefined;
 }
 
-export function nextDue(period: Period, every: number, lastDay: string | null, anchor: string | null, today: string): { next: string | null; fromTx: boolean } {
-  const dom = domFor(anchor, lastDay, period);
-  const anchorDom = anchor && period !== 'week' ? Number(anchor.slice(8, 10)) : undefined;
+export function nextDue(period: Period, every: number, lastDay: string | null, anchor: string | null, today: string, day?: number | null): { next: string | null; fromTx: boolean } {
+  const dom = domFor(anchor, lastDay, period, day);
+  const anchorDom = anchor && period !== 'week' ? day || Number(anchor.slice(8, 10)) : undefined;
   const fromTx = lastDay ? nextDate(lastDay, period, every, dom) : null;
   if (anchor && lastDay && anchor > lastDay) {
     // Pagata qualche giorno prima della data prevista: quel giro è fatto (caso 74).
@@ -142,13 +142,13 @@ export function nextDue(period: Period, every: number, lastDay: string | null, a
 }
 
 /** Primo addebito ancora da registrare per il cron: senza pagamenti, la data scelta anche se è già passata (caso 73). */
-export function firstDue(period: Period, every: number, lastDay: string | null, anchor: string | null): string | null {
-  const anchorDom = anchor && period !== 'week' ? Number(anchor.slice(8, 10)) : undefined;
+export function firstDue(period: Period, every: number, lastDay: string | null, anchor: string | null, day?: number | null): string | null {
+  const anchorDom = anchor && period !== 'week' ? day || Number(anchor.slice(8, 10)) : undefined;
   if (anchor && (!lastDay || anchor > lastDay)) {
     if (lastDay && between(lastDay, anchor) <= matchWindowDays(period, every)) return nextDate(anchor, period, every, anchorDom);
     return anchor;
   }
-  return lastDay ? nextDate(lastDay, period, every, domFor(anchor, lastDay, period)) : null;
+  return lastDay ? nextDate(lastDay, period, every, domFor(anchor, lastDay, period, day)) : null;
 }
 
 /** Giorni di tolleranza tra la data prevista di una ricorrente e quella vera (le banche addebitano anche 2-3 giorni dopo). */
@@ -165,6 +165,8 @@ export function similarAmount(o: { amount_eur: number; amount?: number; currency
 export interface SavedRecurring {
   id: string; merchant: string; category_id: string | null; amount_eur: number; period: Period; every: number; status: string; last_date: string | null;
   auto_add: number; account_id: string | null; amount: number | null; currency: string | null; updated_at?: string | null;
+  /** Giorno del mese scelto (31 resta 31 dopo febbraio); null = quello di last_date. */
+  day?: number | null;
 }
 
 const lowerKey = (m: string) => m.trim().toLocaleLowerCase();
@@ -188,7 +190,7 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
     const every = r.every || 1;
     const own = mine.filter((o) => lowerKey(o.merchant) === lowerKey(r.merchant) && similarAmount(o, r, 0.5));
     const l = own.length ? own.reduce((a, b) => (b.day >= a.day ? b : a)) : undefined;
-    const due = nextDue(r.period, every, l?.day ?? null, r.last_date, today);
+    const due = nextDue(r.period, every, l?.day ?? null, r.last_date, today, r.day);
     const next = due.next;
     // In ritardo: c'è già stata una spesa del negozio e la successiva non è arrivata entro qualche giorno
     // (non per quelle che registra Ledgy da sola).

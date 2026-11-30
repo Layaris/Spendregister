@@ -210,3 +210,42 @@ describe('verifica 30 nov · scritture interrotte nella cattura', () => {
     expect((await items(c)).map((t) => t.amount)).toEqual([-12_000]);
   });
 });
+
+describe('verifica 30 nov · rate automatiche e calendario', () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const cron = async () => expect((await fetch(`${BASE}/__scheduled?cron=0+1+*+*+*`)).status).toBe(200);
+  it('191 · una scrittura fallita non fa saltare la rata: al giro dopo si registra, una volta sola', async () => {
+    const c = await guest();
+    const m = 'Palestra SIMULA-DATABASE-GIU';
+    await c.post('/api/recurring', { merchant: m, period: 'month', every: 1, amount_eur: -64_000, status: 'confirmed', next_date: today, auto_add: true });
+    await c.post('/api/recurring', { merchant: 'Controllo 191', period: 'month', every: 1, amount_eur: -37_000, status: 'confirmed', next_date: today, auto_add: true });
+    await cron();
+    const rec = (await c.get(`/api/recurring/of/${encodeURIComponent(m)}?today=${today}`)).json.item;
+    expect(rec.next_date).toBe(today); // non è avanzata
+    expect((await items(c)).map((t) => t.amount)).toEqual([-37_000]);
+    const acc = (await c.get('/api/bootstrap')).json.accounts[0].id;
+    await c.put(`/api/recurring/${rec.id}`, { account_id: acc }); // database di nuovo disponibile
+    await cron();
+    await cron();
+    expect((await items(c)).map((t) => t.amount).sort()).toEqual([-37_000, -64_000]);
+  });
+  it('192 · la rata del 31 resta del 31 dopo febbraio', async () => {
+    const { nextDue, firstDue, domFor, nextDate } = await import('../../shared/recurring');
+    // Il cron dopo febbraio: data salvata 28/02, giorno scelto 31.
+    expect(firstDue('month', 1, null, '2027-02-28', 31)).toBe('2027-02-28');
+    expect(nextDate('2027-02-28', 'month', 1, domFor('2027-02-28', '2027-02-28', 'month', 31))).toBe('2027-03-31');
+    expect(nextDate('2027-03-31', 'month', 1, domFor('2027-03-31', '2027-03-31', 'month', 31))).toBe('2027-04-30');
+    expect(nextDate('2027-04-30', 'month', 1, domFor('2027-04-30', '2027-04-30', 'month', 31))).toBe('2027-05-31');
+    expect(nextDue('month', 1, '2027-02-28', '2027-02-28', '2027-03-01', 31).next).toBe('2027-03-31');
+    // Il giorno si salva con la data scelta e resta dopo che il cron sposta la data al 28.
+    const c = await guest();
+    await c.post('/api/recurring', { merchant: 'Affitto 192', period: 'month', every: 1, amount_eur: -500_000, status: 'confirmed', next_date: '2027-01-31', auto_add: true });
+    const rec = (await c.get('/api/recurring/of/Affitto%20192?today=2027-01-15')).json.item;
+    expect(rec.next_date).toBe('2027-01-31');
+    const row = (await c.get('/api/backup/export?table=recurring&after=0&limit=10')).json.rows.find((r: any) => r.merchant === 'Affitto 192');
+    expect(row).toMatchObject({ last_date: '2027-01-31', day: 31 });
+    // La data spostata al 28 dal cron non cambia il giorno scelto; scegliere a mano il 15 sì.
+    await c.put(`/api/recurring/${rec.id}`, { next_date: '2027-03-15' });
+    expect((await c.get('/api/backup/export?table=recurring&after=0&limit=10')).json.rows.find((r: any) => r.merchant === 'Affitto 192').day).toBe(15);
+  });
+});

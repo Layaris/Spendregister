@@ -20,7 +20,7 @@ recurringApi.get('/', async (c) => {
   const today = DAY.test(c.req.query('today') ?? '') ? c.req.query('today')! : new Date().toISOString().slice(0, 10);
   const since = new Date(Date.parse(`${today}T00:00:00Z`) - 800 * 86400_000).toISOString().slice(0, 10);
   const [saved, rows, mine] = await Promise.all([
-    db.prepare('SELECT id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, updated_at FROM recurring WHERE user_id = ?').bind(u)
+    db.prepare('SELECT id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, updated_at, day FROM recurring WHERE user_id = ?').bind(u)
       .all<SavedRecurring>(),
     // Un solo passaggio sul periodo, fino a oggi: i pagamenti futuri non sono ancora storia (caso 72).
     db.prepare(`SELECT ${OCC} FROM transactions
@@ -85,10 +85,10 @@ recurringApi.post('/', async (c) => {
   }
   const accountGiven = b.account_id !== undefined || account !== null;
   const now = nowIso();
-  await db.prepare(`INSERT INTO recurring (id, user_id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  await db.prepare(`INSERT INTO recurring (id, user_id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, created_at, updated_at, day)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(substr(?9, 9, 2) AS INTEGER))
       ON CONFLICT (user_id, merchant) DO UPDATE SET category_id = excluded.category_id, amount_eur = excluded.amount_eur, period = excluded.period, every = excluded.every,
-        status = excluded.status, last_date = COALESCE(excluded.last_date, recurring.last_date), auto_add = excluded.auto_add,
+        status = excluded.status, last_date = COALESCE(excluded.last_date, recurring.last_date), day = COALESCE(excluded.day, recurring.day), auto_add = excluded.auto_add,
         account_id = CASE WHEN ? THEN excluded.account_id ELSE recurring.account_id END, amount = COALESCE(excluded.amount, recurring.amount),
         currency = COALESCE(excluded.currency, recurring.currency), updated_at = excluded.updated_at`)
     .bind(newId('rec'), u, merchant, cat, -Math.abs(amount), b.period, every, status, anchor, auto, account, original, original ? currency : null, now, now, accountGiven ? 1 : 0).run();
@@ -106,7 +106,11 @@ recurringApi.put('/:id', async (c) => {
     if (b.account_id && !(await c.env.DB.prepare('SELECT 1 FROM accounts WHERE id = ? AND user_id = ?').bind(b.account_id, uid(c)).first())) bad('Conto non valido');
     sets.push('account_id = ?'); args.push(b.account_id || null);
   }
-  if (b.next_date != null) { if (!DAY.test(b.next_date)) bad('Data non valida'); sets.push('last_date = ?'); args.push(b.next_date); }
+  if (b.next_date != null) {
+    if (!DAY.test(b.next_date)) bad('Data non valida');
+    // Il giorno scelto resta quello anche nei mesi più corti (caso 192).
+    sets.push('last_date = ?', 'day = ?'); args.push(b.next_date, Number(b.next_date.slice(8, 10)));
+  }
   // Prezzo cambiato: importo in euro e, se c'è, quello originale con la sua valuta (caso 67). Zero non è un prezzo (caso 77).
   if (b.amount_eur != null) {
     const eur = Math.round(Number(b.amount_eur));
@@ -132,7 +136,7 @@ recurringApi.delete('/:id', async (c) => {
 
 /** Stato di un negozio (per il dettaglio di un movimento). */
 recurringApi.get('/of/:merchant', async (c) => {
-  const r = await c.env.DB.prepare('SELECT id, merchant, period, every, status, auto_add, account_id, last_date, amount_eur, amount, currency, category_id FROM recurring WHERE user_id = ? AND lower(merchant) = lower(?)')
+  const r = await c.env.DB.prepare('SELECT id, merchant, period, every, status, auto_add, account_id, last_date, amount_eur, amount, currency, category_id, day FROM recurring WHERE user_id = ? AND lower(merchant) = lower(?)')
     .bind(uid(c), c.req.param('merchant')).first<SavedRecurring>();
   if (!r) return c.json({ item: null });
   const today = DAY.test(c.req.query('today') ?? '') ? c.req.query('today')! : new Date().toISOString().slice(0, 10);
@@ -142,7 +146,7 @@ recurringApi.get('/of/:merchant', async (c) => {
   return c.json({ item: { id: r.id, period: r.period, every: r.every, status: r.status, auto_add: !!r.auto_add, account_id: r.account_id, last_date: r.last_date, next_date: view.next_date } });
 });
 
-interface AutoRec { id: string; user_id: string; merchant: string; category_id: string | null; amount_eur: number; period: Period; every: number; last_date: string | null; account_id: string | null; amount: number | null; currency: string | null; timezone: string | null }
+interface AutoRec { id: string; user_id: string; merchant: string; category_id: string | null; amount_eur: number; period: Period; every: number; last_date: string | null; account_id: string | null; amount: number | null; currency: string | null; timezone: string | null; day: number | null }
 
 const shiftDay = (d: string, n: number) => new Date(Date.parse(`${d}T12:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 /** Un pagamento conta per un abbonamento solo se ha un importo simile (casi 65, 66, 86: un acquisto diverso nello stesso negozio no). */
@@ -165,7 +169,7 @@ async function paymentsNear(db: D1Database, userId: string, from: string, to: st
  */
 export async function runRecurring(env: Env): Promise<number> {
   const db = env.DB;
-  const { results } = await db.prepare(`SELECT r.id, r.user_id, r.merchant, r.category_id, r.amount_eur, r.period, r.every, r.last_date, r.account_id, r.amount, r.currency, u.timezone
+  const { results } = await db.prepare(`SELECT r.id, r.user_id, r.merchant, r.category_id, r.amount_eur, r.period, r.every, r.last_date, r.account_id, r.amount, r.currency, r.day, u.timezone
       FROM recurring r JOIN users u ON u.id = r.user_id WHERE r.auto_add = 1 AND r.status = 'confirmed'`).all<AutoRec>();
   let created = 0;
   for (const r of results) {
@@ -180,17 +184,19 @@ export async function runRecurring(env: Env): Promise<number> {
         .bind(r.user_id, r.merchant, today).all<Occurrence & { group: string }>();
       const own = groupOccurrences(mine).filter((o) => similarAmount(o, r, 0.5));
       const lastDay = own.length ? own[own.length - 1].day : null;
-      let due = firstDue(r.period, every, lastDay, r.last_date);
+      let due = firstDue(r.period, every, lastDay, r.last_date, r.day);
       // Al massimo 3 giri arretrati (es. server fermo): non si riempie lo storico di colpo.
       for (let i = 0; i < 3 && due && due <= today; i++) {
         const near = await paymentsNear(db, r.user_id, shiftDay(due, -w), shiftDay(due, w + 1), r.id);
-        const following = nextDate(due, r.period, every, domFor(r.last_date, due, r.period));
+        const following = nextDate(due, r.period, every, domFor(r.last_date, due, r.period, r.day));
         if (near.some((t) => sameMerchant(t.merchant, r.merchant) && similarAmount(t, r, SAME_PAYMENT))) {
           // Già pagata (con un nome un po' diverso): questo giro è fatto, la prossima si conta da qui.
           await db.prepare('UPDATE recurring SET last_date = ?, updated_at = ? WHERE id = ?').bind(following, nowIso(), r.id).run();
         } else {
           const original = r.amount != null && r.currency;
           try {
+            // Solo test: database «giù» per la sola scrittura della rata, finché non le si sceglie un conto (caso 191).
+            if (env.TEST_DB_DOWN && r.merchant.includes(env.TEST_DB_DOWN) && !r.account_id) throw new Error('D1_ERROR: scrittura finta fallita');
             // Senza cambio la rata resta da rivedere (insertTransaction, caso 76).
             await insertTransaction(db, r.user_id, {
               type: 'expense', account_id: r.account_id ?? (await defaultAccountId(db, r.user_id)), amount: original ? r.amount! : r.amount_eur, currency: original ? r.currency! : 'EUR',
@@ -198,7 +204,11 @@ export async function runRecurring(env: Env): Promise<number> {
               note: 'Registrata da sola (spesa ricorrente)', source: 'recurring', external_id: `rec:${r.id}:${due}`, status: 'confirmed',
             });
             created++;
-          } catch { /* già registrata (stesso external_id) */ }
+          } catch (e) {
+            // Già registrata (stesso external_id): il giro è fatto. Qualunque altro errore (database non disponibile):
+            // la data non avanza, la rata si riprova al prossimo giro invece di saltare il mese (caso 191).
+            if (!/UNIQUE constraint failed/i.test(String((e as Error)?.message ?? e))) throw e;
+          }
           if (r.last_date && r.last_date <= due) await db.prepare('UPDATE recurring SET last_date = ?, updated_at = ? WHERE id = ?').bind(following, nowIso(), r.id).run();
         }
         due = following;

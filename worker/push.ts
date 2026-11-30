@@ -150,12 +150,12 @@ export async function dailyPush(env: Env): Promise<void> {
       }
       if (f.sub_reminders) {
         const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86400_000).toISOString().slice(0, 10);
-        const { results: subs } = await db.prepare("SELECT id, merchant, amount_eur, period, every, last_date FROM recurring WHERE user_id = ? AND status = 'confirmed'")
-          .bind(u.id).all<{ id: string; merchant: string; amount_eur: number; period: Period; every: number; last_date: string | null }>();
+        const { results: subs } = await db.prepare("SELECT id, merchant, amount_eur, period, every, last_date, day FROM recurring WHERE user_id = ? AND status = 'confirmed'")
+          .bind(u.id).all<{ id: string; merchant: string; amount_eur: number; period: Period; every: number; last_date: string | null; day: number | null }>();
         for (const s of subs) {
           const last = await db.prepare(`SELECT MAX(substr(occurred_at, 1, 10)) AS day FROM transactions INDEXED BY tx_user_merchant
               WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL`).bind(u.id, s.merchant).first<{ day: string | null }>();
-          if (nextDue(s.period, s.every || 1, last?.day ?? null, s.last_date, today).next !== tomorrow) continue;
+          if (nextDue(s.period, s.every || 1, last?.day ?? null, s.last_date, today, s.day).next !== tomorrow) continue;
           await notify(env, u.id, { kind: 'subscription', dedupe: `sub:${s.id}:${tomorrow}`, title: `Domani: ${s.merchant}`,
             body: `Circa ${await money(db, Math.abs(s.amount_eur), u.display_currency, today)}. Se non ti serve più, è il momento di disdire.`, url: '/#/ricorrenti' });
         }
