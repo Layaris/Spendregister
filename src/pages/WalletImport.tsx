@@ -78,7 +78,7 @@ export function WalletImport() {
       if (align) {
         // Anche alla fine Wallet può chiedere una pausa: si aspetta e si riprova, non si dichiara finito (caso 99).
         for (;;) {
-          const f = await api<{ aligned?: number; retry_after?: number; pending?: Array<{ account_id: string; currencies: string[] }> }>('/import/wallet/finish', { method: 'POST', json: { token, align: start.accounts } });
+          const f = await api<{ aligned?: number; retry_after?: number; pending?: Array<{ account_id: string; currencies: string[]; missing?: string[] }> }>('/import/wallet/finish', { method: 'POST', json: { token, align: start.accounts } });
           if (f.retry_after) {
             setProgress({ done, imported, already, note: `Wallet chiede una pausa prima dei saldi: riprendo tra ${f.retry_after} secondi…` });
             await wait(f.retry_after);
@@ -86,7 +86,10 @@ export function WalletImport() {
           }
           aligned = f.aligned ?? 0;
           // Saldi non allineati per un cambio mancante (caso 98): si dice quali, e si può rifare l'allineamento.
-          notes = (f.pending ?? []).map((p) => `${store.accounts.find((a) => a.id === p.account_id)?.name ?? 'Un conto'}: saldo non allineato, manca il cambio ${p.currencies.join(', ')}. Riprova più tardi l'import: le spese non si duplicano.`);
+          notes = (f.pending ?? []).map((p) => `${store.accounts.find((a) => a.id === p.account_id)?.name ?? 'Un conto'}: saldo non allineato, ${[
+            p.currencies.length ? `manca il cambio ${p.currencies.join(', ')}` : '',
+            p.missing?.length ? `Wallet non ha dato il saldo di ${p.missing.join(', ')}` : '',
+          ].filter(Boolean).join('; ')}. Il saldo resta com'era: controllalo o riprova più tardi l'import (le spese non si duplicano).`);
           break;
         }
       }

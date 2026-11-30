@@ -53,6 +53,8 @@ export const AUDIT = {
     { id: 'aa-eur', name: 'Audit EUR', accountType: 'CurrentAccount', currencyCode: 'EUR', archived: false, balance: { currentBalance: 80, currencyCode: 'EUR' } },
     { id: 'aa-chf', name: 'Audit CHF', accountType: 'CurrentAccount', currencyCode: 'CHF', archived: false, balance: { currentBalance: 100, currencyCode: 'CHF' } },
     ...Array.from({ length: 200 }, (_, i) => ({ id: `aa-${i}`, name: `Conto ${i}`, accountType: 'Cash', currencyCode: 'EUR', archived: false, balance: { currentBalance: 0, currencyCode: 'EUR' } })),
+    // Caso 165: Wallet non dà il saldo di questo conto.
+    { id: 'aa-nobal', name: 'Senza saldo', accountType: 'CurrentAccount', currencyCode: 'EUR', archived: false, balance: null },
   ],
   records: [
     { id: 'ar-caffe', accountId: 'aa-eur', amount: { value: -10, currencyCode: 'EUR' }, recordDate: '2026-11-02T02:00:00Z', recordType: 'expense', counterParty: 'Bar', labels: [{ id: 'al-c', name: 'CAFFÈ' }] },

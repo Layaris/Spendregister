@@ -796,8 +796,31 @@ describe('audit 30 nov · importazione da Wallet', () => {
     const map = await start(c, 'wallet-audit', { 'aa-eur': target, 'aa-chf': target });
     const f = (await c.post('/api/import/wallet/finish', { token: 'wallet-audit', align: map })).json;
     expect(f.aligned).toBe(0);
-    expect(f.pending).toEqual([{ account_id: target, currencies: ['CHF'] }]);
+    expect(f.pending).toEqual([{ account_id: target, currencies: ['CHF'], missing: [] }]);
     expect((await balances(c)).Destinazione).toBe(250_000);
+  });
+
+  it('165 · un conto Wallet senza saldo non fa scrivere una somma incompleta: il saldo resta e si dice quale manca', async () => {
+    const c = await guest();
+    const target = (await c.post('/api/accounts', { name: 'Destinazione', currency: 'EUR', initial_balance: 250 })).json.id;
+    const map = await start(c, 'wallet-audit', { 'aa-eur': target, 'aa-nobal': target });
+    const f = (await c.post('/api/import/wallet/finish', { token: 'wallet-audit', align: map })).json;
+    expect(f.aligned).toBe(0);
+    expect(f.pending).toEqual([{ account_id: target, currencies: [], missing: ['Senza saldo'] }]);
+    expect((await balances(c)).Destinazione).toBe(250_000);
+  });
+
+  it('166 · allineare a Wallet non anticipa a oggi una spesa già segnata per domani', async () => {
+    const c = await guest();
+    const target = (await c.post('/api/accounts', { name: 'Destinazione', currency: 'EUR', initial_balance: 80 })).json.id;
+    const tomorrow = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10);
+    await c.post('/api/transactions', { amount: 30, currency: 'EUR', merchant: 'Domani', account_id: target, occurred_at: `${tomorrow} 10:00:00` });
+    const map = await start(c, 'wallet-audit', { 'aa-eur': target });
+    expect((await c.post('/api/import/wallet/finish', { token: 'wallet-audit', align: map })).json.aligned).toBe(1);
+    // Wallet dice 80 € adesso: il saldo di oggi resta 80, quello dopo la spesa di domani 50.
+    const acc = (await c.get('/api/bootstrap')).json.accounts.find((a: any) => a.id === target);
+    expect(acc.initial_balance).toBe(80_000);
+    expect(acc.balance).toBe(50_000);
   });
 
   it('99 · una pausa di Wallet alla fine non è un «fatto»: si riprova e i saldi si allineano', async () => {

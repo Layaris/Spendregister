@@ -257,10 +257,13 @@ walletApi.post('/finish', async (c) => {
   const targets = new Map<string, number>();
   // Un conto con un contributo senza cambio non si tocca: si dice quale valuta manca (caso 98).
   const blocked = new Map<string, string[]>();
+  // Un conto di Wallet senza saldo: la somma sarebbe incompleta, il conto resta com'era e si dice quale manca (caso 165).
+  const missing = new Map<string, string[]>();
   for (const [wid, ourId] of Object.entries(b.align ?? {}).slice(0, 2000)) {
     const w = accounts.find((a) => a.id === wid);
     const value = w?.balance?.currentBalance;
-    if (typeof value !== 'number' || !ourId) continue;
+    if (!ourId) continue;
+    if (typeof value !== 'number') { missing.set(ourId, [...(missing.get(ourId) ?? []), w?.name ?? wid]); continue; }
     const ours = await accountBalance(db, ourId, u);
     if (!ours) continue;
     const from = (w?.currencyCode ?? w?.balance?.currencyCode ?? ours.currency).toUpperCase();
@@ -273,12 +276,16 @@ walletApi.post('/finish', async (c) => {
     targets.set(ourId, (targets.get(ourId) ?? 0) + milli);
   }
   let aligned = 0;
+  // Il saldo di Wallet è quello di adesso: le spese già segnate per i giorni prossimi restano fuori dal confronto, se no
+  // il saldo iniziale le anticiperebbe a oggi (caso 166).
+  const now = new Date().toISOString();
   for (const [ourId, target] of targets) {
-    if (blocked.has(ourId)) continue;
-    const ours = await accountBalance(db, ourId, u);
+    if (blocked.has(ourId) || missing.has(ourId)) continue;
+    const ours = await accountBalance(db, ourId, u, now);
     if (!ours) continue;
     await db.prepare('UPDATE accounts SET initial_balance = ? WHERE id = ? AND user_id = ?').bind(ours.initial + target - ours.balance, ourId, u).run();
     aligned++;
   }
-  return c.json({ aligned, pending: [...blocked].map(([account_id, currencies]) => ({ account_id, currencies: [...new Set(currencies)] })) });
+  const pendingIds = [...new Set([...blocked.keys(), ...missing.keys()])];
+  return c.json({ aligned, pending: pendingIds.map((account_id) => ({ account_id, currencies: [...new Set(blocked.get(account_id) ?? [])], missing: missing.get(account_id) ?? [] })) });
 });
