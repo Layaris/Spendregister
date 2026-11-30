@@ -22,14 +22,19 @@ export async function checkAudit196(browser, base, storageState) {
     assert.ok(await page.getByText(/Il conto ora è in IDR/).isVisible(), '225: messaggio con la valuta nuova');
 
     // 222 · budget del mese: «1,234» e «-100» non si salvano.
+    const month = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(new Date()).slice(0, 7);
+    const before = (await get(`/api/budgets?month=${month}`)).total?.amount ?? null;
     await page.goto(`${base}/#/budget`);
     const field = page.getByLabel('Budget totale del mese');
+    await page.getByRole('heading', { name: 'Budget totale del mese' }).or(page.getByRole('button', { name: 'Modifica' }).first()).first().waitFor();
+    if (!(await field.isVisible())) await page.getByRole('button', { name: 'Modifica' }).first().click();
     for (const text of ['1,234', '-100']) {
       await field.fill(text);
       await page.getByRole('button', { name: 'Salva', exact: true }).click();
       await page.waitForTimeout(800);
-      const b = await get(`/api/budgets?month=${new Date().toISOString().slice(0, 7)}`);
-      assert.ok(!b.total, `222: «${text}» non salva un budget`);
+      const b = await get(`/api/budgets?month=${month}`);
+      assert.equal(b.total?.amount ?? null, before, `222: «${text}» non cambia il budget`);
+      assert.ok(await page.getByText(/non è un importo|importo positivo/).isVisible(), `222: «${text}» segnalato`);
     }
 
     // 230 · scelto un backup valido e poi un file illeggibile, «Sostituisci» non ripristina il primo.
