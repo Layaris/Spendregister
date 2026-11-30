@@ -126,6 +126,7 @@ export function Capture() {
           <details>
             <summary className="muted" style={{ fontSize: 14, cursor: 'pointer' }}>Come aggiornarlo o reinstallarlo</summary>
             <ol style={{ margin: '8px 0 0', paddingLeft: 20, display: 'grid', gap: 6, fontSize: 14 }}>
+              <li><b>Se avevi la versione 4 o 5</b>: prima di sostituirla, con la rete attiva avvia una volta a mano il comando vecchio, così partono le spese rimaste nel file della coda. Se l’hai già sostituita, le spese rimaste non partono più da sole: carica il file <b>Ledgy-coda.txt</b> (app File → iCloud Drive → Comandi) con «Carica il file della coda» accanto al telefono qui sotto. Ogni spesa entra una volta sola.</li>
               <li>Ti serve l’indirizzo privato del telefono. Se hai ancora il comando vecchio: Comandi → tieni premuto Ledgy → Modifica → copia il testo del primo riquadro (inizia con https://). Se l’hai perso: tocca <b>Nuovo indirizzo</b> accanto al telefono qui sotto.</li>
               <li>Scarica il comando, aprilo dai download di Safari, scegli <b>Sostituisci</b> e incolla l’indirizzo quando lo chiede.</li>
               <li><b>Avvialo una volta a mano</b> (Comandi → tocca Ledgy) e rispondi <b>Consenti sempre</b> alla richiesta di mandare dati al tuo indirizzo Ledgy. Le automazioni non possono mostrare queste richieste: senza questo passaggio il comando si ferma senza dire niente e le spese non arrivano. Qui sotto il «segnale» diventa «adesso».</li>
@@ -152,6 +153,7 @@ export function Capture() {
                   <span style={{ color: 'var(--warn)' }}>C’è la versione {SHORTCUT_VERSION} del comando: <a href="/ledgy.shortcut" download="Ledgy.shortcut">riscaricalo</a>, poi avvialo una volta a mano e rispondi «Consenti sempre».</span>
                 )}
                 {renew === d.id && <span style={{ color: 'var(--warn)' }}>Il vecchio indirizzo smetterà di funzionare: tocca di nuovo per confermare.</span>}
+                {d.method === 'shortcut' && <QueueFileUpload id={d.id} />}
                 <DeviceLog id={d.id} />
               </div>
               <div className="stack" style={{ gap: 6 }}>
@@ -377,5 +379,35 @@ function DeviceLog({ id }: { id: string }) {
           </div>
         ))}
     </details>
+  );
+}
+
+/**
+ * Spese rimaste nel file della coda di un comando v4/v5 dopo il passaggio alla v6 (caso 229): si carica Ledgy-coda.txt
+ * e il server le registra come le avrebbe mandate il telefono, ognuna una volta sola.
+ */
+function QueueFileUpload({ id }: { id: string }) {
+  const store = useStore();
+  const [busy, setBusy] = useState(false);
+  const send = async (file: File | undefined) => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const r = await api<{ count?: number; queued?: number; status?: string }>(`/capture/devices/${encodeURIComponent(id)}/queue-file`, {
+        method: 'POST', body: await file.text(), headers: { 'content-type': 'text/plain' },
+      });
+      store.toast(r.count ? `File letto: ${r.count === 1 ? '1 spesa' : `${r.count} spese`}, quelle già arrivate non si ripetono` : 'Nel file non ci sono spese da mandare');
+      await store.refresh();
+    } catch (e) {
+      store.toast((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <label className="muted" style={{ fontSize: 13, cursor: 'pointer' }}>
+      {busy ? 'Invio del file…' : 'Carica il file della coda (Ledgy-coda.txt) del comando v4/v5'}
+      <input type="file" accept=".txt,text/plain" style={{ display: 'none' }} disabled={busy} onChange={(e) => { void send(e.target.files?.[0]); e.target.value = ''; }} />
+    </label>
   );
 }

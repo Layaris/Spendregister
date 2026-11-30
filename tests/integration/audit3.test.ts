@@ -486,3 +486,24 @@ describe('verifica 1 dic · unione dell’ospite', () => {
     expect((await g.get('/api/trips')).json.items.find((x: any) => x.name === 'Zurigo').spent).toBe(70_000);
   });
 });
+
+describe('verifica 1 dic · comando iPhone', () => {
+  it('229 · dopo il passaggio alla v6 le spese rimaste nel file v5 si recuperano caricando il file, una volta sola', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    const dev = (await c.get('/api/capture/devices')).json.items[0].id;
+    const file = `=====LEDGY=====\nledgy-q1\nq229-1\n2026-11-28T09:00:00+08:00\nRevolut\nHai pagato 31,00 EUR a Libreria Offline\n`;
+    await c.post(url, { source: 'ios-shortcut', v: '6', can_hint: '1', title: 'Revolut', text: 'Hai pagato 11,00 EUR a Bar Nuovo', posted_at: '2026-11-29T09:00:00+08:00' });
+    const spent = async () => (await c.get('/api/stats?from=2000-01-01&to=2100-01-01')).json.spent;
+    expect(await spent()).toBe(11_000);
+    const up = await c.req('POST', `/api/capture/devices/${dev}/queue-file`, file, { 'content-type': 'text/plain' });
+    expect(up.status).toBe(200);
+    expect(up.json.count).toBe(1);
+    expect(await spent()).toBe(42_000);
+    await c.req('POST', `/api/capture/devices/${dev}/queue-file`, file, { 'content-type': 'text/plain' });
+    expect(await spent()).toBe(42_000);
+    // Un telefono di un altro account non si usa.
+    const other = await guest();
+    expect((await other.req('POST', `/api/capture/devices/${dev}/queue-file`, file, { 'content-type': 'text/plain' })).status).toBe(404);
+  });
+});

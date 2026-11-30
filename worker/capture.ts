@@ -547,22 +547,21 @@ async function giveUp(db: D1Database, q: { token_hash: string; content_type: str
  * L'ultima è quella appena arrivata: solo per lei il comando può chiedere la categoria ad Apple Intelligence.
  */
 const BATCH_MAX_CHARS = 5_000_000;
-inboundApi.post('/:token/batch', async (c) => {
-  const raw = await c.req.text();
-  const tokenHash = await sha256Hex(c.req.param('token'));
+/** Il file della coda dei comandi v4/v5: dal telefono (/batch) o caricato a mano dall'app dopo il passaggio alla v6 (caso 229). */
+async function processQueueFile(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, tokenHash: string, raw: string, version: string | undefined) {
   // Mai tagliare il file: il comando v5 lo svuota appena vede «count», e le spese oltre il taglio andavano perse (caso
   // 188, 115 spese in 425.000 caratteri). Un file più grande di ogni coda realistica si rifiuta intero, senza «count»:
   // resta sul telefono.
   if (raw.length > BATCH_MAX_CHARS) {
-    await deviceByHash(c.env.DB, tokenHash);
-    return c.json({ error: 'File della coda troppo grande: le spese restano sul telefono' }, 413);
+    await deviceByHash(env.DB, tokenHash);
+    return { status: 413 as const, json: { error: 'File della coda troppo grande: le spese restano sul telefono' } };
   }
   const items = parseShortcutQueue(raw);
   if (!items.length) {
-    await deviceByHash(c.env.DB, tokenHash); // indirizzo sbagliato o revocato: 401 come per le notifiche
-    return c.json({ status: 'empty', count: 0 });
+    await deviceByHash(env.DB, tokenHash); // indirizzo sbagliato o revocato: 401 come per le notifiche
+    return { status: 200 as const, json: { status: 'empty', count: 0 } as Record<string, unknown> };
   }
-  const v = String(c.req.query('v') ?? '').slice(0, 10) || null;
+  const v = String(version ?? '').slice(0, 10) || null;
   const payloadOf = (it: (typeof items)[number], i: number) =>
     JSON.stringify({ source: 'ios-shortcut', title: it.title, text: it.text, posted_at: it.posted_at, ref: it.ref, v, ...(i === items.length - 1 ? { can_hint: '1' } : {}) });
   let last: Record<string, unknown> = {};
@@ -572,11 +571,11 @@ inboundApi.post('/:token/batch', async (c) => {
   // fallirebbe e il file sul telefono non si svuoterebbe più. Le più vecchie vanno in coda (un INSERT l'una) e si
   // registrano a gruppi poco dopo; qui si elabora solo l'ultima, quella appena arrivata.
   if (items.length > BATCH_NOW) {
-    await deviceByHash(c.env.DB, tokenHash); // indirizzo sbagliato o revocato: 401 prima di mettere in coda
+    await deviceByHash(env.DB, tokenHash); // indirizzo sbagliato o revocato: 401 prima di mettere in coda
     const now = nowIso();
     const older = items.slice(0, -1);
     for (let i = 0; i < older.length; i += 50) {
-      await c.env.DB.batch(older.slice(i, i + 50).map((it, k) => c.env.DB.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) VALUES (?, ?, ?, ?)')
+      await env.DB.batch(older.slice(i, i + 50).map((it, k) => env.DB.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) VALUES (?, ?, ?, ?)')
         .bind(tokenHash, 'application/json', payloadOf(it, i + k), now)));
     }
     queued = older.length;
@@ -586,17 +585,22 @@ inboundApi.post('/:token/batch', async (c) => {
     const it = items[i];
     const payload = payloadOf(it, i);
     try {
-      last = await receive(c.env, c.executionCtx, tokenHash, 'application/json', payload);
+      last = await receive(env, ctx, tokenHash, 'application/json', payload);
     } catch (e) {
       if (e instanceof HttpError) throw e;
       // Database non disponibile: in coda sul server, con la sua ora (posted_at), come le notifiche singole.
-      await c.env.DB.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) VALUES (?, ?, ?, ?)').bind(tokenHash, 'application/json', payload, nowIso()).run();
+      await env.DB.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) VALUES (?, ?, ?, ?)').bind(tokenHash, 'application/json', payload, nowIso()).run();
       queued++;
       last = { status: 'queued' };
     }
   }
-  c.executionCtx.waitUntil(drainInbound(c.env, c.executionCtx).catch(() => 0));
-  return c.json({ ...last, count: items.length, queued }, 200);
+  ctx.waitUntil(drainInbound(env, ctx).catch(() => 0));
+  return { status: 200 as const, json: { ...last, count: items.length, queued } };
+}
+
+inboundApi.post('/:token/batch', async (c) => {
+  const r = await processQueueFile(c.env, c.executionCtx, await sha256Hex(c.req.param('token')), await c.req.text(), c.req.query('v'));
+  return c.json(r.json, r.status);
 });
 
 inboundApi.post('/:token/ping', async (c) => {
@@ -609,6 +613,17 @@ inboundApi.post('/:token/ping', async (c) => {
 export const captureAdminApi = new Hono<AppEnv>();
 
 /** Ultime richieste di un telefono (registro di diagnosi, al massimo 30). */
+/**
+ * Spese rimaste nel file Ledgy-coda.txt di un comando v4/v5 già sostituito dalla v6: l'utente carica il file e le spese
+ * si registrano come le avrebbe mandate il telefono, ognuna una volta sola grazie al suo codice (caso 229).
+ */
+captureAdminApi.post('/devices/:id/queue-file', async (c) => {
+  const dev = await c.env.DB.prepare('SELECT token_hash FROM devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL').bind(c.req.param('id'), uid(c)).first<{ token_hash: string }>();
+  if (!dev) notFound();
+  const r = await processQueueFile(c.env, c.executionCtx, dev.token_hash, await c.req.text(), 'file');
+  return c.json(r.json, r.status);
+});
+
 captureAdminApi.get('/devices/:id/log', async (c) => {
   const { results } = await c.env.DB.prepare(`SELECT at, path, version, content_type, bytes, sample, status, result FROM inbound_log
       WHERE device_id = ? AND user_id = ? ORDER BY id DESC LIMIT 30`).bind(c.req.param('id'), uid(c)).all();
