@@ -114,6 +114,7 @@ priv.post('/account/wipe-transactions', async (c) => {
   await db.batch([
     db.prepare('DELETE FROM inbound_queue WHERE token_hash IN (SELECT token_hash FROM devices WHERE user_id = ?)').bind(u),
     db.prepare('DELETE FROM capture_claims WHERE user_id = ?').bind(u),
+    db.prepare('DELETE FROM inbound_log WHERE user_id = ?').bind(u),
     db.prepare('DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ?)').bind(u),
     db.prepare('DELETE FROM trip_items WHERE user_id = ?').bind(u),
     db.prepare('DELETE FROM transactions WHERE user_id = ?').bind(u),
@@ -165,6 +166,7 @@ export default {
       env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now),
       env.DB.prepare('DELETE FROM login_attempts WHERE at < ?').bind(day),
       env.DB.prepare('DELETE FROM capture_claims WHERE created_at < ?').bind(old),
+      env.DB.prepare('DELETE FROM inbound_log WHERE at < ?').bind(new Date(Date.now() - 7 * 86400_000).toISOString()),
       env.DB.prepare("DELETE FROM captures WHERE received_at < ? AND status IN ('duplicate', 'ignored', 'unrecognized')").bind(old),
       env.DB.prepare('DELETE FROM write_quota WHERE day < ?').bind(week.slice(0, 10)),
     ]);

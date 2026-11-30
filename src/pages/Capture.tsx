@@ -152,6 +152,7 @@ export function Capture() {
                   <span style={{ color: 'var(--warn)' }}>C’è la versione {SHORTCUT_VERSION} del comando: <a href="/ledgy.shortcut" download="Ledgy.shortcut">riscaricalo</a>, poi avvialo una volta a mano e rispondi «Consenti sempre».</span>
                 )}
                 {renew === d.id && <span style={{ color: 'var(--warn)' }}>Il vecchio indirizzo smetterà di funzionare: tocca di nuovo per confermare.</span>}
+                <DeviceLog id={d.id} />
               </div>
               <div className="stack" style={{ gap: 6 }}>
                 <button className="btn small" onClick={() => newAddress(d)}>{renew === d.id ? 'Conferma' : 'Nuovo indirizzo'}</button>
@@ -346,5 +347,35 @@ function Parsers({ list, reload, draft }: { list: Parser[] | null; reload: () =>
         </div>
       )}
     </section>
+  );
+}
+
+interface LogRow { at: string; path: string; version: string | null; content_type: string | null; bytes: number; sample: string | null; status: number; result: string | null }
+const PATH_LABEL: Record<string, string> = { notifica: 'Notifica', batch: 'Coda (v4/v5)', hint: 'Categoria da Apple Intelligence', ping: 'Segnale' };
+
+/**
+ * Ultime richieste arrivate da questo telefono (diagnosi): se un'automazione non registra le spese si vede se arriva
+ * al server, cosa manda e cosa risponde il server. Si apre a richiesta, così non legge niente se non serve.
+ */
+function DeviceLog({ id }: { id: string }) {
+  const [open, setOpen] = useState(false);
+  const log = useApi<{ items: LogRow[] }>(open ? `/capture/devices/${encodeURIComponent(id)}/log` : null);
+  return (
+    <details onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary className="muted" style={{ cursor: 'pointer' }}>Ultime richieste dal telefono</summary>
+      {open && (!log.data ? <Loading /> : !log.data.items.length
+        ? <p className="muted" style={{ margin: '6px 0 0' }}>Nessuna richiesta negli ultimi 7 giorni: l’automazione non arriva fino a Ledgy.</p>
+        : (
+          <div className="stack" style={{ gap: 6, marginTop: 6 }}>
+            {log.data.items.map((r, i) => (
+              <div key={i} className="stack" style={{ gap: 2, padding: '6px 8px', borderRadius: 10, background: 'var(--sunken)' }}>
+                <span><b>{PATH_LABEL[r.path] ?? r.path}</b>{r.version ? ` · v${r.version}` : ''} · {relativeTime(r.at)} · <span style={{ color: r.status < 300 ? 'var(--pos)' : 'var(--neg)' }}>{r.status}</span>{r.result ? ` · ${r.result}` : ''}</span>
+                <span className="muted" style={{ fontSize: 12 }}>{r.bytes} caratteri{r.content_type ? ` · ${r.content_type}` : ''}</span>
+                {r.sample && <code style={{ fontSize: 11, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{r.sample}</code>}
+              </div>
+            ))}
+          </div>
+        ))}
+    </details>
   );
 }

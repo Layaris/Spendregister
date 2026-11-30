@@ -260,6 +260,39 @@ async function cashAccountFor(db: D1Database, userId: string, currency: string):
 /** Ingresso pubblico per i telefoni: /api/in/<token>. Accetta JSON o testo semplice. */
 export const inboundApi = new Hono<AppEnv>();
 
+/**
+ * Registro di ogni richiesta del telefono (tabella inbound_log, Altro › Cattura): ora, percorso, versione del comando,
+ * dimensione e inizio del corpo, risposta del server. Serve a capire se un'automazione arriva fin qui e cosa manda
+ * (30 nov 2026: col comando v4/v5 le spese non arrivavano e non si sapeva perché). Il token non si salva mai.
+ */
+inboundApi.use('*', async (c, next) => {
+  const parts = c.req.path.split('/').filter(Boolean); // api, in, <token>, [batch|hint|ping]
+  const token = parts[2] ?? '';
+  const sub = parts[3] ?? '';
+  let raw = '';
+  try { raw = await c.req.text(); } catch { /* corpo illeggibile */ }
+  await next();
+  const res = c.res;
+  const status = res.status;
+  let result: string | null = null;
+  try {
+    if ((res.headers.get('content-type') ?? '').includes('json')) {
+      const j = await res.clone().json() as Record<string, unknown>;
+      result = [j.status, j.error, j.count != null ? `${j.count} lette` : null, j.queued ? `${j.queued} in coda` : null, j.hint ? 'chiede la categoria' : null]
+        .filter(Boolean).join(' · ').slice(0, 200) || null;
+    }
+  } catch { /* risposta non JSON */ }
+  c.executionCtx.waitUntil((async () => {
+    const dev = await c.env.DB.prepare('SELECT id, user_id FROM devices WHERE token_hash = ?').bind(await sha256Hex(token)).first<{ id: string; user_id: string }>();
+    if (!dev) return; // indirizzo sconosciuto: niente da attribuire
+    await c.env.DB.prepare(`INSERT INTO inbound_log (user_id, device_id, at, path, version, content_type, bytes, sample, status, result)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(dev.user_id, dev.id, nowIso(), sub || 'notifica', c.req.query('v') ?? null, (c.req.header('content-type') ?? '').slice(0, 80) || null,
+        raw.length, raw.slice(0, 300) || null, status, result)
+      .run();
+  })().catch(() => {}));
+});
+
 /** Legge la notifica dal corpo grezzo (JSON, modulo o testo semplice). */
 async function readPayload(type: string, raw: string): Promise<CapturePayload> {
   let payload: CapturePayload;
@@ -492,6 +525,13 @@ inboundApi.post('/:token/ping', async (c) => {
 
 /** Gestione di telefoni, notifiche ricevute e lettori (richiede accesso). */
 export const captureAdminApi = new Hono<AppEnv>();
+
+/** Ultime richieste di un telefono (registro di diagnosi, al massimo 30). */
+captureAdminApi.get('/devices/:id/log', async (c) => {
+  const { results } = await c.env.DB.prepare(`SELECT at, path, version, content_type, bytes, sample, status, result FROM inbound_log
+      WHERE device_id = ? AND user_id = ? ORDER BY id DESC LIMIT 30`).bind(c.req.param('id'), uid(c)).all();
+  return c.json({ items: results });
+});
 
 captureAdminApi.get('/devices', async (c) => {
   const { results } = await c.env.DB

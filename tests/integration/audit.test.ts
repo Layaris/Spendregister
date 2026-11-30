@@ -1323,3 +1323,23 @@ describe('audit 30 nov · budget in percentuale e disposizione della Home', () =
     expect(s).toMatchObject({ home_layout: ['hero', 'accounts'], home_layout_v: 3 });
   });
 });
+
+describe('registro delle richieste del telefono (30 nov 2026)', () => {
+  it('ogni richiesta del comando si vede con percorso, versione, corpo e risposta; il token no', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    const dev = (await c.get('/api/capture/devices')).json.items[0].id;
+    const body = '=====LEDGY=====\nledgy-q1\n2026-11-30T21:00:00+08:00-123456789\n2026-11-30T21:00:00+08:00\nRevolut\nRevolut\n\nPaid 12.00 EUR at Log Bar\n';
+    expect((await c.req('POST', `${url}/batch?v=5`, body, { 'content-type': 'text/plain' })).json.count).toBe(1);
+    await c.post(`${url}/ping`);
+    await c.post(url, { title: 'Revolut', text: 'Paid 3.00 EUR at Diretto', v: '6' });
+    await new Promise((ok) => setTimeout(ok, 300));
+    const log = (await c.get(`/api/capture/devices/${dev}/log`)).json.items;
+    expect(log.map((r: any) => r.path)).toEqual(['notifica', 'ping', 'batch']);
+    expect(log[2]).toMatchObject({ version: '5', status: 200, bytes: body.length });
+    expect(log[2].result).toContain('1 lette');
+    expect(JSON.stringify(log)).not.toContain(url.split('/').pop());
+    // Le spese arrivano lo stesso: il registro legge il corpo senza toglierlo al resto.
+    expect((await items(c)).map((t) => t.merchant).sort()).toEqual(['Diretto', 'Log Bar']);
+  });
+});
