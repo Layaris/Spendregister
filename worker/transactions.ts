@@ -498,11 +498,13 @@ transactionsApi.put('/:id', async (c) => {
   let status = row.status;
   let fx: { amount_eur: number; fx_rate: number | null; fx_date: string | null } | null = { amount_eur: row.amount_eur, fx_rate: row.fx_rate, fx_date: row.fx_date };
   if (moneyChanged) {
-    fx = await convertToEur(db, amount, currency, occurred);
-    // Stessa valuta e stesso giorno: vale il cambio già usato (caso 17); altrimenti il controvalore manca e si dice.
-    if (!fx && currency === row.currency && occurred.slice(0, 10) === row.occurred_at.slice(0, 10) && row.fx_rate) {
-      fx = { amount_eur: roundMilli(Math.round(amount * row.fx_rate), 'EUR'), fx_rate: row.fx_rate, fx_date: row.fx_date };
-    }
+    // Stessa valuta e stesso giorno: vale il cambio con cui il movimento era stato valutato, anche se il riferimento
+    // del giorno è diverso (caso 174: cambiare solo l'ora riscriveva 70 € in 65 €). Un movimento importato con il solo
+    // controvalore (Wallet) ha il suo cambio implicito: euro / importo (caso 175).
+    const ownRate = row.fx_rate ?? (row.amount && row.amount_eur && row.currency !== 'EUR' ? row.amount_eur / row.amount : null);
+    if (currency === row.currency && occurred.slice(0, 10) === row.occurred_at.slice(0, 10) && ownRate) {
+      fx = { amount_eur: currency === 'EUR' ? amount : roundMilli(Math.round(amount * ownRate), 'EUR'), fx_rate: currency === 'EUR' ? 1 : ownRate, fx_date: row.fx_date ?? row.occurred_at.slice(0, 10) };
+    } else fx = await convertToEur(db, amount, currency, occurred);
     if (fx) reasons = reasons.filter((r) => !r.startsWith(FX_MISSING));
     else if (!reasons.includes(FX_MISSING)) reasons.push(FX_MISSING);
     set('type', type); set('amount', amount); set('currency', currency); set('amount_eur', fx?.amount_eur ?? 0); set('fx_rate', fx?.fx_rate ?? null); set('fx_date', fx?.fx_date ?? null);
@@ -530,20 +532,38 @@ transactionsApi.put('/:id', async (c) => {
   if (reason !== row.review_reason) set('review_reason', reason);
   if (status !== row.status) set('status', status);
   set('updated_at', nowIso());
-  const done = await db.prepare(`UPDATE transactions SET ${sets.join(', ')} WHERE id = ? AND user_id = ? AND deleted_at IS NULL${guard.map((g) => ` AND ${g}`).join('')} RETURNING 1`)
-    .bind(...vals, id, userId, ...guardVals).all();
-  if (!done.results.length) throw new HttpError(409, 'Il movimento è cambiato nel frattempo: riaprilo e riprova');
+  // Spostamento tra conti (prelievo, giroconto): l'altro lato segue nella stessa transazione e solo se nessuno l'ha
+  // cambiato nel frattempo (caso 168: due modifiche simultanee ai due lati lasciavano −80/+60). Con valute diverse
+  // (giroconto importato da Wallet, −100 EUR / +1.720.000 IDR) l'altro lato tiene importo e valuta suoi: segue solo
+  // la data (caso 167: cambiare l'ora lo trasformava in +100 EUR).
+  const legs = moneyChanged && row.transfer_group
+    ? (await db.prepare('SELECT id, amount, currency, occurred_at FROM transactions WHERE user_id = ? AND transfer_group = ? AND id <> ? AND deleted_at IS NULL')
+      .bind(userId, row.transfer_group, id).all<{ id: string; amount: number; currency: string; occurred_at: string }>()).results
+    : [];
+  for (const o of legs) {
+    guard.push('EXISTS (SELECT 1 FROM transactions o WHERE o.id = ? AND o.user_id = ? AND o.deleted_at IS NULL AND o.amount = ? AND o.currency = ? AND o.occurred_at = ?)');
+    guardVals.push(o.id, userId, o.amount, o.currency, o.occurred_at);
+  }
+  const ownUpdate = db.prepare(`UPDATE transactions SET ${sets.join(', ')} WHERE id = ? AND user_id = ? AND deleted_at IS NULL${guard.map((g) => ` AND ${g}`).join('')}`)
+    .bind(...vals, id, userId, ...guardVals);
+  const legUpdates = legs.map((o) => (o.currency === row.currency && o.currency === currency
+    ? db.prepare(`UPDATE transactions SET amount = ?, currency = ?, amount_eur = ?, fx_rate = ?, fx_date = ?, occurred_at = ?, occurred_utc = ?, status = ?, review_reason = ?, updated_at = ?
+                  WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
+      .bind(-amount, currency, -(fx?.amount_eur ?? 0), fx?.fx_rate ?? null, fx?.fx_date ?? null, occurred, toUtc(occurred), status, reasons.join(' · ') || null, nowIso(), o.id, userId)
+    : db.prepare('UPDATE transactions SET occurred_at = ?, occurred_utc = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL')
+      .bind(occurred, toUtc(occurred), nowIso(), o.id, userId)));
+  try {
+    const res = await db.batch([ownUpdate, db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END'), ...legUpdates]);
+    void res;
+  } catch (e) {
+    if (/overflow/i.test(String(e))) throw new HttpError(409, 'Il movimento è cambiato nel frattempo: riaprilo e riprova');
+    throw e;
+  }
   // La spesa usata per calcolare il ricarico della carta non è più quella misurata: il collegamento si toglie (caso 57).
   if (moneyChanged) await db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(userId, id).run();
   if (!moneyChanged && row.transfer_group && reason !== row.review_reason) {
     await db.prepare('UPDATE transactions SET review_reason = ?, status = ?, updated_at = ? WHERE user_id = ? AND transfer_group = ? AND id <> ? AND deleted_at IS NULL')
       .bind(reason, status, nowIso(), userId, row.transfer_group, id).run();
-  }
-  // Spostamento tra conti (prelievo): l'altro lato segue con il segno opposto, il patrimonio non cambia (caso 42).
-  if (moneyChanged && row.transfer_group) {
-    await db.prepare(`UPDATE transactions SET amount = ?, currency = ?, amount_eur = ?, fx_rate = ?, fx_date = ?, occurred_at = ?, occurred_utc = ?, status = ?, review_reason = ?, updated_at = ?
-                      WHERE user_id = ? AND transfer_group = ? AND id <> ? AND deleted_at IS NULL`)
-      .bind(-amount, currency, -(fx?.amount_eur ?? 0), fx?.fx_rate ?? null, fx?.fx_date ?? null, occurred, toUtc(occurred), status, reason, nowIso(), userId, row.transfer_group, id).run();
   }
   if (b.labels) {
     await db.prepare('DELETE FROM transaction_labels WHERE transaction_id = ?').bind(id).run();

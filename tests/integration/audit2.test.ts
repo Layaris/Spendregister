@@ -62,3 +62,56 @@ describe('verifica 30 nov · segno delle modifiche per il backup', () => {
     expect((await c.get('/api/backup/stamp')).json.stamp).toBeGreaterThan(s0);
   });
 });
+
+describe('verifica 30 nov · giroconti e cambi nelle modifiche', () => {
+  const atm = async (c: Client) => {
+    const url = await phone(c);
+    const banca = (await c.post('/api/accounts', { name: 'Banca', currency: 'EUR', initial_balance: 800 })).json.id;
+    await c.post(url, { title: 'Nuova banca', text: 'Cash withdrawal 100.00 EUR ATM CENTRO', ref: `atm-${Math.random()}` });
+    const legs = (await items(c)).filter((t) => t.type === 'transfer');
+    const out = legs.find((t) => t.amount < 0);
+    const inn = legs.find((t) => t.amount > 0);
+    await c.put(`/api/transactions/${out.id}`, { account_id: banca });
+    return { out: out.id as string, inn: inn.id as string };
+  };
+  it('168 · due modifiche simultanee ai due lati non distruggono denaro: i lati restano opposti (o una è rifiutata)', async () => {
+    const c = await guest();
+    for (let i = 0; i < 8; i++) {
+      const { out, inn } = await atm(c);
+      const [a, b] = await Promise.all([c.put(`/api/transactions/${out}`, { amount: 60 }), c.put(`/api/transactions/${inn}`, { amount: 80 })]);
+      const o = (await c.get(`/api/transactions/${out}`)).json;
+      const n = (await c.get(`/api/transactions/${inn}`)).json;
+      expect(o.amount + n.amount).toBe(0);
+      expect([a.status, b.status].filter((s) => s === 200).length).toBeGreaterThanOrEqual(1);
+    }
+    // In sequenza entrambe passano e l'ultima vince su tutti e due i lati.
+    const { out, inn } = await atm(c);
+    expect((await c.put(`/api/transactions/${out}`, { amount: 60 })).status).toBe(200);
+    expect((await c.put(`/api/transactions/${inn}`, { amount: 80 })).status).toBe(200);
+    expect((await c.get(`/api/transactions/${out}`)).json.amount).toBe(-80_000);
+  });
+  it('167 · cambiare l’ora di un lato di un giroconto in due valute non tocca valuta e importo dell’altro', async () => {
+    const c = await guest();
+    const { out, inn } = await atm(c);
+    // Il lato contanti diventa in rupie (come un giroconto Wallet EUR → IDR): da qui le valute sono diverse.
+    expect((await c.put(`/api/transactions/${inn}`, { amount: 1_720_000, currency: 'IDR' })).status).toBe(200);
+    expect((await c.get(`/api/transactions/${out}`)).json).toMatchObject({ amount: -100_000, currency: 'EUR' });
+    const day = (await c.get(`/api/transactions/${out}`)).json.occurred_at.slice(0, 10);
+    expect((await c.put(`/api/transactions/${out}`, { occurred_at: `${day} 19:05:00` })).status).toBe(200);
+    const n = (await c.get(`/api/transactions/${inn}`)).json;
+    expect(n).toMatchObject({ amount: 1_720_000_000, currency: 'IDR' });
+    expect(n.occurred_at.slice(11, 16)).toBe('19:05');
+  });
+  it('174 · cambiare solo l’ora (o l’importo nello stesso giorno) tiene il cambio con cui la spesa era valutata', async () => {
+    const c = await guest();
+    // Spesa storica da 100 USD valutata 95 € (cambio 0,95), mentre il riferimento di quel giorno è 0,90.
+    const row = { id: 'tx_audit174', type: 'expense', amount: -100_000, currency: 'USD', amount_eur: -95_000, fx_rate: 0.95, fx_date: '2026-11-10', occurred_at: '2026-11-10T12:00:00+08:00', occurred_utc: '2026-11-10T04:00:00.000Z', merchant: 'Storica', status: 'confirmed', source: 'manual', created_at: '2026-11-10T04:00:00.000Z', updated_at: '2026-11-10T04:00:00.000Z' };
+    await c.post('/api/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 });
+    await c.post('/api/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: [row], maps: {} });
+    const id = (await items(c)).find((t) => t.merchant === 'Storica').id;
+    expect((await c.put(`/api/transactions/${id}`, { occurred_at: '2026-11-10 12:10:00' })).status).toBe(200);
+    expect((await c.get(`/api/transactions/${id}`)).json.amount_eur).toBe(-95_000);
+    await c.put(`/api/transactions/${id}`, { amount: 200 });
+    expect((await c.get(`/api/transactions/${id}`)).json.amount_eur).toBe(-190_000);
+  });
+});
