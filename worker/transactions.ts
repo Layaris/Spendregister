@@ -714,6 +714,11 @@ transactionsApi.post('/:id/confirm', async (c) => {
   if (!row) notFound();
   await checkOwned(db, 'categories', b.category_id, u);
   const category = b.category_id ?? row.category_id;
+  // Un'entrata prende solo categorie di entrata e una spesa solo di spesa (caso 107).
+  if (b.category_id && (row.type === 'expense' || row.type === 'income')) {
+    const k = await db.prepare('SELECT kind FROM categories WHERE id = ? AND user_id = ?').bind(b.category_id, u).first<{ kind: string }>();
+    if (k && k.kind !== row.type) bad(row.type === 'income' ? 'Per un’entrata scegli una categoria di entrata' : 'Per una spesa scegli una categoria di spesa');
+  }
   const nature = row.nature ?? (await defaultNature(db, category));
   let reasons = reasonList(row.review_reason).filter((r) => !SOLVED_BY_CATEGORY(r));
   let fx: { amount_eur: number; fx_rate: number | null; fx_date: string | null } | null = null;

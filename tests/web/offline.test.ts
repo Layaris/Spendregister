@@ -156,3 +156,53 @@ describe('CSV dei movimenti', () => {
     expect(rows[1][5]).toBe('0.00');
   });
 });
+
+describe('CSV e doppioni', () => {
+  it('109 · dal CSV si ricostruiscono dettaglio e totale contato: il possibile doppione è indicato', async () => {
+    const { backupToCsv } = await import('../../src/backup');
+    const tx = (id: string, dup: string | null) => ({ id, occurred_at: '2026-11-20', occurred_utc: `2026-11-20T0${id}`, type: 'expense', amount: -1250, currency: 'EUR', amount_eur: -1250, fx_rate: 1, status: dup ? 'review' : 'confirmed', duplicate_of: dup });
+    const csv = backupToCsv({ format: 'ledgy-backup', version: 1, exported_at: 'x', tables: { categories: [], accounts: [], labels: [], transaction_labels: [], transactions: [tx('1', null), tx('2', null), tx('3', '1')] } } as any);
+    const [head, ...lines] = csv.split('\n').map((l) => l.split(';'));
+    const col = (n: string) => head.indexOf(n);
+    const counted = lines.filter((r) => r[col('nei_totali')] === 'sì').reduce((a, r) => a + Number(r[col('importo_eur')]), 0);
+    expect(counted).toBeCloseTo(-2.5);
+    expect(lines.find((r) => r[col('id')] === '3')![col('doppione_di')]).toBe('1');
+  });
+});
+
+describe('backup letto mentre un altro telefono scrive', () => {
+  it('88 · la spesa senza il suo conto fa rileggere; se resta incoerente il backup si ferma', async () => {
+    const { exportBackup } = await import('../../src/backup');
+    let round = 0;
+    const page = (rows: unknown[]) => ({ status: 200, body: { rows, next: null } });
+    // Primo giro: i conti si leggono prima che l'altro telefono crei «Altro dispositivo», i movimenti dopo.
+    handler = (p) => {
+      if (p.includes('table=settings')) round++;
+      if (p.includes('table=accounts')) return page(round === 1 ? [{ id: 'acc_1' }] : [{ id: 'acc_1' }, { id: 'acc_altro' }]);
+      if (p.includes('table=transactions')) return page([{ id: 'tx_8', account_id: 'acc_altro' }]);
+      return page([]);
+    };
+    const b = await exportBackup();
+    expect(round).toBe(2);
+    expect(b.tables.accounts.map((a) => a.id)).toContain('acc_altro');
+    handler = (p) => (p.includes('table=transactions') ? page([{ id: 'tx_8', account_id: 'acc_sparito' }]) : page([]));
+    await expect(exportBackup()).rejects.toThrow('i dati sono cambiati durante la copia');
+  });
+});
+
+describe('modifiche fatte senza rete', () => {
+  it('96 · la nota scritta offline resta sul telefono, si rilegge e parte una volta sola', async () => {
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    expect(ob.queueEdit('tx_1', { note: 'Nota scritta in viaggio' })).toBe(true);
+    expect(ob.editFor('tx_1')).toEqual({ note: 'Nota scritta in viaggio' });
+    handler = () => ({ status: 599, body: { error: 'Server non raggiungibile' } });
+    expect(await ob.flushEdits()).toBe(0);
+    expect(ob.pendingEdits()).toHaveLength(1);
+    handler = () => ({ status: 200, body: { ok: true } });
+    expect(await ob.flushEdits()).toBe(1);
+    expect(calls.filter((c) => c.path === '/transactions/tx_1').map((c) => c.body)).toEqual([{ note: 'Nota scritta in viaggio' }, { note: 'Nota scritta in viaggio' }]);
+    expect(ob.pendingEdits()).toEqual([]);
+    expect(await ob.flushEdits()).toBe(0);
+  });
+});

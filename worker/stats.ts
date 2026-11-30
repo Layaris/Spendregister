@@ -102,16 +102,21 @@ statsApi.get('/balance', async (c) => {
   if (!range) return c.json({ series: [] });
   const db = c.env.DB;
   const u = uid(c);
-  const { results: accounts } = await db.prepare('SELECT currency, initial_balance FROM accounts WHERE user_id = ? AND initial_balance <> 0').bind(u).all<{ currency: string; initial_balance: number }>();
+  // `scope=active`: solo i conti attivi, come il totale della Home, così valore, curva e variazione hanno lo stesso
+  // perimetro (caso 59). Senza: tutto lo storico (Statistiche), conti archiviati e movimenti senza conto compresi.
+  const active = c.req.query('scope') === 'active';
+  const acc = active ? ' AND archived = 0' : '';
+  const { results: accounts } = await db.prepare(`SELECT currency, initial_balance FROM accounts WHERE user_id = ? AND initial_balance <> 0${acc}`).bind(u).all<{ currency: string; initial_balance: number }>();
   let initial = 0;
   for (const a of accounts) {
     const rate = await getEurRate(db, a.currency, new Date().toISOString().slice(0, 10));
     initial += rate ? Math.round(a.initial_balance * rate.eurPerUnit) : 0;
   }
+  const inActive = active ? ' AND account_id IN (SELECT id FROM accounts WHERE user_id = ?1 AND archived = 0)' : '';
   // Saldo prima dell'inizio = totale di sempre (tabella dei totali) − movimenti da `start` in poi: niente somma di tutto lo storico.
-  const all = await db.prepare('SELECT COALESCE(SUM(amount_eur), 0) AS v FROM account_totals WHERE user_id = ?').bind(u).first<{ v: number }>();
+  const all = await db.prepare(`SELECT COALESCE(SUM(amount_eur), 0) AS v FROM account_totals WHERE user_id = ?1${inActive}`).bind(u).first<{ v: number }>();
   const { results } = await db
-    .prepare('SELECT substr(occurred_at, 1, 10) AS day, SUM(amount_eur) AS delta FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at >= ? GROUP BY day ORDER BY day')
+    .prepare(`SELECT substr(occurred_at, 1, 10) AS day, SUM(amount_eur) AS delta FROM transactions WHERE user_id = ?1 AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at >= ?2${inActive} GROUP BY day ORDER BY day`)
     .bind(u, range.start).all<{ day: string; delta: number }>();
   const after = results.reduce((sum, row) => sum + row.delta, 0);
   return c.json({ series: balanceSeries(range, initial + (all?.v ?? 0) - after, results) });

@@ -123,3 +123,44 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
   }
   return sent;
 }
+
+// ---- Modifiche fatte senza rete nel dettaglio di un movimento (caso 96) ----
+// Restano sul telefono, si vedono riaprendo il movimento e partono una volta sola appena il server risponde.
+const EDITS = 'ledgy-edits';
+export interface PendingEdit { id: string; patch: Record<string, unknown>; owner?: string; at: string }
+
+export function pendingEdits(): PendingEdit[] {
+  try { return JSON.parse(localStorage.getItem(EDITS) ?? '[]') as PendingEdit[]; } catch { return []; }
+}
+function writeEdits(list: PendingEdit[]) {
+  try {
+    if (list.length) localStorage.setItem(EDITS, JSON.stringify(list)); else localStorage.removeItem(EDITS);
+    for (const notify of listeners) notify(pending().length);
+    return true;
+  } catch { return false; }
+}
+/** Unisce la modifica a quelle già in attesa per lo stesso movimento (l'ultima vince campo per campo). */
+export function queueEdit(id: string, patch: Record<string, unknown>) {
+  const list = pendingEdits();
+  const old = list.find((e) => e.id === id);
+  const next = { id, patch: { ...(old?.patch ?? {}), ...patch }, owner: old?.owner ?? owner ?? undefined, at: new Date().toISOString() };
+  return writeEdits([...list.filter((e) => e.id !== id), next]);
+}
+export const editFor = (id: string) => pendingEdits().find((e) => e.id === id && (!e.owner || e.owner === owner))?.patch ?? null;
+
+/** Manda le modifiche in attesa di questo account. Rifiutate (es. movimento tolto): si scartano dicendolo. */
+export async function flushEdits(onRejected?: (msg: string) => void): Promise<number> {
+  if (!owner) return 0;
+  let sent = 0;
+  for (const e of pendingEdits().filter((x) => !x.owner || x.owner === owner)) {
+    try {
+      await api(`/transactions/${encodeURIComponent(e.id)}`, { method: 'PUT', json: e.patch });
+    } catch (err) {
+      if (!(err instanceof ApiError) || isUnreachable(err) || [401, 403, 408, 429].includes(err.status)) break;
+      onRejected?.(`Una modifica fatta senza rete non è stata accettata: ${err.message}`);
+    }
+    writeEdits(pendingEdits().filter((x) => x.id !== e.id || x.at !== e.at));
+    sent++;
+  }
+  return sent;
+}

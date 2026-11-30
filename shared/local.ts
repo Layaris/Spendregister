@@ -372,16 +372,19 @@ export class LocalDb {
     const range = balanceRange(q, civilToday(q.today, now));
     if (!range) return { series: [] };
     let initial = 0;
+    const active = q.scope === 'active';
+    const activeIds = new Set(this.rows('accounts').filter((a) => !a.archived).map((a) => a.id));
+    const inScope = (t: Row) => !active || activeIds.has(t.account_id);
     for (const a of this.rows('accounts')) {
-      if (!a.initial_balance) continue;
+      if (!a.initial_balance || (active && a.archived)) continue;
       const rate = a.currency === 'EUR' ? 1 : this.extras.rates[a.currency] ?? null;
       initial += rate ? Math.round(a.initial_balance * rate) : 0;
     }
-    const all = sumBy(this.rows('transactions').filter(live), (t) => t.amount_eur);
+    const all = sumBy(this.rows('transactions').filter((t) => live(t) && inScope(t)), (t) => t.amount_eur);
     const deltas = new Map<string, number>();
     let after = 0;
     for (const t of this.period(range.start, null)) {
-      if (!live(t)) continue;
+      if (!live(t) || !inScope(t)) continue;
       const d = t.occurred_at.slice(0, 10);
       deltas.set(d, (deltas.get(d) ?? 0) + t.amount_eur);
       after += t.amount_eur;

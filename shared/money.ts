@@ -48,7 +48,8 @@ const SPACES = /[\s  '’]/g;
  * milleduecento o uno virgola due.
  */
 export function parseAmount(input: string, currency?: string): ParsedAmount | null {
-  let s = input.trim().replace(/^[+-]/, '');
+  // Anche il segno meno tipografico «−» che l'app mostra (caso 46).
+  let s = input.trim().replace(/^[+\-\u2212]\s*/, '');
   let multiplier = 1;
   const suffix = s.match(/^(.*?)\s*(k|rb|ribu|jt|juta|m)$/i);
   if (suffix && /\d/.test(suffix[1])) {
@@ -160,4 +161,11 @@ export function displayValue(t: { currency: string; amount: number; amount_eur: 
   if (t.currency === cur) return t.amount;
   const x = t.amount_eur * perEur;
   return Math.sign(x) * Math.round(Math.abs(x));
+}
+
+/** Importo con segno scritto dall'utente («-10», «−10,00», «1.234,56»), o null se non è un importo (caso 46). */
+export function parseSignedAmount(input: string, currency?: string): number | null {
+  const v = parseAmount(input, currency);
+  if (!v) return null;
+  return /^\s*[-\u2212]/.test(input) ? -v.value : v.value;
 }

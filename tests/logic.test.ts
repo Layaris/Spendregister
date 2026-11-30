@@ -496,3 +496,16 @@ describe('audit 30 nov · ora spostando una spesa (caso 15)', async () => {
     expect(movedOccurredAt('2026-01-12T09:30:00+08:00', '2026-07-12T09:30', 'Europe/Rome')).toBe('2026-07-12T09:30:00+08:00');
   });
 });
+
+describe('audit 30 nov · importi scritti nei conti (caso 46)', async () => {
+  const { parseSignedAmount } = await import('../shared/money');
+  it('accetta i separatori italiani e il segno meno dell’app; rifiuta il testo', () => {
+    expect(parseSignedAmount('1.234,56', 'EUR')).toBe(1234.56);
+    expect(parseSignedAmount('1234,56', 'EUR')).toBe(1234.56);
+    expect(parseSignedAmount('−10,00', 'EUR')).toBe(-10);
+    expect(parseSignedAmount('−10', 'EUR')).toBe(-10);
+    expect(parseSignedAmount('-10,00', 'EUR')).toBe(-10);
+    expect(parseSignedAmount('1.234', 'EUR')).toBe(1234);
+    expect(parseSignedAmount('abc', 'EUR')).toBeNull();
+  });
+});

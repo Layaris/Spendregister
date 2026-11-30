@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, clearCache, getOffline, onOffline, setUnauthorizedHandler } from './api';
 import { clearLocal, sync } from './localcopy';
-import { adoptPending, dropPending, flushOutbox, onOutbox, outboxState, pending, setOutboxOwner, waitingLabel } from './outbox';
+import { adoptPending, dropPending, flushEdits, flushOutbox, pendingEdits, onOutbox, outboxState, pending, setOutboxOwner, waitingLabel } from './outbox';
 import { Icon } from './icons';
 import { Add } from './pages/Add';
 import { Capture } from './pages/Capture';
@@ -96,6 +96,7 @@ function ConnectionBanner() {
   useEffect(() => onOutbox(() => setTick((t) => t + 1)), []);
   useEffect(() => {
     const send = async () => {
+      if (pendingEdits().length && await flushEdits((msg) => store.toast(msg))) await store.refresh().catch(() => {});
       if (!outboxState().waiting.length) return;
       const sent = await flushOutbox((msg) => store.toast(msg));
       if (sent) { store.toast(sent === 1 ? 'Inviato il movimento in attesa' : `Inviati ${sent} movimenti in attesa`); await store.refresh().catch(() => {}); }
@@ -107,7 +108,8 @@ function ConnectionBanner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const { waiting, rejected, others } = outboxState();
-  if (!conn.offline && !waiting.length && !rejected.length && !others.length) return null;
+  const edits = pendingEdits().length;
+  if (!conn.offline && !waiting.length && !rejected.length && !others.length && !edits) return null;
   const time = conn.since ? new Date(conn.since).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
   return (
     <div className="conn" role="status">
@@ -115,6 +117,7 @@ function ConnectionBanner() {
       <span>
         {conn.offline ? <>Server non raggiungibile{time ? <>: dati del {time}</> : null}.</> : null}
         {waiting.length ? <> {waitingLabel(waiting)}: parte da sola appena il server risponde.</> : conn.offline ? ' Le spese che aggiungi restano sul telefono e partono da sole.' : null}
+        {edits ? <> {edits === 1 ? '1 modifica in attesa' : `${edits} modifiche in attesa`} di invio.</> : null}
         {/* Rifiutate dal server (caso 02): restano qui finché non si correggono, con lo stesso codice. */}
         {rejected.map((p) => (
           <span key={p.client_id} style={{ display: 'block' }}>

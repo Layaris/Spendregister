@@ -1,5 +1,5 @@
 // Backup locali: il file si compone e si legge qui nel browser, il server lavora a pagine.
-import { backupProblem, runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
+import { backupProblem, missingRefs, runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
 import { api, ApiError } from './api';
 
 export const TABLE_ORDER = ['settings', 'accounts', 'categories', 'labels', 'rules', 'parsers', 'devices', 'transactions', 'transaction_labels', 'captures', 'favorites', 'capture_sources', 'budgets', 'trips', 'trip_items', 'recurring', 'card_settings', 'merchant_aliases'] as const;
@@ -15,6 +15,18 @@ export interface Backup {
 export type Progress = (label: string) => void;
 
 export async function exportBackup(onProgress: Progress = () => {}): Promise<Backup> {
+  // Se durante la lettura un altro dispositivo aggiunge un conto e una spesa, il file avrebbe la spesa senza il conto:
+  // si rilegge, e se non torna ancora ci si ferma invece di consegnare un file incoerente (caso 88).
+  for (let attempt = 0; ; attempt++) {
+    const b = await readAll(onProgress);
+    const gaps = missingRefs(b.tables);
+    if (!gaps.length) return b;
+    if (attempt >= 2) throw new Error(`Backup interrotto: i dati sono cambiati durante la copia (${gaps.slice(0, 3).join(', ')}). Riprova tra poco.`);
+    onProgress('I dati sono cambiati durante la copia: rileggo…');
+  }
+}
+
+async function readAll(onProgress: Progress): Promise<Backup> {
   const tables: Record<string, Row[]> = {};
   for (const t of TABLE_ORDER) {
     const rows: Row[] = [];
@@ -53,7 +65,7 @@ export function backupToCsv(b: Backup): string {
     const k = tl.transaction_id as string;
     labelsOf.set(k, [...(labelsOf.get(k) ?? []), labelName.get(tl.label_id as string) ?? '']);
   }
-  const cols = ['data', 'tipo', 'conto', 'importo', 'valuta', 'importo_eur', 'tasso', 'merchant', 'testo_originale', 'categoria', 'categoria_madre', 'natura', 'nota', 'carta', 'fonte', 'stato', 'etichette'];
+  const cols = ['data', 'tipo', 'conto', 'importo', 'valuta', 'importo_eur', 'tasso', 'merchant', 'testo_originale', 'categoria', 'categoria_madre', 'natura', 'nota', 'carta', 'fonte', 'stato', 'etichette', 'id', 'doppione_di', 'nei_totali'];
   const esc = (v: unknown) => {
     if (v == null) return '';
     const s = String(v);
@@ -69,6 +81,8 @@ export function backupToCsv(b: Backup): string {
       // Senza cambio il controvalore è sconosciuto, non zero: cella vuota (caso 18). Uno zero vero resta 0.00.
       t.currency !== 'EUR' && t.fx_rate == null && Number(t.amount) !== 0 ? '' : (Number(t.amount_eur) / 1000).toFixed(2), t.fx_rate ?? '', t.merchant, t.merchant_raw, cat?.name ?? '', parent?.name ?? '',
       t.nature, t.note, t.card, t.source, t.status, (labelsOf.get(t.id as string) ?? []).join('|'),
+      // Un possibile doppione non conta nei totali di Ledgy: lo si dice e si indica di quale movimento (caso 109).
+      t.id, t.duplicate_of ?? '', t.duplicate_of || t.type === 'transfer' ? 'no' : 'sì',
     ].map(esc).join(';'));
   }
   return lines.join('\n');

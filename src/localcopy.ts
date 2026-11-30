@@ -6,6 +6,7 @@ import { LOCAL_TABLES, LocalDb, type LocalSnapshot, type Row, type SyncResponse 
 import { toMilli, roundMilli } from '../shared/money';
 import { pending } from './outbox';
 import { provisionalRows } from './pendingRows';
+import { missingRefs } from '../shared/restore';
 import type { HomeAppearance } from './api';
 
 const IDB = 'ledgy-copy';
@@ -167,8 +168,16 @@ async function runSync(): Promise<void> {
     if (mine !== gen) return; // nel frattempo si è usciti o cambiato account
     let changed: boolean;
     if (r.reset || !db || r.user_id !== db.extras.user_id) {
-      const fresh = await downloadAll(r);
+      let fresh = await downloadAll(r);
       if (mine !== gen) return;
+      // Un altro dispositivo ha scritto durante il primo scaricamento (caso 88): i cambi dopo il cursore iniziale si
+      // applicano subito, così la copia non resta con una spesa senza il suo conto.
+      for (let i = 0; i < 3 && missingRefs(fresh.snapshot().tables).length; i++) {
+        const more = await getJson<SyncResponse>(`/sync?since=${fresh.cursor}`);
+        if (mine !== gen) return;
+        if (more.reset) fresh = await downloadAll(more);
+        else fresh.apply(more);
+      }
       db = fresh;
       changed = true;
     } else changed = db.apply(r);

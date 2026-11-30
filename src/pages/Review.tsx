@@ -22,16 +22,30 @@ export function Review() {
     }
   };
 
-  const ready = list.data?.items.filter((t) => t.category_id && !t.duplicate_of && !t.review_choices.length).length ?? 0;
+  // Si confermano esattamente quelli mostrati come pronti (caso 38: oltre i 200 in elenco il server ne confermava di più).
+  const readyIds = list.data?.items.filter((t) => t.category_id && !t.duplicate_of && !t.review_choices.length && !t.review_reason?.includes('Cambio non disponibile')).map((t) => t.id) ?? [];
+  const ready = readyIds.length;
+  const confirmReady = async () => {
+    const r = await api<{ confirmed: number }>('/transactions/confirm-ready', { method: 'POST', json: { ids: readyIds } });
+    return r.confirmed;
+  };
 
   return (
     <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 16 }}>
       <TopBar backTo="/" right={ready > 0 ? (
-        <button className="btn" onClick={() => act(() => api('/transactions/confirm-ready', { method: 'POST' }), `Confermati ${ready}`)}>Conferma i {ready} pronti</button>
+        <button className="btn" onClick={async () => {
+          setError(null);
+          try {
+            const n = await confirmReady();
+            store.toast(n === 1 ? 'Confermato 1 movimento' : `Confermati ${n} movimenti`);
+            await store.refresh();
+            list.reload();
+          } catch (e) { setError((e as Error).message); }
+        }}>Conferma i {ready} pronti</button>
       ) : undefined} />
       <div className="stack" style={{ gap: 4 }}>
         <h1 className="page-title">Da rivedere</h1>
-        <p className="lead">{list.data ? (list.data.items.length ? `${list.data.items.length} movimenti aspettano una tua scelta.` : 'Niente da rivedere.') : ''}</p>
+        <p className="lead">{list.data ? (list.data.items.length ? `${Math.max(store.review_count, list.data.items.length)} movimenti aspettano una tua scelta${store.review_count > list.data.items.length ? ` (qui i primi ${list.data.items.length})` : ''}.` : 'Niente da rivedere.') : ''}</p>
       </div>
       <ErrorBox error={error ?? list.error} />
       {!list.data ? <Loading /> : list.data.items.map((t) => (
@@ -80,7 +94,8 @@ function ReviewCard({ t, onConfirm, onMerge, onKeep, onDelete }: { t: Tx; onConf
         </div>
       ) : (
         <div className="stack" style={{ gap: 8 }}>
-          <CategorySelect value={category} onChange={setCategory} kind={t.amount_eur > 0 ? 'all' : 'expense'} />
+          {/* Categorie dal tipo del movimento, non dal controvalore (caso 107: un'entrata senza cambio valeva 0 €). */}
+          <CategorySelect value={category} onChange={setCategory} kind={t.type === 'income' ? 'income' : 'expense'} />
           <div className="row" style={{ gap: 8 }}>
             <button className="btn primary grow" disabled={!category} onClick={() => onConfirm(category)}>Conferma {category ? catName(category) : ''}</button>
             <button className="btn" onClick={onDelete} aria-label="Scarta il movimento"><Icon name="trash" size={18} /></button>

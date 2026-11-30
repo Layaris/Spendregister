@@ -77,7 +77,7 @@ export function Home() {
   const period = periodOf(spec);
   const today = localDay();
   const stats = useApi<Stats>(`/stats?from=${period.from}&to=${period.to}&today=${today}`, [store.review_count]);
-  const balance = useApi<{ series: Array<{ day: string; balance: number }> }>(on('balance') ? `/stats/balance?days=30&today=${today}` : null, [store.review_count]);
+  const balance = useApi<{ series: Array<{ day: string; balance: number }> }>(on('balance') ? `/stats/balance?days=30&scope=active&today=${today}` : null, [store.review_count]);
   // Una volta sola: chi aveva già una disposizione salvata riceve in cima le schede del mockup (saldo, budget, conti…).
   useEffect(() => {
     let done = false;

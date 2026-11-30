@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { TripRowForTx } from './Trips';
 import { RecurringRowForTx } from './Recurring';
-import { api, type TxDetail as Detail } from '../api';
+import { api, isUnreachable, type TxDetail as Detail } from '../api';
+import { editFor, queueEdit } from '../outbox';
 import { back } from '../router';
 import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
@@ -29,8 +30,11 @@ export function TxDetail({ id }: { id: string }) {
   useEffect(() => {
     if (!t) return;
     // Importo senza separatore delle migliaia: «12.345» in KWD non si rilegge come 12,345 (caso 12).
+    // Modifiche fatte senza rete e non ancora partite: si vedono riaprendo il movimento (caso 96).
+    const held = editFor(t.id) ?? {};
+    const pick = (k: string, v: string) => (k in held ? String(held[k] ?? '') : v);
     const fresh = {
-      merchant: t.merchant ?? '', note: t.note ?? '', labels: t.labels.join(', '), when: t.occurred_at.slice(0, 16), card: t.card ?? '',
+      merchant: pick('merchant', t.merchant ?? ''), note: pick('note', t.note ?? ''), labels: t.labels.join(', '), when: t.occurred_at.slice(0, 16), card: t.card ?? '',
       amount: new Intl.NumberFormat('it-IT', { maximumFractionDigits: 3, useGrouping: false }).format(Math.abs(t.amount) / 1000),
     };
     setForm((prev) => {
@@ -53,6 +57,11 @@ export function TxDetail({ id }: { id: string }) {
       await store.refresh();
       store.toast(msg);
     } catch (e) {
+      // Senza rete le modifiche di testo restano sul telefono e partono da sole (caso 96).
+      if (isUnreachable(e) && Object.keys(patch).every((k) => ['note', 'merchant', 'card', 'labels'].includes(k)) && queueEdit(t.id, patch)) {
+        store.toast('Modifica salvata sul telefono: parte appena il server risponde');
+        return;
+      }
       setErr((e as Error).message);
     }
   };

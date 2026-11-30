@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { parseAmount } from '../../shared/money';
+import { parseAmount, parseSignedAmount } from '../../shared/money';
 import { TIMEZONES } from '../../shared/time';
 import { api, clearCache } from '../api';
 import { dropPending, outboxState, pending } from '../outbox';
@@ -152,16 +152,20 @@ function Accounts() {
   };
   /** Saldo vero → correzione del saldo per la differenza (non è una spesa né un'entrata: non tocca statistiche e budget). */
   const correct = (id: string, currency: string, balance: number) => {
-    const v = parseAmount(edit.target, currency);
-    if (!v) { setError('Importo non valido'); return; }
-    const negative = edit.target.trim().startsWith('-') || edit.target.trim().startsWith('−');
-    const target = negative ? -v.value : v.value;
+    const target = parseSignedAmount(edit.target, currency);
+    if (target == null) { setError('Importo non valido'); return; }
+    // Spese di questo conto ancora sul telefono: la correzione si farebbe su un saldo che non le conta (caso 45).
+    const held = outboxState().waiting.filter((p) => p.json.account_id === id);
+    if (held.length) { setError(`${held.length === 1 ? 'C’è 1 movimento' : `Ci sono ${held.length} movimenti`} di questo conto in attesa di invio: correggi il saldo quando sono partiti.`); return; }
     if (Math.round(target * 1000) === balance) { setEdit({ ...edit, target: '' }); return; }
     run(() => api('/accounts/' + id + '/adjust', { method: 'POST', json: { balance: target } }), 'Saldo corretto: non conta come spesa né come entrata')
       .then((ok) => ok && setEdit({ ...edit, target: '' }));
   };
   const add = async () => {
-    const ok = await run(() => api('/accounts', { method: 'POST', json: { name: acc.name, currency: acc.currency, initial_balance: Number(acc.initial_balance.replace(',', '.')) || 0 } }), 'Conto aggiunto');
+    // Stessa lettura degli importi del resto dell'app: «1.234,56» non diventa 0 e «abc» non passa (caso 46).
+    const initial = acc.initial_balance.trim() ? parseSignedAmount(acc.initial_balance, acc.currency) : 0;
+    if (initial == null) { setError(`«${acc.initial_balance}» non è un importo`); return; }
+    const ok = await run(() => api('/accounts', { method: 'POST', json: { name: acc.name, currency: acc.currency, initial_balance: initial } }), 'Conto aggiunto');
     if (ok) { setAdding(false); setAcc({ name: '', currency: 'EUR', initial_balance: '' }); }
   };
 

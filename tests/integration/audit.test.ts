@@ -1094,3 +1094,22 @@ describe('audit 30 nov · filtri, statistiche e budget', () => {
     }
   });
 });
+
+describe('audit 30 nov · saldo della Home', () => {
+  it('59 · valore, curva e variazione della Home sugli stessi conti attivi; Statistiche tengono lo storico', async () => {
+    const c = await guest();
+    const a = (await c.post('/api/accounts', { name: 'Attivo', currency: 'EUR', initial_balance: 100 })).json.id;
+    const b = (await c.post('/api/accounts', { name: 'Da archiviare', currency: 'EUR', initial_balance: 500 })).json.id;
+    await c.post('/api/transactions', { type: 'income', amount: 100, currency: 'EUR', merchant: 'Entrata', account_id: b, occurred_at: '2026-11-25 10:00:00' });
+    await c.put(`/api/accounts/${b}`, { archived: true });
+    const boot = (await c.get('/api/bootstrap')).json;
+    const cash = boot.accounts.find((x: any) => x.name === 'Contanti');
+    const total = boot.accounts.filter((x: any) => !x.archived).reduce((s: number, x: any) => s + x.balance_eur, 0);
+    const home = await same(c, '/stats/balance?days=30&scope=active&today=2026-11-30');
+    expect(home.series.at(-1).balance).toBe(total);
+    expect(home.series[0].balance).toBe(home.series.at(-1).balance); // nessuna variazione dovuta al conto escluso
+    const hist = await same(c, '/stats/balance?days=30&today=2026-11-30');
+    expect(hist.series.at(-1).balance - hist.series[0].balance).toBe(100_000);
+    void a; void cash;
+  });
+});
