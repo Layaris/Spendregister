@@ -7,3 +7,6 @@ CREATE TABLE capture_claims (
   created_at TEXT NOT NULL,
   PRIMARY KEY (user_id, hash)
 ) WITHOUT ROWID;
+
+-- Caso 40: data effettiva della quotazione (il venerdì per una richiesta del sabato), distinta dalla data richiesta.
+ALTER TABLE fx_rates ADD COLUMN rate_date TEXT;

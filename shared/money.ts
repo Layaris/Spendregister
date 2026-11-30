@@ -104,7 +104,9 @@ export const fromMilli = (milli: number): number => milli / 1000;
 /** Arrotonda un importo in millesimi ai decimali della valuta. */
 export function roundMilli(milli: number, currency: string): number {
   const step = 10 ** (3 - currencyDecimals(currency));
-  return Math.round(milli / step) * step;
+  // Arrotondamento simmetrico: una spesa e un rimborso uguali danno controvalori opposti (caso 13).
+  const r = Math.round(Math.abs(milli) / step) * step;
+  return milli < 0 && r ? -r : r;
 }
 
 /** Controllo ripreso dal comando iPhone: l'importo letto deve comparire davvero nel testo. */

@@ -190,23 +190,29 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
 
   // Prelievo al bancomat (o cambio valuta): i soldi passano dal conto principale ai contanti della valuta prelevata.
   // Non è una spesa: la spesa vera arriva quando si pagano i contanti. Si spegne in Funzioni (atm_transfer).
-  if (parsed.direction !== 'income' && category === seedId('cat_fin_atm', userId) && !twin && (await accountInfo(db, userId)).features.atm_transfer) {
-    const from = rules.account_id ?? source?.account_id ?? (await defaultAccountId(db, userId));
+  if (parsed.direction !== 'income' && category === seedId('cat_fin_atm', userId) && (await accountInfo(db, userId)).features.atm_transfer) {
     const cash = await cashAccountFor(db, userId, parsed.currency);
+    const learned = rules.account_id ?? source?.account_id ?? null;
+    // Conto da cui si preleva: mai lo stesso contante in cui entrano i soldi (caso 52). Se non si sa, si chiede.
+    const fallback = await defaultAccountId(db, userId);
+    const from = learned && learned !== cash ? learned : fallback && fallback !== cash && !learned ? fallback : null;
+    const legReasons = [twin ? 'Possibile doppione' : null, from ? null : 'Scegli il conto da cui hai prelevato', conv ? null : 'Cambio non disponibile'].filter(Boolean) as string[];
     const group = newId('trf');
     const abs = Math.abs(amount);
     const absEur = conv ? Math.abs(conv.amount_eur) : 0;
     const leg = (account: string | null, sign: number) => insertTransaction(db, userId, {
       type: 'transfer', account_id: account, amount: abs * sign, currency: parsed.currency, occurred_at: occurred,
       merchant_raw: merchantRaw, merchant: sign > 0 ? `Prelievo ${finalMerchant ?? ''}`.trim() : finalMerchant ?? 'Prelievo', category_id: null, nature: null, card,
-      source: 'capture', status: 'confirmed', transfer_group: group, capture_id: captureId, rule_ids: rules.matched, labels: [],
+      source: 'capture', status: legReasons.length ? 'review' : 'confirmed', review_reason: legReasons.join(' · ') || null, transfer_group: group,
+      // Due prelievi uguali a un minuto: la coppia nuova resta un prelievo, esclusa dai saldi finché non si decide (caso 51).
+      duplicate_of: twin?.id ?? null, capture_id: captureId, rule_ids: rules.matched, labels: [],
       ...(conv ? { amount_eur: absEur * sign, fx_rate: conv.fx_rate, fx_date: conv.fx_date } : { amount_eur: 0 }),
     });
     const inId = await leg(cash, 1);
     await leg(from, -1);
-    await save('created', [parsed.via, `prelievo verso ${parsed.currency === 'EUR' ? 'Contanti' : `Contanti ${parsed.currency}`}`].filter(Boolean).join(' · '), inId);
+    await save(legReasons.length ? 'review' : 'created', [parsed.via, `prelievo verso ${parsed.currency === 'EUR' ? 'Contanti' : `Contanti ${parsed.currency}`}`].filter(Boolean).join(' · '), inId);
     if (deviceId) await db.prepare('UPDATE devices SET last_capture_at = ? WHERE id = ?').bind(nowIso(), deviceId).run();
-    return { status: 'created', capture_id: captureId, transaction_id: inId, summary: `Prelievo ${formatMoney(abs, parsed.currency)}` };
+    return { status: legReasons.length ? 'review' : 'created', capture_id: captureId, transaction_id: inId, summary: `Prelievo ${formatMoney(abs, parsed.currency)}` };
   }
 
   const txId = await insertTransaction(db, userId, {

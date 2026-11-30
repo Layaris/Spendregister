@@ -113,16 +113,21 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
     else if (c.cur === 'JPY' && c.tok.includes('¥') && chinese) c.cur = 'CNY';
   }
   // Saldo disponibile, cashback e simili non sono l'importo dell'operazione (caso 111).
-  const notAmount = (i: number) => /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|cashback|limit|limite)\s*:?\s*[^\d\s]{0,4}\s*$/i
-    .test(text.slice(Math.max(0, i - 40), i + (text.slice(i).match(/^[^\d]*/)?.[0].length ?? 0)));
+  const before = (i: number) => text.slice(Math.max(0, i - 40), i + (text.slice(i).match(/^[^\d]*/)?.[0].length ?? 0));
+  const isBalance = (i: number) => /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|limit|limite)\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
+  const notAmount = (i: number) => isBalance(i) || /cashback\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
   let best: { cur: string; parsed: { value: number; ambiguous: boolean }; index: number; end: number } | null = null;
-  for (const c of candidates) {
-    if (notAmount(c.index)) continue;
-    const parsed = parseAmount(c.num.trim(), c.cur);
-    if (parsed && parsed.value > 0) {
-      best = { cur: c.cur, parsed, index: c.index, end: c.end };
-      break;
+  // Prima gli importi che non sono saldi o cashback; se c'è solo quello (es. "Cashback 2.50 USD credited") vale lui.
+  for (const pass of [true, false]) {
+    for (const c of candidates) {
+      if (pass ? notAmount(c.index) : isBalance(c.index)) continue;
+      const parsed = parseAmount(c.num.trim(), c.cur);
+      if (parsed && parsed.value > 0) {
+        best = { cur: c.cur, parsed, index: c.index, end: c.end };
+        break;
+      }
     }
+    if (best) break;
   }
   if (!best && defaultCurrency) {
     const m = text.match(new RegExp(NUMBER));

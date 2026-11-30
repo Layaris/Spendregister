@@ -2,6 +2,7 @@
 // Ogni funzione rifà la query del server che ha lo stesso percorso (worker/*.ts); i test d'integrazione confrontano
 // le due risposte sullo stesso archivio (tests/integration, "copia completa"). Se cambi una query del server,
 // cambia anche qui.
+import { roundMilli } from './money';
 import { appLabel } from './apps';
 import { balanceRange, balanceSeries } from './balance';
 import { civilToday } from './time';
@@ -188,8 +189,9 @@ export class LocalDb {
         const s = sums.get(a.id) ?? { same: 0, other: 0 };
         const rate = a.currency !== 'EUR' ? rates[a.currency] ?? null : 1;
         const extra = s.other && rate ? Math.round(s.other / rate) : 0;
-        const balance = (a.initial_balance ?? 0) + s.same + extra;
-        return { ...a, balance, balance_eur: rate ? Math.round(balance * rate) : null };
+        const balance = roundMilli((a.initial_balance ?? 0) + s.same + extra, a.currency);
+        // Movimenti in euro su un conto senza cambio: non entrano nel saldo nativo, si dicono a parte (caso 47).
+        return { ...a, balance, balance_eur: rate ? Math.round(balance * rate) : null, unconverted_eur: s.other && !rate ? s.other : 0 };
       }),
       categories: this.rows('categories').filter((c) => !c.archived).sort((a, b) => a.position - b.position || cmp(a.name, b.name)),
       labels: this.rows('labels').sort((a, b) => cmp(a.name, b.name)),

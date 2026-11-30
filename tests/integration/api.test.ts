@@ -1505,7 +1505,7 @@ describe('filtri dei movimenti e viaggi', () => {
     await c.put(`/api/trips/of/${ids.affitto}`, { trip_id: null }); // l'affitto di casa non c'entra
     expect((await c.get(`/api/trips/of/${ids.affitto}`)).json.trip).toBeNull();
     const v = (await c.get(`/api/trips/${trip}`)).json;
-    expect(v).toMatchObject({ days: 6, count: 4, spent: 320_000 + 25_000 + 180_000 + 20 }); // 500 IDR = 0,02 € (centesimi)
+    expect(v).toMatchObject({ days: 6, count: 4, spent: 320_000 + 25_000 + 180_000 + 30 }); // 500 IDR = 0,025 € → 0,03 € (arrotondamento simmetrico, caso 13)
     expect(v.by_category[0]).toMatchObject({ category_id: own.cat_transport_flights, total: 320_000 });
     expect(v.by_currency.map((x: any) => x.currency)).toEqual(['EUR', 'IDR']);
     // Le spese restano nelle loro categorie.
@@ -1727,7 +1727,7 @@ describe('casi segnalati il 17 novembre', () => {
     await c.post('/api/import/wallet/finish', { token: 'wallet-ok', align: start.accounts });
     const acc = (await c.get('/api/bootstrap')).json.accounts.find((a: any) => a.id === usd);
     // 1234,50 € + 500.000 Rp (= 25 €) = 1259,50 € = 1399,44 $ (tassi dei test: USD 0,9 €, IDR 0,00005 €)
-    expect(Math.abs(acc.balance - Math.round((1_234_500 + 25_000) / 0.9))).toBeLessThanOrEqual(2); // arrotondamento per conto
+    expect(Math.abs(acc.balance - Math.round((1_234_500 + 25_000) / 0.9))).toBeLessThanOrEqual(10); // arrotondamento per conto, al centesimo (caso 60)
   });
   it('spese ricorrenti ogni 3 mesi riconosciute; aggiunte a mano con la prossima data; frequenza modificabile', async () => {
     const c = new Client('10.60.0.3');

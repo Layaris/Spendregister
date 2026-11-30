@@ -7,7 +7,7 @@ import { accountInfo, FEATURE_DEFAULTS } from './auth';
 import { getEurRate } from './fx';
 import { upgradeCatalog } from './seed';
 import { addWrites, checkWrites } from './quota';
-import { bad, body, getTimeZone, newId, notFound, nowIso, runBatch, uid, type AppEnv } from './lib';
+import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, runBatch, uid, type AppEnv } from './lib';
 import { checkOwned, convertToEur, insertTransaction, loadRules, ruleInputFromTx, type TxRow } from './transactions';
 import { zonedIso } from '../shared/time';
 
@@ -46,9 +46,11 @@ catalogApi.get('/bootstrap', async (c) => {
       const b = bal.get(a.id as string);
       const rate = b && b.currency !== 'EUR' ? rates.get(b.currency) : 1;
       const extra = b?.other_eur && rate ? Math.round(b.other_eur / rate) : 0;
-      const balance = (b?.initial_balance ?? 0) + (b?.same_cur ?? 0) + extra;
-      // Controvalore in euro al cambio di oggi: la Home somma questi per il saldo totale.
-      return { ...a, balance, balance_eur: rate ? Math.round(balance * rate) : null };
+      // Nella precisione della valuta del conto (caso 60: niente frazioni di rupia).
+      const balance = roundMilli((b?.initial_balance ?? 0) + (b?.same_cur ?? 0) + extra, a.currency as string);
+      // Controvalore in euro al cambio di oggi: la Home somma questi per il saldo totale. Senza cambio la Home lo dice
+      // e mostra a parte gli euro dei movimenti che non si possono riportare nella valuta del conto (caso 47).
+      return { ...a, balance, balance_eur: rate ? Math.round(balance * rate) : null, unconverted_eur: b?.other_eur && !rate ? b.other_eur : 0 };
     }),
     categories: categories.results,
     labels: labels.results,
@@ -71,50 +73,81 @@ catalogApi.post('/accounts', async (c) => {
   return c.json({ id }, 201);
 });
 
-/** Saldo di un conto nella sua valuta: iniziale + movimenti nella stessa valuta + gli altri (in euro) al cambio di oggi. */
-export async function accountBalance(db: D1Database, accountId: string, userId: string): Promise<{ currency: string; balance: number; initial: number } | null> {
+/**
+ * Saldo di un conto nella sua valuta: iniziale + movimenti nella stessa valuta + gli altri (in euro) al cambio di oggi,
+ * arrotondato alla precisione della valuta (caso 60). Con `asOf` esclude i movimenti datati dopo quell'istante (caso 58).
+ */
+export async function accountBalance(db: D1Database, accountId: string, userId: string, asOf?: string): Promise<{ currency: string; balance: number; initial: number; same: number; other: number } | null> {
   const a = await db.prepare(`SELECT a.currency, a.initial_balance,
       COALESCE((SELECT SUM(amount) FROM account_totals WHERE user_id = a.user_id AND account_id = a.id AND currency = a.currency), 0) AS same_cur,
       COALESCE((SELECT SUM(amount_eur) FROM account_totals WHERE user_id = a.user_id AND account_id = a.id AND currency <> a.currency), 0) AS other_eur
     FROM accounts a WHERE a.id = ? AND a.user_id = ?`).bind(accountId, userId).first<{ currency: string; initial_balance: number; same_cur: number; other_eur: number }>();
   if (!a) return null;
-  let other = 0;
-  if (a.other_eur) {
-    const rate = a.currency === 'EUR' ? 1 : (await getEurRate(db, a.currency, new Date().toISOString().slice(0, 10)))?.eurPerUnit;
-    other = rate ? Math.round(a.other_eur / rate) : 0;
+  let same = a.same_cur;
+  let otherEur = a.other_eur;
+  if (asOf) {
+    const f = await db.prepare(`SELECT COALESCE(SUM(CASE WHEN currency = ? THEN amount END), 0) AS same, COALESCE(SUM(CASE WHEN currency <> ? THEN amount_eur END), 0) AS other
+        FROM transactions INDEXED BY tx_account WHERE account_id = ? AND user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_utc > ?`)
+      .bind(a.currency, a.currency, accountId, userId, asOf).first<{ same: number; other: number }>();
+    same -= f?.same ?? 0;
+    otherEur -= f?.other ?? 0;
   }
-  return { currency: a.currency, initial: a.initial_balance, balance: a.initial_balance + a.same_cur + other };
+  let other = 0;
+  if (otherEur) {
+    const rate = a.currency === 'EUR' ? 1 : (await getEurRate(db, a.currency, new Date().toISOString().slice(0, 10)))?.eurPerUnit;
+    other = rate ? Math.round(otherEur / rate) : 0;
+  }
+  return { currency: a.currency, initial: a.initial_balance, same, other, balance: roundMilli(a.initial_balance + same + other, a.currency) };
 }
 
 /**
  * Correggi il saldo: "oggi ho davvero X". La differenza diventa un aggiustamento (non è una spesa né un'entrata:
- * non entra in statistiche, budget, avvisi), visibile tra i movimenti del conto.
+ * non entra in statistiche, budget, avvisi), visibile tra i movimenti del conto. Si confronta con il saldo di adesso:
+ * una spesa datata domani resta per domani (caso 58). Due correzioni simultanee verso lo stesso saldo ne scrivono una
+ * sola (caso 44): l'aggiustamento si inserisce solo se i totali del conto sono ancora quelli letti.
  */
 catalogApi.post('/accounts/:id/adjust', async (c) => {
   const b = await body<{ balance?: number }>(c);
   const db = c.env.DB;
   const u = uid(c);
-  const now = await accountBalance(db, c.req.param('id'), u);
+  const accountId = c.req.param('id');
+  const nowUtc = new Date().toISOString();
+  const totals = await db.prepare('SELECT COALESCE(SUM(amount), 0) AS a, COALESCE(SUM(amount_eur), 0) AS e, COALESCE(SUM(n), 0) AS n FROM account_totals WHERE user_id = ? AND account_id = ?')
+    .bind(u, accountId).first<{ a: number; e: number; n: number }>();
+  const now = await accountBalance(db, accountId, u, nowUtc);
   if (!now) notFound('Conto non trovato');
   const target = Number(b.balance);
   if (!Number.isFinite(target) || Math.abs(target) > 1e13) bad('Saldo non valido');
-  const diff = roundMilli(toMilli(target), now.currency) - now.balance;
+  const diff = roundMilli(roundMilli(toMilli(target), now.currency) - now.balance, now.currency);
   if (!diff) return c.json({ diff: 0 });
-  const today = new Date().toISOString();
-  const fx = await convertToEur(db, diff, now.currency, today);
-  await insertTransaction(db, u, {
-    type: 'transfer', account_id: c.req.param('id'), amount: diff, currency: now.currency, occurred_at: zonedIso(new Date(), await getTimeZone(db, u)),
-    merchant: 'Correzione saldo', merchant_raw: 'Correzione saldo', source: 'adjustment', status: 'confirmed',
-    ...(fx ? { amount_eur: fx.amount_eur, fx_rate: fx.fx_rate, fx_date: fx.fx_date } : { amount_eur: 0 }),
-  });
+  const fx = await convertToEur(db, diff, now.currency, nowUtc);
+  try {
+    await insertTransaction(db, u, {
+      type: 'transfer', account_id: accountId, amount: diff, currency: now.currency, occurred_at: zonedIso(new Date(), await getTimeZone(db, u)),
+      merchant: 'Correzione saldo', merchant_raw: 'Correzione saldo', source: 'adjustment', status: 'confirmed',
+      ...(fx ? { amount_eur: fx.amount_eur, fx_rate: fx.fx_rate, fx_date: fx.fx_date } : { amount_eur: 0 }),
+    }, {
+      sql: `(SELECT COALESCE(SUM(amount), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?
+        AND (SELECT COALESCE(SUM(amount_eur), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?
+        AND (SELECT COALESCE(SUM(n), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?`,
+      binds: [u, accountId, totals?.a ?? 0, u, accountId, totals?.e ?? 0, u, accountId, totals?.n ?? 0],
+    });
+  } catch (e) {
+    if (e instanceof HttpError && e.status === 409) throw new HttpError(409, 'Il saldo è cambiato nel frattempo (un altro dispositivo): ricontrolla e riprova');
+    throw e;
+  }
   return c.json({ diff });
 });
 
 catalogApi.put('/accounts/:id', async (c) => {
   const b = await body<{ name?: string; type?: string; initial_balance?: number; color?: string; archived?: boolean; currency?: string }>(c);
-  const a = await c.env.DB.prepare('SELECT * FROM accounts WHERE id = ? AND user_id = ?').bind(c.req.param('id'), uid(c)).first<Record<string, unknown>>();
+  const db = c.env.DB;
+  const id = c.req.param('id');
+  const u = uid(c);
+  const a = await db.prepare('SELECT * FROM accounts WHERE id = ? AND user_id = ?').bind(id, u).first<Record<string, unknown>>();
   if (!a) notFound();
   if (b.name !== undefined && !b.name.trim()) bad('Nome del conto mancante');
+  if (b.initial_balance != null && !Number.isFinite(Number(b.initial_balance))) bad('Saldo iniziale non valido');
   // Valuta cambiata senza chiudere il conto: il saldo iniziale si converte al cambio di oggi.
   // I movimenti restano nella loro valuta originale.
   let currency = a.currency as string;
@@ -122,19 +155,32 @@ catalogApi.put('/accounts/:id', async (c) => {
   if (b.currency && b.currency.toUpperCase() !== currency) {
     const next = b.currency.toUpperCase();
     if (!/^[A-Z]{3}$/.test(next)) bad('Valuta non valida');
+    const today = new Date().toISOString().slice(0, 10);
+    const [from, to] = await Promise.all([getEurRate(db, currency, today), getEurRate(db, next, today)]);
+    // Senza cambio della valuta nuova i movimenti nelle altre valute sparirebbero dal saldo (caso 47): si rifiuta.
+    const others = await db.prepare('SELECT 1 FROM account_totals WHERE user_id = ? AND account_id = ? AND currency <> ? AND n > 0 LIMIT 1').bind(u, id, next).first();
+    if (others && !to) bad('Cambio non disponibile per questa valuta: riprova più tardi');
     if (initial && b.initial_balance == null) {
-      const today = new Date().toISOString().slice(0, 10);
-      const [from, to] = await Promise.all([getEurRate(c.env.DB, currency, today), getEurRate(c.env.DB, next, today)]);
       if (!from || !to) bad('Cambio non disponibile per questa valuta: riprova più tardi');
       initial = roundMilli(Math.round((initial * from.eurPerUnit) / to.eurPerUnit), next);
     }
     currency = next;
   }
-  await c.env.DB
-    .prepare('UPDATE accounts SET name = ?, type = ?, currency = ?, initial_balance = ?, color = ?, archived = ? WHERE id = ? AND user_id = ?')
-    .bind(b.name?.trim().slice(0, 80) ?? a.name, b.type ?? a.type, currency, initial, b.color ?? a.color,
-      b.archived == null ? a.archived : b.archived ? 1 : 0, c.req.param('id'), uid(c))
-    .run();
+  // Si scrivono solo i campi cambiati (caso 62: rinomina e cambio di valuta da due dispositivi non si annullano);
+  // valuta e saldo iniziale, che dipendono l'uno dall'altro, solo se nessuno li ha cambiati nel frattempo.
+  const sets: string[] = [];
+  const vals: unknown[] = [];
+  const set = (col: string, v: unknown) => { sets.push(`${col} = ?`); vals.push(v); };
+  if (b.name !== undefined) set('name', b.name.trim().slice(0, 80));
+  if (b.type !== undefined) set('type', b.type);
+  if (b.color !== undefined) set('color', b.color);
+  if (b.archived != null) set('archived', b.archived ? 1 : 0);
+  const money = currency !== a.currency || initial !== a.initial_balance;
+  if (money) { set('currency', currency); set('initial_balance', initial); }
+  if (!sets.length) return c.json({ ok: true, currency, initial_balance: initial });
+  const done = await db.prepare(`UPDATE accounts SET ${sets.join(', ')} WHERE id = ? AND user_id = ?${money ? ' AND currency = ? AND initial_balance = ?' : ''} RETURNING 1`)
+    .bind(...vals, id, u, ...(money ? [a.currency, a.initial_balance] : [])).all();
+  if (!done.results.length) throw new HttpError(409, 'Il conto è cambiato nel frattempo: riaprilo e riprova');
   return c.json({ ok: true, currency, initial_balance: initial });
 });
 
