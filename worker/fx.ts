@@ -50,11 +50,12 @@ export async function getEurRate(db: D1Database, currency: string, date: string)
   if (fixed) return fixed[cur] ? { eurPerUnit: fixed[cur], date, source: 'fisso (test)' } : null;
   const today = new Date().toISOString().slice(0, 10);
   const day = date > today ? today : date;
+  // La data restituita è quella effettiva della quotazione (es. il venerdì per un sabato, caso 40), anche dalla cache.
   const cached = await db
-    .prepare('SELECT eur_per_unit, source FROM fx_rates WHERE date = ? AND currency = ?')
+    .prepare('SELECT eur_per_unit, source, rate_date FROM fx_rates WHERE date = ? AND currency = ?')
     .bind(day, cur)
-    .first<{ eur_per_unit: number; source: string }>();
-  if (cached) return { eurPerUnit: cached.eur_per_unit, date: day, source: cached.source };
+    .first<{ eur_per_unit: number; source: string; rate_date: string | null }>();
+  if (cached) return { eurPerUnit: cached.eur_per_unit, date: cached.rate_date ?? day, source: cached.source };
 
   let rate: FxRate | null = null;
   try {
@@ -64,16 +65,18 @@ export async function getEurRate(db: D1Database, currency: string, date: string)
   }
   if (!rate) rate = await fetchFawaz(cur, day);
   if (!rate) {
-    // Ultima risorsa: il tasso più recente già salvato.
+    // Ultima risorsa: il tasso più recente già salvato ma non successivo al giorno del movimento (caso 41): una
+    // quotazione di novembre non vale per una spesa di settembre. Senza quotazioni precedenti il cambio manca.
     const last = await db
-      .prepare('SELECT eur_per_unit, date, source FROM fx_rates WHERE currency = ? ORDER BY date DESC LIMIT 1')
-      .bind(cur)
-      .first<{ eur_per_unit: number; date: string; source: string }>();
-    return last ? { eurPerUnit: last.eur_per_unit, date: last.date, source: `${last.source} (ultimo disponibile)` } : null;
+      .prepare('SELECT eur_per_unit, date, source, rate_date FROM fx_rates WHERE currency = ? AND date <= ? ORDER BY date DESC LIMIT 1')
+      .bind(cur, day)
+      .first<{ eur_per_unit: number; date: string; source: string; rate_date: string | null }>();
+    return last ? { eurPerUnit: last.eur_per_unit, date: last.rate_date ?? last.date, source: `${last.source} (ultimo disponibile)` } : null;
   }
+  const effective = rate.date && rate.date <= day ? rate.date : day;
   await db
-    .prepare('INSERT OR REPLACE INTO fx_rates (date, currency, eur_per_unit, source) VALUES (?, ?, ?, ?)')
-    .bind(day, cur, rate.eurPerUnit, rate.source)
+    .prepare('INSERT OR REPLACE INTO fx_rates (date, currency, eur_per_unit, source, rate_date) VALUES (?, ?, ?, ?, ?)')
+    .bind(day, cur, rate.eurPerUnit, rate.source, effective)
     .run();
-  return { ...rate, date: day };
+  return { ...rate, date: effective };
 }

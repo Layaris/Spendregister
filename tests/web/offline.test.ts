@@ -1,0 +1,208 @@
+// Coda offline, copia provvisoria e backup nel browser (casi 01-11 dell'audit del 30 nov 2026).
+// Niente browser vero: localStorage, fetch e finestra sono finti, il codice è quello dell'app.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+class Mem {
+  data = new Map<string, string>();
+  getItem(k: string) { return this.data.get(k) ?? null; }
+  setItem(k: string, v: string) { this.data.set(k, String(v)); }
+  removeItem(k: string) { this.data.delete(k); }
+  clear() { this.data.clear(); }
+}
+const storage = () => {
+  const m = new Mem();
+  return new Proxy(m, {
+    ownKeys: (t) => [...t.data.keys()],
+    getOwnPropertyDescriptor: (t, k) => (t.data.has(String(k)) ? { enumerable: true, configurable: true, value: t.data.get(String(k)) } : undefined),
+  });
+};
+
+type Handler = (path: string, init: RequestInit) => { status: number; body: unknown };
+let handler: Handler = () => ({ status: 599, body: {} });
+const calls: Array<{ path: string; body: any }> = [];
+
+beforeEach(() => {
+  vi.resetModules();
+  calls.length = 0;
+  vi.stubGlobal('localStorage', storage());
+  vi.stubGlobal('sessionStorage', storage());
+  vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {} });
+  vi.stubGlobal('navigator', {});
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    const path = String(url).replace(/^\/api/, '');
+    if (path.startsWith('/sync')) return new Response('{}', { status: 503, headers: { 'content-type': 'application/json' } });
+    calls.push({ path, body: init.body ? JSON.parse(String(init.body)) : null });
+    const r = handler(path, init);
+    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'content-type': 'application/json' } });
+  });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+const item = (id: string, json: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ client_id: id, json, at: '2026-11-30T10:00:00Z', ...extra });
+
+describe('coda delle spese in attesa', () => {
+  it('01 · un 401 durante il reinvio non toglie la spesa; parte una volta sola rientrando nello stesso account', async () => {
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    await ob.enqueue(item('c12', { type: 'expense', amount: 12, currency: 'EUR' }));
+    await ob.enqueue(item('c7', { type: 'expense', amount: 7, currency: 'EUR' }));
+    handler = () => ({ status: 401, body: { error: 'Sessione scaduta' } });
+    expect(await ob.flushOutbox()).toBe(0);
+    expect(ob.pending().map((p) => p.client_id)).toEqual(['c12', 'c7']);
+    // Rientrato come un altro account (es. un ospite nuovo): le spese non partono lì.
+    ob.setOutboxOwner('usr_ospite');
+    handler = () => ({ status: 201, body: { id: 'tx' } });
+    const before = calls.length;
+    expect(await ob.flushOutbox()).toBe(0);
+    expect(calls.length).toBe(before);
+    expect(ob.outboxState().others).toHaveLength(2);
+    // Di nuovo nel proprio account: partono, con il loro client_id.
+    ob.setOutboxOwner('usr_a');
+    expect(await ob.flushOutbox()).toBe(2);
+    expect(calls.filter((c) => c.path === '/transactions').slice(-2).map((c) => c.body.client_id)).toEqual(['c12', 'c7']);
+    expect(ob.pending()).toEqual([]);
+  });
+  it('01 · le voci delle versioni precedenti (senza proprietario) restano dell’account attivo', async () => {
+    localStorage.setItem('ledgy-outbox', JSON.stringify([item('vecchia', { type: 'expense', amount: 5, currency: 'EUR' })]));
+    const ob = await import('../../src/outbox');
+    expect(await ob.flushOutbox()).toBe(0); // nessun account attivo: non parte
+    expect(ob.pending()).toHaveLength(1);
+    ob.setOutboxOwner('usr_a');
+    handler = () => ({ status: 201, body: { id: 'tx' } });
+    expect(await ob.flushOutbox()).toBe(1);
+  });
+  it('02 · una spesa rifiutata resta da correggere e il successo di un’altra non la copre', async () => {
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    await ob.enqueue(item('rifiutata', { type: 'expense', amount: 9, currency: 'EUR', category_id: 'cat_tolta' }));
+    await ob.enqueue(item('buona', { type: 'expense', amount: 4, currency: 'EUR' }));
+    handler = (_p, init) => (JSON.parse(String(init.body)).client_id === 'rifiutata' ? { status: 400, body: { error: 'Categoria non valida' } } : { status: 201, body: { id: 'tx' } });
+    const msgs: string[] = [];
+    expect(await ob.flushOutbox((m) => msgs.push(m))).toBe(1);
+    const s = ob.outboxState();
+    expect(s.rejected.map((p) => [p.client_id, p.rejected])).toEqual([['rifiutata', 'Categoria non valida']]);
+    expect(s.waiting).toEqual([]);
+    expect(msgs[0]).toContain('ancora sul telefono');
+    // Non riparte da sola; corretta (stesso codice) torna in coda e parte.
+    expect(await ob.flushOutbox()).toBe(0);
+    await ob.enqueue({ ...s.rejected[0], json: { ...s.rejected[0].json, category_id: 'cat_buona' } });
+    handler = () => ({ status: 201, body: { id: 'tx' } });
+    expect(await ob.flushOutbox()).toBe(1);
+    expect(calls.at(-1)!.body).toMatchObject({ client_id: 'rifiutata', category_id: 'cat_buona' });
+  });
+  it('10 · l’avviso chiama le entrate «entrate» e un insieme misto «movimenti»', async () => {
+    const { waitingLabel } = await import('../../src/outbox');
+    const inc = item('e', { type: 'income', amount: 1 });
+    const exp = item('s', { type: 'expense', amount: 1 });
+    expect(waitingLabel([inc])).toBe('1 entrata in attesa');
+    expect(waitingLabel([exp, exp])).toBe('2 spese in attesa');
+    expect(waitingLabel([inc, exp])).toBe('2 movimenti in attesa');
+  });
+});
+
+describe('righe provvisorie della copia', () => {
+  it('04 · se il movimento confermato è già nella copia, la spesa in coda non si conta due volte', async () => {
+    const { provisionalRows } = await import('../../src/pendingRows');
+    const p = item('c20', { type: 'expense', amount: 20, currency: 'EUR' });
+    expect(provisionalRows([p], {}, [])).toHaveLength(1);
+    expect(provisionalRows([p], {}, [{ id: 'tx_1', external_id: 'app:c20', deleted_at: null }])).toEqual([]);
+  });
+  it('09 · la spesa in coda tiene il cambio visto al salvataggio, come il server', async () => {
+    const { provisionalRows } = await import('../../src/pendingRows');
+    const [r] = provisionalRows([item('s', { type: 'expense', amount: 10, currency: 'SGD' }, { rate: 0.65 })], {}, []);
+    expect(r.amount_eur).toBe(-6500);
+    expect(r.fx_rate).toBe(0.65);
+  });
+});
+
+describe('backup e ripristino', () => {
+  it('06 · l’esportazione non usa risposte vecchie: con una pagina in errore si ferma', async () => {
+    const { exportBackup } = await import('../../src/backup');
+    const page = (rows: unknown[]) => ({ status: 200, body: { rows, next: null } });
+    handler = (p) => page(p.includes('table=transactions') ? [{ id: 'tx_1' }] : []);
+    expect((await exportBackup()).tables.transactions).toEqual([{ id: 'tx_1' }]);
+    // La seconda volta la pagina dei movimenti risponde 503: niente file con la copia di prima.
+    handler = (p) => (p.includes('table=transactions') ? { status: 503, body: { error: 'Database occupato' } } : page([]));
+    await expect(exportBackup()).rejects.toThrow('Database occupato');
+  });
+  it('07 · il ripristino si ferma se i dati attuali sono incompleti e controlla gli id alla fine', async () => {
+    const { runRestore, restoreGaps, RestoreNotStarted } = await import('../../shared/restore');
+    const b = { format: 'ledgy-backup', version: 1, tables: { accounts: [], categories: [], transactions: [{ id: 'tx_a' }] } };
+    const post = vi.fn(async () => ({ removed: 0, inserted: 0 })) as any;
+    await expect(runRestore(b, { format: 'ledgy-backup', version: 1, tables: { accounts: [], categories: [] } }, post)).rejects.toBeInstanceOf(RestoreNotStarted);
+    expect(post).not.toHaveBeenCalled();
+    expect(restoreGaps(b, { ...b, tables: { ...b.tables, transactions: [{ id: 'tx_a' }, { id: 'tx_b' }] } })).toEqual({ missing: [], extra: ['tx_b'] });
+    const reread = async () => ({ ...b, tables: { ...b.tables, transactions: [{ id: 'tx_a' }, { id: 'tx_b' }] } });
+    const now = { ...b, tables: { ...b.tables, transactions: [{ id: 'tx_a' }, { id: 'tx_b' }] } };
+    await expect(runRestore(b, now, post, () => {}, reread)).rejects.toThrow('Ripristino incompleto');
+  });
+  it('08 · un file senza la tabella dei movimenti non si usa; le tabelle nuove mancanti valgono vuote', async () => {
+    const { parseBackup } = await import('../../src/backup');
+    const base = { format: 'ledgy-backup', version: 1, exported_at: 'x' };
+    expect(() => parseBackup(JSON.stringify({ ...base, tables: { accounts: [], categories: [] } }))).toThrow('manca movimenti');
+    const ok = parseBackup(JSON.stringify({ ...base, tables: { accounts: [], categories: [], transactions: [] } }));
+    expect(ok.tables.transactions).toEqual([]);
+    expect(ok.tables.merchant_aliases).toEqual([]);
+  });
+});
+
+describe('CSV dei movimenti', () => {
+  it('18 · senza cambio la colonna importo_eur è vuota; uno zero arrotondato resta 0.00', async () => {
+    const { backupToCsv } = await import('../../src/backup');
+    const tx = (id: string, amount: number, currency: string, amount_eur: number, fx_rate: number | null) => ({ id, occurred_at: `2026-11-2${id}`, occurred_utc: `2026-11-2${id}`, type: 'expense', amount, currency, amount_eur, fx_rate });
+    const csv = backupToCsv({ format: 'ledgy-backup', version: 1, exported_at: 'x', tables: { categories: [], accounts: [], labels: [], transaction_labels: [], transactions: [tx('1', -500_000_000, 'VND', 0, null), tx('2', -10_000, 'IDR', 0, 0.00005)] } } as any);
+    const rows = csv.split('\n').slice(1).map((l) => l.split(';'));
+    expect(rows[0][5]).toBe('');
+    expect(rows[1][5]).toBe('0.00');
+  });
+});
+
+describe('CSV e doppioni', () => {
+  it('109 · dal CSV si ricostruiscono dettaglio e totale contato: il possibile doppione è indicato', async () => {
+    const { backupToCsv } = await import('../../src/backup');
+    const tx = (id: string, dup: string | null) => ({ id, occurred_at: '2026-11-20', occurred_utc: `2026-11-20T0${id}`, type: 'expense', amount: -1250, currency: 'EUR', amount_eur: -1250, fx_rate: 1, status: dup ? 'review' : 'confirmed', duplicate_of: dup });
+    const csv = backupToCsv({ format: 'ledgy-backup', version: 1, exported_at: 'x', tables: { categories: [], accounts: [], labels: [], transaction_labels: [], transactions: [tx('1', null), tx('2', null), tx('3', '1')] } } as any);
+    const [head, ...lines] = csv.split('\n').map((l) => l.split(';'));
+    const col = (n: string) => head.indexOf(n);
+    const counted = lines.filter((r) => r[col('nei_totali')] === 'sì').reduce((a, r) => a + Number(r[col('importo_eur')]), 0);
+    expect(counted).toBeCloseTo(-2.5);
+    expect(lines.find((r) => r[col('id')] === '3')![col('doppione_di')]).toBe('1');
+  });
+});
+
+describe('backup letto mentre un altro telefono scrive', () => {
+  it('88 · la spesa senza il suo conto fa rileggere; se resta incoerente il backup si ferma', async () => {
+    const { exportBackup } = await import('../../src/backup');
+    let round = 0;
+    const page = (rows: unknown[]) => ({ status: 200, body: { rows, next: null } });
+    // Primo giro: i conti si leggono prima che l'altro telefono crei «Altro dispositivo», i movimenti dopo.
+    handler = (p) => {
+      if (p.includes('table=settings')) round++;
+      if (p.includes('table=accounts')) return page(round === 1 ? [{ id: 'acc_1' }] : [{ id: 'acc_1' }, { id: 'acc_altro' }]);
+      if (p.includes('table=transactions')) return page([{ id: 'tx_8', account_id: 'acc_altro' }]);
+      return page([]);
+    };
+    const b = await exportBackup();
+    expect(round).toBe(2);
+    expect(b.tables.accounts.map((a) => a.id)).toContain('acc_altro');
+    handler = (p) => (p.includes('table=transactions') ? page([{ id: 'tx_8', account_id: 'acc_sparito' }]) : page([]));
+    await expect(exportBackup()).rejects.toThrow('i dati sono cambiati durante la copia');
+  });
+});
+
+describe('modifiche fatte senza rete', () => {
+  it('96 · la nota scritta offline resta sul telefono, si rilegge e parte una volta sola', async () => {
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    expect(ob.queueEdit('tx_1', { note: 'Nota scritta in viaggio' })).toBe(true);
+    expect(ob.editFor('tx_1')).toEqual({ note: 'Nota scritta in viaggio' });
+    handler = () => ({ status: 599, body: { error: 'Server non raggiungibile' } });
+    expect(await ob.flushEdits()).toBe(0);
+    expect(ob.pendingEdits()).toHaveLength(1);
+    handler = () => ({ status: 200, body: { ok: true } });
+    expect(await ob.flushEdits()).toBe(1);
+    expect(calls.filter((c) => c.path === '/transactions/tx_1').map((c) => c.body)).toEqual([{ note: 'Nota scritta in viaggio' }, { note: 'Nota scritta in viaggio' }]);
+    expect(ob.pendingEdits()).toEqual([]);
+    expect(await ob.flushEdits()).toBe(0);
+  });
+});

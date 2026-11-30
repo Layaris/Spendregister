@@ -28,6 +28,12 @@ export function appLabel(app: string | null | undefined): string | null {
 }
 
 /** Chiave della fonte di una notifica (per ricordare carta e conto): l'app su Android, il titolo su iPhone. */
+/** Fonte precisa: app e titolo insieme (una banca con più carte manda titoli diversi dalla stessa app, caso 64). */
+export function titleKey(app: string | null | undefined, title: string | null | undefined): string | null {
+  if (!app || !title) return null;
+  return `${app}|${title}`.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 160);
+}
+
 export function sourceKey(app: string | null | undefined, title: string | null | undefined): string | null {
   const k = (app || title || '').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 120);
   return k || null;

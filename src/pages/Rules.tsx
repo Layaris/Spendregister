@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Band, Condition, ConditionField, ConditionOp, Rule, RuleActions, RuleDefinition } from '../../shared/rules';
+import { parseAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { go } from '../router';
@@ -108,13 +109,21 @@ export function RuleEditor({ id }: { id: string }) {
     if (r) { setName(r.name); setPriority(r.priority); setDef(r.definition); setUseBands(!!r.definition.bands?.length); }
   }, [existing.data, id]);
 
+  const [labelsText, setLabelsText] = useState<string | null>(null);
   const setCond = (i: number, patch: Partial<Condition>) => setDef({ ...def, conditions: def.conditions.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
   const setActions = (patch: Partial<RuleActions>) => setDef({ ...def, actions: { ...def.actions, ...patch } });
   const bands = def.bands ?? [];
   const setBand = (i: number, patch: Partial<Band>) => setDef({ ...def, bands: bands.map((b, j) => (j === i ? { ...b, ...patch } : b)) });
 
+  // Soglie scritte come le scrive l'utente («2,50»): un testo che non è un numero ferma il salvataggio (caso 117).
+  const num = (v: unknown) => {
+    const a = typeof v === 'number' ? v : parseAmount(String(v ?? ''), 'EUR')?.value;
+    if (a == null || !Number.isFinite(a)) throw new Error(`«${String(v)}» non è un importo`);
+    return a;
+  };
   const clean = (): RuleDefinition => ({
-    conditions: def.conditions.filter((c) => String(c.value).trim() !== '').map((c) => (['lt', 'lte', 'gt', 'gte'].includes(c.op) ? { ...c, value: Number(c.value) } : c)),
+    conditions: def.conditions.filter((c) => String(c.value).trim() !== '').map((c) => (['lt', 'lte', 'gt', 'gte', 'between'].includes(c.op)
+      ? { ...c, value: num(c.value), ...(c.op === 'between' ? { value2: num(c.value2) } : {}) } : c)),
     actions: Object.fromEntries(Object.entries(def.actions).filter(([, v]) => v !== '' && v != null && !(Array.isArray(v) && !v.length))) as RuleActions,
     bands: useBands ? bands : undefined,
     ...(def.soft ? { soft: true } : {}),
@@ -239,7 +248,8 @@ export function RuleEditor({ id }: { id: string }) {
             {(['must', 'need', 'want'] as const).map((n) => <button key={n} aria-pressed={def.actions.nature === n} onClick={() => setActions({ nature: def.actions.nature === n ? undefined : n })}>{NATURE_LABEL[n]}</button>)}
           </div>
         </div>
-        <label className="field"><span>Etichette, separate da virgola</span><input className="input" value={(def.actions.labels ?? []).join(', ')} onChange={(e) => setActions({ labels: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })} /></label>
+        {/* Il testo resta com'è scritto (virgole comprese) e si divide in etichette a parte (caso 126). */}
+        <label className="field"><span>Etichette, separate da virgola</span><input className="input" value={labelsText ?? (def.actions.labels ?? []).join(', ')} onChange={(e) => { setLabelsText(e.target.value); setActions({ labels: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) }); }} /></label>
         <label className="field"><span>Priorità (più bassa = prima)</span><input className="input num" type="number" value={priority} onChange={(e) => setPriority(Number(e.target.value))} /></label>
       </section>
 

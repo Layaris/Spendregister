@@ -25,7 +25,7 @@ export function WalletImport() {
   const [showCats, setShowCats] = useState(false);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ done: number; imported: number; already: number; note: string } | null>(null);
-  const [result, setResult] = useState<{ imported: number; already: number; aligned: number } | null>(null);
+  const [result, setResult] = useState<{ imported: number; already: number; aligned: number; notes: string[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const read = async () => {
@@ -55,10 +55,10 @@ export function WalletImport() {
       });
       const before = onlyBefore && prep.ledgy.first ? prep.ledgy.first : null;
       let offset: number | null = 0;
-      let done = 0, imported = 0, already = 0;
+      let done = 0, imported = 0, already = 0, unmapped = 0;
       setProgress({ done, imported, already, note: '' });
       while (offset != null) {
-        const r: { imported: number; already: number; skipped: number; next: number | null; retry_after?: number } = await api('/import/wallet/page', {
+        const r: { imported: number; already: number; skipped: number; unmapped?: number; next: number | null; retry_after?: number } = await api('/import/wallet/page', {
           method: 'POST', json: { token, offset, before, accounts: { ...start.accounts, ...Object.fromEntries(Object.entries(accounts).filter(([, v]) => v === 'skip')) }, categories },
         });
         if (r.retry_after) {
@@ -66,19 +66,33 @@ export function WalletImport() {
           await wait(r.retry_after);
           continue;
         }
-        done += r.imported + r.already + r.skipped;
+        done += r.imported + r.already + r.skipped + (r.unmapped ?? 0);
+        unmapped += r.unmapped ?? 0;
         imported += r.imported;
         already += r.already;
         setProgress({ done, imported, already, note: '' });
         offset = r.next;
       }
       let aligned = 0;
+      let notes: string[] = [];
       if (align) {
-        const f = await api<{ aligned: number }>('/import/wallet/finish', { method: 'POST', json: { token, align: start.accounts } });
-        aligned = f.aligned;
+        // Anche alla fine Wallet può chiedere una pausa: si aspetta e si riprova, non si dichiara finito (caso 99).
+        for (;;) {
+          const f = await api<{ aligned?: number; retry_after?: number; pending?: Array<{ account_id: string; currencies: string[] }> }>('/import/wallet/finish', { method: 'POST', json: { token, align: start.accounts } });
+          if (f.retry_after) {
+            setProgress({ done, imported, already, note: `Wallet chiede una pausa prima dei saldi: riprendo tra ${f.retry_after} secondi…` });
+            await wait(f.retry_after);
+            continue;
+          }
+          aligned = f.aligned ?? 0;
+          // Saldi non allineati per un cambio mancante (caso 98): si dice quali, e si può rifare l'allineamento.
+          notes = (f.pending ?? []).map((p) => `${store.accounts.find((a) => a.id === p.account_id)?.name ?? 'Un conto'}: saldo non allineato, manca il cambio ${p.currencies.join(', ')}. Riprova più tardi l'import: le spese non si duplicano.`);
+          break;
+        }
       }
+      if (unmapped) notes.push(`${unmapped} movimenti di conti Wallet non scelti non sono stati importati.`);
       setToken('');
-      setResult({ imported, already, aligned });
+      setResult({ imported, already, aligned, notes });
       await store.refresh();
     } catch (e) {
       setError((e as Error).message);
@@ -97,8 +111,9 @@ export function WalletImport() {
 
       {result ? (
         <section className="card">
-          <h2 className="h2">Fatto</h2>
+          <h2 className="h2">{result.notes.length ? 'Fatto, con avvisi' : 'Fatto'}</h2>
           <p style={{ margin: 0 }}>Importati <b>{result.imported}</b> movimenti{result.already ? `, ${result.already} c’erano già` : ''}.{result.aligned ? ` Saldi allineati a Wallet su ${result.aligned} conti.` : ''}</p>
+          {result.notes.map((n) => <p key={n} className="error" style={{ margin: 0 }}>{n}</p>)}
           <p className="muted" style={{ margin: 0, fontSize: 14 }}>La chiave non è stata salvata. Se vuoi, cancellala anche da Wallet (Impostazioni › REST API).</p>
           <button className="btn primary block" onClick={() => go('/movimenti')}>Vedi i movimenti</button>
         </section>

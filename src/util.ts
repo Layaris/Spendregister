@@ -1,6 +1,12 @@
-import { formatMoney, formatMovementAmount, missingExchangeRate, type MovementAmount } from '../shared/money';
+import { formatMoney as formatMoneyRaw, formatMovementAmount, missingExchangeRate, type MovementAmount } from '../shared/money';
 
-export { formatMoney, missingExchangeRate };
+export { missingExchangeRate };
+
+// «Nascondi gli importi»: le cifre spariscono da ogni testo, non solo dagli importi grandi sfocati (caso 138).
+let hidden = false;
+export function setHiddenAmounts(v: boolean) { hidden = v; }
+export const maskAmount = (s: string) => (hidden ? s.replace(/[−+-]?\d[\d.,\u00a0\u202f ]*\d|[−+-]?\d/g, '••••') : s);
+export const formatMoney: typeof formatMoneyRaw = (...args) => maskAmount(formatMoneyRaw(...args));
 
 // Valuta di visualizzazione (Impostazioni): i totali sono in euro sul server e si convertono qui, al tasso di oggi.
 let display = { currency: 'EUR', perEur: 1 };
@@ -12,7 +18,7 @@ export const displayCurrency = () => display.currency;
 export const toDisplay = (milli: number) => Math.round(milli * display.perEur);
 /** Un importo in millesimi di euro, mostrato nella valuta scelta nelle Impostazioni. */
 export const eur = (milli: number, sign = false) => formatMoney(toDisplay(milli), display.currency, { sign });
-export const movementAmount = (t: MovementAmount) => formatMovementAmount(t, display.currency, display.perEur);
+export const movementAmount = (t: MovementAmount) => maskAmount(formatMovementAmount(t, display.currency, display.perEur));
 /** Da un importo nella valuta di visualizzazione ai millesimi di euro. */
 export const fromDisplay = (milli: number) => Math.round(milli / display.perEur);
 /** Carattere più piccolo per gli importi lunghi, così stanno su una riga: base fino a 9 caratteri, poi scende. */
@@ -73,7 +79,8 @@ export function relativeTime(iso: string | null): string {
 
 export const NATURE_LABEL: Record<string, string> = { must: 'Devo', need: 'Ho bisogno', want: 'Voglio' };
 
-export const CURRENCIES = ['EUR', 'IDR', 'USD', 'SGD', 'MYR', 'THB', 'VND', 'PHP', 'AUD', 'GBP', 'JPY', 'CHF'];
+// Tutte quelle scelte per i totali ci sono anche per spese e conti (caso 147: lo yuan mancava).
+export const CURRENCIES = ['EUR', 'IDR', 'USD', 'SGD', 'MYR', 'THB', 'VND', 'PHP', 'CNY', 'AED', 'HKD', 'KRW', 'INR', 'AUD', 'NZD', 'GBP', 'JPY', 'CHF', 'CAD', 'KHR', 'LAK', 'MMK', 'TWD', 'KWD'];
 
 export function pct(part: number, total: number): number {
   return total > 0 ? Math.round((part / total) * 100) : 0;
@@ -119,19 +126,29 @@ export const PERIOD_KINDS: Array<[PeriodKind, string]> = [
   ['day', 'Oggi'], ['week', 'Questa settimana'], ['month', 'Questo mese'], ['year', 'Quest’anno'], ['ytd', 'Da inizio anno'], ['custom', 'Scegli le date'],
 ];
 
-/** Giorni → gruppi per il grafico: giorni fino a un mese, settimane fino a tre mesi, poi mesi. */
+/**
+ * Giorni → gruppi per il grafico: giorni fino a un mese, settimane fino a tre mesi, mesi fino a tre anni, poi anni.
+ * Al massimo una quarantina di barre, così sul telefono restano visibili (caso 33), e tutto il periodo è coperto, fine
+ * compresa (caso 34: prima si tenevano solo i primi 400 gruppi e la pagina usciva dallo schermo).
+ */
 export function bucketize<T extends { day: string }, K extends keyof T & string>(from: string, to: string, rows: T[], keys: K[]) {
   const days = Math.round((new Date(`${to}T12:00:00`).getTime() - new Date(`${from}T12:00:00`).getTime()) / 86400_000);
-  const unit: 'day' | 'week' | 'month' = days <= 31 ? 'day' : days <= 92 ? 'week' : 'month';
+  const unit: 'day' | 'week' | 'month' | 'year' = days <= 31 ? 'day' : days <= 92 ? 'week' : days <= 1096 ? 'month' : 'year';
   const keyOf = (day: string) => {
     if (unit === 'day') return day;
     if (unit === 'month') return day.slice(0, 7);
+    if (unit === 'year') return day.slice(0, 4);
     const dow = (new Date(`${day}T12:00:00`).getDay() + 6) % 7;
     return addDays(day, -dow);
   };
-  const labelOf = (k: string) => (unit === 'month' ? MONTHS_SHORT[Number(k.slice(5, 7)) - 1] : formatDayShort(k));
+  const labelOf = (k: string) => (unit === 'year' ? k : unit === 'month' ? MONTHS_SHORT[Number(k.slice(5, 7)) - 1] : formatDayShort(k));
   const out = new Map<string, Record<string, number>>();
-  for (let d = from; d < to && out.size < 400; d = addDays(d, 1)) if (!out.has(keyOf(d))) out.set(keyOf(d), Object.fromEntries(keys.map((k) => [k, 0])));
+  const add = (d: string) => { if (!out.has(keyOf(d))) out.set(keyOf(d), Object.fromEntries(keys.map((k) => [k, 0]))); };
+  // Per mesi e anni si salta al gruppo dopo invece di scorrere ogni giorno.
+  for (let d = from; d < to;) {
+    add(d);
+    d = unit === 'year' ? `${Number(d.slice(0, 4)) + 1}-01-01` : unit === 'month' ? addDays(`${d.slice(0, 7)}-01`, 32).slice(0, 7) + '-01' : addDays(d, 1);
+  }
   for (const r of rows) {
     const b = out.get(keyOf(r.day));
     if (b) for (const k of keys) b[k] += Number(r[k]) || 0;

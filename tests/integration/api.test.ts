@@ -83,7 +83,7 @@ describe('uso senza account', () => {
     const c = new Client('10.20.0.1');
     expect((await c.get('/api/bootstrap')).status).toBe(401);
     expect((await c.post('/api/guest')).status).toBe(201);
-    expect((await c.get('/api/me')).json).toEqual({ email: null, guest: true });
+    expect((await c.get('/api/me')).json).toEqual({ id: expect.stringMatching(/^usr_/), email: null, guest: true });
     const b = (await c.get('/api/bootstrap')).json;
     expect(b.account.email).toBeNull();
     expect(b.categories.length).toBeGreaterThan(50);
@@ -110,7 +110,7 @@ describe('uso senza account', () => {
   });
   it('"porta i dati" li tiene nel nuovo account, telefono compreso', async () => {
     expect((await guest.post('/api/register', { email: 'ospite@example.com', password: 'password-ospite-1', choice: 'keep' })).status).toBe(201);
-    expect((await guest.get('/api/me')).json).toEqual({ email: 'ospite@example.com', guest: false });
+    expect((await guest.get('/api/me')).json).toEqual({ id: expect.stringMatching(/^usr_/), email: 'ospite@example.com', guest: false });
     expect(await count(guest)).toBe(2);
     await guest.post(guestPhone, { text: 'Hai pagato Rp25.000 a Dopo la registrazione', posted_at: '2026-11-04T12:00:00+08:00' });
     const other = new Client('10.20.0.2');
@@ -1434,7 +1434,7 @@ describe('budget', () => {
     await add(100, own.cat_transport_taxi);
     await add(999, own.cat_transport_taxi, '2026-10-10T12:00:00+08:00'); // mese prima: non conta
     const v = (await c.get('/api/budgets?month=2026-11&today=2026-11-17')).json;
-    expect(v.total).toMatchObject({ amount: 1_000_000, spent: 450_000, left: 550_000, per_day: Math.floor(550_000 / 14) });
+    expect(v.total).toMatchObject({ amount: 1_000_000, spent: 450_000, left: 550_000, per_day: Math.floor(550_000 / 14 / 10) * 10 });
     expect(v.categories).toEqual([{ category_id: own.cat_food, amount: 300_000, spent: 350_000, left: -50_000, pct: 117 }]);
     // Resto: 700 di budget, 100 spesi fuori dal cibo, 50 di sforamento del cibo → 550.
     expect(v.rest).toEqual({ amount: 700_000, spent: 100_000, left: 550_000 });
@@ -1467,7 +1467,7 @@ describe('filtri dei movimenti e viaggi', () => {
   it('cerca e filtra, con i totali di tutto il filtro', async () => {
     const get = async (qs: string) => (await c.get(`/api/transactions?sum=1&${qs}`)).json;
     expect((await get('q=revolut')).items.map((t: any) => t.merchant).sort()).toEqual(['Lub d Siam', 'Som Tam Nua']);
-    expect((await get('card=Revolut')).summary).toEqual({ count: 2, spent: 205_000, income: 0 });
+    expect((await get('card=Revolut')).summary).toEqual({ count: 2, spent: 205_000, income: 0, missing_fx: 0 });
     expect((await get('type=income')).summary).toMatchObject({ count: 1, income: 1_000_000 });
     expect((await get('min=100000&max=400000')).items.map((t: any) => t.merchant).sort()).toEqual(['AirAsia', 'Lub d Siam']);
     const label = (await c.get('/api/bootstrap')).json.labels.find((l: any) => l.name === 'Thailandia').id;
@@ -1490,7 +1490,7 @@ describe('filtri dei movimenti e viaggi', () => {
     const path = `/api/transactions?day_net=1&sum=1&limit=1&merchant=${encodeURIComponent(merchant)}`;
     const first = (await c.get(path)).json;
     expect(first.items).toHaveLength(1);
-    expect(first.summary).toEqual({ count: 3, spent: 8000, income: 8000 });
+    expect(first.summary).toEqual({ count: 3, spent: 8000, income: 8000, missing_fx: 0 });
     expect(first.day_net).toEqual({ '2026-08-02': 5000 });
     expect((await c.get(`${path}&offset=1`)).json.day_net).toEqual({ '2026-08-01': -5000 });
     expect((await c.get(`${path}&offset=2`)).json.day_net).toEqual(first.day_net);
@@ -1505,7 +1505,7 @@ describe('filtri dei movimenti e viaggi', () => {
     await c.put(`/api/trips/of/${ids.affitto}`, { trip_id: null }); // l'affitto di casa non c'entra
     expect((await c.get(`/api/trips/of/${ids.affitto}`)).json.trip).toBeNull();
     const v = (await c.get(`/api/trips/${trip}`)).json;
-    expect(v).toMatchObject({ days: 6, count: 4, spent: 320_000 + 25_000 + 180_000 + 20 }); // 500 IDR = 0,02 € (centesimi)
+    expect(v).toMatchObject({ days: 6, count: 4, spent: 320_000 + 25_000 + 180_000 + 30 }); // 500 IDR = 0,025 € → 0,03 € (arrotondamento simmetrico, caso 13)
     expect(v.by_category[0]).toMatchObject({ category_id: own.cat_transport_flights, total: 320_000 });
     expect(v.by_currency.map((x: any) => x.currency)).toEqual(['EUR', 'IDR']);
     // Le spese restano nelle loro categorie.
@@ -1548,7 +1548,8 @@ describe('spese ricorrenti', () => {
     expect(r.dismissed).toBe(1);
     expect((await c.get('/api/backup/export?table=recurring')).json.rows).toHaveLength(2);
     await c.del(`/api/recurring/${id}`);
-    expect((await c.get('/api/recurring/of/netflix')).json.item).toBeNull();
+    // "Non è più ricorrente" la lascia scartata (caso 82 dell'audit): non si ripropone sulle stesse date.
+    expect((await c.get('/api/recurring/of/netflix')).json.item.status).toBe('dismissed');
   });
 });
 
@@ -1727,7 +1728,7 @@ describe('casi segnalati il 17 novembre', () => {
     await c.post('/api/import/wallet/finish', { token: 'wallet-ok', align: start.accounts });
     const acc = (await c.get('/api/bootstrap')).json.accounts.find((a: any) => a.id === usd);
     // 1234,50 € + 500.000 Rp (= 25 €) = 1259,50 € = 1399,44 $ (tassi dei test: USD 0,9 €, IDR 0,00005 €)
-    expect(Math.abs(acc.balance - Math.round((1_234_500 + 25_000) / 0.9))).toBeLessThanOrEqual(2); // arrotondamento per conto
+    expect(Math.abs(acc.balance - Math.round((1_234_500 + 25_000) / 0.9))).toBeLessThanOrEqual(10); // arrotondamento per conto, al centesimo (caso 60)
   });
   it('spese ricorrenti ogni 3 mesi riconosciute; aggiunte a mano con la prossima data; frequenza modificabile', async () => {
     const c = new Client('10.60.0.3');

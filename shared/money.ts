@@ -48,7 +48,8 @@ const SPACES = /[\s  '’]/g;
  * milleduecento o uno virgola due.
  */
 export function parseAmount(input: string, currency?: string): ParsedAmount | null {
-  let s = input.trim().replace(/^[+-]/, '');
+  // Anche il segno meno tipografico «−» che l'app mostra (caso 46).
+  let s = input.trim().replace(/^[+\-\u2212]\s*/, '');
   let multiplier = 1;
   const suffix = s.match(/^(.*?)\s*(k|rb|ribu|jt|juta|m)$/i);
   if (suffix && /\d/.test(suffix[1])) {
@@ -104,7 +105,9 @@ export const fromMilli = (milli: number): number => milli / 1000;
 /** Arrotonda un importo in millesimi ai decimali della valuta. */
 export function roundMilli(milli: number, currency: string): number {
   const step = 10 ** (3 - currencyDecimals(currency));
-  return Math.round(milli / step) * step;
+  // Arrotondamento simmetrico: una spesa e un rimborso uguali danno controvalori opposti (caso 13).
+  const r = Math.round(Math.abs(milli) / step) * step;
+  return milli < 0 && r ? -r : r;
 }
 
 /** Controllo ripreso dal comando iPhone: l'importo letto deve comparire davvero nel testo. */
@@ -146,4 +149,23 @@ export function missingExchangeRate(t: MovementAmount): boolean {
 export function formatMovementAmount(t: MovementAmount, display: string, perEur: number): string {
   if (t.currency === display || missingExchangeRate(t)) return formatMoney(t.amount, t.currency, { sign: t.amount > 0 });
   return formatMoney(Math.round(t.amount_eur * perEur), display, { sign: t.amount_eur > 0 });
+}
+
+/**
+ * Valore di un movimento nella valuta di visualizzazione, come lo mostra la riga dei Movimenti: l'importo originale se
+ * è già in quella valuta, altrimenti gli euro al cambio di oggi (`perEur` unità per euro). Riga, netto del giorno, totali
+ * e filtro per importo usano tutti questa base (caso 35). Arrotondamento lontano dallo zero, come ROUND di SQLite.
+ */
+export function displayValue(t: { currency: string; amount: number; amount_eur: number }, cur: string | null, perEur: number | null): number {
+  if (!cur || !perEur || cur === 'EUR') return t.amount_eur;
+  if (t.currency === cur) return t.amount;
+  const x = t.amount_eur * perEur;
+  return Math.sign(x) * Math.round(Math.abs(x));
+}
+
+/** Importo con segno scritto dall'utente («-10», «−10,00», «1.234,56»), o null se non è un importo (caso 46). */
+export function parseSignedAmount(input: string, currency?: string): number | null {
+  const v = parseAmount(input, currency);
+  if (!v) return null;
+  return /^\s*[-\u2212]/.test(input) ? -v.value : v.value;
 }

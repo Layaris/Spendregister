@@ -1,5 +1,5 @@
 // Backup locali: il file si compone e si legge qui nel browser, il server lavora a pagine.
-import { runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
+import { backupProblem, missingRefs, runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
 import { api, ApiError } from './api';
 
 export const TABLE_ORDER = ['settings', 'accounts', 'categories', 'labels', 'rules', 'parsers', 'devices', 'transactions', 'transaction_labels', 'captures', 'favorites', 'capture_sources', 'budgets', 'trips', 'trip_items', 'recurring', 'card_settings', 'merchant_aliases'] as const;
@@ -15,12 +15,25 @@ export interface Backup {
 export type Progress = (label: string) => void;
 
 export async function exportBackup(onProgress: Progress = () => {}): Promise<Backup> {
+  // Se durante la lettura un altro dispositivo aggiunge un conto e una spesa, il file avrebbe la spesa senza il conto:
+  // si rilegge, e se non torna ancora ci si ferma invece di consegnare un file incoerente (caso 88).
+  for (let attempt = 0; ; attempt++) {
+    const b = await readAll(onProgress);
+    const gaps = missingRefs(b.tables);
+    if (!gaps.length) return b;
+    if (attempt >= 2) throw new Error(`Backup interrotto: i dati sono cambiati durante la copia (${gaps.slice(0, 3).join(', ')}). Riprova tra poco.`);
+    onProgress('I dati sono cambiati durante la copia: rileggo…');
+  }
+}
+
+async function readAll(onProgress: Progress): Promise<Backup> {
   const tables: Record<string, Row[]> = {};
   for (const t of TABLE_ORDER) {
     const rows: Row[] = [];
     let after = 0;
     for (;;) {
-      const r = await api<{ rows: Row[]; next: number | null }>(`/backup/export?table=${t}&after=${after}&limit=1000`);
+      const r = await api<{ rows: Row[]; next: number | null }>(`/backup/export?table=${t}&after=${after}&limit=1000`, { fresh: true });
+      if (!r || !Array.isArray(r.rows)) throw new Error(`Backup interrotto: lettura di ${TABLE_LABEL[t]} non valida. Nessun file scaricato.`);
       rows.push(...r.rows);
       onProgress(`Lettura ${TABLE_LABEL[t]}: ${rows.length}`);
       if (r.next == null) break;
@@ -52,7 +65,7 @@ export function backupToCsv(b: Backup): string {
     const k = tl.transaction_id as string;
     labelsOf.set(k, [...(labelsOf.get(k) ?? []), labelName.get(tl.label_id as string) ?? '']);
   }
-  const cols = ['data', 'tipo', 'conto', 'importo', 'valuta', 'importo_eur', 'tasso', 'merchant', 'testo_originale', 'categoria', 'categoria_madre', 'natura', 'nota', 'carta', 'fonte', 'stato', 'etichette'];
+  const cols = ['data', 'tipo', 'conto', 'importo', 'valuta', 'importo_eur', 'tasso', 'merchant', 'testo_originale', 'categoria', 'categoria_madre', 'natura', 'nota', 'carta', 'fonte', 'stato', 'etichette', 'id', 'doppione_di', 'nei_totali'];
   const esc = (v: unknown) => {
     if (v == null) return '';
     const s = String(v);
@@ -65,8 +78,11 @@ export function backupToCsv(b: Backup): string {
     const parent = cat?.parent_id ? cats.get(cat.parent_id as string) : null;
     lines.push([
       t.occurred_at, t.type, accs.get(t.account_id as string) ?? '', (Number(t.amount) / 1000).toString(), t.currency,
-      (Number(t.amount_eur) / 1000).toFixed(2), t.fx_rate ?? '', t.merchant, t.merchant_raw, cat?.name ?? '', parent?.name ?? '',
+      // Senza cambio il controvalore è sconosciuto, non zero: cella vuota (caso 18). Uno zero vero resta 0.00.
+      t.currency !== 'EUR' && t.fx_rate == null && Number(t.amount) !== 0 ? '' : (Number(t.amount_eur) / 1000).toFixed(2), t.fx_rate ?? '', t.merchant, t.merchant_raw, cat?.name ?? '', parent?.name ?? '',
       t.nature, t.note, t.card, t.source, t.status, (labelsOf.get(t.id as string) ?? []).join('|'),
+      // Un possibile doppione non conta nei totali di Ledgy: lo si dice e si indica di quale movimento (caso 109).
+      t.id, t.duplicate_of ?? '', t.duplicate_of || t.type === 'transfer' ? 'no' : 'sì',
     ].map(esc).join(';'));
   }
   return lines.join('\n');
@@ -79,7 +95,10 @@ export function parseBackup(text: string): Backup {
   } catch {
     throw new Error('Il file non è un JSON valido');
   }
-  if (data?.format !== 'ledgy-backup' || typeof data.tables !== 'object') throw new Error('Questo file non è un backup di Ledgy');
+  if (data?.format !== 'ledgy-backup' || typeof data.tables !== 'object' || !data.tables) throw new Error('Questo file non è un backup di Ledgy');
+  const problem = backupProblem(data.tables);
+  if (problem) throw new Error(problem);
+  // Solo le tabelle arrivate con versioni successive possono mancare: valgono come vuote.
   for (const t of TABLE_ORDER) if (!Array.isArray(data.tables[t])) data.tables[t] = [];
   return data;
 }
@@ -125,7 +144,7 @@ export async function importBackup(b: Backup, mode: 'merge' | 'replace', onProgr
   const before = await exportBackup(onProgress);
   const safety = () => downloadFile(`ledgy-copia-di-sicurezza-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(before), 'application/json');
   try {
-    const r = await runRestore(b, before, post, onProgress);
+    const r = await runRestore(b, before, post, onProgress, () => exportBackup(() => {}));
     return { inserted: r.inserted, skipped: 0, updated: r.updated, removed: r.removed, unchanged: r.unchanged };
   } catch (err) {
     // Rifiutato all'inizio: non è stato toccato niente, non c'è niente da rimettere.

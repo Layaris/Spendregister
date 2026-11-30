@@ -8,6 +8,7 @@ import { everyLabel } from '../shared/recurring';
 import { aiMessage, askAi, jsonFrom } from './ai';
 import { accountInfo } from './auth';
 import { budgetView } from './budgets';
+import { accountBalance } from './catalog';
 import { getEurRate } from './fx';
 import { bad, body, HttpError, uid, type AppEnv } from './lib';
 
@@ -19,28 +20,37 @@ const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`
 const WEEKDAYS = ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato'];
 
 /** I dati dell'account, già sommati, con gli importi nella valuta di visualizzazione. */
-async function contextFor(db: D1Database, u: string, today: string, cur: string) {
-  const rate = cur === 'EUR' ? 1 : (await getEurRate(db, cur, today))?.eurPerUnit ?? null;
-  const conv = (milliEur: number) => Math.round((milliEur / 1000) / (rate ?? 1) * 100) / 100;
+async function contextFor(db: D1Database, u: string, today: string, display: string) {
+  // Senza il cambio della valuta scelta gli importi restano in euro e lo si dice (caso 158: prima la cifra in euro
+  // arrivava all'AI col nome dell'altra valuta).
+  const shown = display === 'EUR' ? 1 : (await getEurRate(db, display, today))?.eurPerUnit ?? null;
+  const cur = shown ? display : 'EUR';
+  const rate = shown ?? 1;
+  const conv = (milliEur: number) => Math.round((milliEur / 1000) / rate * 100) / 100;
   const month = today.slice(0, 7);
   const prevMonth = shift(`${month}-01`, -1).slice(0, 7);
   const [months, cats, merchants, recent, accounts, recurring, trips, budget] = await Promise.all([
     db.prepare(`SELECT substr(t.occurred_at, 1, 7) AS m, SUM(CASE WHEN t.type = 'expense' THEN -t.amount_eur ELSE 0 END) AS spent,
         SUM(CASE WHEN t.type = 'income' THEN t.amount_eur ELSE 0 END) AS income FROM transactions t
-      WHERE ${LIVE} AND t.type <> 'transfer' AND t.occurred_at >= ?2 GROUP BY m ORDER BY m`).bind(u, shift(today, -365)).all<{ m: string; spent: number; income: number }>(),
+      WHERE ${LIVE} AND t.type <> 'transfer' AND t.occurred_at >= ?2 AND t.occurred_at < date(?3, '+1 day') GROUP BY m ORDER BY m`).bind(u, shift(today, -365), today).all<{ m: string; spent: number; income: number }>(),
     db.prepare(`SELECT substr(t.occurred_at, 1, 7) AS m, COALESCE(p.name || ' › ', '') || COALESCE(c.name, 'Senza categoria') AS cat, -SUM(t.amount_eur) AS total, COUNT(*) AS n
       FROM transactions t LEFT JOIN categories c ON c.id = t.category_id LEFT JOIN categories p ON p.id = c.parent_id
-      WHERE ${LIVE} AND t.type = 'expense' AND t.occurred_at >= ?3 || '-01' AND t.occurred_at < date(?2 || '-01', '+1 month') GROUP BY m, cat ORDER BY m DESC, total DESC`).bind(u, month, prevMonth).all<{ m: string; cat: string; total: number; n: number }>(),
+      WHERE ${LIVE} AND t.type = 'expense' AND t.occurred_at >= ?3 || '-01' AND t.occurred_at < date(?4, '+1 day') GROUP BY m, cat ORDER BY m DESC, total DESC, cat`).bind(u, month, prevMonth, today).all<{ m: string; cat: string; total: number; n: number }>(),
     db.prepare(`SELECT t.merchant, -SUM(t.amount_eur) AS total, COUNT(*) AS n FROM transactions t
-      WHERE ${LIVE} AND t.type = 'expense' AND t.merchant IS NOT NULL AND t.occurred_at >= ?2 GROUP BY lower(t.merchant) ORDER BY total DESC LIMIT 15`).bind(u, shift(today, -90)).all<{ merchant: string; total: number; n: number }>(),
+      WHERE ${LIVE} AND t.type = 'expense' AND t.merchant IS NOT NULL AND t.occurred_at >= ?2 AND t.occurred_at < date(?3, '+1 day') GROUP BY lower(t.merchant) ORDER BY total DESC, lower(t.merchant) LIMIT 15`).bind(u, shift(today, -90), today).all<{ merchant: string; total: number; n: number }>(),
     db.prepare(`SELECT substr(t.occurred_at, 1, 10) AS day, t.type, t.merchant, t.amount, t.currency, t.amount_eur, c.name AS cat, t.card FROM transactions t
-      LEFT JOIN categories c ON c.id = t.category_id WHERE ${LIVE} ORDER BY t.occurred_utc DESC LIMIT 30`).bind(u).all<{ day: string; type: string; merchant: string | null; amount: number; currency: string; amount_eur: number; cat: string | null; card: string | null }>(),
-    db.prepare(`SELECT a.name, a.currency, a.initial_balance + COALESCE((SELECT t.amount FROM account_totals t WHERE t.user_id = a.user_id AND t.account_id = a.id AND t.currency = a.currency), 0) AS balance
-      FROM accounts a WHERE a.user_id = ?1 AND a.archived = 0`).bind(u).all<{ name: string; currency: string; balance: number }>(),
+      LEFT JOIN categories c ON c.id = t.category_id WHERE ${LIVE} AND t.occurred_at < date(?2, '+1 day') ORDER BY t.occurred_at DESC LIMIT 30`).bind(u, today).all<{ day: string; type: string; merchant: string | null; amount: number; currency: string; amount_eur: number; cat: string | null; card: string | null }>(),
+    db.prepare('SELECT id, name, currency FROM accounts WHERE user_id = ?1 AND archived = 0 ORDER BY position, name').bind(u).all<{ id: string; name: string; currency: string }>(),
     db.prepare("SELECT merchant, amount_eur, period, every FROM recurring WHERE user_id = ? AND status = 'confirmed'").bind(u).all<{ merchant: string; amount_eur: number; period: 'week' | 'month' | 'year'; every: number }>(),
     db.prepare('SELECT name, place, start_date, end_date FROM trips WHERE user_id = ? ORDER BY start_date DESC LIMIT 10').bind(u).all(),
     budgetView(db, u, month, today),
   ]);
+  // Saldi con lo stesso calcolo della Home (caso 157: prima si contavano solo i movimenti nella valuta del conto).
+  const balances = await Promise.all(accounts.results.map((a) => accountBalance(db, a.id, u)));
+  // Movimenti con data futura: pianificati, non già pagati (caso 159).
+  const planned = await db.prepare(`SELECT substr(t.occurred_at, 1, 10) AS day, t.type, t.merchant, t.amount, t.currency, t.amount_eur FROM transactions t
+    WHERE ${LIVE} AND t.type <> 'transfer' AND t.occurred_at >= date(?2, '+1 day') ORDER BY t.occurred_at LIMIT 20`).bind(u, today)
+    .all<{ day: string; type: string; merchant: string | null; amount: number; currency: string; amount_eur: number }>();
   const names = new Map<string, string>();
   for (const b of budget.categories) {
     const r = await db.prepare('SELECT name FROM categories WHERE id = ? AND user_id = ?').bind(b.category_id, u).first<{ name: string }>();
@@ -48,13 +58,15 @@ async function contextFor(db: D1Database, u: string, today: string, cur: string)
   }
   return {
     valuta: cur,
+    ...(cur !== display ? { nota_valuta: `Cambio EUR→${display} non disponibile oggi: importi in EUR` } : {}),
     oggi: today,
     mesi: months.results.map((m) => ({ mese: m.m, spese: conv(m.spent), entrate: conv(m.income) })),
     categorie_mese_corrente: cats.results.filter((c) => c.m === month).map((c) => ({ categoria: c.cat, spese: conv(c.total), volte: c.n })),
     categorie_mese_scorso: cats.results.filter((c) => c.m === prevMonth).map((c) => ({ categoria: c.cat, spese: conv(c.total), volte: c.n })),
     negozi_ultimi_90_giorni: merchants.results.map((m) => ({ negozio: m.merchant, spese: conv(m.total), volte: m.n })),
     ultimi_movimenti: recent.results.map((r) => ({ giorno: r.day, tipo: r.type, negozio: r.merchant, categoria: r.cat, importo: conv(r.amount_eur), originale: r.currency !== cur ? `${r.amount / 1000} ${r.currency}` : undefined, carta: r.card ?? undefined })),
-    conti: accounts.results.map((a) => ({ conto: a.name, saldo: `${Math.round(a.balance) / 1000} ${a.currency}` })),
+    conti: accounts.results.map((a, i) => ({ conto: a.name, saldo: `${(balances[i]?.balance ?? 0) / 1000} ${a.currency}` })),
+    pianificati: planned.results.map((r) => ({ giorno: r.day, tipo: r.type, negozio: r.merchant, importo: conv(r.amount_eur), originale: r.currency !== cur ? `${r.amount / 1000} ${r.currency}` : undefined })),
     spese_ricorrenti: recurring.results.map((r) => ({ negozio: r.merchant, importo: conv(-r.amount_eur), frequenza: everyLabel(r.period, r.every) })),
     viaggi: trips.results,
     budget: budget.total ? { totale: conv(budget.total.amount), speso: conv(budget.total.spent), restano: conv(budget.total.left),
@@ -111,7 +123,9 @@ assistantApi.post('/', async (c) => {
       const history = (b.history ?? []).slice(-6).map((h) => `${h.role === 'user' ? 'Utente' : 'Assistente'}: ${String(h.text).slice(0, 600)}`).join('\n');
       const prompt = [
         'ASSISTENTE_LEDGY. Sei l’assistente di Ledgy, l’app con cui questa persona registra le sue spese. Vive a Bali e viaggia.',
-        `Oggi è ${WEEKDAYS[new Date(`${today}T12:00:00Z`).getUTCDay()]} ${today}. Rispondi in italiano, breve e chiaro (al massimo 8 righe), importi in ${info.display_currency}.`,
+        `Oggi è ${WEEKDAYS[new Date(`${today}T12:00:00Z`).getUTCDay()]} ${today}. Rispondi in italiano, breve e chiaro (al massimo 8 righe), importi in ${ctx.valuta}.`,
+        ctx.valuta !== info.display_currency ? `Il cambio in ${info.display_currency} oggi non è disponibile: dillo e usa gli euro.` : '',
+        'I "pianificati" hanno una data futura: non sono ancora stati pagati.',
         'Usa SOLO i dati qui sotto, già calcolati: non inventare numeri. Se la domanda chiede dati che non ci sono, dillo e suggerisci dove guardare in Ledgy',
         '(Statistiche, Movimenti con i filtri, Budget, Viaggi, Spese ricorrenti). I consigli di risparmio devono essere concreti e basati sui dati.',
         `DATI: ${JSON.stringify(ctx)}`,

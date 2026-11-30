@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { TripRowForTx } from './Trips';
 import { RecurringRowForTx } from './Recurring';
-import { api, type TxDetail as Detail } from '../api';
+import { api, isUnreachable, type TxDetail as Detail } from '../api';
+import { editFor, queueEdit } from '../outbox';
 import { back } from '../router';
 import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
 import { CategoryIcon, CategorySelect, CategorySheet, ErrorBox, Loading, TopBar, type CardInfo } from '../ui';
 import { parseAmount } from '../../shared/money';
+import { movedOccurredAt } from '../../shared/time';
 import { eur, fitSize, formatMoney, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL } from '../util';
 
 export function TxDetail({ id }: { id: string }) {
@@ -20,10 +22,25 @@ export function TxDetail({ id }: { id: string }) {
   const cards = useApi<{ items: CardInfo[] }>('/cards');
   const [suggest, setSuggest] = useState<{ merchant: string; others: number; category: string } | null>(null);
 
+  // La spesa in attesa è stata registrata: si passa al movimento vero (stesso schermo, indirizzo nuovo).
+  useEffect(() => { if (t && t.id !== id && id.startsWith('attesa-')) location.replace(`#/m/${encodeURIComponent(t.id)}`); }, [t, id]);
+  // Campi toccati e non ancora salvati: un salvataggio di un altro campo che ricarica il movimento non li svuota (caso 14).
+  const dirty = useRef(new Set<keyof typeof form>());
+  const edit = (key: keyof typeof form, value: string) => { dirty.current.add(key); setForm((f) => ({ ...f, [key]: value })); };
   useEffect(() => {
-    if (t) setForm({
-      merchant: t.merchant ?? '', note: t.note ?? '', labels: t.labels.join(', '), when: t.occurred_at.slice(0, 16), card: t.card ?? '',
-      amount: new Intl.NumberFormat('it-IT', { maximumFractionDigits: 3 }).format(Math.abs(t.amount) / 1000),
+    if (!t) return;
+    // Importo senza separatore delle migliaia: «12.345» in KWD non si rilegge come 12,345 (caso 12).
+    // Modifiche fatte senza rete e non ancora partite: si vedono riaprendo il movimento (caso 96).
+    const held = editFor(t.id) ?? {};
+    const pick = (k: string, v: string) => (k in held ? String(held[k] ?? '') : v);
+    const fresh = {
+      merchant: pick('merchant', t.merchant ?? ''), note: pick('note', t.note ?? ''), labels: t.labels.join(', '), when: t.occurred_at.slice(0, 16), card: t.card ?? '',
+      amount: new Intl.NumberFormat('it-IT', { maximumFractionDigits: 3, useGrouping: false }).format(Math.abs(t.amount) / 1000),
+    };
+    setForm((prev) => {
+      const next = { ...fresh };
+      for (const k of dirty.current) next[k] = prev[k];
+      return next;
     });
   }, [t]);
 
@@ -31,6 +48,7 @@ export function TxDetail({ id }: { id: string }) {
 
   const save = async (patch: Record<string, unknown>, msg = 'Salvato') => {
     setErr(null);
+    for (const k of Object.keys(patch)) dirty.current.delete((k === 'occurred_at' ? 'when' : k) as keyof typeof form);
     try {
       const r = await api<{ others?: number; merchant?: string }>(`/transactions/${t.id}`, { method: 'PUT', json: patch });
       if (t.status === 'review' && patch.category_id) await api(`/transactions/${t.id}/confirm`, { method: 'POST', json: { category_id: patch.category_id } });
@@ -39,6 +57,11 @@ export function TxDetail({ id }: { id: string }) {
       await store.refresh();
       store.toast(msg);
     } catch (e) {
+      // Senza rete le modifiche di testo restano sul telefono e partono da sole (caso 96).
+      if (isUnreachable(e) && Object.keys(patch).every((k) => ['note', 'merchant', 'card', 'labels'].includes(k)) && queueEdit(t.id, patch)) {
+        store.toast('Modifica salvata sul telefono: parte appena il server risponde');
+        return;
+      }
       setErr((e as Error).message);
     }
   };
@@ -81,6 +104,8 @@ export function TxDetail({ id }: { id: string }) {
   const income = t.amount > 0;
   const primaryAmount = movementAmount(t);
   const acc = store.accounts.find((x) => x.id === t.account_id);
+  // Conto archiviato: si mostra il suo nome, non «Nessuno» (caso 124).
+  const offAcc = !acc && t.account_id ? store.archived_accounts?.find((x) => x.id === t.account_id) : undefined;
   const cat = store.cat(t.category_id);
   const blurSave = (field: 'card', value: string, current: string | null) => {
     if (value.trim() !== (current ?? '')) save({ [field]: value.trim() || null }, 'Salvato');
@@ -144,7 +169,7 @@ export function TxDetail({ id }: { id: string }) {
         <div className="lrow note">
           <span className="lrow-ic"><Icon name="note" size={18} /></span>
           <textarea className="lrow-input" rows={2} placeholder="Aggiungi una descrizione" aria-label="Descrizione" value={form.note}
-            onChange={(e) => setForm({ ...form, note: e.target.value })} onBlur={onBlur('note', t.note)} />
+            onChange={(e) => edit('note', e.target.value)} onBlur={onBlur('note', t.note)} />
         </div>
         {t.type !== 'transfer' && <button className="lrow" onClick={() => setPicking(true)}>
           {cat ? <CategoryIcon id={t.category_id} size={32} /> : <span className="lrow-ic"><Icon name="question" size={18} /></span>}
@@ -155,7 +180,7 @@ export function TxDetail({ id }: { id: string }) {
         <label className="lrow">
           <span className="lrow-ic"><Icon name="store" size={18} /></span>
           <span className="lrow-label">Dove</span>
-          <input className="lrow-input" placeholder="Negozio o persona" value={form.merchant} onChange={(e) => setForm({ ...form, merchant: e.target.value })} onBlur={onBlur('merchant', t.merchant)} />
+          <input className="lrow-input" placeholder="Negozio o persona" value={form.merchant} onChange={(e) => edit('merchant', e.target.value)} onBlur={onBlur('merchant', t.merchant)} />
         </label>
       </div>
       {t.type !== 'transfer' && <button className="btn" style={{ background: 'var(--card)', alignSelf: 'flex-start' }} disabled={asking} onClick={askAi}>
@@ -181,8 +206,10 @@ export function TxDetail({ id }: { id: string }) {
         <label className="lrow">
           <span className="lrow-ic"><Icon name="income" size={18} /></span>
           <span className="lrow-label">Importo</span>
-          <input className="lrow-input num" inputMode="decimal" aria-label={`Importo in ${t.currency}`} value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })}
+          <input className="lrow-input num" inputMode="decimal" aria-label={`Importo in ${t.currency}`} value={form.amount} onChange={(e) => edit('amount', e.target.value)}
             onBlur={() => {
+              // Solo se l'utente ha scritto qualcosa: entrare e uscire dal campo non salva (caso 12).
+              if (!dirty.current.has('amount')) return;
               const v = parseAmount(form.amount, t.currency)?.value;
               if (v && Math.round(v * 1000) !== Math.abs(t.amount)) save({ amount: v }, 'Importo salvato');
             }} />
@@ -191,7 +218,7 @@ export function TxDetail({ id }: { id: string }) {
         <label className="lrow">
           <span className="lrow-ic"><Icon name="wallet" size={18} /></span>
           <span className="lrow-label">Conto</span>
-          <span className="lrow-value set">{acc ? `${acc.name} · ${acc.currency}` : 'Nessuno'}</span>
+          <span className="lrow-value set">{acc ? `${acc.name} · ${acc.currency}` : offAcc ? `${offAcc.name} · archiviato` : 'Nessuno'}</span>
           <Icon name="next" size={18} />
           <select className="overlay" aria-label="Conto" value={t.account_id ?? ''} onChange={(e) => save({ account_id: e.target.value || null }, 'Conto salvato')}>
             <option value="">Nessuno</option>
@@ -204,13 +231,13 @@ export function TxDetail({ id }: { id: string }) {
           <span className="lrow-value set">{formatWhen(form.when ? `${form.when}:00` : t.occurred_at)}</span>
           <Icon name="next" size={18} />
           <input className="overlay" type="datetime-local" aria-label="Data e ora" value={form.when}
-            onChange={(e) => { if (!e.target.value) return; setForm({ ...form, when: e.target.value }); save({ occurred_at: `${e.target.value}:00${t.occurred_at.slice(19)}` }, 'Data salvata'); }} />
+            onChange={(e) => { if (!e.target.value) return; setForm((f) => ({ ...f, when: e.target.value })); save({ occurred_at: movedOccurredAt(t.occurred_at, e.target.value, store.settings.timezone) }, 'Data salvata'); }} />
         </label>
         <label className="lrow">
           <span className="lrow-ic"><Icon name="card" size={18} /></span>
           <span className="lrow-label">Carta o banca</span>
           <input className="lrow-input" list="known-cards" placeholder={t.source === 'capture' ? 'Es. Revolut' : 'Facoltativa'} value={form.card}
-            onChange={(e) => setForm({ ...form, card: e.target.value })} onBlur={() => blurSave('card', form.card, t.card)} />
+            onChange={(e) => edit('card', e.target.value)} onBlur={() => blurSave('card', form.card, t.card)} />
         </label>
         {hasNature && (
           <div className="lrow" style={{ cursor: 'default', padding: '10px 12px' }}>
@@ -230,7 +257,7 @@ export function TxDetail({ id }: { id: string }) {
         <label className="lrow">
           <span className="lrow-ic"><Icon name="tag" size={18} /></span>
           <span className="lrow-label">Etichette</span>
-          <input className="lrow-input" placeholder="Es. Viaggio Bangkok" value={form.labels} onChange={(e) => setForm({ ...form, labels: e.target.value })}
+          <input className="lrow-input" placeholder="Es. Viaggio Bangkok" value={form.labels} onChange={(e) => edit('labels', e.target.value)}
             onBlur={() => { if (form.labels !== t.labels.join(', ')) save({ labels: form.labels.split(',').map((x) => x.trim()).filter(Boolean) }); }} />
         </label>
         {t.type !== 'transfer' && <TripRowForTx txId={t.id} />}

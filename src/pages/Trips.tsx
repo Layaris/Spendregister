@@ -7,11 +7,12 @@ import { useApi, useStore } from '../store';
 import { CategoryIcon, ErrorBox, Loading, TopBar } from '../ui';
 import { eur, fitSize, formatDayShort, formatMoney, localDay, pct } from '../util';
 
-interface TripRow { id: string; name: string; place: string | null; start_date: string; end_date: string; spent: number }
+interface TripRow { id: string; name: string; place: string | null; start_date: string; end_date: string; spent: number; missing?: number }
 interface TripView extends TripRow {
   days: number; count: number; income: number; per_day: number; normal_per_day: number | null;
   by_category: Array<{ category_id: string | null; total: number; count: number }>;
-  by_currency: Array<{ currency: string; amount: number; eur: number }>;
+  by_currency: Array<{ currency: string; amount: number; eur: number; missing?: number }>;
+  duplicates?: number;
 }
 
 const range = (a: string, b: string) => (a.slice(0, 4) === b.slice(0, 4) ? `${formatDayShort(a)} – ${formatDayShort(b)} ${b.slice(0, 4)}` : `${formatDayShort(a)} ${a.slice(0, 4)} – ${formatDayShort(b)} ${b.slice(0, 4)}`);
@@ -22,14 +23,20 @@ function TripForm({ initial, onSaved, onCancel }: { initial?: TripRow; onSaved: 
   const [start, setStart] = useState(initial?.start_date ?? localDay());
   const [end, setEnd] = useState(initial?.end_date ?? localDay());
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Un tocco solo per salvataggio: il secondo, mentre il primo è in viaggio, non crea un altro viaggio (caso 134).
   const save = async () => {
+    if (busy) return;
     setError(null);
+    setBusy(true);
     try {
       const json = { name, place, start_date: start, end_date: end };
       if (initial) { await api(`/trips/${initial.id}`, { method: 'PUT', json }); onSaved(initial.id); }
       else onSaved((await api<{ id: string }>('/trips', { method: 'POST', json })).id);
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setBusy(false);
     }
   };
   return (
@@ -44,7 +51,7 @@ function TripForm({ initial, onSaved, onCancel }: { initial?: TripRow; onSaved: 
       <ErrorBox error={error} />
       <div className="row" style={{ gap: 8 }}>
         {onCancel && <button className="btn grow" onClick={onCancel}>Annulla</button>}
-        <button className="btn primary grow" disabled={!name.trim()} onClick={save}>Salva</button>
+        <button className="btn primary grow" disabled={!name.trim() || busy} onClick={save}>Salva</button>
       </div>
     </section>
   );
@@ -69,7 +76,7 @@ export function Trips() {
                 <span style={{ fontWeight: 600 }}>{t.name}{t.start_date <= today && today <= t.end_date ? <span className="chip ok" style={{ marginLeft: 6 }}>In corso</span> : null}</span>
                 <span className="muted" style={{ fontSize: 13 }}>{range(t.start_date, t.end_date)}{t.place ? ` · ${t.place}` : ''}</span>
               </span>
-              <b className="num money">{eur(t.spent)}</b>
+              <b className="num money">{eur(t.spent)}{t.missing ? ' + ?' : ''}</b>
               <Icon name="next" size={18} />
             </a>
           ))}
@@ -107,7 +114,12 @@ export function TripDetail({ id }: { id: string }) {
           <b className="num money" style={{ color: 'var(--ink)' }}>{eur(t.per_day)}</b> al giorno
           {diff != null && <> · {diff >= 0 ? `+${diff}%` : `${diff}%`} rispetto ai giorni normali ({eur(t.normal_per_day!)} al giorno)</>}
         </span>
-        <button className="btn" onClick={showMovements}>Vedi i {t.count} movimenti</button>
+        {/* Spese senza cambio: non sono gratis, si mostra l'importo originale (caso 136). */}
+        {t.by_currency.some((c) => c.missing) && (
+          <span className="chip warn">Cambio non disponibile: {t.by_currency.filter((c) => c.missing).map((c) => formatMoney(c.amount, c.currency)).join(' + ')} non ancora in euro</span>
+        )}
+        {/* I possibili doppioni non contano nei totali ma l'elenco li mostra: si dice a parte (caso 133). */}
+        <button className="btn" onClick={showMovements}>Vedi i {t.count} movimenti{t.duplicates ? ` (+${t.duplicates} da decidere se doppioni)` : ''}</button>
       </section>
       {t.by_category.length > 0 && (
         <section className="card">
@@ -123,7 +135,7 @@ export function TripDetail({ id }: { id: string }) {
           ))}
         </section>
       )}
-      {t.by_currency.length > 1 && (
+      {(t.by_currency.length > 1 || t.by_currency.some((c) => c.missing)) && (
         <section className="card">
           <h2 className="h2">Per valuta</h2>
           {t.by_currency.map((c) => (
@@ -147,9 +159,13 @@ export function TripDetail({ id }: { id: string }) {
 /** Riga del dettaglio di un movimento: in quale viaggio è, e per cambiarlo. */
 export function TripRowForTx({ txId }: { txId: string }) {
   const trips = useApi<{ items: TripRow[] }>('/trips');
-  const of = useApi<{ trip: { id: string; name: string } | null }>(`/trips/of/${txId}`);
+  const of = useApi<{ trip: { id: string; name: string } | null; trips?: Array<{ id: string; name: string }> }>(`/trips/of/${txId}`);
   if (!trips.data?.items.length || !of.data) return null;
+  // Viaggi sovrapposti: il movimento conta in tutti quelli che lo includono, e lo si dice (caso 137).
+  const all = of.data.trips ?? (of.data.trip ? [of.data.trip] : []);
   return (
+    <>
+    {all.length > 1 && <p className="muted" style={{ fontSize: 13, margin: '0 6px' }}>Conta in {all.length} viaggi: {all.map((t) => t.name).join(', ')}. Scegline uno per tenerlo solo lì.</p>}
     <label className="lrow">
       <span className="lrow-ic"><Icon name="plane" size={18} /></span>
       <span className="lrow-label">Viaggio</span>
@@ -159,5 +175,6 @@ export function TripRowForTx({ txId }: { txId: string }) {
         {trips.data.items.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
       </select>
     </label>
+    </>
   );
 }

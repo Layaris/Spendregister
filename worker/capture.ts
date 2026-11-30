@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { appLabel, guessAppFromTitle, sourceKey } from '../shared/apps';
+import { appLabel, guessAppFromTitle, sourceKey, titleKey } from '../shared/apps';
 import { isLikelyDuplicate, sha256Hex } from '../shared/dedupe';
 import { formatMoney, roundMilli, toMilli } from '../shared/money';
 import { canonicalMerchant } from './merchants';
@@ -78,9 +78,34 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   if (!text) bad('Testo della notifica mancante');
   const hint: AiHint | null = p.hint ?? (p.amount != null ? { amount: p.amount, currency: p.currency, merchant: p.merchant, category: p.category } : null);
   const ref = p.ref ? String(p.ref).slice(0, 80) : null;
-  const hash = await sha256Hex(ref ? `ref|${ref}` : `${p.app ?? ''}|${p.title ?? ''}|${text}`);
+  // Con l'ora della notifica, due pagamenti uguali in momenti diversi sono due eventi (caso 104); il reinvio dello
+  // stesso evento porta la stessa ora o lo stesso codice.
+  const posted = p.posted_at != null && String(p.posted_at).trim() ? String(p.posted_at).trim().slice(0, 40) : null;
+  const hash = await sha256Hex(ref ? `ref|${ref}` : `${p.app ?? ''}|${p.title ?? ''}|${text}${posted ? `|${posted}` : ''}`);
   const captureId = existingCaptureId ?? newId('cap');
   const received = nowIso();
+  // Un evento riconoscibile (codice o ora) si "prenota" in modo atomico: due consegne simultanee non creano due
+  // spese (caso 108). Se l'elaborazione fallisce la prenotazione si toglie, così il reinvio non va perso.
+  const claim = !existingCaptureId && (ref || posted);
+  if (claim) {
+    const got = await db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?) RETURNING 1').bind(userId, hash, received).all();
+    if (!got.results.length) {
+      const seen = await db.prepare('SELECT id, transaction_id FROM captures WHERE user_id = ? AND hash = ? ORDER BY received_at LIMIT 1').bind(userId, hash)
+        .first<{ id: string; transaction_id: string | null }>();
+      return { status: 'duplicate', capture_id: seen?.id ?? captureId, transaction_id: seen?.transaction_id ?? undefined };
+    }
+    try {
+      return await processClaimed(db, userId, deviceId, p, text, hint, ref, hash, captureId, received, existingCaptureId);
+    } catch (e) {
+      await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, hash).run().catch(() => {});
+      throw e;
+    }
+  }
+  return processClaimed(db, userId, deviceId, p, text, hint, ref, hash, captureId, received, existingCaptureId);
+}
+
+async function processClaimed(db: D1Database, userId: string, deviceId: string | null, p: CapturePayload & { title: string | null; app: string | null }, text: string,
+  hint: AiHint | null, ref: string | null, hash: string, captureId: string, received: string, existingCaptureId?: string): Promise<CaptureResult> {
 
   const save = async (status: string, detail: string | null, txId: string | null = null) => {
     if (existingCaptureId) {
@@ -125,15 +150,17 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   const merchant = await canonicalMerchant(db, userId, cleanMerchantName(merchantRaw));
   // Carta e conto imparati per questa fonte (titolo o app), altrimenti il nome dell'app se si conosce.
   const key = sourceKey(p.app, p.title);
-  const source = key
-    ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>()
-    : null;
-  // Ordine: carta scritta dall'utente per questa fonte, poi il nome del lettore per banca, poi il nome dell'app.
-  const card = source?.card ?? parsed.bank ?? appLabel(p.app);
+  const precise = titleKey(p.app, p.title);
+  const source = precise
+    ? (await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, precise).first<{ card: string | null; account_id: string | null }>())
+      ?? (key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null)
+    : key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null;
+  // Ordine: carta scritta dall'utente per questa fonte ('' = nessuna carta, scelta), poi il lettore per banca, poi l'app.
+  const card = source && source.card != null ? source.card || null : parsed.bank ?? appLabel(p.app);
 
   const rules = await classify(db, userId, {
-    merchant, merchant_raw: merchantRaw, text, app: p.app ?? null, currency: parsed.currency, account_id: null,
-    amount_eur: (conv?.amount_eur ?? 0) / 1000, occurred_at: occurred, source: 'capture',
+    merchant, merchant_raw: merchantRaw, text, app: p.app ?? null, card, currency: parsed.currency, account_id: null,
+    amount_eur: (conv?.amount_eur ?? 0) / 1000, amount_known: parsed.currency === 'EUR' || !!conv, occurred_at: occurred, source: 'capture',
   }, parsed.direction, [hint?.category, text]);
   if (rules.ignore) {
     await save('ignored', `Ignorata dalla regola ${rules.matched.join(', ')}`);
@@ -165,23 +192,29 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
 
   // Prelievo al bancomat (o cambio valuta): i soldi passano dal conto principale ai contanti della valuta prelevata.
   // Non è una spesa: la spesa vera arriva quando si pagano i contanti. Si spegne in Funzioni (atm_transfer).
-  if (parsed.direction !== 'income' && category === seedId('cat_fin_atm', userId) && !twin && (await accountInfo(db, userId)).features.atm_transfer) {
-    const from = rules.account_id ?? source?.account_id ?? (await defaultAccountId(db, userId));
+  if (parsed.direction !== 'income' && category === seedId('cat_fin_atm', userId) && (await accountInfo(db, userId)).features.atm_transfer) {
     const cash = await cashAccountFor(db, userId, parsed.currency);
+    const learned = rules.account_id ?? source?.account_id ?? null;
+    // Conto da cui si preleva: mai lo stesso contante in cui entrano i soldi (caso 52). Se non si sa, si chiede.
+    const fallback = await defaultAccountId(db, userId);
+    const from = learned && learned !== cash ? learned : fallback && fallback !== cash && !learned ? fallback : null;
+    const legReasons = [twin ? 'Possibile doppione' : null, from ? null : 'Scegli il conto da cui hai prelevato', conv ? null : 'Cambio non disponibile'].filter(Boolean) as string[];
     const group = newId('trf');
     const abs = Math.abs(amount);
     const absEur = conv ? Math.abs(conv.amount_eur) : 0;
     const leg = (account: string | null, sign: number) => insertTransaction(db, userId, {
       type: 'transfer', account_id: account, amount: abs * sign, currency: parsed.currency, occurred_at: occurred,
       merchant_raw: merchantRaw, merchant: sign > 0 ? `Prelievo ${finalMerchant ?? ''}`.trim() : finalMerchant ?? 'Prelievo', category_id: null, nature: null, card,
-      source: 'capture', status: 'confirmed', transfer_group: group, capture_id: captureId, rule_ids: rules.matched, labels: [],
+      source: 'capture', status: legReasons.length ? 'review' : 'confirmed', review_reason: legReasons.join(' · ') || null, transfer_group: group,
+      // Due prelievi uguali a un minuto: la coppia nuova resta un prelievo, esclusa dai saldi finché non si decide (caso 51).
+      duplicate_of: twin?.id ?? null, capture_id: captureId, rule_ids: rules.matched, labels: [],
       ...(conv ? { amount_eur: absEur * sign, fx_rate: conv.fx_rate, fx_date: conv.fx_date } : { amount_eur: 0 }),
     });
     const inId = await leg(cash, 1);
     await leg(from, -1);
-    await save('created', [parsed.via, `prelievo verso ${parsed.currency === 'EUR' ? 'Contanti' : `Contanti ${parsed.currency}`}`].filter(Boolean).join(' · '), inId);
+    await save(legReasons.length ? 'review' : 'created', [parsed.via, `prelievo verso ${parsed.currency === 'EUR' ? 'Contanti' : `Contanti ${parsed.currency}`}`].filter(Boolean).join(' · '), inId);
     if (deviceId) await db.prepare('UPDATE devices SET last_capture_at = ? WHERE id = ?').bind(nowIso(), deviceId).run();
-    return { status: 'created', capture_id: captureId, transaction_id: inId, summary: `Prelievo ${formatMoney(abs, parsed.currency)}` };
+    return { status: legReasons.length ? 'review' : 'created', capture_id: captureId, transaction_id: inId, summary: `Prelievo ${formatMoney(abs, parsed.currency)}` };
   }
 
   const txId = await insertTransaction(db, userId, {
@@ -513,7 +546,8 @@ captureAdminApi.post('/captures/:id/card', async (c) => {
   const b = await body<{ card?: string | null }>(c);
   const cap = await c.env.DB.prepare('SELECT app, title FROM captures WHERE id = ? AND user_id = ?').bind(c.req.param('id'), uid(c)).first<{ app: string | null; title: string | null }>();
   if (!cap) notFound();
-  const key = sourceKey(cap.app, cap.title);
+  // La schermata promette "tutte quelle con lo stesso titolo": con app e titolo la scelta vale per quel titolo (caso 64).
+  const key = titleKey(cap.app, cap.title) ?? sourceKey(cap.app, cap.title);
   if (!key) bad('Questa notifica non ha né titolo né app: scegli la carta dal movimento');
   return c.json(await learnSource(c.env.DB, uid(c), key, b.card ?? null, undefined));
 });

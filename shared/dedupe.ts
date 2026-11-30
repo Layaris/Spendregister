@@ -10,7 +10,8 @@ export interface DedupeCandidate {
 const WINDOW_MS = 3 * 60 * 1000;
 
 function merchantKey(m: string | null): string {
-  return (m ?? '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8);
+  // Lettere di ogni alfabeto: due negozi cinesi diversi non diventano lo stesso (caso 106).
+  return (m ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').slice(0, 8);
 }
 
 export function isLikelyDuplicate(a: DedupeCandidate, b: DedupeCandidate): boolean {

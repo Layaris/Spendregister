@@ -5,6 +5,8 @@
 import { LOCAL_TABLES, LocalDb, type LocalSnapshot, type Row, type SyncResponse } from '../shared/local';
 import { toMilli, roundMilli } from '../shared/money';
 import { pending } from './outbox';
+import { provisionalRows } from './pendingRows';
+import { missingRefs } from '../shared/restore';
 import type { HomeAppearance } from './api';
 
 const IDB = 'ledgy-copy';
@@ -95,21 +97,7 @@ export function rememberHomeAppearance(session: number, patch: HomeAppearance) {
 // ---- Spese aggiunte senza rete: compaiono subito nella copia, finché il server non le registra ----
 function provisional(): Row[] {
   if (!db) return [];
-  const rates = db.extras.rates;
-  return pending().map((p) => {
-    const j = p.json as Record<string, unknown>;
-    const currency = String(j.currency ?? 'EUR').toUpperCase();
-    const sign = j.type === 'income' ? 1 : -1;
-    const amount = roundMilli(toMilli(Number(j.amount) || 0), currency) * sign;
-    const rate = currency === 'EUR' ? 1 : rates[currency] ?? null;
-    const at = String(j.occurred_at ?? p.at);
-    return {
-      id: `attesa-${p.client_id}`, type: j.type ?? 'expense', account_id: j.account_id ?? null, amount, currency, amount_eur: rate ? Math.round(amount * rate) : 0, fx_rate: rate,
-      occurred_at: at, occurred_utc: new Date(Date.parse(at) || Date.now()).toISOString(), merchant: j.merchant ?? null, merchant_raw: j.merchant ?? null,
-      note: j.note ?? null, category_id: j.category_id ?? null, nature: null, card: null, source: 'manual', status: 'confirmed', created_at: p.at, updated_at: p.at,
-      deleted_at: null, duplicate_of: null, label_ids: null, review_choices: null, rule_ids: null, split_group: null, pending: true,
-    };
-  });
+  return provisionalRows(pending(), db.extras.rates, db.tables.transactions.values());
 }
 // La copia con le spese in attesa si ricostruisce solo quando cambiano copia o spese in attesa (prima a ogni lettura:
 // con qualche spesa offline e 8 riquadri nella Home erano 8 copie da migliaia di righe a ogni disegno).
@@ -127,6 +115,13 @@ function withPending(): LocalDb | null {
     pendingKey = key;
   }
   return pendingDb;
+}
+
+/** Id del movimento confermato di una spesa partita dal telefono (`external_id = app:<client_id>`), se la copia lo ha. */
+export function confirmedIdFor(clientId: string): string | null {
+  if (!db) return null;
+  for (const t of db.tables.transactions.values()) if (t.external_id === `app:${clientId}` && !t.deleted_at) return String(t.id);
+  return null;
 }
 
 /** Risposta dalla copia per un GET dell'API, o `undefined` (allora si chiede al server). */
@@ -173,8 +168,16 @@ async function runSync(): Promise<void> {
     if (mine !== gen) return; // nel frattempo si è usciti o cambiato account
     let changed: boolean;
     if (r.reset || !db || r.user_id !== db.extras.user_id) {
-      const fresh = await downloadAll(r);
+      let fresh = await downloadAll(r);
       if (mine !== gen) return;
+      // Un altro dispositivo ha scritto durante il primo scaricamento (caso 88): i cambi dopo il cursore iniziale si
+      // applicano subito, così la copia non resta con una spesa senza il suo conto.
+      for (let i = 0; i < 3 && missingRefs(fresh.snapshot().tables).length; i++) {
+        const more = await getJson<SyncResponse>(`/sync?since=${fresh.cursor}`);
+        if (mine !== gen) return;
+        if (more.reset) fresh = await downloadAll(more);
+        else fresh.apply(more);
+      }
       db = fresh;
       changed = true;
     } else changed = db.apply(r);

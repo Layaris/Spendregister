@@ -2,13 +2,15 @@
 // Ogni funzione rifà la query del server che ha lo stesso percorso (worker/*.ts); i test d'integrazione confrontano
 // le due risposte sullo stesso archivio (tests/integration, "copia completa"). Se cambi una query del server,
 // cambia anche qui.
+import { displayValue, roundMilli } from './money';
+import { foldSearch } from './text';
 import { appLabel } from './apps';
 import { balanceRange, balanceSeries } from './balance';
-import { civilToday } from './time';
+import { civilToday, periodForecast, previousPeriod, zonedIso } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { countryOf, staysOf, type DayRow } from './countries';
-import { findDuplicates, type Alert } from './insights';
-import { detectRecurring, graceDays, nextDue, perMonth, type Occurrence, type Period } from './recurring';
+import { findDuplicates, silentDevices, type Alert } from './insights';
+import { groupOccurrences, recurringView, type Period } from './recurring';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type Row = Record<string, any>;
@@ -50,7 +52,8 @@ export interface LocalSnapshot { cursor: number; extras: SyncExtras; tables: Rec
 // ---- piccoli aiuti uguali a SQLite ----
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 /** COLLATE NOCASE di SQLite: solo le lettere A-Z diventano minuscole. */
-const fold = (s: string) => s.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+// Stessa ricerca senza maiuscole del server (shared/text.ts), lettere accentate comprese (caso 37).
+const fold = foldSearch;
 const nocaseEq = (a: string | null | undefined, b: string | null | undefined) => a != null && b != null && fold(a) === fold(b);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
@@ -64,6 +67,8 @@ const parseJson = <T>(s: unknown, fallback: T): T => {
   try { return JSON.parse(s) as T; } catch { return fallback; }
 };
 const live = (t: Row) => t.deleted_at == null && t.duplicate_of == null;
+/** Spesa in un'altra valuta senza cambio (il controvalore 0 non è uno zero vero). */
+const fxMissingRow = (t: Row) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0;
 const sumBy = <T>(xs: T[], f: (x: T) => number) => xs.reduce((a, x) => a + f(x), 0);
 
 export class LocalDb {
@@ -155,7 +160,7 @@ export class LocalDb {
       }
       case '/insights': return this.insights(DAY.test(q.today ?? '') ? q.today : utcToday);
       case '/recurring': return this.recurring(DAY.test(q.today ?? '') ? q.today : utcToday);
-      case '/cards': return this.cards(now);
+      case '/cards': return this.cards(now, q.month);
       case '/trips': return this.trips();
       case '/fx': {
         const cur = (q.currency ?? 'EUR').toUpperCase();
@@ -163,6 +168,9 @@ export class LocalDb {
         return { currency: cur, eurPerUnit: cur === 'EUR' ? 1 : this.extras.rates[cur] };
       }
       default: {
+        // Dettaglio di un viaggio anche senza rete, dalla stessa copia dell'elenco (caso 135).
+        const trip = p.match(/^\/trips\/([^/]+)$/);
+        if (trip && trip[1] !== 'of') return this.tripDetail(decodeURIComponent(trip[1]));
         const m = p.match(/^\/transactions\/([^/]+)$/);
         if (m && !['recategorize', 'confirm-ready'].includes(m[1])) return this.detail(decodeURIComponent(m[1]));
         return undefined;
@@ -188,10 +196,15 @@ export class LocalDb {
         const s = sums.get(a.id) ?? { same: 0, other: 0 };
         const rate = a.currency !== 'EUR' ? rates[a.currency] ?? null : 1;
         const extra = s.other && rate ? Math.round(s.other / rate) : 0;
-        const balance = (a.initial_balance ?? 0) + s.same + extra;
-        return { ...a, balance, balance_eur: rate ? Math.round(balance * rate) : null };
+        const balance = roundMilli((a.initial_balance ?? 0) + s.same + extra, a.currency);
+        // Movimenti in euro su un conto senza cambio: non entrano nel saldo nativo, si dicono a parte (caso 47).
+        return { ...a, balance, balance_eur: rate ? Math.round(balance * rate) : null, unconverted_eur: s.other && !rate ? s.other : 0 };
       }),
       categories: this.rows('categories').filter((c) => !c.archived).sort((a, b) => a.position - b.position || cmp(a.name, b.name)),
+      archived_categories: this.rows('categories').filter((c) => c.archived).sort((a, b) => a.position - b.position || cmp(a.name, b.name))
+        .map((c) => ({ id: c.id, name: c.name, parent_id: c.parent_id, kind: c.kind, color: c.color, icon: c.icon })),
+      archived_accounts: this.rows('accounts').filter((a) => a.archived).sort((a, b) => a.position - b.position || cmp(a.name, b.name))
+        .map((a) => ({ id: a.id, name: a.name, currency: a.currency })),
       labels: this.rows('labels').sort((a, b) => cmp(a.name, b.name)),
       review_count: this.rows('transactions').filter((t) => t.status === 'review' && t.deleted_at == null).length,
       settings: this.extras.settings,
@@ -218,7 +231,13 @@ export class LocalDb {
 
   transactions(q: Record<string, string>) {
     const like = q.q ? fold(q.q) : null;
-    const cats = q.category ? this.withChildren(q.category) : null;
+    const cats = q.category && q.category !== '-' ? this.withChildren(q.category) : null;
+    const dcur = /^[A-Z]{3}$/.test(q.dcur ?? '') && q.dcur !== 'EUR' ? q.dcur : null;
+    const dRate = dcur ? this.extras.rates[dcur] ?? null : null;
+    const perEur = dRate ? 1 / dRate : null;
+    const base = dcur && perEur ? dcur : null;
+    const val = (t: Row) => displayValue(t as { currency: string; amount: number; amount_eur: number }, base, perEur);
+    const unknown = (t: Row) => fxMissingRow(t) && t.currency !== base;
     const trip = q.trip ? this.inTrip(q.trip) : null;
     const min = q.min && Number.isFinite(Number(q.min)) ? Number(q.min) : null;
     const max = q.max && Number.isFinite(Number(q.max)) ? Number(q.max) : null;
@@ -227,6 +246,7 @@ export class LocalDb {
       if (q.to && !(t.occurred_at < q.to)) return false;
       if (q.status && t.status !== q.status) return false;
       if (q.account && t.account_id !== q.account) return false;
+      if (q.category === '-' && t.category_id != null) return false;
       if (cats && !cats.has(t.category_id)) return false;
       if (q.merchant && t.merchant !== q.merchant) return false;
       if (q.currency && /^[A-Z]{3}$/.test(q.currency) && t.currency !== q.currency) return false;
@@ -234,8 +254,9 @@ export class LocalDb {
       if (q.type && ['expense', 'income', 'transfer'].includes(q.type) && t.type !== q.type) return false;
       if (q.card) { if (q.card === '-' ? t.card != null : t.card !== q.card) return false; }
       if (q.label && !String(t.label_ids ?? '').split(',').includes(q.label)) return false;
-      if (min != null && !(Math.abs(t.amount_eur) >= min)) return false;
-      if (max != null && !(Math.abs(t.amount_eur) <= max)) return false;
+      if ((min != null || max != null) && unknown(t)) return false;
+      if (min != null && !(Math.abs(val(t)) >= min)) return false;
+      if (max != null && !(Math.abs(val(t)) <= max)) return false;
       if (trip && !trip(t)) return false;
       return true;
     });
@@ -244,20 +265,21 @@ export class LocalDb {
     const offset = Number(q.offset) || 0;
     const page = rows.slice(offset, offset + limit);
     const items = page.map((t) => this.shape(t));
-    const out: Row = { items, limit, offset };
+    const out: Row = { items, limit, offset, currency: base ?? 'EUR' };
     if (q.day_net === '1') {
       const net = new Map<string, number>(page.map((t) => [t.occurred_at.slice(0, 10), 0]));
       for (const t of rows) {
         const day = t.occurred_at.slice(0, 10);
-        if (net.has(day) && t.type !== 'transfer' && t.duplicate_of == null) net.set(day, net.get(day)! + t.amount_eur);
+        if (net.has(day) && t.type !== 'transfer' && t.duplicate_of == null) net.set(day, net.get(day)! + val(t));
       }
       out.day_net = Object.fromEntries(net);
     }
     if (q.sum && !offset) {
       out.summary = {
         count: rows.length,
-        spent: -sumBy(rows.filter((t) => t.type === 'expense' && t.duplicate_of == null), (t) => t.amount_eur) || 0,
-        income: sumBy(rows.filter((t) => t.type === 'income' && t.duplicate_of == null), (t) => t.amount_eur),
+        spent: -sumBy(rows.filter((t) => t.type === 'expense' && t.duplicate_of == null), val) || 0,
+        income: sumBy(rows.filter((t) => t.type === 'income' && t.duplicate_of == null), val),
+        missing_fx: rows.filter((t) => t.type !== 'transfer' && t.duplicate_of == null && unknown(t)).length,
       };
     }
     return out;
@@ -280,10 +302,7 @@ export class LocalDb {
   stats(from: string, to: string, currency: string | undefined, today: string) {
     const cur = /^[A-Z]{3}$/.test(currency ?? '') ? currency! : null;
     const inBase = (t: Row) => live(t) && t.type !== 'transfer' && (!cur || t.currency === cur);
-    const f = Date.parse(`${from}T00:00:00Z`);
-    const len = Date.parse(`${to}T00:00:00Z`) - f;
-    const prevFrom = new Date(f - len).toISOString().slice(0, 10);
-    const prevTo = from;
+    const [prevFrom, prevTo] = previousPeriod(from, to);
     const rows = this.period(from, to).filter(inBase);
     const parentOf = this.parentOf();
     type Sum = { total: number; count: number };
@@ -336,20 +355,19 @@ export class LocalDb {
     const merch = new Map<string, Sum>();
     for (const t of rows) if (t.amount_eur < 0 && t.merchant != null) add(merch, t.merchant as string, -t.amount_eur, 1);
     const prev = this.period(prevFrom, prevTo).filter(inBase);
-    const totalDays = Math.round(len / 86400_000);
-    const elapsed = today < from ? 0 : today >= to ? totalDays : Math.round((Date.parse(`${today}T00:00:00Z`) - f) / 86400_000) + 1;
-    const forecast = elapsed > 0 ? Math.round((totals.spent / elapsed) * totalDays) : totals.spent;
+    const dailyRows = [...daily.values()].sort((a, b) => cmp(a.day, b.day));
+    const { totalDays, elapsed, spent_to_date, planned, forecast } = periodForecast(dailyRows, from, to, today);
     return {
       from, to, spent: totals.spent, income: totals.income, count: totals.count,
       previous: { from: prevFrom, to: prevTo, spent: sumBy(prev.filter((t) => t.amount_eur < 0), (t) => -t.amount_eur), income: sumBy(prev.filter((t) => t.amount_eur > 0), (t) => t.amount_eur) },
-      forecast, days: { total: totalDays, elapsed },
+      forecast, spent_to_date, planned, missing_fx: rows.filter(fxMissingRow).length, days: { total: totalDays, elapsed },
       by_category: [...catSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc),
       by_subcategory: [...subSum].map(([category_id, v]) => ({ category_id, parent_id: category_id ? parentOf.get(category_id) ?? null : null, ...v })).sort(byDesc),
       income_by_category: [...incomeSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc),
       by_nature: [...natureSum].map(([nature, v]) => ({ nature, total: v.total })),
       by_merchant: [...merch].map(([merchant, v]) => ({ merchant, ...v })).sort((a, b) => b.total - a.total || cmp(a.merchant, b.merchant)).slice(0, 10),
       by_card: [...cardSum].map(([card, v]) => ({ card, ...v })).sort(byDesc),
-      daily: [...daily.values()].sort((a, b) => cmp(a.day, b.day)),
+      daily: dailyRows,
     };
   }
 
@@ -358,16 +376,19 @@ export class LocalDb {
     const range = balanceRange(q, civilToday(q.today, now));
     if (!range) return { series: [] };
     let initial = 0;
+    const active = q.scope === 'active';
+    const activeIds = new Set(this.rows('accounts').filter((a) => !a.archived).map((a) => a.id));
+    const inScope = (t: Row) => !active || activeIds.has(t.account_id);
     for (const a of this.rows('accounts')) {
-      if (!a.initial_balance) continue;
+      if (!a.initial_balance || (active && a.archived)) continue;
       const rate = a.currency === 'EUR' ? 1 : this.extras.rates[a.currency] ?? null;
       initial += rate ? Math.round(a.initial_balance * rate) : 0;
     }
-    const all = sumBy(this.rows('transactions').filter(live), (t) => t.amount_eur);
+    const all = sumBy(this.rows('transactions').filter((t) => live(t) && inScope(t)), (t) => t.amount_eur);
     const deltas = new Map<string, number>();
     let after = 0;
     for (const t of this.period(range.start, null)) {
-      if (!live(t)) continue;
+      if (!live(t) || !inScope(t)) continue;
       const d = t.occurred_at.slice(0, 10);
       deltas.set(d, (deltas.get(d) ?? 0) + t.amount_eur);
       after += t.amount_eur;
@@ -414,8 +435,8 @@ export class LocalDb {
       if (!live(t) || t.type !== 'expense') continue;
       const day = t.occurred_at.slice(0, 10);
       const k = `${t.currency}\u0000${day}`;
-      const g = grouped.get(k) ?? { currency: t.currency, day, spent: 0, count: 0 };
-      g.spent += -t.amount_eur; g.count += 1; grouped.set(k, g);
+      const g = grouped.get(k) ?? { currency: t.currency, day, spent: 0, count: 0, amount: 0, missing: 0 };
+      g.spent += -t.amount_eur; g.count += 1; g.amount! += -t.amount; g.missing! += fxMissingRow(t) ? 1 : 0; grouped.set(k, g);
     }
     const rows = [...grouped.values()].sort((a, b) => cmp(a.currency, b.currency) || cmp(a.day, b.day));
     const homeDays = new Map<string, number>();
@@ -427,6 +448,7 @@ export class LocalDb {
       const spent = sumBy(days, (d) => d.spent);
       return {
         currency, ...countryOf(currency), home: currency === home, spent, count: sumBy(days, (d) => d.count), days: days.length,
+        amount: sumBy(days, (d) => d.amount ?? 0), missing: sumBy(days, (d) => d.missing ?? 0),
         per_day: Math.round(spent / Math.max(1, days.length)), stays: currency === home ? [] : staysOf(days),
       };
     }).sort((a, b) => b.spent - a.spent);
@@ -479,19 +501,25 @@ export class LocalDb {
       return { category_id: r.category_id as string, amount: r.amount as number, spent: s, left: r.amount - s, pct: r.amount > 0 ? Math.round((s / r.amount) * 100) : 0 };
     }).sort((a, b) => b.pct - a.pct);
     const daysLeft = today < from ? totalDays : today >= to ? 1 : totalDays - elapsed + 1;
-    let total: { amount: number; spent: number; left: number; per_day: number } | null = null;
+    let total: { amount: number; spent: number; left: number; per_day: number; percent: number | null; base_month: string | null; base_income: number | null; base_missing: number } | null = null;
     let rest: { amount: number; spent: number; left: number } | null = null;
     if (totalRow) {
-      const left = totalRow.amount - spent;
-      total = { amount: totalRow.amount, spent, left, per_day: Math.max(0, Math.floor(left / daysLeft)) };
+      // Budget in percentuale delle entrate del mese prima (worker/budgets.ts, caso 31).
+      const pct = (totalRow.percent ?? null) as number | null;
+      const baseMonth = mm === 1 ? `${yy - 1}-12` : `${yy}-${String(mm - 1).padStart(2, '0')}`;
+      const inc = pct != null ? this.period(`${baseMonth}-01`, from).filter((t) => live(t) && t.type === 'income') : [];
+      const income = pct != null ? Math.max(0, sumBy(inc, (t) => t.amount_eur)) : null;
+      const amount = pct != null ? Math.max(0, Math.round((income! * pct) / 10_000 / 10) * 10) : totalRow.amount;
+      const left = amount - spent;
+      total = { amount, spent, left, per_day: Math.max(0, Math.floor(left / daysLeft / 10) * 10), percent: pct, base_month: pct != null ? baseMonth : null, base_income: income, base_missing: pct != null ? inc.filter(fxMissingRow).length : 0 };
       const carved = sumBy(cats, (c) => c.amount);
       const inCats = sumBy(cats, (c) => c.spent);
       const over = sumBy(cats, (c) => Math.max(0, c.spent - c.amount));
-      const restAmount = totalRow.amount - carved;
+      const restAmount = amount - carved;
       const restSpent = spent - inCats;
       rest = { amount: restAmount, spent: restSpent, left: restAmount - restSpent - over };
     }
-    return { month, days: { total: totalDays, elapsed }, total, categories: cats, rest, spent };
+    return { month, days: { total: totalDays, elapsed }, total, categories: cats, rest, spent, missing_fx: exp.filter(fxMissingRow).length };
   }
 
   // ---- /insights (worker/insights.ts) ----
@@ -500,12 +528,7 @@ export class LocalDb {
     const out: { alerts: Alert[]; forecast: unknown; week: unknown } = { alerts: [], forecast: null, week: null };
     const L = (t: Row) => live(t);
     if (features.alerts) {
-      const last = this.extras.devices.filter((d) => d.last_capture_at)
-        .reduce<{ name: string; last_capture_at: string } | null>((m, d) => (!m || d.last_capture_at! > m.last_capture_at ? (d as { name: string; last_capture_at: string }) : m), null);
-      if (last) {
-        const days = Math.floor((Date.parse(`${today}T23:59:59Z`) - Date.parse(last.last_capture_at)) / 86400_000);
-        if (days >= 2) out.alerts.push({ id: `silent:${last.last_capture_at.slice(0, 10)}`, kind: 'capture_silent', days, device: last.name });
-      }
+      out.alerts.push(...silentDevices(this.extras.devices as Array<{ name: string; last_capture_at: string | null }>, today));
       // Spesa insolita: almeno il doppio della media dello stesso negozio (almeno 3 spese prima) e 10 € in più.
       const recent = this.period(shift(today, -7), null).filter((t) => L(t) && t.type === 'expense' && t.merchant != null)
         .sort((a, b) => cmp(b.occurred_at, a.occurred_at)).slice(0, 40).sort((a, b) => cmp(a.id, b.id));
@@ -523,11 +546,12 @@ export class LocalDb {
         }
       }
       const dups = this.period(shift(today, -15), null).filter((t) => L(t) && t.type !== 'transfer').slice(0, 2000)
-        .map((t) => ({ id: t.id, merchant: t.merchant, amount: t.amount, currency: t.currency, type: t.type, amount_eur: t.amount_eur, occurred_utc: t.occurred_utc }));
+        .map((t) => ({ id: t.id, merchant: t.merchant, amount: t.amount, currency: t.currency, type: t.type, amount_eur: t.amount_eur, occurred_utc: t.occurred_utc, split_group: t.split_group }));
       for (const d of findDuplicates(dups, shift(today, -14))) out.alerts.push(d);
       const feeCats = this.withChildren(this.seed('cat_fin_fees'));
       const feeBy = new Map<string, number>();
-      for (const t of this.period(monthStart(today), null)) {
+      // Solo fino a oggi: una commissione con data futura non è «di questo mese» già pagata (caso 141).
+      for (const t of this.period(monthStart(today), plusDay(today))) {
         if (!L(t) || t.type !== 'expense' || !feeCats.has(t.category_id)) continue;
         const k = t.card ?? '';
         feeBy.set(k, (feeBy.get(k) ?? 0) - t.amount_eur);
@@ -600,50 +624,66 @@ export class LocalDb {
   // ---- /recurring (worker/recurring.ts) ----
   recurring(today: string) {
     const since = shift(today, -800);
+    const end = plusDay(today);
     const saved = this.rows('recurring').map((r) => ({
       id: r.id, merchant: r.merchant, category_id: r.category_id, amount_eur: r.amount_eur, period: r.period as Period, every: r.every, status: r.status,
-      last_date: r.last_date, auto_add: r.auto_add, account_id: r.account_id, amount: r.amount, currency: r.currency,
+      last_date: r.last_date, auto_add: r.auto_add, account_id: r.account_id, amount: r.amount, currency: r.currency, updated_at: r.updated_at,
     }));
-    const occ = (t: Row): Occurrence => ({ merchant: t.merchant, day: t.occurred_at.slice(0, 10), amount_eur: t.amount_eur, category_id: t.category_id });
-    const rows = this.period(since, null).filter((t) => live(t) && t.type === 'expense' && t.merchant != null).map(occ);
+    const occ = (t: Row) => ({
+      merchant: t.merchant, day: t.occurred_at.slice(0, 10), amount_eur: t.amount_eur, category_id: t.category_id, amount: t.amount, currency: t.currency,
+      account_id: t.account_id, group: t.split_group ?? t.id, fx_missing: t.fx_rate == null && t.currency !== 'EUR' && t.amount !== 0 ? 1 : 0,
+    });
+    const rows = this.period(since, null).filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end).map(occ);
     const confirmedNames = saved.filter((r) => r.status === 'confirmed').map((r) => r.merchant);
-    const mine = this.txs().filter((t) => t.deleted_at == null && t.type === 'expense' && t.merchant != null && confirmedNames.some((n) => nocaseEq(n, t.merchant))).map(occ);
-    const known = new Set(saved.map((r) => r.merchant.trim().toLowerCase()));
-    const seen = new Map<string, number>();
-    for (const r of rows) seen.set(r.merchant.toLowerCase(), (seen.get(r.merchant.toLowerCase()) ?? 0) + 1);
-    const suggestions = detectRecurring(rows.filter((r) => (seen.get(r.merchant.toLowerCase()) ?? 0) >= 2), today, known);
-    const last = new Map<string, Occurrence>();
-    for (const r of mine) last.set(r.merchant.trim().toLowerCase(), r);
-    const confirmed = saved.filter((r) => r.status === 'confirmed').map((r) => {
-      const every = r.every || 1;
-      const l = last.get(r.merchant.trim().toLowerCase());
-      const next = nextDue(r.period, every, l?.day ?? null, r.last_date, today).next;
-      const late = !!l && !!next && !r.auto_add && Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${next}T00:00:00Z`)) / 86400_000) > graceDays(r.period, every);
-      const changed = l && Math.abs(l.amount_eur - r.amount_eur) > Math.abs(r.amount_eur) * 0.05 ? l.amount_eur : null;
-      return { ...r, every, last_date: l?.day ?? null, next_date: next, late, new_amount: changed, per_month: perMonth(r.amount_eur, r.period, every) };
-    }).sort((a, b) => (a.next_date ?? '9').localeCompare(b.next_date ?? '9'));
-    return { confirmed, suggestions, per_month: sumBy(confirmed, (r) => r.per_month), dismissed: saved.filter((r) => r.status === 'dismissed').length };
+    const mine = this.txs().filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end && confirmedNames.some((n) => nocaseEq(n, t.merchant))).map(occ);
+    return recurringView(saved, groupOccurrences(rows), groupOccurrences(mine), today);
   }
 
   // ---- /cards (worker/cards.ts) ----
-  cards(now: Date) {
-    const month = now.toISOString().slice(0, 7);
+  cards(now: Date, monthParam?: string) {
+    const month = /^\d{4}-\d{2}$/.test(monthParam ?? '') ? monthParam! : zonedIso(now, this.extras.settings.timezone ?? 'Asia/Makassar').slice(0, 7);
     const map = new Map<string, { name: string; count: number; month_spent: number; sources: string[] }>();
     const get = (name: string) => {
       if (!map.has(name)) map.set(name, { name, count: 0, month_spent: 0, sources: [] });
       return map.get(name)!;
     };
     for (const t of this.txs()) {
-      if (!live(t) || t.card == null) continue;
+      if (!live(t) || t.card == null || t.card === '') continue;
       const x = get(t.card);
+      if (t.type !== 'expense') continue;
       x.count += 1;
       if (t.amount_eur < 0 && t.occurred_at.slice(0, 7) === month) x.month_spent += -t.amount_eur;
     }
     const add = (name: string, key: string) => { const x = get(name); const label = appLabel(key) ?? key; if (!x.sources.includes(label)) x.sources.push(label); };
-    for (const s of this.extras.card_sources ?? []) add(s.card, s.key);
+    for (const s of this.extras.card_sources ?? []) if (s.card) add(s.card, s.key);
     for (const p of this.extras.parsers ?? []) add(p.name, p.app.toLowerCase());
     const fx = new Map(this.rows('card_settings').map((f) => [f.card, f]));
     return { items: [...map.values()].map((x) => ({ ...x, fx: fx.get(x.name) ?? null })).sort((a, b) => b.month_spent - a.month_spent || b.count - a.count || a.name.localeCompare(b.name)) };
+  }
+
+  // ---- /trips/:id (worker/trips.ts) ----
+  tripDetail(id: string) {
+    const trip = this.tables.trips.get(id);
+    if (!trip) return undefined;
+    const inTrip = this.inTrip(id);
+    const rows = this.rows('transactions').filter((t) => live(t) && inTrip(t));
+    const exp = rows.filter((t) => t.type === 'expense');
+    const days = Math.round((Date.parse(`${trip.end_date}T00:00:00Z`) - Date.parse(`${trip.start_date}T00:00:00Z`)) / 86400_000) + 1;
+    const before = shift(trip.start_date, -90);
+    const spent = -sumBy(exp, (t) => t.amount_eur) || 0;
+    const normal = -sumBy(this.rows('transactions').filter((t) => live(t) && t.type === 'expense' && t.occurred_at >= before && t.occurred_at < trip.start_date && !inTrip(t)), (t) => t.amount_eur) || 0;
+    const byCat = new Map<string | null, { category_id: string | null; total: number; count: number }>();
+    for (const t of exp) { const x = byCat.get(t.category_id) ?? { category_id: t.category_id, total: 0, count: 0 }; x.total -= t.amount_eur; x.count++; byCat.set(t.category_id, x); }
+    const byCur = new Map<string, { currency: string; amount: number; eur: number; missing: number }>();
+    for (const t of exp) { const x = byCur.get(t.currency) ?? { currency: t.currency, amount: 0, eur: 0, missing: 0 }; x.amount -= t.amount; x.eur -= t.amount_eur; x.missing += fxMissingRow(t) ? 1 : 0; byCur.set(t.currency, x); }
+    const by_currency = [...byCur.values()].sort((a, b) => b.eur - a.eur || cmp(a.currency, b.currency));
+    return {
+      id: trip.id, name: trip.name, place: trip.place, start_date: trip.start_date, end_date: trip.end_date, days, count: rows.length, spent,
+      income: sumBy(rows.filter((t) => t.type === 'income'), (t) => t.amount_eur) || 0, per_day: Math.round(spent / days), normal_per_day: normal ? Math.round(normal / 90) : null,
+      by_category: [...byCat.values()].sort((a, b) => b.total - a.total || cmpNull(a.category_id, b.category_id)), by_currency,
+      duplicates: this.rows('transactions').filter((t) => t.deleted_at == null && t.duplicate_of != null && inTrip(t)).length,
+      missing: by_currency.reduce((a, r) => a + r.missing, 0),
+    };
   }
 
   // ---- /trips (worker/trips.ts) ----
@@ -651,8 +691,9 @@ export class LocalDb {
     return {
       items: this.rows('trips').sort((a, b) => cmp(b.start_date, a.start_date)).map((tr) => {
         const inTrip = this.inTrip(tr.id);
-        const spent = -sumBy(this.rows('transactions').filter((t) => live(t) && t.type === 'expense' && inTrip(t)), (t) => t.amount_eur) || 0;
-        return { id: tr.id, name: tr.name, place: tr.place, start_date: tr.start_date, end_date: tr.end_date, spent };
+        const exp = this.rows('transactions').filter((t) => live(t) && t.type === 'expense' && inTrip(t));
+        const spent = -sumBy(exp, (t) => t.amount_eur) || 0;
+        return { id: tr.id, name: tr.name, place: tr.place, start_date: tr.start_date, end_date: tr.end_date, spent, missing: exp.filter(fxMissingRow).length };
       }),
     };
   }

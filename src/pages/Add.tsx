@@ -1,38 +1,44 @@
 import { useEffect, useMemo, useState } from 'react';
 import { currencyDecimals, fromMilli, roundMilli, toMilli } from '../../shared/money';
-import { api, isUnreachable, type Tx } from '../api';
-import { enqueue, newClientId } from '../outbox';
+import { api, ApiError, isUnreachable, type Tx } from '../api';
+import { dropPending, enqueue, newClientId, pending } from '../outbox';
 import { Icon } from '../icons';
 import { back, go } from '../router';
 import { useApi, useStore } from '../store';
-import { CategoryIcon, CategorySheet, ErrorBox } from '../ui';
+import { CategoryIcon, CategorySheet, ErrorBox, SheetDialog } from '../ui';
 import { CURRENCIES, displayCurrency, eur, formatMoney, formatWhen, localIso } from '../util';
 
 type Kind = 'expense' | 'income';
 interface Favorite { id: string; name: string; type: Kind; amount: number | null; currency: string; merchant: string | null; category_id: string | null; account_id: string | null; note: string | null }
 
-export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
+export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; draft?: string }) {
   const store = useStore();
-  const [kind, setKind] = useState<Kind>(initialKind);
-  const [note, setNote] = useState('');
+  // Una spesa in attesa rifiutata dal server si corregge qui con lo stesso codice (caso 02): niente doppioni.
+  const [held] = useState(() => (draft ? pending().find((p) => p.client_id === draft) : undefined));
+  const hj = (held?.json ?? {}) as Record<string, string | number | null | undefined>;
+  const [kind, setKind] = useState<Kind>(hj.type === 'income' ? 'income' : held ? 'expense' : initialKind);
+  const [note, setNote] = useState(String(hj.note ?? ''));
   const [star, setStar] = useState(false);
   const [editFav, setEditFav] = useState(false);
   const [showFavs, setShowFavs] = useState(false);
   const [pad, setPad] = useState(true);
   const favs = useApi<{ items: Favorite[] }>('/favorites');
-  const [digits, setDigits] = useState('');
+  const [digits, setDigits] = useState(held ? String(hj.amount ?? '').replace('.', ',') : '');
   const [currency, setCurrency] = useState(() => {
+    if (held && hj.currency) return String(hj.currency);
     try { return localStorage.getItem('ledgy-currency') ?? 'IDR'; } catch { return 'IDR'; }
   });
-  const [merchant, setMerchant] = useState('');
-  const [category, setCategory] = useState<string | null>(null);
-  const [account, setAccount] = useState<string>('');
-  const [when, setWhen] = useState(() => localIso().slice(0, 16));
+  const [merchant, setMerchant] = useState(String(hj.merchant ?? ''));
+  // Una categoria tolta nel frattempo non si ripropone: va scelta di nuovo.
+  const [category, setCategory] = useState<string | null>(() => (hj.category_id && store.cat(String(hj.category_id)) ? String(hj.category_id) : null));
+  const [account, setAccount] = useState<string>(hj.account_id && store.accounts.some((a) => a.id === hj.account_id) ? String(hj.account_id) : '');
+  const [when, setWhen] = useState(() => (hj.occurred_at ? String(hj.occurred_at).slice(0, 16) : localIso().slice(0, 16)));
   const [more, setMore] = useState(false);
   const [rate, setRate] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [clientId] = useState(newClientId);
+  const [clientId] = useState(() => held?.client_id ?? newClientId());
+  useEffect(() => { if (held?.rejected) setError(`Il server non l’aveva accettata: ${held.rejected}. Correggi e salva.`); }, [held]);
   const recent = useApi<{ items: Tx[] }>('/transactions?limit=80');
 
   useEffect(() => {
@@ -86,6 +92,21 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
       return next.length <= 13 && Number.isSafeInteger(toMilli(Number(next.replace(',', '.')))) ? next : d;
     });
   };
+  // Tastiera fisica: cifre, virgola o punto e cancellazione scrivono l'importo come il tastierino (caso 152),
+  // tranne quando si sta scrivendo in un campo di testo.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (e.metaKey || e.ctrlKey || e.altKey || el?.closest('input, textarea, select, dialog')) return;
+      if (/^\d$/.test(e.key)) press(e.key);
+      else if (e.key === ',' || e.key === '.') press(',');
+      else if (e.key === 'Backspace') press('del');
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
   const [intPart, decPart] = digits.split(',');
   const display = digits ? `${(intPart || '0').replace(/\B(?=(\d{3})+(?!\d))/g, '.')}${decPart !== undefined ? `,${decPart}` : ''}` : '0';
 
@@ -93,14 +114,34 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
   const useFav = (f: Favorite) => {
     setKind(f.type);
     setCurrency(f.currency);
-    setMerchant(f.merchant ?? f.name);
-    setCategory(f.category_id);
-    if (f.account_id) setAccount(f.account_id);
+    // Il nome del preferito non è un negozio: senza negozio il campo resta vuoto (caso 120).
+    setMerchant(f.merchant ?? '');
+    // Una categoria tolta nel frattempo non si ripropone (caso 123).
+    setCategory(f.category_id && store.cat(f.category_id) ? f.category_id : null);
+    // Solo un conto attivo: con il conto del preferito archiviato resta quello scelto e lo si dice (caso 119).
+    if (f.account_id && store.accounts.some((a) => a.id === f.account_id)) setAccount(f.account_id);
+    else if (f.account_id) store.toast('Il conto di questo preferito è archiviato: uso il conto mostrato qui');
     setNote(f.note ?? '');
     setDigits(f.amount ? String(fromMilli(roundMilli(toMilli(Math.abs(f.amount)), f.currency))).replace('.', ',') : '');
-    setShowFavs(false);
+    closeFavs();
     setPad(true);
   };
+  // Il tasto Indietro del telefono chiude i preferiti invece di lasciare Aggiungi con la bozza (caso 151).
+  const openFavs = () => {
+    setEditFav(false);
+    setShowFavs(true);
+    try { history.pushState({ ...(history.state ?? {}), ledgyFavs: true }, ''); } catch { /* niente */ }
+  };
+  const closeFavs = () => {
+    setShowFavs(false);
+    setEditFav(false);
+    if (history.state?.ledgyFavs) history.back();
+  };
+  useEffect(() => {
+    const onPop = () => { if (!history.state?.ledgyFavs) { setShowFavs(false); setEditFav(false); } };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
   const removeFav = async (f: Favorite) => {
     await api(`/favorites/${f.id}`, { method: 'DELETE' });
     favs.reload();
@@ -116,9 +157,13 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
     try {
       result = await api('/transactions', { method: 'POST', json: { ...movement, client_id: clientId } });
     } catch (error) {
-      if (isUnreachable(error)) {
-        if (await enqueue({ client_id: clientId, json: movement, at: new Date().toISOString() })) {
-          store.toast(`Movimento in attesa sul telefono. Verrà inviato al ritorno della connessione.${star ? ' Il preferito richiede la connessione.' : ''}`);
+      // Sessione scaduta (401): la spesa resta sul telefono a nome di questo account e parte quando si rientra,
+      // una volta sola con lo stesso codice (caso 11: prima l'app ripartiva come ospite e la spesa si perdeva).
+      const expired = error instanceof ApiError && error.status === 401;
+      if (isUnreachable(error) || expired) {
+        if (await enqueue({ client_id: clientId, json: movement, at: new Date().toISOString(), rate: rate ?? null })) {
+          store.toast(expired ? 'Sessione scaduta: il movimento è sul telefono e parte quando rientri nel tuo account.'
+            : `Movimento in attesa sul telefono. Verrà inviato al ritorno della connessione.${star ? ' Il preferito richiede la connessione.' : ''}`);
           go('/');
         } else {
           setError('Salvataggio da verificare. Il telefono non riesce a conservare una copia. Lascia aperta questa schermata e riprova quando torna la connessione.');
@@ -128,6 +173,7 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
       return;
     }
 
+    if (held) await dropPending(clientId);
     let message = result.repeated ? 'Movimento già registrato. Puoi verificarlo nel dettaglio.' : (kind === 'expense' ? 'Spesa salvata' : 'Entrata salvata');
     if (star) {
       try {
@@ -153,12 +199,14 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
       <header className="row between add-header">
         <button className="iconbtn" aria-label="Chiudi" onClick={() => back('/')}><Icon name="close" /></button>
         <h1>{kind === 'expense' ? 'Nuova spesa' : 'Nuova entrata'}</h1>
-        <button className="iconbtn" aria-label="Preferiti" onClick={() => setShowFavs(true)}><Icon name="star" size={19} /></button>
+        {/* Si apre sempre per usare i preferiti, non nella modalità cancellazione lasciata aperta (caso 122). */}
+        <button className="iconbtn" aria-label="Preferiti" onClick={openFavs}><Icon name="star" size={19} /></button>
       </header>
 
       <div className="seg movement-kind" role="group" aria-label="Tipo di movimento">
-        <button aria-pressed={kind === 'expense'} onClick={() => { setKind('expense'); setCategory(null); }}>Spesa</button>
-        <button aria-pressed={kind === 'income'} onClick={() => { setKind('income'); setCategory(null); }}>Entrata</button>
+        {/* Toccare il tipo già scelto non toglie la categoria (caso 121). */}
+        <button aria-pressed={kind === 'expense'} onClick={() => { if (kind !== 'expense') { setKind('expense'); setCategory(null); } }}>Spesa</button>
+        <button aria-pressed={kind === 'income'} onClick={() => { if (kind !== 'income') { setKind('income'); setCategory(null); } }}>Entrata</button>
       </div>
 
       <div className="amount-card" role="group" aria-label="Importo">
@@ -166,7 +214,8 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
         <label className="cur-chip">
           {currency}<Icon name="down" size={14} />
           <select aria-label="Valuta" value={currency} onChange={(e) => changeCurrency(e.target.value)}>
-            {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+            {/* Anche la valuta di un preferito o di un conto fuori elenco: il menu mostra quella usata davvero (caso 147). */}
+            {[...new Set([...CURRENCIES, currency, ...store.accounts.map((a) => a.currency)])].map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
         </label>
         <button className="amount-edit" onClick={() => setPad(true)} aria-label="Scrivi l'importo">
@@ -251,13 +300,14 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
       )}
 
       {showFavs && (
-        <div className="modal-backdrop" onClick={() => setShowFavs(false)}>
+        // Finestra vera: tiene il focus, si chiude con Escape e col tasto Indietro senza lasciare Aggiungi (caso 151).
+        <SheetDialog label="Preferiti" onClose={closeFavs}>
           <div className="modal card sheet" role="dialog" aria-modal="true" aria-label="Preferiti" onClick={(e) => e.stopPropagation()}>
             <div className="row between">
               <h2 className="h2">Preferiti</h2>
               <div className="row" style={{ gap: 16 }}>
                 {(favs.data?.items.length ?? 0) > 0 && <button className="btn ghost" onClick={() => setEditFav(!editFav)}>{editFav ? 'Fatto' : 'Modifica'}</button>}
-                <button className="btn ghost" onClick={() => setShowFavs(false)}>Chiudi</button>
+                <button className="btn ghost" onClick={closeFavs}>Chiudi</button>
               </div>
             </div>
             {!favs.data?.items.length && <p className="muted" style={{ margin: 0 }}>Nessun preferito. Quando salvi un movimento tocca la stella ☆ e lo ritrovi qui, pronto con un tap.</p>}
@@ -274,7 +324,7 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
               ))}
             </div>
           </div>
-        </div>
+        </SheetDialog>
       )}
     </div>
   );

@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { parseAmount } from '../../shared/money';
+import { parseAmount, parseSignedAmount } from '../../shared/money';
 import { TIMEZONES } from '../../shared/time';
 import { api, clearCache } from '../api';
-import { pending } from '../outbox';
+import { dropPending, outboxState, pending } from '../outbox';
 import { backupToCsv, downloadFile, exportBackup, importBackup, parseBackup, summarize, type Backup } from '../backup';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
 import { ErrorBox, Loading } from '../ui';
-import { CURRENCIES, formatMoney, relativeTime } from '../util';
+import { CURRENCIES, displayCurrency, formatMoney, relativeTime } from '../util';
 
 const DISPLAY_CURRENCIES: Array<[string, string]> = [
   ['EUR', 'Euro'], ['USD', 'Dollaro USA'], ['AED', 'Dirham emiratino'], ['PHP', 'Peso filippino'], ['IDR', 'Rupia indonesiana'],
@@ -152,16 +152,20 @@ function Accounts() {
   };
   /** Saldo vero → correzione del saldo per la differenza (non è una spesa né un'entrata: non tocca statistiche e budget). */
   const correct = (id: string, currency: string, balance: number) => {
-    const v = parseAmount(edit.target, currency);
-    if (!v) { setError('Importo non valido'); return; }
-    const negative = edit.target.trim().startsWith('-') || edit.target.trim().startsWith('−');
-    const target = negative ? -v.value : v.value;
+    const target = parseSignedAmount(edit.target, currency);
+    if (target == null) { setError('Importo non valido'); return; }
+    // Spese di questo conto ancora sul telefono: la correzione si farebbe su un saldo che non le conta (caso 45).
+    const held = outboxState().waiting.filter((p) => p.json.account_id === id);
+    if (held.length) { setError(`${held.length === 1 ? 'C’è 1 movimento' : `Ci sono ${held.length} movimenti`} di questo conto in attesa di invio: correggi il saldo quando sono partiti.`); return; }
     if (Math.round(target * 1000) === balance) { setEdit({ ...edit, target: '' }); return; }
     run(() => api('/accounts/' + id + '/adjust', { method: 'POST', json: { balance: target } }), 'Saldo corretto: non conta come spesa né come entrata')
       .then((ok) => ok && setEdit({ ...edit, target: '' }));
   };
   const add = async () => {
-    const ok = await run(() => api('/accounts', { method: 'POST', json: { name: acc.name, currency: acc.currency, initial_balance: Number(acc.initial_balance.replace(',', '.')) || 0 } }), 'Conto aggiunto');
+    // Stessa lettura degli importi del resto dell'app: «1.234,56» non diventa 0 e «abc» non passa (caso 46).
+    const initial = acc.initial_balance.trim() ? parseSignedAmount(acc.initial_balance, acc.currency) : 0;
+    if (initial == null) { setError(`«${acc.initial_balance}» non è un importo`); return; }
+    const ok = await run(() => api('/accounts', { method: 'POST', json: { name: acc.name, currency: acc.currency, initial_balance: initial } }), 'Conto aggiunto');
     if (ok) { setAdding(false); setAcc({ name: '', currency: 'EUR', initial_balance: '' }); }
   };
 
@@ -256,7 +260,10 @@ function WipeBalance() {
     setBusy(true);
     setError(null);
     try {
+      const held = outboxState().waiting.concat(outboxState().rejected);
       const r = await api<{ deleted: number }>('/account/wipe-transactions', { method: 'POST', json: { confirm: 'SVUOTA' } });
+      // Le spese ancora sul telefono fanno parte del bilancio svuotato: non ripartono dopo (caso 05).
+      for (const p of held) await dropPending(p.client_id);
       setOpen(false);
       await store.refresh();
       store.toast(`Bilancio svuotato: ${r.deleted} movimenti cancellati. Impostazioni intatte.`);
@@ -267,6 +274,7 @@ function WipeBalance() {
     }
   };
   const n = count.data?.items.length;
+  const waitingHere = open ? outboxState().waiting.length + outboxState().rejected.length : 0;
   return (
     <>
       <button className="btn" style={{ color: 'var(--danger)' }} onClick={() => { setOpen(true); setSaved(false); setError(null); }}>
@@ -277,7 +285,8 @@ function WipeBalance() {
           <div className="modal card" role="alertdialog" aria-modal="true" aria-labelledby="wipe-title" onClick={(e) => e.stopPropagation()}>
             <h2 className="h2" id="wipe-title">Sei sicuro di voler svuotare il bilancio?</h2>
             <p style={{ margin: 0 }}>
-              Cancello per sempre <b>{n == null ? 'tutte le' : n >= 500 ? 'oltre 500' : n} spese ed entrate</b> e l’elenco delle notifiche ricevute.
+              Cancello per sempre <b>{n == null ? 'tutte le' : n >= 500 ? 'oltre 500' : n} spese ed entrate</b>, l’elenco delle notifiche ricevute
+              e quelle ancora in coda sul server{waitingHere ? <>, più <b>{waitingHere} {waitingHere === 1 ? 'movimento in attesa' : 'movimenti in attesa'}</b> su questo telefono (non sono nel backup)</> : null}.
             </p>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
               Restano: conti e saldi iniziali, categorie, regole, carte e banche, lettori, telefoni collegati, preferiti, impostazioni e chiavi dell’AI.
@@ -329,6 +338,11 @@ function BackupSection() {
 
   const doImport = (mode: 'merge' | 'replace') => run(async () => {
     if (!pending) return;
+    // «Sostituisci» con movimenti ancora sul telefono: ripartirebbero dopo e il bilancio non sarebbe quello del file (caso 05).
+    const held = outboxState().waiting.length + outboxState().rejected.length;
+    if (mode === 'replace' && held) {
+      throw new Error(`${held === 1 ? 'C’è 1 movimento' : `Ci sono ${held} movimenti`} in attesa su questo telefono e non sono nel file: aspetta che partano (avviso in alto) o scartali, poi riprova.`);
+    }
     const r = await importBackup(pending, mode, setProgress);
     setPending(null);
     setConfirmReplace(false);
@@ -454,9 +468,9 @@ function NotificationsSection() {
       const { key } = await api<{ key: string }>('/push/key');
       const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) as BufferSource });
       await api('/push/subscribe', { method: 'POST', json: { endpoint: s.endpoint } });
-      await api('/push/test', { method: 'POST' });
+      const t = await api<{ sent: number }>('/push/test', { method: 'POST' });
       setSub(s);
-      store.toast('Notifiche attive su questo telefono');
+      store.toast(t.sent ? 'Notifiche attive su questo telefono' : 'Iscrizione fatta, ma il servizio di notifiche non ha accettato la prova: riprova tra poco');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -487,7 +501,12 @@ function NotificationsSection() {
           <>
             <span style={{ fontSize: 15 }}><b>Attive su questo telefono.</b> <span className="muted">Scegli qui sotto per cosa.</span></span>
             <div className="row" style={{ gap: 8 }}>
-              <button className="btn" disabled={busy} onClick={() => api('/push/test', { method: 'POST' }).then(() => store.toast('Notifica di prova mandata'))}>Prova</button>
+              <button className="btn" disabled={busy} onClick={() => api<{ sent: number; subscriptions: number }>('/push/test', { method: 'POST' }).then(async (t) => {
+                if (t.sent) { store.toast('Notifica di prova mandata'); return; }
+                // L'iscrizione di questo telefono è scaduta: la si toglie anche qui, così si può riattivare.
+                if (!t.subscriptions) { await sub?.unsubscribe().catch(() => false); setSub(null); }
+                store.toast(t.subscriptions ? 'Il servizio di notifiche non ha accettato la prova: riprova tra poco' : 'Le notifiche di questo telefono sono scadute: riattivale');
+              }, (e: Error) => store.toast(e.message))}>Prova</button>
               <button className="btn ghost" disabled={busy} onClick={disable}>Disattiva qui</button>
             </div>
           </>
@@ -535,11 +554,13 @@ function SettingsSection() {
   };
 
   const zones = TIMEZONES.some(([z]) => z === tz) ? TIMEZONES : [[tz, tz] as [string, string], ...TIMEZONES];
-  const saveSetting = async (patch: Record<string, string>, msg: string) => {
+  const saveSetting = async (patch: Record<string, string>, msg: string | (() => string)) => {
     await api('/settings', { method: 'PUT', json: patch });
     await store.refresh();
-    store.toast(msg);
+    store.toast(typeof msg === 'function' ? msg() : msg);
   };
+  // Si annuncia la valuta davvero usata: senza il cambio di oggi l'app resta in euro e lo dice (caso 32).
+  const currencyMessage = (cur: string) => () => (displayCurrency() === cur ? `Ora vedi tutto in ${cur}` : `Il cambio EUR→${cur} di oggi non è disponibile: per ora vedi tutto in euro`);
   return (
     <section className="card">
       <h2 className="h2">Impostazioni</h2>
@@ -548,10 +569,15 @@ function SettingsSection() {
         <ThemePicker />
       </div>
       <label className="field"><span>Valuta in cui vedere totali e saldi</span>
-        <select className="input" value={store.settings.display_currency} onChange={(e) => saveSetting({ display_currency: e.target.value }, `Ora vedi tutto in ${e.target.value}`)}>
+        <select className="input" value={store.settings.display_currency} onChange={(e) => saveSetting({ display_currency: e.target.value }, currencyMessage(e.target.value))}>
           {DISPLAY_CURRENCIES.map(([c, label]) => <option key={c} value={c}>{c} · {label}</option>)}
         </select>
+        {displayCurrency() !== store.settings.display_currency && <span className="muted" style={{ fontSize: 13 }}>Cambio di oggi per {store.settings.display_currency} non disponibile: per ora gli importi sono in euro.</span>}
       </label>
+      {/* Il budget del mese si imposta fisso o in percentuale delle entrate del mese prima (caso 31). */}
+      <a className="row between" href="#/budget" style={{ textDecoration: 'none', color: 'inherit', minHeight: 44 }}>
+        <span>Budget mensile: importo fisso o % delle entrate</span><span className="muted">›</span>
+      </a>
       <a className="row" href="#/categorie" style={{ textDecoration: 'none', color: 'inherit', minHeight: 44 }}>
         <span className="grow"><b>Categorie</b><br /><span className="muted" style={{ fontSize: 14 }}>Crea, rinomina, sposta, elimina; accendi o spegni i gruppi</span></span>
         <Icon name="next" size={18} />

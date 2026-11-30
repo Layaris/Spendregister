@@ -47,6 +47,22 @@ WALLET.records.push(
 );
 WALLET.records.sort((a, b) => String(a.recordDate).localeCompare(String(b.recordDate)));
 
+/** Casi dell'audit del 30 novembre (chiavi "wallet-audit" e "wallet-pausa"): franchi senza cambio, 202 conti, etichetta accentata, confine di data. */
+export const AUDIT = {
+  accounts: [
+    { id: 'aa-eur', name: 'Audit EUR', accountType: 'CurrentAccount', currencyCode: 'EUR', archived: false, balance: { currentBalance: 80, currencyCode: 'EUR' } },
+    { id: 'aa-chf', name: 'Audit CHF', accountType: 'CurrentAccount', currencyCode: 'CHF', archived: false, balance: { currentBalance: 100, currencyCode: 'CHF' } },
+    ...Array.from({ length: 200 }, (_, i) => ({ id: `aa-${i}`, name: `Conto ${i}`, accountType: 'Cash', currencyCode: 'EUR', archived: false, balance: { currentBalance: 0, currencyCode: 'EUR' } })),
+  ],
+  records: [
+    { id: 'ar-caffe', accountId: 'aa-eur', amount: { value: -10, currencyCode: 'EUR' }, recordDate: '2026-11-02T02:00:00Z', recordType: 'expense', counterParty: 'Bar', labels: [{ id: 'al-c', name: 'CAFFÈ' }] },
+    { id: 'ar-201', accountId: 'aa-199', amount: { value: -5, currencyCode: 'EUR' }, recordDate: '2026-11-02T03:00:00Z', recordType: 'expense', counterParty: 'Conto lontano', labels: [] },
+    { id: 'ar-sera', accountId: 'aa-eur', amount: { value: -7, currencyCode: 'EUR' }, recordDate: '2026-11-03T20:00:00Z', recordType: 'expense', counterParty: 'Sera UTC', labels: [] },
+    { id: 'ar-matt', accountId: 'aa-eur', amount: { value: -9, currencyCode: 'EUR' }, recordDate: '2026-11-04T01:00:00Z', recordType: 'expense', counterParty: 'Mattina', labels: [] },
+  ],
+};
+let pauseHits = 0;
+
 let slowHits = 0;
 export const walletCalls = { records: 0, total: 0 };
 
@@ -55,7 +71,8 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   walletCalls.total++;
   const auth = String(req.headers.authorization ?? '');
   if (auth === 'Bearer wallet-sync') return send(409, { error: 'initial sync in progress' });
-  if (auth !== 'Bearer wallet-ok' && auth !== 'Bearer wallet-lento') return send(401, { error: 'unauthorized' });
+  const audit = auth === 'Bearer wallet-audit' || auth === 'Bearer wallet-pausa';
+  if (auth !== 'Bearer wallet-ok' && auth !== 'Bearer wallet-lento' && !audit) return send(401, { error: 'unauthorized' });
   const url = new URL(req.url ?? '/', 'http://x');
   const path = url.pathname.replace(/^\/wallet\/v1\/api/, '');
   const limit = Math.min(Number(url.searchParams.get('limit') ?? 30), 200);
@@ -65,7 +82,9 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
     return send(200, { [key]: slice, limit, offset, ...(offset + limit < items.length ? { nextOffset: offset + limit } : {}),
       ...(url.searchParams.get('withTotal') === 'true' ? { total: items.length } : {}) });
   };
-  if (path === '/accounts') return pageOf(WALLET.accounts, 'accounts');
+  // "wallet-pausa": alla seconda lettura dei conti (i saldi finali) Wallet chiede una pausa, poi risponde.
+  if (path === '/accounts' && auth === 'Bearer wallet-pausa' && pauseHits++ === 1) return send(429, { error: 'rate limit' }, { 'Retry-After': '1' });
+  if (path === '/accounts') return pageOf(auth === 'Bearer wallet-pausa' ? AUDIT.accounts.slice(0, 2) : audit ? AUDIT.accounts : WALLET.accounts, 'accounts');
   if (path === '/categories') return pageOf(WALLET.categories, 'categories');
   if (path === '/labels') return pageOf(WALLET.labels, 'labels');
   if (path === '/records') {
@@ -74,7 +93,7 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
     const filters = url.searchParams.getAll('recordDate');
     // Come l'API vera: senza filtro sulla data solo gli ultimi 3 mesi.
     const conds = filters.length ? filters : [`gte.${new Date(Date.now() - 92 * 86400_000).toISOString()}`];
-    let items = WALLET.records.filter((r) => conds.every((f) => {
+    let items = (audit ? AUDIT.records as Array<Record<string, unknown>> : WALLET.records).filter((r) => conds.every((f) => {
       const [op, v] = [f.slice(0, f.indexOf('.')), f.slice(f.indexOf('.') + 1)];
       const d = String(r.recordDate);
       return op === 'gte' ? d >= v : op === 'lt' ? d < v : op === 'lte' ? d <= v : op === 'gt' ? d > v : true;

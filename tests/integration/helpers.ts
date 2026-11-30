@@ -1,0 +1,83 @@
+// Aiuti comuni ai test dell'audit (tests/integration/audit.test.ts).
+import { expect, inject } from 'vitest';
+
+export const BASE = inject('baseUrl');
+
+export class Client {
+  cookie = '';
+  constructor(public ip = '127.0.0.1') {}
+  async req(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+    const isJson = body !== undefined && typeof body !== 'string';
+    const res = await fetch(`${BASE}${path}`, {
+      method,
+      headers: { ...(this.cookie ? { cookie: this.cookie } : {}), ...(isJson ? { 'content-type': 'application/json' } : {}), 'cf-connecting-ip': this.ip, ...headers },
+      body: isJson ? JSON.stringify(body) : (body as BodyInit | undefined),
+    });
+    const set = res.headers.get('set-cookie');
+    const m = set?.match(/ledgy_session=([^;]*)/);
+    if (m) this.cookie = m[1] ? `ledgy_session=${m[1]}` : '';
+    const text = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(text); } catch { json = text; }
+    return { status: res.status, json };
+  }
+  get = (p: string) => this.req('GET', p);
+  post = (p: string, b?: unknown) => this.req('POST', p, b ?? {});
+  put = (p: string, b: unknown) => this.req('PUT', p, b);
+  del = (p: string) => this.req('DELETE', p);
+}
+
+let n = 0;
+/** Un ospite nuovo con i suoi dati iniziali (ogni test ha il suo account). */
+export async function guest(): Promise<Client> {
+  const c = new Client(`10.160.${Math.floor(n / 200)}.${(n++ % 200) + 1}`);
+  expect((await c.post('/api/guest')).status).toBe(201);
+  return c;
+}
+
+/** Id delle categorie e dei conti iniziali senza il suffisso dell'account. */
+export async function own(c: Client): Promise<Record<string, string>> {
+  const b = (await c.get('/api/bootstrap')).json;
+  const out: Record<string, string> = {};
+  for (const x of [...b.categories, ...b.accounts]) out[x.id.split('~')[0]] = x.id;
+  return out;
+}
+
+export async function phone(c: Client): Promise<string> {
+  return (await c.post('/api/capture/devices', { name: 'Telefono di prova', platform: 'android', method: 'macrodroid' })).json.url.replace(BASE, '') as string;
+}
+
+export const items = async (c: Client, q = '') => (await c.get(`/api/transactions?limit=500${q}`)).json.items as any[];
+export const balances = async (c: Client) => Object.fromEntries((await c.get('/api/bootstrap')).json.accounts.map((a: any) => [a.name, a.balance]));
+/** Spesa totale contata (senza doppioni) in un intervallo largo. */
+export const spent = async (c: Client) => (await c.get('/api/stats?from=2000-01-01&to=2100-01-01')).json.spent as number;
+
+/** Copia completa dell'account come la scarica il telefono (src/localcopy.ts), per confrontare le risposte. */
+export async function localCopy(c: Client) {
+  const { LocalDb, LOCAL_TABLES } = await import('../../shared/local');
+  const first = (await c.get('/api/sync?since=0')).json;
+  const tables: Record<string, any[]> = {};
+  for (const t of LOCAL_TABLES) {
+    tables[t] = [];
+    for (let after = 0; ;) { const r = (await c.get(`/api/sync/full?table=${t}&after=${after}&limit=1000`)).json; tables[t].push(...r.rows); if (r.next == null) break; after = r.next; }
+  }
+  const { cursor, reset, changes, removed, ...extras } = first;
+  void reset; void changes; void removed;
+  return new LocalDb({ cursor, extras, tables } as any);
+}
+
+/** Stessa risposta dal server e dalla copia sul telefono; restituisce quella del server. */
+export async function same(c: Client, path: string) {
+  const server = (await c.get(`/api${path}`)).json;
+  // Come nel confronto di api.test.ts: le righe del server portano anche user_id, la copia no.
+  const strip = (x: any): void => { if (Array.isArray(x)) x.forEach(strip); else if (x && typeof x === 'object') { delete x.user_id; Object.values(x).forEach(strip); } };
+  strip(server);
+  const local = (await localCopy(c)).get(path) as any;
+  if (process.env.DEBUG_SAME && JSON.stringify(local) !== JSON.stringify(server)) {
+    const keys = (o: any) => Object.keys(o?.items?.[0] ?? o ?? {});
+    console.log('DIFF', path, keys(server).filter((k) => !keys(local).includes(k)), keys(local).filter((k) => !keys(server).includes(k)),
+      Object.keys(server).filter((k) => JSON.stringify(server[k]) !== JSON.stringify(local?.[k])).map((k) => [k, JSON.stringify(server[k]).slice(0, 200), JSON.stringify(local?.[k]).slice(0, 200)]));
+  }
+  expect(local).toEqual(server);
+  return server;
+}

@@ -7,7 +7,7 @@ import { accountInfo, FEATURE_DEFAULTS } from './auth';
 import { getEurRate } from './fx';
 import { upgradeCatalog } from './seed';
 import { addWrites, checkWrites } from './quota';
-import { bad, body, getTimeZone, newId, notFound, nowIso, runBatch, uid, type AppEnv } from './lib';
+import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, parseJson, runBatch, uid, type AppEnv } from './lib';
 import { checkOwned, convertToEur, insertTransaction, loadRules, ruleInputFromTx, type TxRow } from './transactions';
 import { zonedIso } from '../shared/time';
 
@@ -21,7 +21,7 @@ catalogApi.get('/bootstrap', async (c) => {
   c.executionCtx.waitUntil(drainInbound(c.env, c.executionCtx).catch(() => 0));
   c.executionCtx.waitUntil(pendingHints(c.env, c.executionCtx, u).catch(() => {}));
   await upgradeCatalog(db, u); // una volta sola, per gli account con le categorie della versione 1
-  const [accounts, categories, labels, review, balances, account] = await Promise.all([
+  const [accounts, categories, labels, review, balances, account, offCats, offAccs] = await Promise.all([
     db.prepare('SELECT * FROM accounts WHERE user_id = ? AND archived = 0 ORDER BY position, name').bind(u).all(),
     db.prepare('SELECT * FROM categories WHERE user_id = ? AND archived = 0 ORDER BY position, name').bind(u).all(),
     db.prepare('SELECT * FROM labels WHERE user_id = ? ORDER BY name').bind(u).all(),
@@ -33,6 +33,9 @@ catalogApi.get('/bootstrap', async (c) => {
                 WHERE a.user_id = ?
                 GROUP BY a.id`).bind(u).all<{ id: string; currency: string; initial_balance: number; same_cur: number; other_eur: number }>(),
     accountInfo(db, u),
+    // Nomi di categorie e conti spenti o archiviati: lo storico li mostra ancora col loro nome (caso 124).
+    db.prepare('SELECT id, name, parent_id, kind, color, icon FROM categories WHERE user_id = ? AND archived = 1 ORDER BY position, name').bind(u).all(),
+    db.prepare('SELECT id, name, currency FROM accounts WHERE user_id = ? AND archived = 1 ORDER BY position, name').bind(u).all(),
   ]);
   const bal = new Map(balances.results.map((b) => [b.id, b]));
   // Movimenti in un'altra valuta: il loro controvalore in euro, riportato nella valuta del conto al cambio di oggi.
@@ -46,14 +49,18 @@ catalogApi.get('/bootstrap', async (c) => {
       const b = bal.get(a.id as string);
       const rate = b && b.currency !== 'EUR' ? rates.get(b.currency) : 1;
       const extra = b?.other_eur && rate ? Math.round(b.other_eur / rate) : 0;
-      const balance = (b?.initial_balance ?? 0) + (b?.same_cur ?? 0) + extra;
-      // Controvalore in euro al cambio di oggi: la Home somma questi per il saldo totale.
-      return { ...a, balance, balance_eur: rate ? Math.round(balance * rate) : null };
+      // Nella precisione della valuta del conto (caso 60: niente frazioni di rupia).
+      const balance = roundMilli((b?.initial_balance ?? 0) + (b?.same_cur ?? 0) + extra, a.currency as string);
+      // Controvalore in euro al cambio di oggi: la Home somma questi per il saldo totale. Senza cambio la Home lo dice
+      // e mostra a parte gli euro dei movimenti che non si possono riportare nella valuta del conto (caso 47).
+      return { ...a, balance, balance_eur: rate ? Math.round(balance * rate) : null, unconverted_eur: b?.other_eur && !rate ? b.other_eur : 0 };
     }),
     categories: categories.results,
+    archived_categories: offCats.results,
+    archived_accounts: offAccs.results,
     labels: labels.results,
     review_count: review?.n ?? 0,
-    settings: { timezone: account.timezone, recovery_created_at: account.recovery_created_at, display_currency: account.display_currency, theme: account.theme, home_layout: account.home_layout, features: account.features, hero_style: account.hero_style },
+    settings: { timezone: account.timezone, recovery_created_at: account.recovery_created_at, display_currency: account.display_currency, theme: account.theme, home_layout: account.home_layout, home_layout_v: account.home_layout_v, features: account.features, hero_style: account.hero_style },
     account: { email: account.email },
   });
 });
@@ -71,50 +78,81 @@ catalogApi.post('/accounts', async (c) => {
   return c.json({ id }, 201);
 });
 
-/** Saldo di un conto nella sua valuta: iniziale + movimenti nella stessa valuta + gli altri (in euro) al cambio di oggi. */
-export async function accountBalance(db: D1Database, accountId: string, userId: string): Promise<{ currency: string; balance: number; initial: number } | null> {
+/**
+ * Saldo di un conto nella sua valuta: iniziale + movimenti nella stessa valuta + gli altri (in euro) al cambio di oggi,
+ * arrotondato alla precisione della valuta (caso 60). Con `asOf` esclude i movimenti datati dopo quell'istante (caso 58).
+ */
+export async function accountBalance(db: D1Database, accountId: string, userId: string, asOf?: string): Promise<{ currency: string; balance: number; initial: number; same: number; other: number } | null> {
   const a = await db.prepare(`SELECT a.currency, a.initial_balance,
       COALESCE((SELECT SUM(amount) FROM account_totals WHERE user_id = a.user_id AND account_id = a.id AND currency = a.currency), 0) AS same_cur,
       COALESCE((SELECT SUM(amount_eur) FROM account_totals WHERE user_id = a.user_id AND account_id = a.id AND currency <> a.currency), 0) AS other_eur
     FROM accounts a WHERE a.id = ? AND a.user_id = ?`).bind(accountId, userId).first<{ currency: string; initial_balance: number; same_cur: number; other_eur: number }>();
   if (!a) return null;
-  let other = 0;
-  if (a.other_eur) {
-    const rate = a.currency === 'EUR' ? 1 : (await getEurRate(db, a.currency, new Date().toISOString().slice(0, 10)))?.eurPerUnit;
-    other = rate ? Math.round(a.other_eur / rate) : 0;
+  let same = a.same_cur;
+  let otherEur = a.other_eur;
+  if (asOf) {
+    const f = await db.prepare(`SELECT COALESCE(SUM(CASE WHEN currency = ? THEN amount END), 0) AS same, COALESCE(SUM(CASE WHEN currency <> ? THEN amount_eur END), 0) AS other
+        FROM transactions INDEXED BY tx_account WHERE account_id = ? AND user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_utc > ?`)
+      .bind(a.currency, a.currency, accountId, userId, asOf).first<{ same: number; other: number }>();
+    same -= f?.same ?? 0;
+    otherEur -= f?.other ?? 0;
   }
-  return { currency: a.currency, initial: a.initial_balance, balance: a.initial_balance + a.same_cur + other };
+  let other = 0;
+  if (otherEur) {
+    const rate = a.currency === 'EUR' ? 1 : (await getEurRate(db, a.currency, new Date().toISOString().slice(0, 10)))?.eurPerUnit;
+    other = rate ? Math.round(otherEur / rate) : 0;
+  }
+  return { currency: a.currency, initial: a.initial_balance, same, other, balance: roundMilli(a.initial_balance + same + other, a.currency) };
 }
 
 /**
  * Correggi il saldo: "oggi ho davvero X". La differenza diventa un aggiustamento (non è una spesa né un'entrata:
- * non entra in statistiche, budget, avvisi), visibile tra i movimenti del conto.
+ * non entra in statistiche, budget, avvisi), visibile tra i movimenti del conto. Si confronta con il saldo di adesso:
+ * una spesa datata domani resta per domani (caso 58). Due correzioni simultanee verso lo stesso saldo ne scrivono una
+ * sola (caso 44): l'aggiustamento si inserisce solo se i totali del conto sono ancora quelli letti.
  */
 catalogApi.post('/accounts/:id/adjust', async (c) => {
   const b = await body<{ balance?: number }>(c);
   const db = c.env.DB;
   const u = uid(c);
-  const now = await accountBalance(db, c.req.param('id'), u);
+  const accountId = c.req.param('id');
+  const nowUtc = new Date().toISOString();
+  const totals = await db.prepare('SELECT COALESCE(SUM(amount), 0) AS a, COALESCE(SUM(amount_eur), 0) AS e, COALESCE(SUM(n), 0) AS n FROM account_totals WHERE user_id = ? AND account_id = ?')
+    .bind(u, accountId).first<{ a: number; e: number; n: number }>();
+  const now = await accountBalance(db, accountId, u, nowUtc);
   if (!now) notFound('Conto non trovato');
   const target = Number(b.balance);
   if (!Number.isFinite(target) || Math.abs(target) > 1e13) bad('Saldo non valido');
-  const diff = roundMilli(toMilli(target), now.currency) - now.balance;
+  const diff = roundMilli(roundMilli(toMilli(target), now.currency) - now.balance, now.currency);
   if (!diff) return c.json({ diff: 0 });
-  const today = new Date().toISOString();
-  const fx = await convertToEur(db, diff, now.currency, today);
-  await insertTransaction(db, u, {
-    type: 'transfer', account_id: c.req.param('id'), amount: diff, currency: now.currency, occurred_at: zonedIso(new Date(), await getTimeZone(db, u)),
-    merchant: 'Correzione saldo', merchant_raw: 'Correzione saldo', source: 'adjustment', status: 'confirmed',
-    ...(fx ? { amount_eur: fx.amount_eur, fx_rate: fx.fx_rate, fx_date: fx.fx_date } : { amount_eur: 0 }),
-  });
+  const fx = await convertToEur(db, diff, now.currency, nowUtc);
+  try {
+    await insertTransaction(db, u, {
+      type: 'transfer', account_id: accountId, amount: diff, currency: now.currency, occurred_at: zonedIso(new Date(), await getTimeZone(db, u)),
+      merchant: 'Correzione saldo', merchant_raw: 'Correzione saldo', source: 'adjustment', status: 'confirmed',
+      ...(fx ? { amount_eur: fx.amount_eur, fx_rate: fx.fx_rate, fx_date: fx.fx_date } : { amount_eur: 0 }),
+    }, {
+      sql: `(SELECT COALESCE(SUM(amount), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?
+        AND (SELECT COALESCE(SUM(amount_eur), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?
+        AND (SELECT COALESCE(SUM(n), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?`,
+      binds: [u, accountId, totals?.a ?? 0, u, accountId, totals?.e ?? 0, u, accountId, totals?.n ?? 0],
+    });
+  } catch (e) {
+    if (e instanceof HttpError && e.status === 409) throw new HttpError(409, 'Il saldo è cambiato nel frattempo (un altro dispositivo): ricontrolla e riprova');
+    throw e;
+  }
   return c.json({ diff });
 });
 
 catalogApi.put('/accounts/:id', async (c) => {
   const b = await body<{ name?: string; type?: string; initial_balance?: number; color?: string; archived?: boolean; currency?: string }>(c);
-  const a = await c.env.DB.prepare('SELECT * FROM accounts WHERE id = ? AND user_id = ?').bind(c.req.param('id'), uid(c)).first<Record<string, unknown>>();
+  const db = c.env.DB;
+  const id = c.req.param('id');
+  const u = uid(c);
+  const a = await db.prepare('SELECT * FROM accounts WHERE id = ? AND user_id = ?').bind(id, u).first<Record<string, unknown>>();
   if (!a) notFound();
   if (b.name !== undefined && !b.name.trim()) bad('Nome del conto mancante');
+  if (b.initial_balance != null && !Number.isFinite(Number(b.initial_balance))) bad('Saldo iniziale non valido');
   // Valuta cambiata senza chiudere il conto: il saldo iniziale si converte al cambio di oggi.
   // I movimenti restano nella loro valuta originale.
   let currency = a.currency as string;
@@ -122,31 +160,60 @@ catalogApi.put('/accounts/:id', async (c) => {
   if (b.currency && b.currency.toUpperCase() !== currency) {
     const next = b.currency.toUpperCase();
     if (!/^[A-Z]{3}$/.test(next)) bad('Valuta non valida');
+    const today = new Date().toISOString().slice(0, 10);
+    const [from, to] = await Promise.all([getEurRate(db, currency, today), getEurRate(db, next, today)]);
+    // Senza cambio della valuta nuova i movimenti nelle altre valute sparirebbero dal saldo (caso 47): si rifiuta.
+    const others = await db.prepare('SELECT 1 FROM account_totals WHERE user_id = ? AND account_id = ? AND currency <> ? AND n > 0 LIMIT 1').bind(u, id, next).first();
+    if (others && !to) bad('Cambio non disponibile per questa valuta: riprova più tardi');
     if (initial && b.initial_balance == null) {
-      const today = new Date().toISOString().slice(0, 10);
-      const [from, to] = await Promise.all([getEurRate(c.env.DB, currency, today), getEurRate(c.env.DB, next, today)]);
       if (!from || !to) bad('Cambio non disponibile per questa valuta: riprova più tardi');
       initial = roundMilli(Math.round((initial * from.eurPerUnit) / to.eurPerUnit), next);
     }
     currency = next;
   }
-  await c.env.DB
-    .prepare('UPDATE accounts SET name = ?, type = ?, currency = ?, initial_balance = ?, color = ?, archived = ? WHERE id = ? AND user_id = ?')
-    .bind(b.name?.trim().slice(0, 80) ?? a.name, b.type ?? a.type, currency, initial, b.color ?? a.color,
-      b.archived == null ? a.archived : b.archived ? 1 : 0, c.req.param('id'), uid(c))
-    .run();
+  // Si scrivono solo i campi cambiati (caso 62: rinomina e cambio di valuta da due dispositivi non si annullano);
+  // valuta e saldo iniziale, che dipendono l'uno dall'altro, solo se nessuno li ha cambiati nel frattempo.
+  const sets: string[] = [];
+  const vals: unknown[] = [];
+  const set = (col: string, v: unknown) => { sets.push(`${col} = ?`); vals.push(v); };
+  if (b.name !== undefined) set('name', b.name.trim().slice(0, 80));
+  if (b.type !== undefined) set('type', b.type);
+  if (b.color !== undefined) set('color', b.color);
+  if (b.archived != null) set('archived', b.archived ? 1 : 0);
+  const money = currency !== a.currency || initial !== a.initial_balance;
+  if (money) { set('currency', currency); set('initial_balance', initial); }
+  if (!sets.length) return c.json({ ok: true, currency, initial_balance: initial });
+  const done = await db.prepare(`UPDATE accounts SET ${sets.join(', ')} WHERE id = ? AND user_id = ?${money ? ' AND currency = ? AND initial_balance = ?' : ''} RETURNING 1`)
+    .bind(...vals, id, u, ...(money ? [a.currency, a.initial_balance] : [])).all();
+  if (!done.results.length) throw new HttpError(409, 'Il conto è cambiato nel frattempo: riaprilo e riprova');
   return c.json({ ok: true, currency, initial_balance: initial });
 });
+
+async function checkActiveParent(db: D1Database, u: string, parent: string | null | undefined) {
+  if (!parent) return;
+  const p = await db.prepare('SELECT archived FROM categories WHERE id = ? AND user_id = ?').bind(parent, u).first<{ archived: number }>();
+  if (p?.archived) bad('Questo gruppo è spento: riaccendilo prima di metterci una categoria');
+}
 
 catalogApi.post('/categories', async (c) => {
   const b = await body<{ name?: string; parent_id?: string | null; kind?: string; nature?: string | null; color?: string; icon?: string }>(c);
   if (!b.name?.trim()) bad('Nome della categoria mancante');
   await checkOwned(c.env.DB, 'categories', b.parent_id, uid(c));
+  await checkActiveParent(c.env.DB, uid(c), b.parent_id);
   const id = newId('cat');
-  await c.env.DB
-    .prepare('INSERT INTO categories (id, user_id, name, parent_id, kind, nature, color, icon, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM categories WHERE user_id = ?))')
-    .bind(id, uid(c), b.name.trim().slice(0, 80), b.parent_id ?? null, b.kind === 'income' ? 'income' : 'expense', b.nature ?? null, b.color ?? null, b.icon ?? null, uid(c))
-    .run();
+  const name = b.name.trim().slice(0, 80);
+  const kind = b.kind === 'income' ? 'income' : 'expense';
+  // Un doppio tocco su «Crea» manda due richieste uguali: la seconda trova la prima e non ne crea un'altra (caso 127).
+  const made = await c.env.DB
+    .prepare(`INSERT INTO categories (id, user_id, name, parent_id, kind, nature, color, icon, position)
+      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT COALESCE(MAX(position), 0) + 1 FROM categories WHERE user_id = ?2)
+      WHERE NOT EXISTS (SELECT 1 FROM categories WHERE user_id = ?2 AND name = ?3 AND parent_id IS ?4 AND kind = ?5 AND archived = 0) RETURNING 1`)
+    .bind(id, uid(c), name, b.parent_id ?? null, kind, b.nature ?? null, b.color ?? null, b.icon ?? null)
+    .all();
+  if (!made.results.length) {
+    const same = await c.env.DB.prepare('SELECT id FROM categories WHERE user_id = ? AND name = ? AND parent_id IS ? AND kind = ? AND archived = 0').bind(uid(c), name, b.parent_id ?? null, kind).first<{ id: string }>();
+    return c.json({ id: same?.id ?? id, repeated: true });
+  }
   return c.json({ id }, 201);
 });
 
@@ -155,6 +222,8 @@ catalogApi.put('/categories/:id', async (c) => {
   const cat = await c.env.DB.prepare('SELECT * FROM categories WHERE id = ? AND user_id = ?').bind(c.req.param('id'), uid(c)).first<Record<string, unknown>>();
   if (!cat) notFound();
   if (b.parent_id) await checkOwned(c.env.DB, 'categories', b.parent_id, uid(c));
+  // Una sottocategoria attiva non va sotto un gruppo spento: sparirebbe dalla scelta (caso 129).
+  if (b.parent_id && b.parent_id !== cat.parent_id && !(b.archived ?? cat.archived)) await checkActiveParent(c.env.DB, uid(c), b.parent_id);
   await c.env.DB
     .prepare('UPDATE categories SET name = ?, parent_id = ?, nature = ?, color = ?, icon = ?, archived = ? WHERE id = ? AND user_id = ?')
     .bind(b.name ?? cat.name, b.parent_id !== undefined ? b.parent_id : cat.parent_id, b.nature !== undefined ? b.nature : cat.nature,
@@ -227,6 +296,20 @@ catalogApi.delete('/categories/:id', async (c) => {
     if (!gone.some((g) => r.definition.includes(`"${g}"`))) continue;
     stmts.push(db.prepare('UPDATE rules SET definition = ? WHERE id = ?').bind(JSON.stringify(fix(JSON.parse(r.definition))), r.id));
   }
+  // Ogni altro riferimento segue la categoria sostitutiva (o resta senza categoria): preferiti, ricorrenti, budget e
+  // scelte delle spese da rivedere non puntano più a un id cancellato (caso 123).
+  const now = nowIso();
+  stmts.push(db.prepare(`UPDATE favorites SET category_id = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, u, ...gone));
+  stmts.push(db.prepare(`UPDATE recurring SET category_id = ?, updated_at = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, now, u, ...gone));
+  if (into) stmts.push(db.prepare(`UPDATE OR IGNORE budgets SET category_id = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, u, ...gone));
+  stmts.push(db.prepare(`DELETE FROM budgets WHERE user_id = ? AND category_id IN (${marks})`).bind(u, ...gone));
+  const choices = (await db.prepare(`SELECT id, review_choices FROM transactions WHERE user_id = ? AND review_choices IS NOT NULL AND deleted_at IS NULL`).bind(u).all<{ id: string; review_choices: string }>()).results;
+  for (const t of choices) {
+    const list = parseJson<string[]>(t.review_choices, []);
+    if (!list.some((x) => goneSet.has(x))) continue;
+    const next = [...new Set(list.map((x) => (goneSet.has(x) ? into : x)).filter((x): x is string => !!x))];
+    stmts.push(db.prepare('UPDATE transactions SET review_choices = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(next.length > 1 ? JSON.stringify(next) : null, now, t.id, u));
+  }
   stmts.push(db.prepare(`DELETE FROM categories WHERE user_id = ? AND parent_id = ?`).bind(u, id));
   stmts.push(db.prepare('DELETE FROM categories WHERE user_id = ? AND id = ?').bind(u, id));
   await runBatch(db, stmts);
@@ -298,6 +381,10 @@ async function validateDefinition(db: D1Database, userId: string, d: RuleDefinit
     if (cond.op === 'regex') {
       try { new RegExp(String(cond.value)); } catch { bad(`Espressione non valida: ${cond.value}`); }
     }
+    // Una soglia deve essere un numero: null o testo valevano zero (caso 117).
+    const numeric = ['lt', 'lte', 'gt', 'gte', 'between'].includes(cond.op);
+    const isNum = (v: unknown) => typeof v === 'number' ? Number.isFinite(v) : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v));
+    if (numeric && (!isNum(cond.value) || (cond.op === 'between' && !isNum(cond.value2)))) bad(`Soglia non valida: ${String(cond.value)}`);
   }
   const all: RuleActions[] = [d.actions, ...(d.bands ?? []).map((b) => b.actions ?? {})];
   for (const a of all) {
@@ -349,10 +436,10 @@ function sqlPrefilter(def: RuleDefinition): { where: string[]; args: unknown[] }
     const v = String(c.value).toLowerCase();
     if (c.field === 'merchant' && ['contains', 'equals', 'starts'].includes(c.op)) {
       const pattern = c.op === 'contains' ? `%${v}%` : c.op === 'starts' ? `${v}%` : v;
-      where.push('(LOWER(COALESCE(merchant, \'\')) LIKE ? OR LOWER(COALESCE(merchant_raw, \'\')) LIKE ?)');
+      where.push('(LOWER(COALESCE(t.merchant, \'\')) LIKE ? OR LOWER(COALESCE(t.merchant_raw, \'\')) LIKE ?)');
       args.push(pattern, pattern);
     } else if (c.field === 'currency' && c.op === 'equals') {
-      where.push('currency = ?');
+      where.push('t.currency = ?');
       args.push(String(c.value).toUpperCase());
     }
   }
@@ -362,16 +449,19 @@ function sqlPrefilter(def: RuleDefinition): { where: string[]; args: unknown[] }
 async function historyPage(db: D1Database, userId: string, def: RuleDefinition, ruleId: string, after: number) {
   const pre = sqlPrefilter(def);
   const { results } = await db
-    .prepare(`SELECT rowid AS _rowid, id, type, merchant, merchant_raw, card, currency, account_id, amount_eur, occurred_at, source, category_id
-              FROM transactions WHERE user_id = ? AND rowid > ? AND deleted_at IS NULL AND type <> 'transfer' ${pre.where.map((w) => `AND ${w}`).join(' ')}
-              ORDER BY rowid LIMIT ?`)
+    // Testo e app della notifica come nella cattura dal vivo: la stessa regola dà lo stesso esito sullo storico (caso 114).
+    .prepare(`SELECT t.rowid AS _rowid, t.id, t.type, t.merchant, t.merchant_raw, t.card, t.currency, t.account_id, t.amount, t.amount_eur, t.fx_rate,
+                     t.occurred_at, t.source, t.category_id, cp.text AS cap_text, cp.app AS cap_app
+              FROM transactions t LEFT JOIN captures cp ON cp.id = t.capture_id AND cp.user_id = t.user_id
+              WHERE t.user_id = ? AND t.rowid > ? AND t.deleted_at IS NULL AND t.type <> 'transfer' ${pre.where.map((w) => `AND ${w}`).join(' ')}
+              ORDER BY t.rowid LIMIT ?`)
     .bind(userId, after, ...pre.args, PAGE)
-    .all<TxRow & { _rowid: number }>();
+    .all<TxRow & { _rowid: number; cap_text: string | null; cap_app: string | null }>();
   const rule = { id: ruleId, name: 'anteprima', enabled: true, priority: 0, definition: def };
   const changes: Array<{ id: string; from: string | null; to: string; nature?: string }> = [];
   let matched = 0;
   for (const t of results) {
-    const r = evaluateRules([rule], ruleInputFromTx(t));
+    const r = evaluateRules([rule], ruleInputFromTx(t, t.cap_text, t.cap_app));
     if (!r.matched.length) continue;
     matched++;
     if (r.category_id && r.category_id !== t.category_id) changes.push({ id: t.id, from: t.category_id, to: r.category_id, nature: r.nature });
@@ -404,7 +494,7 @@ catalogApi.post('/rules/:id/apply', async (c) => {
 
 catalogApi.get('/settings', async (c) => {
   const a = await accountInfo(c.env.DB, uid(c));
-  return c.json({ timezone: a.timezone, recovery_created_at: a.recovery_created_at, display_currency: a.display_currency, theme: a.theme, home_layout: a.home_layout, features: a.features, hero_style: a.hero_style });
+  return c.json({ timezone: a.timezone, recovery_created_at: a.recovery_created_at, display_currency: a.display_currency, theme: a.theme, home_layout: a.home_layout, home_layout_v: a.home_layout_v, features: a.features, hero_style: a.hero_style });
 });
 
 /** Valute in cui si possono vedere totali e saldi (Impostazioni). */
@@ -432,7 +522,8 @@ catalogApi.put('/settings', async (c) => {
     if (!ok) bad('Disposizione della Home non valida');
     // Schede tolte nel frattempo (es. "capture", passata nelle impostazioni) si scartano senza errore.
     const keep = b.home_layout ? [...new Set(b.home_layout)].filter((k) => HOME_WIDGETS.includes(k)) : null;
-    await db.prepare('UPDATE users SET home_layout = ? WHERE id = ?').bind(keep ? JSON.stringify(keep) : null, uid(c)).run();
+    // Una disposizione scritta da un'app aggiornata è già della versione 3: gli altri telefoni non la rimigrano (caso 145).
+    await db.prepare('UPDATE users SET home_layout = ?, home_layout_v = 3 WHERE id = ?').bind(keep ? JSON.stringify(keep) : null, uid(c)).run();
   }
   if (b.hero_style !== undefined) {
     if (!['compact', 'ring'].includes(b.hero_style)) bad('Stile non valido');
@@ -440,9 +531,13 @@ catalogApi.put('/settings', async (c) => {
   }
   if (b.features !== undefined) {
     if (!b.features || typeof b.features !== 'object') bad('Funzioni non valide');
-    const now = (await accountInfo(db, uid(c))).features;
-    for (const [k, v] of Object.entries(b.features)) if (k in FEATURE_DEFAULTS && typeof v === 'boolean') now[k] = v;
-    await db.prepare('UPDATE users SET features = ? WHERE id = ?').bind(JSON.stringify(now), uid(c)).run();
+    // Ogni funzione si scrive da sola nel JSON salvato, nella stessa istruzione: due modifiche insieme a funzioni
+    // diverse non si sovrascrivono (caso 139: prima si rileggeva tutto, si cambiava e si riscriveva).
+    const set = Object.entries(b.features).filter(([k, v]) => k in FEATURE_DEFAULTS && typeof v === 'boolean');
+    if (set.length) {
+      const expr = set.reduce((e) => `json_set(${e}, ?, json(?))`, "COALESCE(CASE WHEN json_valid(features) THEN features END, '{}')");
+      await db.prepare(`UPDATE users SET features = ${expr} WHERE id = ?`).bind(...set.flatMap(([k, v]) => [`$.${k}`, v ? 'true' : 'false']), uid(c)).run();
+    }
   }
   return c.json({ ok: true });
 });

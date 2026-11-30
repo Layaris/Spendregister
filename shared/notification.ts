@@ -46,12 +46,16 @@ const PAYMENT_WORDS =
   /\b(card payment|payment|paid|purchase|spent|charged|debit(?:ed)?|pagamento|pagato|acquisto|addebit|speso|pembayaran|bayar|transaksi|compra|pago|paiement|zahlung)\b/i;
 
 /** Entrata o spesa dal testo della notifica. */
+// Accrediti e rimborsi in cinese (WeChat, Alipay): senza confini di parola (caso 113).
+const INCOME_CJK = /(退款|到账|收款|已收|退回|入账)/;
+
 export function directionOf(text: string): Direction {
-  if (INCOME_WORDS.test(text)) return 'income';
+  if (INCOME_WORDS.test(text) || INCOME_CJK.test(text)) return 'income';
   if (CASHBACK.test(text) && !PAYMENT_WORDS.test(text)) return 'income';
   return 'expense';
 }
-const SKIP_WORDS = /\b(otp|codice di verifica|verification code|kode verifikasi|password|declined|rifiutat|ditolak|gagal|failed)\b/i;
+// Operazioni non avvenute (casi 110): anche le forme flesse italiane (rifiutato, respinta, non riuscito, negato).
+const SKIP_WORDS = /\b(otp|codice di verifica|verification code|kode verifikasi|password|declined|rejected|rifiutat[aeio]?|respint[aeio]|non riuscit[aeio]|negat[aeio]|ditolak|gagal|failed)\b/i;
 const MERCHANT_RE =
   /(?:\b(?:a|at|to|presso|da|di|ke|pada|from|merchant:?)\s+)([A-Za-z0-9*][^\n,;]*?)(?=\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|pada|alle|at\s+\d)\b|[.,;\n]|$)/i;
 
@@ -88,23 +92,42 @@ function cleanMerchant(m: string | null | undefined): string | null {
 /** Lettura generica: trova la prima coppia valuta + importo e un possibile esercente. */
 export function parseGeneric(text: string, defaultCurrency?: string | null): ParsedPayment | null {
   if (SKIP_WORDS.test(text)) return null;
-  const candidates: Array<{ index: number; end: number; cur: string; num: string }> = [];
+  const candidates: Array<{ index: number; end: number; cur: string; num: string; tok: string }> = [];
   for (const m of text.matchAll(PREFIX_RE)) {
     const cur = currencyFromToken(m[1]);
-    if (cur) candidates.push({ index: m.index ?? 0, end: (m.index ?? 0) + m[0].length, cur, num: m[2] });
+    if (cur) candidates.push({ index: m.index ?? 0, end: (m.index ?? 0) + m[0].length, cur, num: m[2], tok: m[1] });
   }
   for (const m of text.matchAll(SUFFIX_RE)) {
     const cur = currencyFromToken(m[2]);
-    if (cur) candidates.push({ index: m.index ?? 0, end: (m.index ?? 0) + m[0].length, cur, num: m[1] });
+    if (cur) candidates.push({ index: m.index ?? 0, end: (m.index ?? 0) + m[0].length, cur, num: m[1], tok: m[2] });
   }
   candidates.sort((a, b) => a.index - b.index);
-  let best: { cur: string; parsed: { value: number; ambiguous: boolean }; index: number; end: number } | null = null;
+  // Simbolo ambiguo seguito dal codice ISO ("¥28.50 CNY"): vale il codice (caso 112). Il solo ¥ nelle notifiche di
+  // WeChat e Alipay è yuan.
+  const chinese = /weixin|wechat|alipay|微信|支付宝|人民币|元/i.test(text);
   for (const c of candidates) {
-    const parsed = parseAmount(c.num.trim(), c.cur);
-    if (parsed && parsed.value > 0) {
-      best = { cur: c.cur, parsed, index: c.index, end: c.end };
-      break;
+    const iso = text.slice(c.end).match(/^\s?([A-Z]{3})(?![A-Za-z])/);
+    const code = iso ? currencyFromToken(iso[1]) : null;
+    const symbol = !/^[A-Z]{3}$/i.test(c.tok.trim());
+    if (symbol && code) c.cur = code;
+    else if (c.cur === 'JPY' && c.tok.includes('¥') && chinese) c.cur = 'CNY';
+  }
+  // Saldo disponibile, cashback e simili non sono l'importo dell'operazione (caso 111).
+  const before = (i: number) => text.slice(Math.max(0, i - 40), i + (text.slice(i).match(/^[^\d]*/)?.[0].length ?? 0));
+  const isBalance = (i: number) => /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|limit|limite)\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
+  const notAmount = (i: number) => isBalance(i) || /cashback\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
+  let best: { cur: string; parsed: { value: number; ambiguous: boolean }; index: number; end: number } | null = null;
+  // Prima gli importi che non sono saldi o cashback; se c'è solo quello (es. "Cashback 2.50 USD credited") vale lui.
+  for (const pass of [true, false]) {
+    for (const c of candidates) {
+      if (pass ? notAmount(c.index) : isBalance(c.index)) continue;
+      const parsed = parseAmount(c.num.trim(), c.cur);
+      if (parsed && parsed.value > 0) {
+        best = { cur: c.cur, parsed, index: c.index, end: c.end };
+        break;
+      }
     }
+    if (best) break;
   }
   if (!best && defaultCurrency) {
     const m = text.match(new RegExp(NUMBER));

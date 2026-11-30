@@ -24,6 +24,58 @@ export const TABLE_LABEL: Record<string, string> = {
   card_settings: 'ricarichi delle carte', merchant_aliases: 'nomi dei negozi uniti',
 };
 
+/**
+ * Tabelle che ogni backup di Ledgy ha sempre avuto. Se una manca il file è incompleto (tagliato, modificato a mano):
+ * non va letto come «tabella vuota», o «Sostituisci» toglierebbe tutti i movimenti (caso 08). Le altre tabelle sono
+ * arrivate con le versioni successive: in un file vecchio possono mancare e valgono come vuote.
+ */
+export const REQUIRED_TABLES = ['accounts', 'categories', 'transactions'] as const;
+
+/** Controlla le tabelle di un backup prima di proporre qualsiasi cosa; restituisce l'errore da mostrare o null. */
+export function backupProblem(tables: unknown): string | null {
+  if (!tables || typeof tables !== 'object') return 'Questo file non è un backup di Ledgy';
+  const t = tables as Record<string, unknown>;
+  const missing = REQUIRED_TABLES.filter((k) => !Array.isArray(t[k]));
+  if (missing.length) return `Backup incompleto: manca ${missing.map((k) => TABLE_LABEL[k]).join(', ')}. Non lo uso per non cancellare dati; prova con un altro file.`;
+  for (const [k, v] of Object.entries(t)) if (v != null && !Array.isArray(v)) return `Backup danneggiato: ${TABLE_LABEL[k] ?? k} non è un elenco`;
+  return null;
+}
+
+/**
+ * Riferimenti che puntano a righe assenti (conto, categoria, etichetta, movimento): la copia è stata letta mentre un
+ * altro dispositivo scriveva (caso 88). Chi copia ripete la lettura o si ferma, non consegna un file incoerente.
+ */
+export function missingRefs(tables: Record<string, Row[] | undefined>): string[] {
+  const ids = (t: string) => new Set((tables[t] ?? []).map((r) => String(r.id)));
+  const accounts = ids('accounts');
+  const categories = ids('categories');
+  const labels = ids('labels');
+  const txs = ids('transactions');
+  const out: string[] = [];
+  for (const t of tables.transactions ?? []) {
+    if (t.account_id != null && !accounts.has(String(t.account_id))) out.push(`conto ${t.account_id}`);
+    if (t.category_id != null && !categories.has(String(t.category_id))) out.push(`categoria ${t.category_id}`);
+  }
+  for (const c of tables.categories ?? []) if (c.parent_id != null && !categories.has(String(c.parent_id))) out.push(`categoria ${c.parent_id}`);
+  for (const l of tables.transaction_labels ?? []) {
+    if (!labels.has(String(l.label_id))) out.push(`etichetta ${l.label_id}`);
+    if (!txs.has(String(l.transaction_id))) out.push(`movimento ${l.transaction_id}`);
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * Dopo un ripristino completo: i movimenti attivi devono essere esattamente quelli del file (caso 07). Restituisce le
+ * chiavi in più e quelle mancanti (vuote se tutto torna).
+ */
+export function restoreGaps(backup: BackupLike, after: BackupLike): { missing: string[]; extra: string[] } {
+  const tr = translatorFor(after);
+  const live = (rows: Row[] | undefined) => (rows ?? []).filter((r) => !r.deleted_at);
+  const want = new Set(live(backup.tables.transactions).map((r) => tr(String(r.id))));
+  const have = new Set(live(after.tables.transactions).map((r) => String(r.id)));
+  return { missing: [...want].filter((k) => !have.has(k)), extra: [...have].filter((k) => !want.has(k)) };
+}
+
 /** Colonna che identifica una riga dentro l'account (di base `id`). */
 export const KEY_COLUMN: Record<string, string> = { budgets: 'category_id', capture_sources: 'key', card_settings: 'card', merchant_aliases: 'alias' };
 /** Tabelle con chiave doppia: si mandano come coppie. */
@@ -73,9 +125,31 @@ export interface RestorePlan {
   kept: Record<string, string[]>;
 }
 
+/**
+ * Il backup di un altro account ha id che qui il server ha già cambiato in "id~account": se l'account ha già quella
+ * riga, la chiave è quella (caso 93: una seconda sostituzione non toglie e rimette tutto).
+ */
+function translatorFor(current: BackupLike): (k: string) => string {
+  const ids = new Set<string>();
+  const suffixes = new Map<string, number>();
+  for (const [table, rows] of Object.entries(current.tables)) {
+    for (const r of rows ?? []) {
+      const k = rowKey(table, r);
+      if (Array.isArray(k)) k.forEach((x) => ids.add(x));
+      else ids.add(k);
+      const m = typeof r.id === 'string' ? r.id.match(/~(usr_[A-Za-z0-9]+)$/) : null;
+      if (m) suffixes.set(m[1], (suffixes.get(m[1]) ?? 0) + 1);
+    }
+  }
+  const me = [...suffixes].sort((a, b) => b[1] - a[1])[0]?.[0];
+  return (k: string) => (ids.has(k) || !me || !ids.has(`${k}~${me}`) ? k : `${k}~${me}`);
+}
+
 /** Confronta il backup con i dati attuali dell'account (esportati nello stesso formato). */
 export function restorePlan(backup: BackupLike, current: BackupLike): RestorePlan {
   const plan: RestorePlan = { send: {}, remove: {}, writes: {}, deletes: {}, same: 0, kept: {} };
+  const tr = translatorFor(current);
+  const key = (table: string, r: Row) => { const k = rowKey(table, r); return keyText(Array.isArray(k) ? [tr(k[0]), tr(k[1])] : tr(k)); };
   for (const table of RESTORE_ORDER) {
     if (table === 'settings') continue;
     const rows = backup.tables[table] ?? [];
@@ -84,7 +158,7 @@ export function restorePlan(backup: BackupLike, current: BackupLike): RestorePla
     const send: Row[] = [];
     plan.kept[table] = [];
     for (const r of rows) {
-      const k = keyText(rowKey(table, r));
+      const k = key(table, r);
       keep.add(k);
       const old = now.get(k);
       if (old && sameRow(old, r)) { plan.same++; plan.kept[table].push(k); } else send.push(r);
@@ -117,7 +191,10 @@ const BLOCK = 200;
  * Rende l'account uguale al backup: toglie ciò che il backup non ha (prima le righe "foglia", alla fine telefoni,
  * categorie e conti), scrive solo righe nuove o diverse. `current` sono i dati attuali appena esportati.
  */
-export async function runRestore(backup: BackupLike, current: BackupLike, post: Post, onProgress: (text: string) => void = () => {}): Promise<RestoreResult> {
+export async function runRestore(backup: BackupLike, current: BackupLike, post: Post, onProgress: (text: string) => void = () => {}, reread?: () => Promise<BackupLike>): Promise<RestoreResult> {
+  const problem = backupProblem(backup.tables);
+  if (problem) throw new RestoreNotStarted(problem);
+  if (backupProblem(current.tables)) throw new RestoreNotStarted('Lettura dei dati attuali incompleta: riprova quando il server risponde');
   onProgress('Confronto il backup con i dati attuali…');
   const plan = restorePlan(backup, current);
   let begin: { parts?: boolean };
@@ -154,6 +231,14 @@ export async function runRestore(backup: BackupLike, current: BackupLike, post: 
   for (const table of REMOVE_LATE) {
     const gone = (current.tables[table] ?? []).filter((r) => !kept[table].has(keyText(rowKey(table, r))));
     await remove(table, removalOrder(table, gone).map((r) => rowKey(table, r)));
+  }
+  // Controllo finale con una lettura nuova: i movimenti attivi sono quelli del file (non se il lavoro continua domani).
+  if (reread && !out.parts) {
+    onProgress('Controllo che i movimenti siano quelli del backup…');
+    const gaps = restoreGaps(backup, await reread());
+    if (gaps.missing.length || gaps.extra.length) {
+      throw new Error(`Ripristino incompleto: ${gaps.missing.length} movimenti del backup mancano e ${gaps.extra.length} non dovrebbero esserci`);
+    }
   }
   return out;
 }

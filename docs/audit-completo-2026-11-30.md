@@ -77,7 +77,7 @@ Per ripetere le prove del cron e dei cambi, usare un orologio controllato, D1 lo
 | 28 | Media | **«Spesa finora» include movimenti futuri.** Al 15 novembre, €10 registrati il 15 e €90 datati 29 producono «Spesa finora €100» e previsione €200. | Separare la spesa maturata fino al giorno corrente dagli importi datati nel futuro e verificare la proiezione visualizzata. |
 | 29 | Media | **Il filtro accetta un limite che non applica.** Inserendo «dieci» nel massimo appare «0 – dieci EUR» e l’elenco resta completo. | Mostrare l’errore nel campo ed evitare che compaia un filtro monetario inefficace. |
 | 30 | Media | **Le categorie possono mostrare una quota libera negativa prima di spendere.** Con tetto €100 e due stanziamenti da €80 e €50, la schermata scrive «−30,00 € liberi di −30,00 €». | Rappresentare €30 come sovra-allocazione da riequilibrare, o validare la somma in inserimento. Verificare anche la presenza di spese. |
-| 31 | Media | **La modifica di un mese cambia anche tutti gli altri.** Aprire ottobre e portare «Budget totale del mese» da €100 a €250 cambia anche settembre, novembre e dicembre. Il valore è comune ai mesi. | Rendere esplicito l’ambito ricorrente prima del salvataggio. Un eventuale modello di budget diverso per mese è una decisione distinta. |
+| 31 | Corretto (scelta del proprietario) | audit.test.ts «31 · budget del mese = percentuale delle entrate del mese prima…» server = telefono: il budget totale è un importo fisso oppure una percentuale di tutte le entrate del mese prima (ogni mese il suo); scelta nella pagina Budget e da Altro › Impostazioni | `df17210` |
 | 32 | Media | **La valuta di visualizzazione viene annunciata anche se il cambio manca.** Dopo «Ora vedi tutto in USD», Statistiche continua a visualizzare euro. | Confermare soltanto la valuta effettivamente usata, spiegare un eventuale passaggio temporaneo all’euro e mostrare lo stesso stato in Impostazioni e Statistiche. |
 | 33 | Media | **Con intervalli lunghi le barre diventano invisibili su telefono.** Da gennaio 2010 a novembre 2026 due spese da €10 e €20 danno un totale corretto, ma su 390 px le barre misurano 0 px perché gli spazi esauriscono la larghezza disponibile. | Adattare la granularità al periodo e allo spazio, conservando una rappresentazione visibile dei due importi. |
 | 34 | Media | **Il grafico tronca la fine degli intervalli molto lunghi.** Da gennaio 1990 a novembre 2026 il totale è €39 ma il grafico conserva solo i primi 400 mesi. La spesa del novembre 2026 sparisce e la pagina misura 710 px su uno schermo da 390. | Conservare l’intero periodo, entrambi gli estremi e la somma dei dati mostrati. Verificare intervallo lungo e assenza di scorrimento orizzontale. |
@@ -258,7 +258,7 @@ Per ripetere le prove del cron e dei cambi, usare un orologio controllato, D1 lo
 | 142 | Media | **Un telefono attivo nasconde l’interruzione di cattura di un altro telefono.** Due telefoni collegati hanno l’ultima cattura rispettivamente il 20 e il 30 novembre. Il 30 novembre gli avvisi sono vuoti. Revocando il secondo, Ledgy segnala subito dieci giorni di silenzio sul primo. | Controllare l’inattività per singolo telefono nei dispositivi abilitati anche quando un altro continua a comunicare. Verificare il nome del dispositivo e la notifica relativa. [insights.ts 50](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/worker/insights.ts#L50) · [local.ts 503](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/shared/local.ts#L503) · [push.ts 131](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/worker/push.ts#L131) · [funzioni.md 153](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/docs/funzioni.md#L153) |
 | 143 | Media | **Nascondere un avviso di budget lo nasconde anche al profilo successivo.** Due profili sintetici hanno ciascuno un proprio budget al 90%. Dal primo si nasconde l’avviso, si esce e si entra nel secondo sullo stesso dispositivo. La campanella dice «Nessun avviso». Sul server e da un altro browser il secondo profilo ha il suo avviso al 90%. | Conservare le esclusioni per il profilo cui appartengono. Un avviso ignorato sul primo bilancio deve restare visibile sul secondo. [Home.tsx 97](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/src/pages/Home.tsx#L97) · [insights.ts 72](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/worker/insights.ts#L72) · [api.ts 41](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/src/api.ts#L41) |
 | 144 | Media | **La prova delle notifiche annuncia l’invio anche quando l’unico telefono è scaduto.** Con un solo dispositivo, il servizio push locale restituisce 410. Il Worker rimuove l’iscrizione, i dispositivi attivi diventano zero e Chromium mostra «Notifica di prova mandata». Anche senza dispositivi la risposta dell’API è ok. Una sottoscrizione valida di controllo viene accettata dal servizio. | Distinguere la creazione dell’avviso dalla sua accettazione da parte del servizio push. Se l’unica iscrizione è scaduta, aggiornare lo stato sul telefono e permettere una nuova attivazione. [push.ts 47](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/worker/push.ts#L47) · [push.ts 67](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/worker/push.ts#L67) · [push.ts 208](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/worker/push.ts#L208) · [More.tsx 490](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/src/pages/More.tsx#L490) |
-| 145 | Media | **Il secondo dispositivo ripristina una disposizione Home indesiderata per l’intero account.** Sul dispositivo A nascondere «Saldo totale dei conti» da Personalizza. Ricaricare A conserva il saldo nascosto. Aprire semplicemente la Home sul dispositivo B, senza dati locali precedenti ma con lo stesso account. La lettura della Home rimette Saldo in cima nei dati su D1. Ricaricando A il widget risulta nuovamente attivo. | Una nuova installazione deve leggere le preferenze dell’account. La migrazione storica deve distinguere un vecchio layout da uno già personalizzato su un altro dispositivo. [Home.tsx 84](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/src/pages/Home.tsx#L84) · [Home.tsx 88](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/src/pages/Home.tsx#L88) · [Home.tsx 89](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/src/pages/Home.tsx#L89) |
+| 145 | Corretto | audit.test.ts «145 · una disposizione scelta su un telefono è segnata nell’account…» server = telefono: versione della disposizione nell’account (`users.home_layout_v`, migrazione 0021); un telefono nuovo non rifà la migrazione delle schede | `df17210` |
 | 146 | Bassa | **«Fatto» può chiudere Personalizza mentre una modifica fallisce, cancellando il suo messaggio.** Con la richiesta di nascondere il saldo ancora in corso, gli interruttori risultano bloccati ma Fatto chiude la finestra. Facendo arrivare un 503 dopo la chiusura, la Home conserva il saldo e il messaggio specifico «Preferenza non salvata, riprova» non è visibile. | Completare o rendere verificabile il risultato della modifica anche se il pannello è stato chiuso. Lasciando aperto il pannello lo stesso 503 mostra correttamente il messaggio e mantiene la scelta precedente. [Home.tsx 463](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/src/pages/Home.tsx#L463) · [Home.tsx 477](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/src/pages/Home.tsx#L477) · [Home.tsx 493](https://github.com/Layaris/Spendregister/blob/16b1abc3490a5972ea5056cfedc3aaa0d00f1eda/src/pages/Home.tsx#L493) |
 
 <a id="area-statistiche-periodi-e-selettori"></a>
@@ -294,6 +294,180 @@ Per ripetere le prove del cron e dei cambi, usare un orologio controllato, D1 lo
 La suite sul codice del ramo predefinito ha superato 343 test unitari e di integrazione e 81 controlli end-to-end in Chromium. Nei casi della tabella i risultati sono stati confrontati con i movimenti persistiti, i saldi, il contenuto del file o i dati effettivamente passati al servizio di prova. Le frequenze delle operazioni concorrenti si riferiscono ai tentativi locali. La build e il controllo dei tipi sono passati. Una prova di conservazione ha inoltre verificato saldi, trasferimenti, divisioni omogenee ed eliminazioni in EUR, USD, SGD, IDR e KWD. Del primo gruppo sono stati riprodotti sullo stesso commit anche i casi 04, 06–10, 12, 13, 16, 18, 22–24 e 30. Per i casi 23 e 24 la seconda prova ha usato 300 CHF senza quotazione. Gli altri casi del primo gruppo riportano le prove del verbale precedente, con integrazioni ai numeri 05 e 39.
 
 I difetti già corretti e le prove grafiche delle icone sono documentati nel [primo audit](audit-2026-11-30.md) e nel [secondo audit](audit-2026-11-30-seguito.md).
+
+## Esiti della verifica (30 novembre 2026)
+
+Ramo `claude/audit-160-casi`. Tutti i 160 numeri sono stati verificati e corretti; due lasciano una scelta al proprietario.
+
+- **140 corretti con una prova automatica** che fallisce col codice di prima e passa ora (salvo dove indicato): `tests/integration/audit.test.ts` (Worker e D1 veri, con confronto server = copia sul telefono dove la risposta è servita dalla copia), `tests/web/*.test.ts` (codice dell'app nel browser con memoria e rete finte), `tests/worker/*.test.ts`, `tests/logic.test.ts` e i percorsi in Chromium `tests/e2e/audit-offline.mjs` e `tests/e2e/audit-detail.mjs` dentro `npm run test:e2e`.
+- **17 corretti nell'interfaccia** senza una prova automatica dedicata (testi, legende, pannelli): la descrizione dice cosa cambia.
+- **Non riproducibili in locale** ma corretti con un'operazione atomica: 44, 55 e 139 (il D1 locale esegue le richieste una alla volta); il blocco per quota del 103 non si simula senza cambiare il tetto del giorno.
+- **Decisioni prese dal proprietario e fatte**: **31** budget totale fisso oppure in percentuale delle entrate del mese prima; **145** versione della disposizione della Home salvata nell'account.
+
+Controlli finali sul ramo: `npm run typecheck` pulito, `npm run build` riuscito, `npm test` 474 test superati, `npm run test:e2e` «Tutti i controlli passati» (con `E2E_URL=http://localhost:8787`: il cookie di sessione è `Secure` e le richieste dirette di Playwright lo mandano solo a `localhost`).
+
+| N. | Esito | Prova | Commit |
+|---|---|---|---|
+| 01 | Corretto | tests/web/offline.test.ts «01 · un 401 durante il reinvio non toglie la spesa…» e «01 · le voci delle versioni precedenti…» (falliscono col codice vecchio). Ogni spesa in coda ha il proprietario (id da /me); con la sessione scaduta l’app non crea un ospite finché ci sono spese in coda e chiede di rientrare | `c0c9fb9` |
+| 02 | Corretto | tests/web/offline.test.ts «02 · una spesa rifiutata resta da correggere…» (fallisce col codice vecchio) e tests/e2e/audit-offline.mjs (dentro smoke.mjs): avviso «Non accettata» con Correggi/Scarta, correzione con lo stesso client_id | `c0c9fb9` |
+| 03 | Corretto | tests/e2e/audit-offline.mjs (dentro smoke.mjs): il dettaglio /m/attesa-<id> si apre dalla copia e passa da solo al movimento confermato (prima il server rispondeva «Non trovato») | `c0c9fb9` |
+| 04 | Corretto | tests/web/offline.test.ts «04 · se il movimento confermato è già nella copia…»: la riga provvisoria non si aggiunge quando la copia ha external_id app:<client_id> (il codice precedente in provisional() non lo controllava) | `c0c9fb9` |
+| 05 | Corretto | audit.test.ts «05 · «Svuota il bilancio» toglie anche le notifiche in coda sul server…» (fallisce col codice vecchio); la conferma conta e scarta le spese in coda sul telefono, «Sostituisci» si ferma se ce ne sono | `c0c9fb9` |
+| 06 | Corretto | tests/web/offline.test.ts «06 · l’esportazione non usa risposte vecchie…» (fallisce col codice vecchio): letture `fresh`, mai copia né cache | `c0c9fb9` |
+| 07 | Corretto | tests/web/offline.test.ts «07 · il ripristino si ferma se i dati attuali sono incompleti…» e audit.test.ts «07 · «Sostituisci» con controllo finale…» (falliscono col codice vecchio) | `c0c9fb9` |
+| 08 | Corretto | tests/web/offline.test.ts «08 · un file senza la tabella dei movimenti non si usa…» (fallisce col codice vecchio): conti, categorie e movimenti obbligatori; le tabelle più nuove possono mancare | `c0c9fb9` |
+| 09 | Corretto | tests/web/offline.test.ts «09 · la spesa in coda tiene il cambio visto al salvataggio…»: il cambio del tastierino si salva con la voce (il codice precedente dava «Cambio non disponibile» e 0 €) | `c0c9fb9` |
+| 10 | Corretto | tests/web/offline.test.ts «10 · l’avviso chiama le entrate «entrate»…» e tests/e2e/audit-offline.mjs (dentro smoke.mjs) («1 entrata in attesa») | `c0c9fb9` |
+| 11 | Corretto | tests/e2e/audit-offline.mjs (dentro smoke.mjs): 401 al primo Salva → la spesa resta in coda a nome dell’account e viene registrata una volta sola; la schermata non riparte come ospite | `c0c9fb9` |
+| 12 | Corretto | tests/e2e/audit-detail.mjs (dentro smoke.mjs): entrare e uscire dal campo Importo lascia 12.345 KWD; il campo si salva solo se modificato e l’importo si scrive senza separatore delle migliaia | `f7600b3` |
+| 13 | Corretto | tests/integration/audit.test.ts «13 · …» | `10dd141` |
+| 14 | Corretto | tests/e2e/audit-detail.mjs (dentro smoke.mjs): con la risposta del primo salvataggio ritardata la nota in scrittura resta e alla fine negozio e nota sono entrambi salvati | `f7600b3` |
+| 15 | Corretto | logic.test.ts «audit 30 nov · ora spostando una spesa (caso 15)»: gennaio→luglio a Roma +02:00, luglio→gennaio +01:00, altro fuso conservato | `f7600b3` |
+| 16 | Corretto | tests/integration/audit.test.ts «16 · …» | `10dd141` |
+| 17 | Corretto | tests/integration/audit.test.ts «17 · …» | `10dd141` |
+| 18 | Corretto | tests/web/offline.test.ts «18 · senza cambio la colonna importo_eur è vuota…» (cella vuota se il cambio manca, 0.00 per lo zero vero; il JSON tiene fx_rate null) | `f7600b3` |
+| 19 | Corretto | audit.test.ts «19 · «Senza categoria»…» server = telefono (fallisce col codice vecchio); nel pannello «Tutte» e «Senza categoria» sono due scelte | `f7600b3` |
+| 20 | Corretto | tests/web/filters.test.ts «20 · con la sola data iniziale l’etichetta non dice «oggi»» («dal 1 nov») | `f7600b3` |
+| 21 | Corretto | tests/e2e/audit-detail.mjs (dentro smoke.mjs): «Entrate» resta dopo la pagina di una categoria (componente con chiave per la rotta) | `f7600b3` |
+| 22 | Corretto | audit.test.ts «22 · novembre si confronta con tutto ottobre…» (anche bisestile e trimestre) (fallisce col codice vecchio) | `f7600b3` |
+| 23 | Corretto | audit.test.ts «23 e 24 · con un cambio mancante budget e statistiche lo dicono…» (fallisce col codice vecchio); Budget mostra «Residuo parziale», Statistiche «Totali parziali»; il valore torna intero quando arriva il cambio (amount_eur ricalcolato dal caso 38/42) | `f7600b3` |
+| 24 | Corretto | audit.test.ts «23 e 24 …» (max 1 € non prende 300 CHF senza cambio) (fallisce col codice vecchio) | `f7600b3` |
+| 25 | Corretto | audit.test.ts «25 · l’avviso dei totali parziali c’è dalla prima pagina…» (fallisce col codice vecchio) | `f7600b3` |
+| 26 | Corretto | tests/web/filters.test.ts «26 e 27 · la categoria si apre con lo stesso periodo…» (#/movimenti/<cat>?from&to) | `f7600b3` |
+| 27 | Corretto | tests/web/filters.test.ts «26 e 27 …» (ultimo giorno calcolato sulle date civili, non col fuso del telefono) | `f7600b3` |
+| 28 | Corretto | audit.test.ts «28 · «spesa finora» è fino a oggi…» (spent_to_date 10, planned 90, previsione 100) (fallisce col codice vecchio) | `f7600b3` |
+| 29 | Corretto | tests/web/filters.test.ts «29 · un importo scritto in lettere è un errore…»; il pannello mostra l’errore e non applica | `f7600b3` |
+| 30 | Corretto (interfaccia) | Budget.tsx: con categorie oltre il tetto compare «Sovra-allocato di 30 €» e cosa riequilibrare invece di «−30 € liberi di −30 €»; calcolo di rest invariato (api.test «il totale è il tetto…»). Nessuna prova automatica del testo | `f7600b3` |
+| 31 | Corretto (scelta del proprietario) | audit.test.ts «31 · budget del mese = percentuale delle entrate del mese prima…» server = telefono: il budget totale è un importo fisso oppure una percentuale di tutte le entrate del mese prima (ogni mese il suo); scelta nella pagina Budget e da Altro › Impostazioni | `df17210` |
+| 32 | Corretto (interfaccia) | More.tsx annuncia la valuta davvero usata («per ora vedi tutto in euro» senza cambio) e lo stesso avviso è in Impostazioni e Statistiche; il ripiego in euro era già in store.refresh. Nessuna prova automatica | `f7600b3` |
+| 33 | Corretto | tests/web/filters.test.ts «33 e 34 · dal 1990 a novembre 2026: poche barre…» (gruppi per anno oltre tre anni, ≤ 40 barre) | `f7600b3` |
+| 34 | Corretto | tests/web/filters.test.ts «33 e 34 …» (tutto il periodo, fine compresa, somma 39 €) | `f7600b3` |
+| 35 | Corretto | audit.test.ts «35 · in SGD riga, netto, totale e filtro usano la stessa base…» server = telefono (fallisce col codice vecchio) | `f7600b3` |
+| 36 | Corretto | audit.test.ts «36 · la quota al giorno per i giorni rimasti non supera il residuo» (centesimi per difetto) (fallisce col codice vecchio) | `f7600b3` |
+| 37 | Corretto | audit.test.ts «37 · «CAFFÈ» trova «Caffè Flora» sul server e sul telefono» (fallisce col codice vecchio) | `f7600b3` |
+| 38 | Corretto | audit.test.ts «38 · …» (server: con `ids` conferma solo quelli; commit 10dd141) + Review.tsx manda gli id dei pronti mostrati, esclude quelli senza cambio, il messaggio usa il conteggio del server e il titolo dice quanti sono in tutto | `10dd141`, `20e2aeb` |
+| 39 | Corretto | tests/integration/audit.test.ts «39 · …» | `10dd141` |
+| 40 | Corretto | tests/worker/fx.test.ts «40 · …» | `10dd141` |
+| 41 | Corretto | tests/worker/fx.test.ts «41 · …» | `10dd141` |
+| 42 | Corretto | tests/integration/audit.test.ts «42 · …» | `10dd141` |
+| 43 | Corretto | tests/integration/audit.test.ts «43 · …» | `10dd141` |
+| 44 | Corretto | tests/integration/audit.test.ts «44 · …» (10 coppie simultanee e prova in sequenza; il doppio scatto non si è riprodotto sul Worker locale, la correzione è un INSERT condizionato atomico) | `10dd141` |
+| 45 | Corretto (interfaccia) | More.tsx: con movimenti dello stesso conto ancora in coda sul telefono la correzione si ferma e spiega di attendere l’invio (non si manda una differenza calcolata su un saldo incompleto). Nessuna prova automatica dedicata | `20e2aeb` |
+| 46 | Corretto | logic.test.ts «audit 30 nov · importi scritti nei conti (caso 46)»: 1.234,56 · 1234,56 · 1.234 · −10,00 · −10 · abc rifiutato; il modulo usa parseSignedAmount e mostra l’errore | `20e2aeb` |
+| 47 | Corretto | tests/integration/audit.test.ts «47 · …» | `10dd141` |
+| 48 | Corretto | tests/integration/audit.test.ts «48 · …» | `677c85f` |
+| 49 | Corretto | tests/integration/audit.test.ts «49 · …» | `677c85f` |
+| 50 | Corretto | tests/integration/audit.test.ts «50 · …» | `677c85f` |
+| 51 | Corretto | tests/integration/audit.test.ts «51 · …» | `10dd141` |
+| 52 | Corretto | tests/integration/audit.test.ts «52 · …» | `10dd141` |
+| 53 | Corretto | tests/integration/audit.test.ts «53 · …» | `10dd141` |
+| 54 | Corretto | tests/integration/audit.test.ts «54 · …» | `10dd141` |
+| 55 | Corretto | tests/integration/audit.test.ts «55 · …» (10 coppie simultanee; non riprodotto sul Worker locale, la correzione annulla il lotto se la riga è cambiata) | `10dd141` |
+| 56 | Corretto | tests/integration/audit.test.ts «56 · …» | `10dd141` |
+| 57 | Corretto | tests/integration/audit.test.ts «57 · …» | `677c85f` |
+| 58 | Corretto | tests/integration/audit.test.ts «58 · …» | `10dd141` |
+| 59 | Corretto | audit.test.ts «59 · valore, curva e variazione della Home sugli stessi conti attivi…» server = telefono (fallisce col codice vecchio); /stats/balance?scope=active per la Home, storico completo in Statistiche | `20e2aeb` |
+| 60 | Corretto | tests/integration/audit.test.ts «60 · …» | `10dd141` |
+| 61 | Corretto | tests/integration/audit.test.ts «61 · …» | `10dd141` |
+| 62 | Corretto | tests/integration/audit.test.ts «62 · …» | `10dd141` |
+| 63 | Corretto | tests/integration/audit.test.ts «63 · …» | `677c85f` |
+| 64 | Corretto | tests/integration/audit.test.ts «64 · …» | `677c85f` |
+| 65 | Corretto | tests/integration/audit.test.ts «65 · …» | `e1d5754` |
+| 66 | Corretto | tests/integration/audit.test.ts «66 · …» | `e1d5754` |
+| 67 | Corretto | tests/integration/audit.test.ts «67 · …» | `e1d5754` |
+| 68 | Corretto | tests/integration/audit.test.ts «68 · …» | `e1d5754` |
+| 69 | Corretto | tests/integration/audit.test.ts «69 · …» | `e1d5754` |
+| 70 | Corretto | tests/integration/audit.test.ts «70 · …» | `e1d5754` |
+| 71 | Corretto | tests/integration/audit.test.ts «71 · …» (chiave del negozio con lettere di ogni alfabeto) | `3ee5c86` |
+| 72 | Corretto | tests/integration/audit.test.ts «72 · …» | `e1d5754` |
+| 73 | Corretto | tests/integration/audit.test.ts «73 · …» | `e1d5754` |
+| 74 | Corretto | tests/integration/audit.test.ts «74 · …» | `e1d5754` |
+| 75 | Corretto | tests/logic.test.ts «75 · …» | `e1d5754` |
+| 76 | Corretto | tests/integration/audit.test.ts «76 · …» (rata senza cambio resta da rivedere) | `10dd141` |
+| 77 | Corretto | tests/integration/audit.test.ts «77 · …» | `e1d5754` |
+| 78 | Corretto | tests/integration/audit.test.ts «78 · …» | `e1d5754` |
+| 79 | Corretto | tests/integration/audit.test.ts «79 · …» | `e1d5754` |
+| 80 | Corretto | tests/integration/audit.test.ts «80 · …» | `e1d5754` |
+| 81 | Corretto | tests/integration/audit.test.ts «81 · …» | `e1d5754` |
+| 82 | Corretto | tests/integration/audit.test.ts «82 · …» | `e1d5754` |
+| 83 | Corretto | tests/integration/audit.test.ts «83 · …» | `e1d5754` |
+| 84 | Corretto (interfaccia) | tests/integration/audit.test.ts «84 · …» verifica che la modifica del solo conto (PUT) non tocchi prezzo e categoria; la scheda del dettaglio ora usa questa modifica invece di riscrivere la configurazione | `e1d5754` |
+| 85 | Corretto | tests/integration/audit.test.ts «85 · …» | `e1d5754` |
+| 86 | Corretto | tests/integration/audit.test.ts «86 · …» | `e1d5754` |
+| 87 | Corretto (interfaccia) | src/pages/Recurring.tsx: errore mostrato vicino ai pulsanti, pulsanti bloccati durante l’invio; nuovo tentativo possibile (nessun test automatico dell’interfaccia per questo caso) | `e1d5754` |
+| 88 | Corretto | tests/web/offline.test.ts «88 · la spesa senza il suo conto fa rileggere…»: l’esportazione rilegge se trova riferimenti mancanti e si ferma se restano; la prima copia sul telefono applica subito i cambi successivi al cursore iniziale (src/localcopy.ts) | `20e2aeb` |
+| 89 | Corretto | tests/integration/audit.test.ts «89 · …» | `79eaf1a` |
+| 90 | Corretto | tests/integration/audit.test.ts «90 · …» | `79eaf1a` |
+| 91 | Corretto | tests/integration/audit.test.ts «91 · …» | `79eaf1a` |
+| 92 | Corretto | tests/integration/audit.test.ts «92 · …» | `79eaf1a` |
+| 93 | Corretto | tests/integration/audit.test.ts «93 · …» | `79eaf1a` |
+| 94 | Corretto | tests/integration/audit.test.ts «94 · …» | `79eaf1a` |
+| 95 | Corretto | tests/integration/audit.test.ts «95 · …» | `79eaf1a` |
+| 96 | Corretto | tests/web/offline.test.ts «96 · la nota scritta offline resta sul telefono…»: le modifiche di testo senza rete vanno in ledgy-edits, si vedono riaprendo il movimento e partono una volta sola | `20e2aeb` |
+| 97 | Corretto | audit.test.ts «97 · due reinvii simultanei…» | `3ee5c86` |
+| 98 | Corretto | tests/integration/audit.test.ts «98 · …» | `d0ac966` |
+| 99 | Corretto | tests/integration/audit.test.ts «99 · …» (il server chiede la pausa; l’app ora aspetta e riprova invece di dire «Fatto») | `d0ac966` |
+| 100 | Corretto | tests/integration/audit.test.ts «100 · …» (il giorno limite è escluso per intero nel fuso del bilancio; il conteggio annunciato nella preparazione resta quello di Wallet in UTC) | `d0ac966` |
+| 101 | Corretto | tests/integration/audit.test.ts «101 e 102 · …» | `d0ac966` |
+| 102 | Corretto | tests/integration/audit.test.ts «101 e 102 · …» | `d0ac966` |
+| 103 | Corretto | tests/integration/audit.test.ts «103 · …» (i già importati si riconoscono prima della stima; il blocco per quota non è riproducibile nei test senza cambiare il tetto giornaliero) | `d0ac966` |
+| 104 | Corretto | audit.test.ts «104 · due pagamenti uguali in ore diverse…» | `3ee5c86` |
+| 105 | Corretto | tests/integration/audit.test.ts «105 · …» | `10dd141` |
+| 106 | Corretto | audit.test.ts «106 · negozi cinesi diversi…» | `3ee5c86` |
+| 107 | Corretto | audit.test.ts «107 · un’entrata senza cambio accetta solo categorie di entrata» (fallisce col codice prima di 20e2aeb); Review.tsx sceglie le categorie dal tipo | `20e2aeb`, `3a6b9c5` |
+| 108 | Corretto | audit.test.ts «108 · due consegne simultanee…» | `3ee5c86` |
+| 109 | Corretto | tests/web/offline.test.ts «109 · dal CSV si ricostruiscono dettaglio e totale contato…» (colonne id, doppione_di, nei_totali) | `20e2aeb` |
+| 110 | Corretto | audit.test.ts «110 · un pagamento rifiutato…» | `3ee5c86` |
+| 111 | Corretto | audit.test.ts «111 · il saldo disponibile…» | `3ee5c86` |
+| 112 | Corretto | audit.test.ts «112 · ¥ seguito da CNY…» | `3ee5c86` |
+| 113 | Corretto | audit.test.ts «113 · il rimborso WeChat in cinese…» | `3ee5c86` |
+| 114 | Corretto | audit.test.ts «114 · «testo della notifica» e «app o carta» danno lo stesso esito…» (fallisce col codice vecchio): anteprima e Applica leggono testo e app della notifica; «L’app o carta» confronta sia l’app sia la carta | `3a6b9c5` |
+| 115 | Corretto | audit.test.ts «115 · la regola che rinomina il negozio vale anche per l’inserimento a mano» (fallisce col codice vecchio) (solo regole dell’utente; i nomi puliti predefiniti non cambiano un nome scritto a mano) | `3a6b9c5` |
+| 116 | Corretto | tests/integration/audit.test.ts «116 · …» | `10dd141` |
+| 117 | Corretto | audit.test.ts «117 · una soglia non numerica si rifiuta…» (fallisce col codice vecchio); l’editor legge «2,50» e blocca il testo | `3a6b9c5` |
+| 118 | Corretto | audit.test.ts «118 · con il cambio ignoto le soglie in euro non scattano…» (fallisce col codice vecchio) | `3a6b9c5` |
+| 119 | Corretto | audit.test.ts «119 · un movimento nuovo non va su un conto archiviato» (fallisce col codice vecchio); Aggiungi non prende il conto archiviato del preferito e lo dice | `3a6b9c5` |
+| 120 | Corretto (interfaccia) | Add.tsx: richiamando un preferito senza negozio il campo resta vuoto (prima vi finiva il nome del preferito). Nessuna prova automatica dedicata | `3a6b9c5` |
+| 121 | Corretto (interfaccia) | Add.tsx: toccare il tipo già attivo non cancella la categoria; cambiandolo sì. Nessuna prova automatica dedicata | `3a6b9c5` |
+| 122 | Corretto (interfaccia) | Add.tsx: i preferiti si riaprono sempre in modalità uso (la modalità cancellazione si chiude con la finestra). Nessuna prova automatica dedicata | `3a6b9c5` |
+| 123 | Corretto | audit.test.ts «123 · eliminando una categoria seguono la sostituta preferiti, budget, ricorrenti e scelte da rivedere» (fallisce col codice vecchio) | `3a6b9c5` |
+| 124 | Corretto | audit.test.ts «124 · le categorie spente e i conti archiviati tengono il nome per lo storico (server e telefono)» (fallisce col codice vecchio); catName e il dettaglio usano questi nomi | `3a6b9c5` |
+| 125 | Corretto | audit.test.ts «125 · «il negozio è uguale a» trova lo stesso negozio…» (fallisce col codice vecchio) | `3a6b9c5` |
+| 126 | Corretto (interfaccia) | Rules.tsx: il campo etichette conserva il testo scritto (virgole comprese) e lo divide a parte. Nessuna prova automatica dedicata | `3a6b9c5` |
+| 127 | Corretto | audit.test.ts «127 · due «Crea» insieme fanno una sola categoria…» (inserimento condizionato atomico) (fallisce col codice vecchio); il pulsante blocca il secondo tocco | `3a6b9c5` |
+| 128 | Corretto | audit.test.ts «128 · «CAFFÈ» e «caffè» sono la stessa etichetta» (fallisce col codice vecchio) | `3a6b9c5` |
+| 129 | Corretto | audit.test.ts «129 · una sottocategoria attiva non si sposta sotto un gruppo spento» (fallisce col codice vecchio); nel menu i gruppi spenti sono indicati e non scelti | `3a6b9c5` |
+| 130 | Corretto (interfaccia) | src/pages/Merchants.tsx: il nome da tenere è sempre tra quelli scelti e la richiesta usa quello mostrato (nessun test automatico dell’interfaccia per questo caso) | `5623034` |
+| 131 | Corretto | tests/integration/audit.test.ts «131 · …» | `5623034` |
+| 132 | Corretto | tests/integration/audit.test.ts «132 · …» | `5623034` |
+| 133 | Corretto | tests/integration/audit.test.ts «133, 136, 137 e 135 · …» | `5623034` |
+| 134 | Corretto | tests/integration/audit.test.ts «134 · …» | `5623034` |
+| 135 | Corretto | tests/integration/audit.test.ts «133, 136, 137 e 135 · …» | `5623034` |
+| 136 | Corretto | tests/integration/audit.test.ts «133, 136, 137 e 135 · …» | `5623034` |
+| 137 | Corretto | tests/integration/audit.test.ts «133, 136, 137 e 135 · …» | `5623034` |
+| 138 | Corretto | tests/web/filters.test.ts «138 · con la modalità discreta nessuna cifra resta leggibile nei testi…»: eur, formatMoney e movementAmount mascherano le cifre in ogni testo (avvisi, budget, schede) | `78eba40` |
+| 139 | Corretto (non riproducibile in locale) | audit.test.ts «139 · due modifiche insieme a funzioni diverse restano entrambe»: passa anche col codice vecchio perché il D1 locale esegue le richieste una alla volta; la correzione scrive ogni funzione con json_set nella stessa istruzione invece di rileggere e riscrivere tutto | `78eba40` |
+| 140 | Corretto | audit.test.ts «140 · le due metà di una spesa divisa non sono doppioni…» server = telefono (fallisce col codice vecchio) | `78eba40` |
+| 141 | Corretto | audit.test.ts «141 · l’avviso commissioni del mese non conta quelle con data futura…» server = telefono (fallisce col codice vecchio) | `78eba40` |
+| 142 | Corretto | audit.test.ts «142 · ogni telefono fermo ha il suo avviso…» server = telefono (fallisce col codice vecchio); anche la notifica del mattino è per telefono | `78eba40` |
+| 143 | Corretto (interfaccia) | Home.tsx: gli avvisi nascosti si salvano per profilo (ledgy-dismissed:<id account>). Nessuna prova automatica dedicata | `78eba40` |
+| 144 | Corretto | audit.test.ts «144 · la prova delle notifiche dice se è arrivata davvero…» (fallisce col codice vecchio); l’app con 0 iscrizioni toglie quella del telefono e propone di riattivare | `78eba40` |
+| 145 | Corretto | audit.test.ts «145 · una disposizione scelta su un telefono è segnata nell’account…» server = telefono: versione della disposizione nell’account (`users.home_layout_v`, migrazione 0021); un telefono nuovo non rifà la migrazione delle schede | `df17210` |
+| 146 | Corretto (interfaccia) | Home.tsx: «Fatto» è disattivo mentre si salva e un errore si vede anche a pannello chiuso (messaggio «Preferenza non salvata, riprova»). Nessuna prova automatica dedicata | `78eba40` |
+| 147 | Corretto | tests/web/filters.test.ts «147 · le valute dei totali si possono usare anche per spese e conti»; il menu di Aggiungi include sempre la valuta in uso (preferito o conto) | `78eba40` |
+| 148 | Corretto (interfaccia) | Stats.tsx: aprendo un gruppo compare la riga «<gruppo> senza sottocategoria» con le spese messe sul gruppo (dati già in by_subcategory). Nessuna prova automatica dedicata | `78eba40` |
+| 149 | Corretto (interfaccia) | Stats.tsx: legenda «Natura non assegnata» con il suo totale quando c’è (dato già in by_nature). Nessuna prova automatica dedicata | `78eba40` |
+| 150 | Corretto (interfaccia) | Stats.tsx (Mese per mese): i decimali si tolgono solo dove non cambiano la cifra; 0,75 € resta 0,75 €. Nessuna prova automatica dedicata | `78eba40` |
+| 151 | Corretto | tests/e2e/audit-detail.mjs: Preferiti si chiude con Escape e col tasto Indietro restando in Aggiungi con la bozza; Preferiti, conferma di eliminazione categoria e pannello Ricorrente sono finestre native (focus trattenuto, Escape) | `78eba40` |
+| 152 | Corretto | tests/e2e/audit-detail.mjs: con il focus su «Scrivi l’importo» la tastiera fisica scrive 25,50 | `78eba40` |
+| 153 | Corretto (interfaccia) | Stats.tsx: il nome della categoria in Mese per mese è un collegamento raggiungibile con Tab e Invio. Nessuna prova automatica dedicata | `78eba40` |
+| 154 | Corretto (interfaccia) | Stats.tsx: riga «Altre N categorie» con la somma di quelle oltre le prime 12. Nessuna prova automatica dedicata | `78eba40` |
+| 155 | Corretto | audit.test.ts «155 · una spesa in yuan senza cambio si vede nel paese con l’importo originale…» server = telefono (fallisce col codice vecchio); Statistiche, Da rivedere e la scheda della Home mostrano l’originale o «senza cambio» invece di «Nessuna spesa»/0,00 € | `78eba40` |
+| 156 | Corretto | audit.test.ts «156 · doppio tocco, risposta persa e successo parziale…» (server: stesso client_id → stesso movimento; passava già col POST idempotente del caso 47); Assistant.tsx manda un client_id stabile per bozza, segna le bozze salvate e rimanda solo le altre, blocca il doppio tocco | `949b2db` |
+| 157 | Corretto | audit.test.ts «157 · il saldo passato all’Assistente è quello della Home…» (fallisce col codice vecchio: 92 invece di 85) | `949b2db` |
+| 158 | Corretto | audit.test.ts «158 · senza cambio per la valuta scelta i dati restano in euro…» (fallisce col codice vecchio) | `949b2db` |
+| 159 | Corretto | audit.test.ts «159 · le spese con data futura sono pianificate…» (fallisce col codice vecchio) | `949b2db` |
+| 160 | Corretto | tests/web/chat.test.ts «160 · clearCache toglie conversazione e bozze» (fallisce col codice vecchio); clearCache è chiamato a ogni uscita e cambio di account | `949b2db` |
 
 ## Comando per Claude Code
 

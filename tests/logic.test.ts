@@ -315,7 +315,7 @@ describe('lettore proposto da una notifica vera', () => {
   });
 });
 
-import { detectRecurring, nextDate } from '../shared/recurring';
+import { detectRecurring, nextDate, nextDue } from '../shared/recurring';
 
 describe('spese ricorrenti proposte', () => {
   const o = (merchant: string, day: string, eur: number) => ({ merchant, day, amount_eur: -eur * 1000, category_id: null });
@@ -474,5 +474,38 @@ describe('ripristino a differenze', () => {
     expect(p.remove.categories).toEqual(['figlia', 'madre']);
     expect(rowKey('trip_items', { trip_id: 't', transaction_id: 'x', mode: 'in' })).toEqual(['t', 'x']);
     expect(rowKey('merchant_aliases', { alias: 'starbucks seminyak', merchant: 'Starbucks' })).toBe('starbucks seminyak');
+  });
+});
+
+describe('ricorrenti: giorno del mese (audit 75)', () => {
+  it('75 · la rata del 31 torna al 31 dopo febbraio e va al 30 ad aprile', () => {
+    expect(nextDue('month', 1, '2027-02-28', '2027-01-31', '2027-03-01').next).toBe('2027-03-31');
+    expect(nextDate('2027-03-31', 'month', 1, 31)).toBe('2027-04-30');
+    expect(nextDue('month', 1, null, '2027-01-31', '2027-02-15').next).toBe('2027-02-28');
+    expect(nextDue('month', 1, '2027-02-15', '2027-01-15', '2027-03-01').next).toBe('2027-03-15');
+  });
+});
+
+describe('audit 30 nov · ora spostando una spesa (caso 15)', async () => {
+  const { movedOccurredAt } = await import('../shared/time');
+  it('da gennaio a luglio a Roma prende l’ora legale; e viceversa', () => {
+    expect(movedOccurredAt('2026-01-12T09:30:00+01:00', '2026-07-12T09:30', 'Europe/Rome')).toBe('2026-07-12T09:30:00+02:00');
+    expect(movedOccurredAt('2026-07-12T09:30:00+02:00', '2026-01-12T09:30', 'Europe/Rome')).toBe('2026-01-12T09:30:00+01:00');
+  });
+  it('una spesa registrata in un altro fuso tiene il suo scostamento', () => {
+    expect(movedOccurredAt('2026-01-12T09:30:00+08:00', '2026-07-12T09:30', 'Europe/Rome')).toBe('2026-07-12T09:30:00+08:00');
+  });
+});
+
+describe('audit 30 nov · importi scritti nei conti (caso 46)', async () => {
+  const { parseSignedAmount } = await import('../shared/money');
+  it('accetta i separatori italiani e il segno meno dell’app; rifiuta il testo', () => {
+    expect(parseSignedAmount('1.234,56', 'EUR')).toBe(1234.56);
+    expect(parseSignedAmount('1234,56', 'EUR')).toBe(1234.56);
+    expect(parseSignedAmount('−10,00', 'EUR')).toBe(-10);
+    expect(parseSignedAmount('−10', 'EUR')).toBe(-10);
+    expect(parseSignedAmount('-10,00', 'EUR')).toBe(-10);
+    expect(parseSignedAmount('1.234', 'EUR')).toBe(1234);
+    expect(parseSignedAmount('abc', 'EUR')).toBeNull();
   });
 });

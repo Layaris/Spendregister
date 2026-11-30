@@ -107,9 +107,13 @@ priv.post('/account/wipe-transactions', async (c) => {
   const n = counts?.live ?? 0;
   // Movimenti tolti davvero (anche quelli già cancellati uno per uno): un DELETE su D1 conta solo la riga, più totale
   // del conto e registro (circa 4 righe), meno che segnarli come cancellati (5, e restavano a pesare su ogni lettura).
-  const estimate = (counts?.all_tx ?? 0) * ROWS_PER_TX_DELETE + (counts?.caps ?? 0);
+  // Anche le notifiche arrivate col database giù e non ancora registrate: dopo lo svuotamento non tornano (caso 05).
+  const queued = await db.prepare('SELECT COUNT(*) AS n FROM inbound_queue WHERE token_hash IN (SELECT token_hash FROM devices WHERE user_id = ?)').bind(u).first<{ n: number }>();
+  const estimate = (counts?.all_tx ?? 0) * ROWS_PER_TX_DELETE + (counts?.caps ?? 0) + (queued?.n ?? 0);
   await checkWrites(c.env, estimate, 'Svuota il bilancio');
   await db.batch([
+    db.prepare('DELETE FROM inbound_queue WHERE token_hash IN (SELECT token_hash FROM devices WHERE user_id = ?)').bind(u),
+    db.prepare('DELETE FROM capture_claims WHERE user_id = ?').bind(u),
     db.prepare('DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ?)').bind(u),
     db.prepare('DELETE FROM trip_items WHERE user_id = ?').bind(u),
     db.prepare('DELETE FROM transactions WHERE user_id = ?').bind(u),
@@ -117,7 +121,7 @@ priv.post('/account/wipe-transactions', async (c) => {
     db.prepare('UPDATE devices SET last_capture_at = NULL WHERE user_id = ?').bind(u),
   ]);
   await addWrites(c.env, estimate);
-  return c.json({ ok: true, deleted: n });
+  return c.json({ ok: true, deleted: n, queued: queued?.n ?? 0 });
 });
 priv.post('/account/delete', async (c) => {
   const b = await body<{ password?: string }>(c);
@@ -160,6 +164,7 @@ export default {
     await env.DB.batch([
       env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now),
       env.DB.prepare('DELETE FROM login_attempts WHERE at < ?').bind(day),
+      env.DB.prepare('DELETE FROM capture_claims WHERE created_at < ?').bind(old),
       env.DB.prepare("DELETE FROM captures WHERE received_at < ? AND status IN ('duplicate', 'ignored', 'unrecognized')").bind(old),
       env.DB.prepare('DELETE FROM write_quota WHERE day < ?').bind(week.slice(0, 10)),
     ]);
@@ -168,7 +173,7 @@ export default {
       (u.created_at < ?1 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = u.id))
       OR (u.created_at < ?2 AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.user_id = u.id)
           AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.user_id = u.id AND d.revoked_at IS NULL)))`;
-    const tables = ['ai_settings', 'card_settings', 'merchant_aliases', 'push_subscriptions', 'notify_queue', 'trip_items', 'trips', 'recurring', 'budgets', 'capture_sources', 'favorites', 'captures', 'transactions', 'rules', 'parsers', 'devices', 'labels', 'categories', 'accounts', 'sessions', 'sync_log'];
+    const tables = ['ai_settings', 'card_settings', 'merchant_aliases', 'push_subscriptions', 'notify_queue', 'trip_items', 'trips', 'recurring', 'budgets', 'capture_sources', 'favorites', 'captures', 'transactions', 'rules', 'parsers', 'devices', 'labels', 'categories', 'accounts', 'sessions', 'sync_log', 'capture_claims'];
     await env.DB.batch([
       env.DB.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id IN (${doomed}))`).bind(day, week),
       ...tables.map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE user_id IN (${doomed})`).bind(day, week)),

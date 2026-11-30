@@ -46,6 +46,8 @@ function fakeAi(): Server {
     // Assistente: risponde citando il totale del mese che trova nei DATI (così il test vede che i dati arrivano).
     if (prompt.startsWith('ASSISTENTE_LEDGY')) {
       const data = JSON.parse(prompt.split('\nDATI: ')[1].split('\n')[0]);
+      // Con "ECO_DATI" nella domanda rimanda i dati ricevuti: i test controllano cosa arriva al modello.
+      if (prompt.includes('ECO_DATI')) return JSON.stringify(data);
       const month = data.mesi.find((m: { mese: string }) => m.mese === data.oggi.slice(0, 7));
       return `Questo mese hai speso ${month?.spese ?? 0} ${data.valuta}. Domanda: ${prompt.split('DOMANDA: ')[1]}`;
     }

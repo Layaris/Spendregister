@@ -58,9 +58,11 @@ export function Merchants() {
     if (!data || s.length < 2) return [];
     return data.items.filter((i) => i.merchant.toLowerCase().includes(s)).slice(0, 40);
   }, [data, q]);
+  // Il nome da tenere è sempre uno dei nomi scelti: togliendo quello mostrato si passa al primo rimasto (caso 130).
   const toggle = (name: string) => {
-    setPicked((p) => (p.includes(name) ? p.filter((x) => x !== name) : [...p, name]));
-    if (!into) setInto(name);
+    const next = picked.includes(name) ? picked.filter((x) => x !== name) : [...picked, name];
+    setPicked(next);
+    if (!into || !next.includes(into)) setInto(next[0] ?? '');
   };
 
   return (
@@ -97,7 +99,7 @@ export function Merchants() {
                 <select className="input" value={into} onChange={(e) => setInto(e.target.value)} aria-label="Nome da tenere">
                   {picked.map((p) => <option key={p} value={p}>{p}</option>)}
                 </select>
-                <button className="btn primary" disabled={busy} onClick={() => merge(into || picked[0], picked)}>Unisci {picked.length} nomi</button>
+                <button className="btn primary" disabled={busy} onClick={() => merge(picked.includes(into) ? into : picked[0], picked)}>Unisci {picked.length} nomi</button>
               </div>
             )}
           </div>

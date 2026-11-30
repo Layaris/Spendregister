@@ -65,7 +65,7 @@ export function TopBar({ title, right, backTo = '/' }: { title?: string; right?:
 }
 
 /** Scelta della categoria: un pannello dal basso con ricerca, gruppi, sottocategorie e "+ nuova" con un tap. */
-export function CategorySelect({ value, onChange, kind = 'expense', id }: { value: string | null; onChange: (v: string | null) => void; kind?: 'expense' | 'income' | 'all'; id?: string }) {
+export function CategorySelect({ value, onChange, kind = 'expense', id, placeholder = 'Senza categoria' }: { value: string | null; onChange: (v: string | null) => void; kind?: 'expense' | 'income' | 'all'; id?: string; placeholder?: string }) {
   const store = useStore();
   const [open, setOpen] = useState(false);
   const c = store.cat(value);
@@ -75,7 +75,7 @@ export function CategorySelect({ value, onChange, kind = 'expense', id }: { valu
       <button type="button" id={id} className="input catbtn" onClick={() => setOpen(true)} aria-haspopup="dialog">
         <span className="dot" style={{ background: c?.color ?? parent?.color ?? 'var(--line)' }} />
         <span className="grow" style={{ textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {c ? (parent ? <><span className="muted">{parent.name} › </span>{c.name}</> : c.name) : <span className="muted">Senza categoria</span>}
+          {c ? (parent ? <><span className="muted">{parent.name} › </span>{c.name}</> : c.name) : <span className="muted">{placeholder}</span>}
         </span>
         <span aria-hidden="true" className="muted">▾</span>
       </button>
@@ -114,8 +114,10 @@ export function CategorySheet({ value, kind, onPick, onClose }: { value: string 
   const norm = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   const match = (s: string) => !q || norm(s).includes(norm(q));
   const groups = store.categories.filter((c) => !c.parent_id && (kind === 'all' || c.kind === kind));
+  const creating = useRef(false);
   const create = async () => {
-    if (!name.trim()) return;
+    if (!name.trim() || creating.current) return;
+    creating.current = true;
     setError(null);
     try {
       const parent = adding === 'root' ? null : adding;
@@ -126,6 +128,8 @@ export function CategorySheet({ value, kind, onPick, onClose }: { value: string 
       onPick(r.id);
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      creating.current = false;
     }
   };
   const addForm = (

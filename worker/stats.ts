@@ -5,16 +5,10 @@ import { seedId } from './seed';
 import { cardFxAll, fxFeeEstimate } from './cards';
 import { bad, uid, type AppEnv } from './lib';
 import { countryOf, staysOf, type DayRow } from '../shared/countries';
-import { civilToday } from '../shared/time';
+import { civilToday, periodForecast, previousPeriod } from '../shared/time';
 
 export const statsApi = new Hono<AppEnv>();
 
-function shiftPeriod(from: string, to: string): [string, string] {
-  const f = Date.parse(`${from}T00:00:00Z`);
-  const t = Date.parse(`${to}T00:00:00Z`);
-  const len = t - f;
-  return [new Date(f - len).toISOString().slice(0, 10), from];
-}
 
 /** Riepilogo di un periodo: date locali YYYY-MM-DD, `to` escluso. I trasferimenti non contano. */
 statsApi.get('/', async (c) => {
@@ -27,11 +21,11 @@ statsApi.get('/', async (c) => {
   const cur = /^[A-Z]{3}$/.test(c.req.query('currency') ?? '') ? c.req.query('currency')! : null;
   const base = `user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND type <> 'transfer' AND occurred_at >= ? AND occurred_at < ?${cur ? ' AND currency = ?' : ''}`;
   const args = (a: string, b: string) => (cur ? [u, a, b, cur] : [u, a, b]);
-  const [prevFrom, prevTo] = shiftPeriod(from, to);
+  const [prevFrom, prevTo] = previousPeriod(from, to);
 
   // Quattro passaggi sul periodo (prima erano nove): gruppi per categoria/tipo/carta, giorni, negozi, periodo prima.
   // Le somme per categoria madre, tipo e carta si fanno qui dai gruppi, che sono poche centinaia di righe anche per anni.
-  const [groups, daily, byMerchant, prev, cats] = await Promise.all([
+  const [groups, daily, byMerchant, prev, cats, missing] = await Promise.all([
     db.prepare(`SELECT category_id, nature, card, CASE WHEN amount_eur < 0 THEN -1 WHEN amount_eur > 0 THEN 1 ELSE 0 END AS sign,
                        SUM(amount_eur) AS total, COUNT(*) AS count FROM transactions WHERE ${base}
                 GROUP BY category_id, nature, card, sign`).bind(...args(from, to))
@@ -50,6 +44,8 @@ statsApi.get('/', async (c) => {
                        COALESCE(SUM(CASE WHEN amount_eur > 0 THEN amount_eur ELSE 0 END), 0) AS income FROM transactions WHERE ${base}`)
       .bind(...args(prevFrom, prevTo)).first<{ spent: number; income: number }>(),
     db.prepare('SELECT id, parent_id FROM categories WHERE user_id = ?').bind(u).all<{ id: string; parent_id: string | null }>(),
+    // Movimenti senza cambio: valgono 0 € nei totali finché il cambio non arriva (caso 23, lo si dice).
+    db.prepare(`SELECT COUNT(*) AS n FROM transactions WHERE ${base} AND currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0`).bind(...args(from, to)).first<{ n: number }>(),
   ]);
   const parentOf = new Map(cats.results.map((c) => [c.id, c.parent_id ?? c.id]));
   type Sum = { total: number; count: number };
@@ -88,15 +84,13 @@ statsApi.get('/', async (c) => {
 
   // Previsione a fine periodo: media giornaliera finora, proiettata sui giorni rimanenti.
   const today = civilToday(c.req.query('today'));
-  const totalDays = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000);
-  const elapsed = today < from ? 0 : today >= to ? totalDays : Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000) + 1;
   const spent = totals?.spent ?? 0;
-  const forecast = elapsed > 0 ? Math.round((spent / elapsed) * totalDays) : spent;
+  const { totalDays, elapsed, spent_to_date, planned, forecast } = periodForecast(daily.results, from, to, today);
 
   return c.json({
     from, to, spent, income: totals?.income ?? 0, count: totals?.count ?? 0,
     previous: { from: prevFrom, to: prevTo, spent: prev?.spent ?? 0, income: prev?.income ?? 0 },
-    forecast, days: { total: totalDays, elapsed },
+    forecast, spent_to_date, planned, missing_fx: missing?.n ?? 0, days: { total: totalDays, elapsed },
     by_category: byCategory.results, by_subcategory: bySub.results, income_by_category: incomeByCategory.results,
     by_nature: byNature.results, by_merchant: byMerchant.results, by_card: byCard.results, daily: daily.results,
   });
@@ -108,16 +102,21 @@ statsApi.get('/balance', async (c) => {
   if (!range) return c.json({ series: [] });
   const db = c.env.DB;
   const u = uid(c);
-  const { results: accounts } = await db.prepare('SELECT currency, initial_balance FROM accounts WHERE user_id = ? AND initial_balance <> 0').bind(u).all<{ currency: string; initial_balance: number }>();
+  // `scope=active`: solo i conti attivi, come il totale della Home, così valore, curva e variazione hanno lo stesso
+  // perimetro (caso 59). Senza: tutto lo storico (Statistiche), conti archiviati e movimenti senza conto compresi.
+  const active = c.req.query('scope') === 'active';
+  const acc = active ? ' AND archived = 0' : '';
+  const { results: accounts } = await db.prepare(`SELECT currency, initial_balance FROM accounts WHERE user_id = ? AND initial_balance <> 0${acc}`).bind(u).all<{ currency: string; initial_balance: number }>();
   let initial = 0;
   for (const a of accounts) {
     const rate = await getEurRate(db, a.currency, new Date().toISOString().slice(0, 10));
     initial += rate ? Math.round(a.initial_balance * rate.eurPerUnit) : 0;
   }
+  const inActive = active ? ' AND account_id IN (SELECT id FROM accounts WHERE user_id = ?1 AND archived = 0)' : '';
   // Saldo prima dell'inizio = totale di sempre (tabella dei totali) − movimenti da `start` in poi: niente somma di tutto lo storico.
-  const all = await db.prepare('SELECT COALESCE(SUM(amount_eur), 0) AS v FROM account_totals WHERE user_id = ?').bind(u).first<{ v: number }>();
+  const all = await db.prepare(`SELECT COALESCE(SUM(amount_eur), 0) AS v FROM account_totals WHERE user_id = ?1${inActive}`).bind(u).first<{ v: number }>();
   const { results } = await db
-    .prepare('SELECT substr(occurred_at, 1, 10) AS day, SUM(amount_eur) AS delta FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at >= ? GROUP BY day ORDER BY day')
+    .prepare(`SELECT substr(occurred_at, 1, 10) AS day, SUM(amount_eur) AS delta FROM transactions WHERE user_id = ?1 AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at >= ?2${inActive} GROUP BY day ORDER BY day`)
     .bind(u, range.start).all<{ day: string; delta: number }>();
   const after = results.reduce((sum, row) => sum + row.delta, 0);
   return c.json({ series: balanceSeries(range, initial + (all?.v ?? 0) - after, results) });
@@ -174,7 +173,9 @@ statsApi.get('/countries', async (c) => {
   const u = uid(c);
   const homeFrom = new Date(Date.parse(`${to}T00:00:00Z`) - 183 * 86400_000).toISOString().slice(0, 10);
   const start = homeFrom < from ? homeFrom : from;
-  const rows = (await c.env.DB.prepare(`SELECT currency, substr(occurred_at, 1, 10) AS day, SUM(-amount_eur) AS spent, COUNT(*) AS count
+  // Anche l'importo nella valuta del paese e quante spese non hanno il cambio: 300 CNY non diventano «0,00 €» (caso 155).
+  const rows = (await c.env.DB.prepare(`SELECT currency, substr(occurred_at, 1, 10) AS day, SUM(-amount_eur) AS spent, COUNT(*) AS count,
+        SUM(-amount) AS amount, COUNT(CASE WHEN currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 THEN 1 END) AS missing
       FROM transactions INDEXED BY tx_user_occurred
       WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND type = 'expense' AND occurred_at >= ? AND occurred_at < ?
       GROUP BY currency, day`).bind(u, start, to).all<DayRow>()).results;
@@ -188,6 +189,7 @@ statsApi.get('/countries', async (c) => {
     const count = days.reduce((a, d) => a + d.count, 0);
     return {
       currency, ...countryOf(currency), home: currency === home, spent, count, days: days.length,
+      amount: days.reduce((a, d) => a + (d.amount ?? 0), 0), missing: days.reduce((a, d) => a + (d.missing ?? 0), 0),
       per_day: Math.round(spent / Math.max(1, days.length)),
       stays: currency === home ? [] : staysOf(days),
     };

@@ -86,3 +86,48 @@ export function normalizePostedAt(input: string | number | null | undefined, tim
   const off = zoneOffsetMinutes(new Date(guess.getTime() - zoneOffsetMinutes(guess, timeZone) * 60000), timeZone);
   return `${y}-${mo}-${d}T${h}:${mi}:${sec}${offsetString(off)}`;
 }
+
+/**
+ * Periodo da confrontare: per mesi interi (dal 1° al 1°) gli stessi mesi civili prima, con la loro durata (caso 22:
+ * novembre si confrontava dal 2 ottobre); per gli altri intervalli la stessa durata appena prima. `to` escluso.
+ */
+export function previousPeriod(from: string, to: string): [string, string] {
+  if (/-01$/.test(from) && /-01$/.test(to)) {
+    const [fy, fm] = from.split('-').map(Number);
+    const [ty, tm] = to.split('-').map(Number);
+    const months = (ty - fy) * 12 + (tm - fm);
+    if (months > 0) {
+      const start = fy * 12 + (fm - 1) - months;
+      return [`${Math.floor(start / 12)}-${String((start % 12) + 1).padStart(2, '0')}-01`, from];
+    }
+  }
+  const f = Date.parse(`${from}T00:00:00Z`);
+  const len = Date.parse(`${to}T00:00:00Z`) - f;
+  return [new Date(f - len).toISOString().slice(0, 10), from];
+}
+
+/**
+ * Spesa maturata fino a oggi, spese con data futura del periodo e previsione a fine periodo (caso 28: una spesa
+ * futura contava come già fatta e gonfiava la media). La previsione non scende sotto quanto già fissato.
+ */
+export function periodForecast(daily: Array<{ day: string; spent: number }>, from: string, to: string, today: string) {
+  const totalDays = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000);
+  const elapsed = today < from ? 0 : today >= to ? totalDays : Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000) + 1;
+  let toDate = 0;
+  let planned = 0;
+  for (const d of daily) { if (d.day <= today) toDate += d.spent; else planned += d.spent; }
+  const forecast = elapsed > 0 ? Math.max(Math.round((toDate / elapsed) * totalDays), toDate + planned) : toDate + planned;
+  return { totalDays, elapsed, spent_to_date: toDate, planned, forecast };
+}
+
+/**
+ * Nuova data e ora scelte nel dettaglio di un movimento (`local` = "YYYY-MM-DDTHH:MM"). Se il movimento era nel fuso
+ * dell'account, il nuovo istante usa lo scostamento valido in quella data (ora legale o solare, caso 15); se era in un
+ * altro fuso (es. registrato in viaggio), si tiene il suo scostamento.
+ */
+export function movedOccurredAt(oldIso: string, local: string, timeZone: string): string {
+  const oldOffset = oldIso.slice(19) || '+00:00';
+  const oldInstant = new Date(oldIso);
+  const wasAccountZone = !Number.isNaN(oldInstant.getTime()) && offsetString(zoneOffsetMinutes(oldInstant, timeZone)) === oldOffset;
+  return wasAccountZone ? normalizePostedAt(`${local}:00`, timeZone) : `${local}:00${oldOffset}`;
+}
