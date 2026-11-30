@@ -20,6 +20,8 @@ export function TxDetail({ id }: { id: string }) {
   const cards = useApi<{ items: CardInfo[] }>('/cards');
   const [suggest, setSuggest] = useState<{ merchant: string; others: number; category: string } | null>(null);
 
+  // La spesa in attesa è stata registrata: si passa al movimento vero (stesso schermo, indirizzo nuovo).
+  useEffect(() => { if (t && t.id !== id && id.startsWith('attesa-')) location.replace(`#/m/${encodeURIComponent(t.id)}`); }, [t, id]);
   useEffect(() => {
     if (t) setForm({
       merchant: t.merchant ?? '', note: t.note ?? '', labels: t.labels.join(', '), when: t.occurred_at.slice(0, 16), card: t.card ?? '',

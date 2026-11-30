@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, clearCache, getOffline, onOffline, setUnauthorizedHandler } from './api';
 import { clearLocal, sync } from './localcopy';
-import { flushOutbox, onOutbox, pending } from './outbox';
+import { adoptPending, dropPending, flushOutbox, onOutbox, outboxState, pending, setOutboxOwner, waitingLabel } from './outbox';
 import { Icon } from './icons';
 import { Add } from './pages/Add';
 import { Capture } from './pages/Capture';
@@ -36,18 +36,22 @@ export function App() {
     entering.current = true;
     setState('checking');
     try {
-      await api('/me').catch(async (e) => {
+      const who = await api<{ id: string | null }>('/me').catch(async (e) => {
         if (!(e instanceof ApiError) || e.status !== 401) throw e;
+        // Sessione scaduta con spese in attesa: niente ospite nuovo, si rientra nel proprio account e partono lì
+        // (casi 01 e 11: prima la coda finiva all'ospite o si perdeva).
+        if (pending().length) throw new ApiError(401, `${waitingLabel(pending())} sul telefono: entra nel tuo account per inviarle.`);
         await api('/guest', { method: 'POST' });
         // Anche al primo avvio da ospite serve una lettura riuscita per il prossimo ingresso offline.
-        await api('/me');
+        return api<{ id: string | null }>('/me');
       });
+      setOutboxOwner(who?.id ?? null);
       setGeneration((g) => g + 1);
       setState('ready');
     } catch (e) {
       setError((e as Error).message);
       // Accesso senza account rifiutato (limite di ospiti nuovi): si può sempre entrare nel proprio account.
-      setState(e instanceof ApiError && e.status === 429 ? 'login' : 'error');
+      setState(e instanceof ApiError && (e.status === 429 || e.status === 401) ? 'login' : 'error');
     } finally {
       entering.current = false;
     }
@@ -87,14 +91,14 @@ export function App() {
 function ConnectionBanner() {
   const store = useStore();
   const [conn, setConn] = useState(getOffline());
-  const [waiting, setWaiting] = useState(pending().length);
+  const [, setTick] = useState(0);
   useEffect(() => onOffline(setConn), []);
-  useEffect(() => onOutbox(setWaiting), []);
+  useEffect(() => onOutbox(() => setTick((t) => t + 1)), []);
   useEffect(() => {
     const send = async () => {
-      if (!pending().length) return;
+      if (!outboxState().waiting.length) return;
       const sent = await flushOutbox((msg) => store.toast(msg));
-      if (sent) { store.toast(sent === 1 ? 'Inviata la spesa in attesa' : `Inviate ${sent} spese in attesa`); await store.refresh().catch(() => {}); }
+      if (sent) { store.toast(sent === 1 ? 'Inviato il movimento in attesa' : `Inviati ${sent} movimenti in attesa`); await store.refresh().catch(() => {}); }
     };
     send();
     const t = setInterval(send, 30_000);
@@ -102,14 +106,30 @@ function ConnectionBanner() {
     return () => { clearInterval(t); window.removeEventListener('online', send); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  if (!conn.offline && !waiting) return null;
+  const { waiting, rejected, others } = outboxState();
+  if (!conn.offline && !waiting.length && !rejected.length && !others.length) return null;
   const time = conn.since ? new Date(conn.since).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
   return (
     <div className="conn" role="status">
       <Icon name="offline" size={18} />
       <span>
         {conn.offline ? <>Server non raggiungibile{time ? <>: dati del {time}</> : null}.</> : null}
-        {waiting ? <> {waiting === 1 ? '1 spesa in attesa' : `${waiting} spese in attesa`}: parte da sola appena il server risponde.</> : conn.offline ? ' Le spese che aggiungi restano sul telefono e partono da sole.' : null}
+        {waiting.length ? <> {waitingLabel(waiting)}: parte da sola appena il server risponde.</> : conn.offline ? ' Le spese che aggiungi restano sul telefono e partono da sole.' : null}
+        {/* Rifiutate dal server (caso 02): restano qui finché non si correggono, con lo stesso codice. */}
+        {rejected.map((p) => (
+          <span key={p.client_id} style={{ display: 'block' }}>
+            Non accettata: {String(p.json.merchant ?? p.json.note ?? 'movimento')} ({p.rejected}).{' '}
+            <button className="btn small" onClick={() => go(`/aggiungi/attesa-${p.client_id}`)}>Correggi</button>{' '}
+            <button className="btn small" onClick={() => { if (confirm('Scartare questo movimento? Non è sul server.')) void dropPending(p.client_id); }}>Scarta</button>
+          </span>
+        ))}
+        {others.length ? (
+          <span style={{ display: 'block' }}>
+            {waitingLabel(others)} di un altro account: non le mando qui.{' '}
+            <button className="btn small" onClick={() => { void adoptPending(others.map((p) => p.client_id)); }}>Invia a questo account</button>{' · '}
+            <button className="btn small" onClick={() => { if (confirm('Scartare le spese in attesa dell’altro account?')) others.forEach((p) => void dropPending(p.client_id)); }}>Scarta</button>
+          </span>
+        ) : null}
       </span>
     </div>
   );
@@ -125,7 +145,7 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
     case 'movimenti': content = <Movements category={a} />; break;
     case 'rivedere': content = <Review />; break;
     case 'm': content = a ? <TxDetail id={a} /> : <Movements />; break;
-    case 'aggiungi': content = <Add key={a ?? ''} initialKind={a === 'entrata' ? 'income' : 'expense'} />; break;
+    case 'aggiungi': content = <Add key={a ?? ''} initialKind={a === 'entrata' ? 'income' : 'expense'} draft={a?.startsWith('attesa-') ? a.slice(7) : undefined} />; break;
     case 'statistiche': content = <Stats view={a} />; break;
     case 'regole': content = a ? <RuleEditor id={a} /> : <RulesList />; break;
     case 'cattura': content = <Capture />; break;

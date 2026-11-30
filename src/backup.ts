@@ -1,5 +1,5 @@
 // Backup locali: il file si compone e si legge qui nel browser, il server lavora a pagine.
-import { runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
+import { backupProblem, runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
 import { api, ApiError } from './api';
 
 export const TABLE_ORDER = ['settings', 'accounts', 'categories', 'labels', 'rules', 'parsers', 'devices', 'transactions', 'transaction_labels', 'captures', 'favorites', 'capture_sources', 'budgets', 'trips', 'trip_items', 'recurring', 'card_settings', 'merchant_aliases'] as const;
@@ -20,7 +20,8 @@ export async function exportBackup(onProgress: Progress = () => {}): Promise<Bac
     const rows: Row[] = [];
     let after = 0;
     for (;;) {
-      const r = await api<{ rows: Row[]; next: number | null }>(`/backup/export?table=${t}&after=${after}&limit=1000`);
+      const r = await api<{ rows: Row[]; next: number | null }>(`/backup/export?table=${t}&after=${after}&limit=1000`, { fresh: true });
+      if (!r || !Array.isArray(r.rows)) throw new Error(`Backup interrotto: lettura di ${TABLE_LABEL[t]} non valida. Nessun file scaricato.`);
       rows.push(...r.rows);
       onProgress(`Lettura ${TABLE_LABEL[t]}: ${rows.length}`);
       if (r.next == null) break;
@@ -79,7 +80,10 @@ export function parseBackup(text: string): Backup {
   } catch {
     throw new Error('Il file non è un JSON valido');
   }
-  if (data?.format !== 'ledgy-backup' || typeof data.tables !== 'object') throw new Error('Questo file non è un backup di Ledgy');
+  if (data?.format !== 'ledgy-backup' || typeof data.tables !== 'object' || !data.tables) throw new Error('Questo file non è un backup di Ledgy');
+  const problem = backupProblem(data.tables);
+  if (problem) throw new Error(problem);
+  // Solo le tabelle arrivate con versioni successive possono mancare: valgono come vuote.
   for (const t of TABLE_ORDER) if (!Array.isArray(data.tables[t])) data.tables[t] = [];
   return data;
 }
@@ -125,7 +129,7 @@ export async function importBackup(b: Backup, mode: 'merge' | 'replace', onProgr
   const before = await exportBackup(onProgress);
   const safety = () => downloadFile(`ledgy-copia-di-sicurezza-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(before), 'application/json');
   try {
-    const r = await runRestore(b, before, post, onProgress);
+    const r = await runRestore(b, before, post, onProgress, () => exportBackup(() => {}));
     return { inserted: r.inserted, skipped: 0, updated: r.updated, removed: r.removed, unchanged: r.unchanged };
   } catch (err) {
     // Rifiutato all'inizio: non è stato toccato niente, non c'è niente da rimettere.

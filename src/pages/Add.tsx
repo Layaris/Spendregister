@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { currencyDecimals, fromMilli, roundMilli, toMilli } from '../../shared/money';
-import { api, isUnreachable, type Tx } from '../api';
-import { enqueue, newClientId } from '../outbox';
+import { api, ApiError, isUnreachable, type Tx } from '../api';
+import { dropPending, enqueue, newClientId, pending } from '../outbox';
 import { Icon } from '../icons';
 import { back, go } from '../router';
 import { useApi, useStore } from '../store';
@@ -11,28 +11,34 @@ import { CURRENCIES, displayCurrency, eur, formatMoney, formatWhen, localIso } f
 type Kind = 'expense' | 'income';
 interface Favorite { id: string; name: string; type: Kind; amount: number | null; currency: string; merchant: string | null; category_id: string | null; account_id: string | null; note: string | null }
 
-export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
+export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; draft?: string }) {
   const store = useStore();
-  const [kind, setKind] = useState<Kind>(initialKind);
-  const [note, setNote] = useState('');
+  // Una spesa in attesa rifiutata dal server si corregge qui con lo stesso codice (caso 02): niente doppioni.
+  const [held] = useState(() => (draft ? pending().find((p) => p.client_id === draft) : undefined));
+  const hj = (held?.json ?? {}) as Record<string, string | number | null | undefined>;
+  const [kind, setKind] = useState<Kind>(hj.type === 'income' ? 'income' : held ? 'expense' : initialKind);
+  const [note, setNote] = useState(String(hj.note ?? ''));
   const [star, setStar] = useState(false);
   const [editFav, setEditFav] = useState(false);
   const [showFavs, setShowFavs] = useState(false);
   const [pad, setPad] = useState(true);
   const favs = useApi<{ items: Favorite[] }>('/favorites');
-  const [digits, setDigits] = useState('');
+  const [digits, setDigits] = useState(held ? String(hj.amount ?? '').replace('.', ',') : '');
   const [currency, setCurrency] = useState(() => {
+    if (held && hj.currency) return String(hj.currency);
     try { return localStorage.getItem('ledgy-currency') ?? 'IDR'; } catch { return 'IDR'; }
   });
-  const [merchant, setMerchant] = useState('');
-  const [category, setCategory] = useState<string | null>(null);
-  const [account, setAccount] = useState<string>('');
-  const [when, setWhen] = useState(() => localIso().slice(0, 16));
+  const [merchant, setMerchant] = useState(String(hj.merchant ?? ''));
+  // Una categoria tolta nel frattempo non si ripropone: va scelta di nuovo.
+  const [category, setCategory] = useState<string | null>(() => (hj.category_id && store.cat(String(hj.category_id)) ? String(hj.category_id) : null));
+  const [account, setAccount] = useState<string>(hj.account_id && store.accounts.some((a) => a.id === hj.account_id) ? String(hj.account_id) : '');
+  const [when, setWhen] = useState(() => (hj.occurred_at ? String(hj.occurred_at).slice(0, 16) : localIso().slice(0, 16)));
   const [more, setMore] = useState(false);
   const [rate, setRate] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [clientId] = useState(newClientId);
+  const [clientId] = useState(() => held?.client_id ?? newClientId());
+  useEffect(() => { if (held?.rejected) setError(`Il server non l’aveva accettata: ${held.rejected}. Correggi e salva.`); }, [held]);
   const recent = useApi<{ items: Tx[] }>('/transactions?limit=80');
 
   useEffect(() => {
@@ -116,9 +122,13 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
     try {
       result = await api('/transactions', { method: 'POST', json: { ...movement, client_id: clientId } });
     } catch (error) {
-      if (isUnreachable(error)) {
-        if (await enqueue({ client_id: clientId, json: movement, at: new Date().toISOString() })) {
-          store.toast(`Movimento in attesa sul telefono. Verrà inviato al ritorno della connessione.${star ? ' Il preferito richiede la connessione.' : ''}`);
+      // Sessione scaduta (401): la spesa resta sul telefono a nome di questo account e parte quando si rientra,
+      // una volta sola con lo stesso codice (caso 11: prima l'app ripartiva come ospite e la spesa si perdeva).
+      const expired = error instanceof ApiError && error.status === 401;
+      if (isUnreachable(error) || expired) {
+        if (await enqueue({ client_id: clientId, json: movement, at: new Date().toISOString(), rate: rate ?? null })) {
+          store.toast(expired ? 'Sessione scaduta: il movimento è sul telefono e parte quando rientri nel tuo account.'
+            : `Movimento in attesa sul telefono. Verrà inviato al ritorno della connessione.${star ? ' Il preferito richiede la connessione.' : ''}`);
           go('/');
         } else {
           setError('Salvataggio da verificare. Il telefono non riesce a conservare una copia. Lascia aperta questa schermata e riprova quando torna la connessione.');
@@ -128,6 +138,7 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
       return;
     }
 
+    if (held) await dropPending(clientId);
     let message = result.repeated ? 'Movimento già registrato. Puoi verificarlo nel dettaglio.' : (kind === 'expense' ? 'Spesa salvata' : 'Entrata salvata');
     if (star) {
       try {

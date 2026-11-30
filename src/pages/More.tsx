@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { parseAmount } from '../../shared/money';
 import { TIMEZONES } from '../../shared/time';
 import { api, clearCache } from '../api';
-import { pending } from '../outbox';
+import { dropPending, outboxState, pending } from '../outbox';
 import { backupToCsv, downloadFile, exportBackup, importBackup, parseBackup, summarize, type Backup } from '../backup';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
@@ -256,7 +256,10 @@ function WipeBalance() {
     setBusy(true);
     setError(null);
     try {
+      const held = outboxState().waiting.concat(outboxState().rejected);
       const r = await api<{ deleted: number }>('/account/wipe-transactions', { method: 'POST', json: { confirm: 'SVUOTA' } });
+      // Le spese ancora sul telefono fanno parte del bilancio svuotato: non ripartono dopo (caso 05).
+      for (const p of held) await dropPending(p.client_id);
       setOpen(false);
       await store.refresh();
       store.toast(`Bilancio svuotato: ${r.deleted} movimenti cancellati. Impostazioni intatte.`);
@@ -267,6 +270,7 @@ function WipeBalance() {
     }
   };
   const n = count.data?.items.length;
+  const waitingHere = open ? outboxState().waiting.length + outboxState().rejected.length : 0;
   return (
     <>
       <button className="btn" style={{ color: 'var(--danger)' }} onClick={() => { setOpen(true); setSaved(false); setError(null); }}>
@@ -277,7 +281,8 @@ function WipeBalance() {
           <div className="modal card" role="alertdialog" aria-modal="true" aria-labelledby="wipe-title" onClick={(e) => e.stopPropagation()}>
             <h2 className="h2" id="wipe-title">Sei sicuro di voler svuotare il bilancio?</h2>
             <p style={{ margin: 0 }}>
-              Cancello per sempre <b>{n == null ? 'tutte le' : n >= 500 ? 'oltre 500' : n} spese ed entrate</b> e l’elenco delle notifiche ricevute.
+              Cancello per sempre <b>{n == null ? 'tutte le' : n >= 500 ? 'oltre 500' : n} spese ed entrate</b>, l’elenco delle notifiche ricevute
+              e quelle ancora in coda sul server{waitingHere ? <>, più <b>{waitingHere} {waitingHere === 1 ? 'movimento in attesa' : 'movimenti in attesa'}</b> su questo telefono (non sono nel backup)</> : null}.
             </p>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
               Restano: conti e saldi iniziali, categorie, regole, carte e banche, lettori, telefoni collegati, preferiti, impostazioni e chiavi dell’AI.
@@ -329,6 +334,11 @@ function BackupSection() {
 
   const doImport = (mode: 'merge' | 'replace') => run(async () => {
     if (!pending) return;
+    // «Sostituisci» con movimenti ancora sul telefono: ripartirebbero dopo e il bilancio non sarebbe quello del file (caso 05).
+    const held = outboxState().waiting.length + outboxState().rejected.length;
+    if (mode === 'replace' && held) {
+      throw new Error(`${held === 1 ? 'C’è 1 movimento' : `Ci sono ${held} movimenti`} in attesa su questo telefono e non sono nel file: aspetta che partano (avviso in alto) o scartali, poi riprova.`);
+    }
     const r = await importBackup(pending, mode, setProgress);
     setPending(null);
     setConfirmReplace(false);

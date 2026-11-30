@@ -83,7 +83,7 @@ describe('uso senza account', () => {
     const c = new Client('10.20.0.1');
     expect((await c.get('/api/bootstrap')).status).toBe(401);
     expect((await c.post('/api/guest')).status).toBe(201);
-    expect((await c.get('/api/me')).json).toEqual({ email: null, guest: true });
+    expect((await c.get('/api/me')).json).toEqual({ id: expect.stringMatching(/^usr_/), email: null, guest: true });
     const b = (await c.get('/api/bootstrap')).json;
     expect(b.account.email).toBeNull();
     expect(b.categories.length).toBeGreaterThan(50);
@@ -110,7 +110,7 @@ describe('uso senza account', () => {
   });
   it('"porta i dati" li tiene nel nuovo account, telefono compreso', async () => {
     expect((await guest.post('/api/register', { email: 'ospite@example.com', password: 'password-ospite-1', choice: 'keep' })).status).toBe(201);
-    expect((await guest.get('/api/me')).json).toEqual({ email: 'ospite@example.com', guest: false });
+    expect((await guest.get('/api/me')).json).toEqual({ id: expect.stringMatching(/^usr_/), email: 'ospite@example.com', guest: false });
     expect(await count(guest)).toBe(2);
     await guest.post(guestPhone, { text: 'Hai pagato Rp25.000 a Dopo la registrazione', posted_at: '2026-11-04T12:00:00+08:00' });
     const other = new Client('10.20.0.2');

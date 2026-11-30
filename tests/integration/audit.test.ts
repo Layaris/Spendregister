@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { RESTORE_ORDER, runRestore } from '../../shared/restore';
 import { balances, BASE, Client, guest, items, own, phone, spent } from './helpers';
+import { TEST_DB_DOWN } from './server';
 
 const send = (c: Client, url: string, b: unknown) => c.post(url, b);
 
@@ -626,6 +627,34 @@ describe('audit 30 nov · backup, ripristino e passaggio fra profili', () => {
       if (r.json.map) maps[table] = { ...(maps[table] ?? {}), ...r.json.map };
     }
   };
+
+  it('07 · «Sostituisci» con controllo finale: i movimenti attivi sono esattamente quelli del file', async () => {
+    const c = await guest();
+    await c.post('/api/transactions', { amount: 5, currency: 'EUR', merchant: 'Nel file', occurred_at: '2026-11-20 10:00:00' });
+    const file = await exportAll(c);
+    await c.post('/api/transactions', { amount: 6, currency: 'EUR', merchant: 'Dopo il file', occurred_at: '2026-11-21 10:00:00' });
+    await c.post('/api/transactions', { amount: 7, currency: 'EUR', merchant: 'Anche dopo', occurred_at: '2026-11-22 10:00:00' });
+    // Lettura dei dati attuali con una pagina mancante: non si parte.
+    const broken = await exportAll(c) as any;
+    delete broken.tables.transactions;
+    await expect(runRestore(file as any, broken, post(c))).rejects.toThrow('incompleta');
+    expect((await items(c))).toHaveLength(3);
+    await runRestore(file as any, await exportAll(c) as any, post(c), () => {}, () => exportAll(c) as any);
+    expect((await items(c)).map((t) => t.merchant)).toEqual(['Nel file']);
+  });
+
+  it('05 · «Svuota il bilancio» toglie anche le notifiche in coda sul server: dopo non ritornano', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    const r = await c.post(url, { title: 'Jago', text: `Pembayaran Rp 85.000 di WARUNG CODA ${TEST_DB_DOWN}`, posted_at: '2026-11-29T12:30:00+08:00' });
+    expect(r.json.status).toBe('queued');
+    const w = await c.post('/api/account/wipe-transactions', { confirm: 'SVUOTA' });
+    expect(w.json.queued).toBe(1);
+    await c.get('/api/bootstrap'); // all'apertura la coda si svuota: non c'è più niente
+    await new Promise((ok) => setTimeout(ok, 500));
+    expect(await items(c)).toEqual([]);
+    expect((await c.get('/api/me')).json.id).toMatch(/^usr_/);
+  });
 
   it('89 · conti omonimi in valute diverse restano due conti con i loro saldi (backup e ospite)', async () => {
     const a = await guest();

@@ -179,7 +179,8 @@ export async function startGuest(c: AppContext): Promise<boolean> {
 
 export async function me(c: AppContext) {
   const u = await userById(c.env.DB, c.get('userId'));
-  return { email: u?.email ?? null, guest: !u?.email };
+  // L'id serve all'app per sapere di chi sono le spese in attesa sul telefono (src/outbox.ts).
+  return { id: u?.id ?? null, email: u?.email ?? null, guest: !u?.email };
 }
 
 // ---- Registrazione, accesso, uscita ----

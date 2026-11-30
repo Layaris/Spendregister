@@ -1,6 +1,6 @@
 // Accesso all'API del Worker. In caso di 401 (sessione persa) l'app riparte, come ospite se serve.
 // Le letture che la copia completa sul telefono sa fare (src/localcopy.ts) non vanno al server.
-import { clearLocal, localGet, onSyncStatus, sync } from './localcopy';
+import { clearLocal, confirmedIdFor, localGet, onSyncStatus, sync } from './localcopy';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public data?: unknown) {
@@ -73,10 +73,24 @@ onSyncStatus((ok, since) => {
   else setOffline({ offline: true, since: since ?? offline.since });
 });
 
-export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
-  const { json, ...rest } = init;
+/**
+ * `fresh`: solo il server, mai la copia sul telefono né l'ultima risposta salvata. Per backup e ripristino: una pagina
+ * vecchia farebbe un file incompleto dichiarato riuscito o un ripristino su dati sbagliati (casi 06 e 07); se il server
+ * non risponde l'operazione si ferma con l'errore.
+ */
+export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown; fresh?: boolean } = {}): Promise<T> {
+  const { json, fresh, ...rest } = init;
   const isGet = !rest.method || rest.method === 'GET';
-  if (isGet && !SERVER_FIRST.test(path)) {
+  // Riga provvisoria di una spesa in attesa: esiste solo sul telefono. Appena il server la registra, il dettaglio
+  // passa al movimento confermato (caso 03: prima il server rispondeva «Non trovato»).
+  const held = isGet ? path.match(/^\/transactions\/attesa-([^/?]+)$/) : null;
+  if (held && !fresh) {
+    const local = localGet(path);
+    if (local !== undefined) return local as T;
+    const real = confirmedIdFor(decodeURIComponent(held[1]));
+    if (real) return api<T>(`/transactions/${encodeURIComponent(real)}`, init);
+  }
+  if (isGet && !fresh && !SERVER_FIRST.test(path)) {
     const local = localGet(path);
     if (local !== undefined) return local as T;
   }
@@ -84,6 +98,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   try {
     res = await fetch(`/api${path}`, {
       credentials: 'same-origin',
+      ...(fresh ? { cache: 'no-store' as RequestCache } : {}),
       ...rest,
       headers: { ...(json !== undefined ? { 'content-type': 'application/json' } : {}), ...(rest.headers ?? {}) },
       body: json !== undefined ? JSON.stringify(json) : rest.body,
@@ -94,7 +109,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   if (res.status === 401 && !AUTH_PATHS.includes(path)) { clearCache(); void clearLocal(); onUnauthorized(); }
   const data = res.headers.get('content-type')?.includes('json') ? await res.json().catch(() => ({})) : await res.text();
   if (!res.ok) {
-    if (isGet && res.status >= 500) {
+    if (isGet && !fresh && res.status >= 500) {
       const local = localGet(path);
       if (local !== undefined) { setOffline({ offline: true, since: offline.since }); return local as T; }
       const cached = cacheRead<T>(path);
@@ -106,7 +121,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
     if (res.status >= 500) setOffline({ offline: true, since: offline.since });
     throw new ApiError(res.status, (data as { error?: string })?.error ?? `Errore ${res.status}`, data);
   }
-  if (isGet) cacheWrite(path, data);
+  if (isGet && !fresh) cacheWrite(path, data);
   if (offline.offline) setOffline({ offline: false, since: null });
   if (!isGet) {
     // Accesso, uscita, cambio di account: la copia ricomincia da capo. Ogni altra modifica: la copia si aggiorna
