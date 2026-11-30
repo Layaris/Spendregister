@@ -78,7 +78,7 @@ export function WalletImport() {
       if (align) {
         // Anche alla fine Wallet può chiedere una pausa: si aspetta e si riprova, non si dichiara finito (caso 99).
         for (;;) {
-          const f = await api<{ aligned?: number; retry_after?: number; pending?: Array<{ account_id: string; currencies: string[]; missing?: string[] }> }>('/import/wallet/finish', { method: 'POST', json: { token, align: start.accounts } });
+          const f = await api<{ aligned?: number; retry_after?: number; pending?: Array<{ account_id: string; currencies: string[]; missing?: string[]; incomplete?: string }> }>('/import/wallet/finish', { method: 'POST', json: { token, align: start.accounts } });
           if (f.retry_after) {
             setProgress({ done, imported, already, note: `Wallet chiede una pausa prima dei saldi: riprendo tra ${f.retry_after} secondi…` });
             await wait(f.retry_after);
@@ -89,6 +89,7 @@ export function WalletImport() {
           notes = (f.pending ?? []).map((p) => `${store.accounts.find((a) => a.id === p.account_id)?.name ?? 'Un conto'}: saldo non allineato, ${[
             p.currencies.length ? `manca il cambio ${p.currencies.join(', ')}` : '',
             p.missing?.length ? `Wallet non ha dato il saldo di ${p.missing.join(', ')}` : '',
+            p.incomplete ? p.incomplete.replace(/\.$/, '') : '',
           ].filter(Boolean).join('; ')}. Il saldo resta com'era: controllalo o riprova più tardi l'import (le spese non si duplicano).`);
           break;
         }

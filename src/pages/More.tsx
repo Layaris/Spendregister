@@ -162,7 +162,7 @@ function Accounts() {
     // Il confronto col saldo lo fa il server, con il saldo di adesso: quello mostrato conta anche le spese future e
     // uguale non vuol dire già giusto (caso 173: 70 € con una spesa di 30 € domani).
     void balance;
-    run(() => api('/accounts/' + id + '/adjust', { method: 'POST', json: { balance: target } }), 'Saldo corretto: non conta come spesa né come entrata')
+    run(() => api('/accounts/' + id + '/adjust', { method: 'POST', json: { balance: target, currency } }), 'Saldo corretto: non conta come spesa né come entrata')
       .then((ok) => ok && setEdit({ ...edit, target: '' }));
   };
   const add = async () => {

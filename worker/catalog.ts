@@ -111,8 +111,25 @@ export async function accountBalance(db: D1Database, accountId: string, userId: 
  * una spesa datata domani resta per domani (caso 58). Due correzioni simultanee verso lo stesso saldo ne scrivono una
  * sola (caso 44): l'aggiustamento si inserisce solo se i totali del conto sono ancora quelli letti.
  */
+/**
+ * Il saldo di adesso è completo? Ogni movimento fino a ora deve avere il suo valore: senza il cambio di un movimento in
+ * un'altra valuta (casi 179, 198) o senza il cambio della valuta del conto, che serve a riportarci gli altri movimenti
+ * (caso 224), una correzione conterebbe di nuovo la spesa quando il cambio arriva. Le spese future non contano (caso 209).
+ * Restituisce il messaggio da mostrare, o null.
+ */
+export async function incompleteBalance(db: D1Database, accountId: string, userId: string, currency: string, asOfUtc: string): Promise<string | null> {
+  const r = await db.prepare(`SELECT COUNT(CASE WHEN fx_rate IS NULL AND amount <> 0 AND amount_eur = 0 THEN 1 END) AS missing, COUNT(*) AS other
+      FROM transactions INDEXED BY tx_account WHERE account_id = ? AND user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND currency <> ? AND occurred_utc <= ?`)
+    .bind(accountId, userId, currency, asOfUtc).first<{ missing: number; other: number }>();
+  if (r?.missing) return `${r.missing === 1 ? 'Un movimento' : `${r.missing} movimenti`} di questo conto non ${r.missing === 1 ? 'ha' : 'hanno'} il cambio: il saldo non è completo. Risolvi in Da rivedere, poi riprova.`;
+  if (r?.other && currency !== 'EUR' && !(await getEurRate(db, currency, asOfUtc.slice(0, 10)))) {
+    return `Manca il cambio di oggi per ${currency}: il saldo con i movimenti in altre valute non è completo. Riprova più tardi.`;
+  }
+  return null;
+}
+
 catalogApi.post('/accounts/:id/adjust', async (c) => {
-  const b = await body<{ balance?: number }>(c);
+  const b = await body<{ balance?: number; currency?: string }>(c);
   const db = c.env.DB;
   const u = uid(c);
   const accountId = c.req.param('id');
@@ -121,11 +138,11 @@ catalogApi.post('/accounts/:id/adjust', async (c) => {
     .bind(u, accountId).first<{ a: number; e: number; n: number }>();
   const now = await accountBalance(db, accountId, u, nowUtc);
   if (!now) notFound('Conto non trovato');
-  // Un movimento del conto senza cambio non è nel saldo: la correzione lo conterebbe, e di nuovo quando arriva il cambio
-  // (caso 179). Prima si risolve il cambio.
-  const noFx = await db.prepare(`SELECT COUNT(*) AS n FROM transactions INDEXED BY tx_account WHERE account_id = ? AND user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL
-      AND currency <> ? AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0`).bind(accountId, u, now.currency).first<{ n: number }>();
-  if (noFx?.n) bad(`${noFx.n === 1 ? 'Un movimento' : `${noFx.n} movimenti`} di questo conto non ${noFx.n === 1 ? 'ha' : 'hanno'} il cambio: il saldo non è completo. Risolvi in Da rivedere, poi correggi il saldo.`);
+  // Il saldo scritto è nella valuta che l'app mostrava: se un altro dispositivo l'ha cambiata nel frattempo, 90 € non
+  // diventano 90 Rp (caso 225). Le app vecchie non la mandano.
+  if (b.currency && b.currency.toUpperCase() !== now.currency) throw new HttpError(409, `Il conto ora è in ${now.currency}: ricontrolla il saldo e riprova`);
+  const gap = await incompleteBalance(db, accountId, u, now.currency, nowUtc);
+  if (gap) bad(gap);
   const target = Number(b.balance);
   if (!Number.isFinite(target) || Math.abs(target) > 1e13) bad('Saldo non valido');
   const diff = roundMilli(roundMilli(toMilli(target), now.currency) - now.balance, now.currency);
@@ -137,10 +154,11 @@ catalogApi.post('/accounts/:id/adjust', async (c) => {
       merchant: 'Correzione saldo', merchant_raw: 'Correzione saldo', source: 'adjustment', status: 'confirmed',
       ...(fx ? { amount_eur: fx.amount_eur, fx_rate: fx.fx_rate, fx_date: fx.fx_date } : { amount_eur: 0 }),
     }, {
-      sql: `(SELECT COALESCE(SUM(amount), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?
+      sql: `(SELECT currency || '|' || initial_balance FROM accounts WHERE id = ? AND user_id = ?) = ?
+        AND (SELECT COALESCE(SUM(amount), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?
         AND (SELECT COALESCE(SUM(amount_eur), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?
         AND (SELECT COALESCE(SUM(n), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?`,
-      binds: [u, accountId, totals?.a ?? 0, u, accountId, totals?.e ?? 0, u, accountId, totals?.n ?? 0],
+      binds: [accountId, u, `${now.currency}|${now.initial}`, u, accountId, totals?.a ?? 0, u, accountId, totals?.e ?? 0, u, accountId, totals?.n ?? 0],
     });
   } catch (e) {
     if (e instanceof HttpError && e.status === 409) throw new HttpError(409, 'Il saldo è cambiato nel frattempo (un altro dispositivo): ricontrolla e riprova');

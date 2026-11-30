@@ -823,6 +823,17 @@ describe('audit 30 nov · importazione da Wallet', () => {
     expect(acc.balance).toBe(50_000);
   });
 
+  it('198 · allineare a Wallet si rifiuta se un movimento del conto non ha ancora il cambio', async () => {
+    const c = await guest();
+    const target = (await c.post('/api/accounts', { name: 'Destinazione', currency: 'EUR', initial_balance: 100 })).json.id;
+    await c.post('/api/transactions', { amount: 20, currency: 'CHF', merchant: 'Senza cambio', account_id: target });
+    const map = await start(c, 'wallet-audit', { 'aa-eur': target });
+    const f = (await c.post('/api/import/wallet/finish', { token: 'wallet-audit', align: map })).json;
+    expect(f.aligned).toBe(0);
+    expect(f.pending[0]).toMatchObject({ account_id: target, incomplete: expect.stringContaining('cambio') });
+    expect((await c.get('/api/bootstrap')).json.accounts.find((a: any) => a.id === target).initial_balance).toBe(100_000);
+  });
+
   it('99 · una pausa di Wallet alla fine non è un «fatto»: si riprova e i saldi si allineano', async () => {
     const c = await guest();
     const map = await start(c, 'wallet-pausa', { 'aa-eur': 'new' });
