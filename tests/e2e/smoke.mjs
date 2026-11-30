@@ -19,7 +19,7 @@ const PASSWORD = 'password-e2e-123';
 const failures = [];
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'ERRORE'} ${what}`); if (!ok) failures.push(what); };
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: process.env.E2E_CHROMIUM });
 // Telefono in modalità scura: l'app deve partire comunque con il tema chiaro del mockup.
 const page = await browser.newPage({ viewport: { width: 390, height: 844 }, acceptDownloads: true, colorScheme: 'dark' });
 const errors = [];
@@ -95,13 +95,13 @@ await page.waitForSelector('button.lrow:has-text("Gelato E2E")');
 check(true, 'crea una sottocategoria dal pannello e la sceglie');
 await page.click('button[aria-label="Scrivi l\'importo"]');
 await page.click('.pad button:text-is("5")');
-await page.click('.pad button[aria-label="Cancella"]');
+await page.click('.pad button[aria-label="Cancella cifra"]');
 await page.click('button[aria-label="Salva anche nei preferiti"]');
 await page.click('.pad button.save');
 await page.waitForFunction(() => location.hash.startsWith('#/m/'));
 check((await api('/api/favorites')).items.some((f) => f.name === 'Gelateria E2E'), 'salva la spesa anche tra i preferiti');
 await page.goto(`${BASE}/#/aggiungi`);
-await page.click('button:has-text("Preferiti")');
+await page.getByRole('button', { name: 'Preferiti', exact: true }).click();
 await page.click('[aria-label="Preferiti"] .lrow:has-text("Gelateria E2E")');
 check((await page.textContent('.amount-card .amount')).trim() === '−25.000' && await page.inputValue('input[placeholder="Negozio o persona"]') === 'Gelateria E2E', 'un tap su un preferito compila importo e nome');
 
@@ -145,6 +145,13 @@ check((await api('/api/capture/parsers')).items.some((p) => p.name === 'Carta E2
 // Home: si spegne il saldo totale e "Entrate e uscite" sale sopra i conti, nell'ordine scelto.
 await page.goto(`${BASE}/#/`);
 await page.click('button[aria-label="Personalizza la Home"]');
+const themeSheet = page.getByRole('dialog', { name: 'Personalizza la Home' });
+check(await themeSheet.locator('.theme-swatch').count() === 6, 'mostra le sei anteprime dei temi');
+await themeSheet.getByRole('button', { name: 'Acqua 1 · Classico' }).click();
+await page.waitForFunction(() => document.documentElement.dataset.theme === 'aqua1' && !document.querySelector('[data-preview="aqua1"]').disabled);
+check((await api('/api/settings')).theme === 'aqua1', 'salva Acqua 1 con il suo identificatore originale');
+await themeSheet.getByRole('button', { name: 'Salvia', exact: true }).click();
+await page.waitForFunction(() => document.documentElement.dataset.theme === 'light' && !document.querySelector('[data-preview="light"]').disabled);
 await page.click('[aria-label="Personalizza la Home"] button[aria-label="Nascondi Saldo totale dei conti"]');
 await page.click('[aria-label="Personalizza la Home"] button[aria-label="Sposta su Entrate e uscite"]');
 await page.waitForTimeout(500);

@@ -1,19 +1,20 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 import { api, type Tx } from './api';
 import { Icon } from './icons';
 import { back } from './router';
 import { useApi, useStore } from './store';
 import { displayCurrency, eur, formatMoney } from './util';
 
-export function CategoryIcon({ id, size = 40 }: { id: string | null | undefined; size?: number }) {
+export function CategoryIcon({ id, size = 40, inMovements = false }: { id: string | null | undefined; size?: number; inMovements?: boolean }) {
   const { cat, parentOf } = useStore();
   const c = cat(id);
   const p = parentOf(id);
   const color = c?.color ?? p?.color ?? '#7D8790';
   const icon = c?.icon ?? p?.icon ?? (id ? 'dots' : 'question');
+  const groceries = inMovements && icon === 'food' && id?.split('~')[0] === 'cat_food_groceries';
   return (
-    <div className="ic" style={{ width: size, height: size, background: `${color}22`, color }}>
-      <Icon name={icon} size={Math.round(size * 0.55)} />
+    <div className="ic category-icon" style={{ width: size, height: size, '--category-color': color, background: `${color}22` } as CSSProperties}>
+      <Icon name={groceries ? 'basket' : icon} size={Math.round(size * 0.55)} />
     </div>
   );
 }
@@ -22,17 +23,18 @@ export function Money({ milli, currency = 'EUR', sign, className }: { milli: num
   return <span className={`num money ${className ?? ''}`}>{formatMoney(milli, currency, { sign })}</span>;
 }
 
-export function TxRow({ t }: { t: Tx }) {
+export function TxRow({ t, inMovements = false }: { t: Tx; inMovements?: boolean }) {
   const { catName } = useStore();
   // Nella valuta di visualizzazione si mostra l'importo originale (niente cambio avanti e indietro); le altre valute sotto.
+  const size = inMovements ? 38 : 40;
   const same = t.currency === displayCurrency();
   const foreign = !same;
   return (
     <a href={`#/m/${t.id}`} className="txrow" data-expense={t.type === 'expense' && t.amount_eur < 0}>
       {t.type === 'transfer'
-        ? <div className="ic" style={{ width: 40, height: 40, background: 'var(--blue-soft)', color: 'var(--blue-ink)' }}><Icon name={t.source === 'adjustment' ? 'wallet' : 'transfer'} size={22} /></div>
-        : <CategoryIcon id={t.category_id} />}
-      <div className="grow stack" style={{ gap: 3 }}>
+        ? <div className="ic" style={{ width: size, height: size, background: 'var(--blue-soft)', color: 'var(--blue-ink)' }}><Icon name={t.source === 'adjustment' ? 'wallet' : 'transfer'} size={22} /></div>
+        : <CategoryIcon id={t.category_id} size={size} inMovements={inMovements} />}
+      <div className="grow stack tx-description" style={{ gap: 3 }}>
         <span style={{ fontWeight: 600 }}>{t.merchant ?? t.note ?? (t.type === 'transfer' ? (t.amount > 0 ? 'Trasferimento in entrata' : 'Trasferimento in uscita') : catName(t.category_id))}</span>
         <span className="muted" style={{ fontSize: 13 }}>{t.source === 'adjustment' ? 'Non conta come spesa né come entrata' : t.type === 'transfer' ? 'Trasferimento tra conti' : catName(t.category_id)}</span>
         {t.status === 'review' ? (

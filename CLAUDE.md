@@ -16,7 +16,7 @@ Funzioni scelte, decisioni e note tecniche: [docs/funzioni.md](docs/funzioni.md)
 ## Comandi
 
 - `npm test`: tutti i test. `npm run test:unit` solo la logica condivisa; `npm run test:integration` avvia il vero Worker (wrangler dev, D1 locale nuovo, tassi fissi) sulla porta 8799 e prova l'API.
-- `npm run test:e2e`: prova dell'interfaccia con Playwright su un Worker già avviato (vedi l'intestazione di `tests/e2e/smoke.mjs`).
+- `npm run test:e2e`: prova dell'interfaccia con Playwright su un Worker già avviato (vedi l'intestazione di `tests/e2e/smoke.mjs`; `E2E_CHROMIUM` può indicare un Chromium già installato).
 - `npm run typecheck`: controllo dei tipi di web app e Worker.
 - `npm run build`: compila la web app in `dist/`.
 - Sviluppo in locale: `npm run db:migrate:local`, poi `npm run build && npx wrangler dev` e si crea un account dalla schermata di accesso.
@@ -29,6 +29,13 @@ Funzioni scelte, decisioni e note tecniche: [docs/funzioni.md](docs/funzioni.md)
 - `worker/`: API su Hono e D1. `capture.ts` è il percorso notifica → movimento.
 - `src/`: web app React. Navigazione con l'hash (`#/movimenti`, `#/m/<id>`).
 - `migrations/`: schema D1. Importi interi in millesimi; segno negativo = uscita. `occurred_at` tiene il fuso del telefono, `occurred_utc` serve per ordinare e confrontare.
+
+## Interfaccia approvata il 30 novembre 2026
+
+- **02 · Movimenti.** Ricerca e filtri sopra i gruppi giornalieri, netto accanto alla data e righe a tre colonne. L’importo principale segue la valuta di visualizzazione. La seconda riga mostra l’originale quando le valute differiscono. Il componente `TxRow` usa la variante `inMovements` per questa schermata.
+- **05 · Aggiungi.** Importo e valuta hanno uno spazio dedicato. Il tasto di cancellazione elimina una cifra. Il tastierino e la barra mostrata durante la scrittura hanno la stessa azione «Salva spesa» o «Salva entrata». I preferiti si aprono dalla stella in alto. La stella del tastierino salva il movimento anche nei preferiti.
+- **06 · Personalizza.** `src/ThemePicker.tsx` presenta le sei anteprime anche in Altro › Impostazioni. «Acqua 1 · Classico» conserva l’identificatore `aqua1`. Nel pannello nativo della Home, le schede si riordinano con le frecce e i nomi possono andare a capo. Lo stato e l’ordine passano da `home_layout`.
+- Le tre tavole riguardano queste schermate. I colori e i controlli dedicati sono in fondo a `src/styles.css`. Home, Budget, Statistiche e l’eventuale nuova famiglia di icone sono oggetto di una proposta grafica da approvare prima dell’integrazione.
 
 ## Architettura decisa
 

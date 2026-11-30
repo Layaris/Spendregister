@@ -116,50 +116,51 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
   const acc = store.accounts.find((a) => a.id === account);
   const cat = store.cat(category);
   const hidePad = () => setPad(false);
+  const saveLabel = busy ? 'Salvataggio…' : kind === 'expense' ? 'Salva spesa' : 'Salva entrata';
 
   return (
-    <div className="add-page" style={pad ? undefined : { paddingBottom: 120 }}>
-      <div className="row between">
+    <div className={`add-page ${pad ? '' : 'pad-hidden'}`}>
+      <header className="row between add-header">
         <button className="iconbtn" aria-label="Chiudi" onClick={() => back('/')}><Icon name="close" /></button>
-        <span className="h2">{kind === 'expense' ? 'Nuova spesa' : 'Nuova entrata'}</span>
-        <button className="btn" style={{ background: 'var(--card)', minHeight: 44 }} onClick={() => setShowFavs(true)}><Icon name="star" size={18} />Preferiti</button>
-      </div>
+        <h1>{kind === 'expense' ? 'Nuova spesa' : 'Nuova entrata'}</h1>
+        <button className="iconbtn" aria-label="Preferiti" onClick={() => setShowFavs(true)}><Icon name="star" size={19} /></button>
+      </header>
 
-      <div className="seg" role="group" aria-label="Tipo di movimento">
+      <div className="seg movement-kind" role="group" aria-label="Tipo di movimento">
         <button aria-pressed={kind === 'expense'} onClick={() => { setKind('expense'); setCategory(null); }}>Spesa</button>
         <button aria-pressed={kind === 'income'} onClick={() => { setKind('income'); setCategory(null); }}>Entrata</button>
       </div>
 
       <div className="amount-card" role="group" aria-label="Importo">
+        <span className="amount-label">Importo</span>
         <label className="cur-chip">
           {currency}<Icon name="down" size={14} stroke={2.4} />
           <select aria-label="Valuta" value={currency} onChange={(e) => setCurrency(e.target.value)}>
             {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
         </label>
-        <button className="grow stack" style={{ gap: 2, alignItems: 'flex-end', background: 'none', border: 0, padding: 0, cursor: 'pointer', minWidth: 0, color: 'inherit' }}
-          onClick={() => setPad(true)} aria-label="Scrivi l'importo">
+        <button className="amount-edit" onClick={() => setPad(true)} aria-label="Scrivi l'importo">
           <span className={`amount hero-amount ${amount ? (kind === 'expense' ? 'neg' : 'pos') : ''}`} aria-live="polite">{amount ? (kind === 'expense' ? '−' : '+') : ''}{display}</span>
-          <span className="muted num" style={{ fontSize: 14, minHeight: 20 }}>{currency !== 'EUR' && preview ? `≈ ${preview} al tasso di oggi` : ''}</span>
         </button>
+        {currency !== 'EUR' && preview && <span className="amount-preview num">≈ {preview} al tasso di oggi</span>}
       </div>
 
-      <span className="section-title">Essenziale</span>
-      <div className="list">
-        <div className="lrow note">
+      <div className="list add-fields">
+        <label className="lrow note">
           <span className="lrow-ic"><Icon name="note" size={18} /></span>
-          <textarea className="lrow-input" rows={2} placeholder="Descrizione: cosa, con chi, perché…" aria-label="Descrizione" value={note}
+          <span className="lrow-label">Descrizione</span>
+          <textarea className="lrow-input" rows={1} placeholder="Aggiungi una nota" aria-label="Descrizione" value={note}
             onChange={(e) => setNote(e.target.value)} onFocus={hidePad} />
-        </div>
+        </label>
         <button className="lrow" onClick={() => setMore(true)}>
-          {cat ? <CategoryIcon id={category} size={32} /> : <span className="lrow-ic"><Icon name="question" size={18} /></span>}
+          {cat ? <CategoryIcon id={category} size={32} /> : <span className="lrow-ic"><Icon name="stats" size={18} /></span>}
           <span className="lrow-label">Categoria</span>
           <span className={`lrow-value ${cat ? 'set' : 'accent'}`}>{cat ? cat.name : 'Scegli'}</span>
           <Icon name="next" size={18} />
         </button>
         <label className="lrow">
           <span className="lrow-ic"><Icon name="store" size={18} /></span>
-          <span className="lrow-label">Dove</span>
+          <span className="lrow-label">Negozio</span>
           <input className="lrow-input" placeholder="Negozio o persona" value={merchant} onChange={(e) => setMerchant(e.target.value)} onFocus={hidePad} />
         </label>
       </div>
@@ -172,10 +173,9 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
       )}
       {more && <CategorySheet value={category} kind={kind} onPick={(v) => { setCategory(v); setMore(false); }} onClose={() => setMore(false)} />}
 
-      <span className="section-title">Dettagli</span>
-      <div className="list">
+      <div className="list add-fields">
         <label className="lrow">
-          <span className="lrow-ic"><Icon name="wallet" size={18} /></span>
+          <span className="lrow-ic"><Icon name="bank" size={18} /></span>
           <span className="lrow-label">Conto</span>
           <span className="lrow-value set">{acc ? `${acc.name} · ${acc.currency}` : 'Nessuno'}</span>
           <Icon name="next" size={18} />
@@ -200,14 +200,14 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
             <button className="grip" aria-label="Nascondi il tastierino" onClick={() => setPad(false)} />
             <div className="pad">
               {['1', '2', '3'].map((k) => <button key={k} onClick={() => press(k)}>{k}</button>)}
-              <button className="fn" aria-label="Cancella" onClick={() => press('del')}><Icon name="back" size={22} /></button>
+              <button className="fn" aria-label="Cancella cifra" onClick={() => press('del')}><Icon name="backspace" size={22} /></button>
               {['4', '5', '6'].map((k) => <button key={k} onClick={() => press(k)}>{k}</button>)}
               <button onClick={() => press(',')} aria-label="Virgola dei decimali">,</button>
               {['7', '8', '9'].map((k) => <button key={k} onClick={() => press(k)}>{k}</button>)}
               <button className="fn" onClick={() => press('000')}>000</button>
               <button className="fn star" aria-pressed={star} aria-label="Salva anche nei preferiti" onClick={() => setStar(!star)}><Icon name="star" size={22} /></button>
               <button onClick={() => press('0')}>0</button>
-              <button className="save" disabled={!amount || busy} onClick={save}>{busy ? '…' : 'Salva'}</button>
+              <button className="save" disabled={!amount || busy} onClick={save}>{saveLabel}</button>
             </div>
           </div>
         </div>
@@ -215,7 +215,7 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
         <div className="padsheet">
           <div className="padsheet-inner row" style={{ gap: 8 }}>
             <button className="btn" style={{ minHeight: 50 }} onClick={() => setPad(true)}>Importo</button>
-            <button className="btn primary grow" style={{ minHeight: 50, fontSize: 17 }} disabled={!amount || busy} onClick={save}>{busy ? '…' : kind === 'expense' ? 'Salva spesa' : 'Salva entrata'}</button>
+            <button className="btn primary grow" style={{ minHeight: 50, fontSize: 17 }} disabled={!amount || busy} onClick={save}>{saveLabel}</button>
           </div>
         </div>
       )}

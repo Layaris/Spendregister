@@ -74,7 +74,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 }
 
 /** Temi tra cui scegliere (Personalizza e Altro › Impostazioni): Acqua 1 è la prima versione, Acqua 2 quella della tavola. */
-export const THEMES: Array<[Theme, string]> = [['light', 'Salvia'], ['aqua1', 'Acqua 1'], ['blue', 'Acqua 2'], ['navy', 'Navy'], ['minimal', 'Minimal'], ['sakura', 'Sakura Pop']];
+export const THEMES: Array<[Theme, string]> = [['light', 'Salvia'], ['blue', 'Acqua 2'], ['navy', 'Navy'], ['minimal', 'Minimal'], ['sakura', 'Sakura Pop'], ['aqua1', 'Acqua 1']];
 
 /** Colore della fascia della barra di stato (iPhone, Android): uguale alla parte alta della pagina di ogni tema. */
 const TOP_COLOR: Record<string, string> = { light: '#e7eee3', aqua1: '#ebf2f7', blue: '#dceef7', navy: '#182b4d', minimal: '#eceef2', sakura: '#fff1f6', dark: '#111816' };
@@ -85,10 +85,14 @@ export function setThemeColor(theme: Theme) {
   document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.setAttribute('content', theme === 'navy' || theme === 'dark' || dark ? 'black-translucent' : 'default');
 }
 
+/** Le vecchie preferenze Scuro e Auto mostrano Salvia anche nel selettore. */
+export function resolvedTheme(chosen: Theme): Theme {
+  return chosen === 'dark' || chosen === 'system' ? 'light' : chosen;
+}
+
 /** Applica il tema e lo ricorda per il prossimo avvio (public/theme.js lo legge prima del primo disegno). */
 export function applyTheme(chosen: Theme) {
-  // Scuro e Auto sono tolti finché il tema scuro non viene rifatto (scelta del proprietario): chi li aveva vede Salvia.
-  const theme: Theme = chosen === 'dark' || chosen === 'system' ? 'light' : chosen;
+  const theme = resolvedTheme(chosen);
   document.documentElement.dataset.theme = theme;
   setThemeColor(theme);
   try { localStorage.setItem('ledgy-theme', theme); } catch { /* ignora */ }

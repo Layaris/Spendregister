@@ -94,15 +94,15 @@ export function Movements({ category }: { category?: string }) {
   const filtering = chips.length > 0 || !!q.trim();
 
   return (
-    <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
+    <div className={`stack movements-page ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
       <h1 className="page-title">{category ? store.catName(category) : 'Movimenti'}</h1>
-      <div className="row" style={{ gap: 8 }}>
-        <label className="grow" style={{ position: 'relative' }}>
-          <span style={{ position: 'absolute', left: -9999 }}>Cerca</span>
-          <input className="input" type="search" placeholder="Cerca negozio, nota, carta…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="row movement-search">
+        <label className="grow">
+          <Icon name="search" size={18} />
+          <input className="input" type="search" aria-label="Cerca movimenti" placeholder="Cerca negozio, nota, carta…" value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
-        <button className="btn" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-label="Filtri" style={{ position: 'relative' }}>
-          <Icon name="rules" size={18} />Filtri{chips.length ? <span className="chip ok" style={{ padding: '1px 7px', marginLeft: 2 }}>{chips.length}</span> : null}
+        <button className="btn" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-label="Filtri">
+          <Icon name="filters" size={18} />Filtri{chips.length ? <span className="chip ok" style={{ padding: '1px 7px', marginLeft: 2 }}>{chips.length}</span> : null}
         </button>
       </div>
       {chips.length > 0 && (
@@ -125,12 +125,14 @@ export function Movements({ category }: { category?: string }) {
       {!filtering && store.review_count > 0 && <a className="btn" href="#/rivedere" style={{ alignSelf: 'flex-start' }}>Da rivedere · {store.review_count}</a>}
       <ErrorBox error={error} />
       {!items ? <Loading /> : !items.length ? <p className="empty">Nessun movimento trovato.</p> : groups.map((g) => (
-        <section key={g.day} className="card">
-          <div className="row between">
-            <span className="label">{formatWhen(g.day, false)}</span>
-            <span className="muted num money" style={{ fontSize: 13 }}>{eur(g.total)}</span>
+        <section key={g.day} className="movement-day">
+          <header className="row between">
+            <h2><time dateTime={g.day}>{formatWhen(g.day, false)}</time></h2>
+            <span>Netto <strong className="num money">{eur(g.total)}</strong></span>
+          </header>
+          <div className="movement-list">
+            {g.items.map((t) => <TxRow key={t.id} t={t} inMovements />)}
           </div>
-          {g.items.map((t) => <TxRow key={t.id} t={t} />)}
         </section>
       ))}
       {more && <button className="btn" onClick={() => load(items?.length ?? 0)}>Carica altri</button>}
