@@ -128,7 +128,8 @@ export function Capture() {
             <ol style={{ margin: '8px 0 0', paddingLeft: 20, display: 'grid', gap: 6, fontSize: 14 }}>
               <li>Ti serve l’indirizzo privato del telefono. Se hai ancora il comando vecchio: Comandi → tieni premuto Ledgy → Modifica → copia il testo del primo riquadro (inizia con https://). Se l’hai perso: tocca <b>Nuovo indirizzo</b> accanto al telefono qui sotto.</li>
               <li>Scarica il comando, aprilo dai download di Safari, scegli <b>Sostituisci</b> e incolla l’indirizzo quando lo chiede.</li>
-              <li>Le automazioni restano: usano il comando con lo stesso nome. Controlla solo che “Notifica all’esecuzione” sia spenta.</li>
+              <li><b>Avvialo una volta a mano</b> (Comandi → tocca Ledgy) e rispondi <b>Consenti sempre</b> alle richieste: mandare dati al tuo indirizzo Ledgy, usare il file <code>Ledgy-coda.txt</code> e, se lo chiede, <b>Elimina</b> (è il file della coda, vuoto dopo l'invio). Le automazioni non possono mostrare queste richieste: senza questo passaggio il comando si ferma senza dire niente e le spese non arrivano. Qui sotto il «segnale» diventa «adesso».</li>
+              <li>Le automazioni restano: usano il comando con lo stesso nome (se avevi cancellato il vecchio comando, rimetti <b>Esegui comando: Ledgy</b> nelle automazioni). Controlla che “Notifica all’esecuzione” sia spenta.</li>
             </ol>
           </details>
         </section>
@@ -144,9 +145,11 @@ export function Capture() {
               <div className="grow stack" style={{ gap: 2, fontSize: 14 }}>
                 <b>{d.name}</b>
                 <span className="muted">{d.method === 'shortcut' ? `Comandi${d.client_version ? ` v${d.client_version}` : ''}` : 'MacroDroid'} · segnale {relativeTime(d.last_seen_at)} · ultima spesa {relativeTime(d.last_capture_at)}</span>
-                {stale && <span style={{ color: 'var(--warn)' }}>Nessun segnale da oltre un giorno: controlla il risparmio batteria.</span>}
+                {stale && <span style={{ color: 'var(--warn)' }}>{d.method === 'shortcut'
+                  ? 'Nessun segnale da oltre un giorno: avvia il comando Ledgy una volta a mano e rispondi «Consenti sempre» (internet e file della coda); controlla che le automazioni eseguano ancora «Ledgy».'
+                  : 'Nessun segnale da oltre un giorno: controlla il risparmio batteria.'}</span>}
                 {d.method === 'shortcut' && d.client_version && Number(d.client_version) < SHORTCUT_VERSION && hasShortcut && (
-                  <span style={{ color: 'var(--warn)' }}>C’è la versione {SHORTCUT_VERSION} del comando: <a href="/ledgy.shortcut" download="Ledgy.shortcut">riscaricalo</a>.</span>
+                  <span style={{ color: 'var(--warn)' }}>C’è la versione {SHORTCUT_VERSION} del comando: <a href="/ledgy.shortcut" download="Ledgy.shortcut">riscaricalo</a>, poi avvialo una volta a mano e rispondi «Consenti sempre».</span>
                 )}
                 {renew === d.id && <span style={{ color: 'var(--warn)' }}>Il vecchio indirizzo smetterà di funzionare: tocca di nuovo per confermare.</span>}
               </div>
@@ -212,7 +215,7 @@ function SetupButton({ icon, title, text, onClick, dark }: { icon: string; title
 function IosSteps({ url, hasShortcut }: { url: string; hasShortcut: boolean }) {
   return (
     <ol style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 8, fontSize: 14 }}>
-      <li>{hasShortcut ? <><a href="/ledgy.shortcut" download="Ledgy.shortcut">Scarica il comando Ledgy</a>, poi aprilo dai download di Safari: si apre Comandi. Quando chiede l'indirizzo, incolla quello copiato.</> : <>Il comando Ledgy firmato non è ancora caricato sul server. Nel frattempo puoi usare il tuo comando attuale sostituendo l'ultima azione (quella di Wallet) con “Ottieni contenuto URL”: metodo POST, corpo JSON con il campo <code>text</code> (il testo della notifica), indirizzo <code>{url.slice(0, 40)}…</code></>}</li>
+      <li>{hasShortcut ? <><a href="/ledgy.shortcut" download="Ledgy.shortcut">Scarica il comando Ledgy</a>, poi aprilo dai download di Safari: si apre Comandi. Quando chiede l'indirizzo, incolla quello copiato. Poi <b>avvialo una volta a mano</b> (Comandi → tocca Ledgy) e rispondi <b>Consenti sempre</b> alle richieste: mandare dati al tuo indirizzo Ledgy, usare il file <code>Ledgy-coda.txt</code> e, se lo chiede, <b>Elimina</b> (è il file della coda, vuoto dopo l'invio). Le automazioni non possono mostrare queste richieste: senza questo passaggio il comando si ferma senza dire niente e le spese non arrivano.</> : <>Il comando Ledgy firmato non è ancora caricato sul server. Nel frattempo puoi usare il tuo comando attuale sostituendo l'ultima azione (quella di Wallet) con “Ottieni contenuto URL”: metodo POST, corpo JSON con il campo <code>text</code> (il testo della notifica), indirizzo <code>{url.slice(0, 40)}…</code></>}</li>
       <li>Apri Comandi → Automazione → + → <b>Notifica</b>. Scegli l'app della banca (Revolut, Wise, Jago…), scegli <b>Esegui subito</b>, spegni <b>Notifica all'esecuzione</b> e come azione <b>Esegui comando: Ledgy</b>. Ripeti per ogni app.</li>
       <li>Per il segnale giornaliero: Automazione → + → <b>Ora del giorno</b> 09:00 → Esegui subito, senza notifica all'esecuzione → <b>Esegui comando: Ledgy</b>. Senza notifica il comando manda solo il segnale.</li>
       <li>Senza rete la spesa non si perde: il comando la salva sul telefono (file <code>Ledgy-coda.txt</code> in Comandi) e la manda con la notifica dopo o con il segnale del mattino. iOS può mostrare “Tempo di richiesta scaduto”: è solo l'invio, la spesa resta salvata. Per mandarla appena torna internet: Automazione → + → <b>Wi-Fi</b> → Qualsiasi rete, “Si connette” → Esegui subito → <b>Esegui comando: Ledgy</b>.</li>
