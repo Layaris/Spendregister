@@ -502,6 +502,8 @@ transactionsApi.put('/:id', async (c) => {
   const done = await db.prepare(`UPDATE transactions SET ${sets.join(', ')} WHERE id = ? AND user_id = ? AND deleted_at IS NULL${guard.map((g) => ` AND ${g}`).join('')} RETURNING 1`)
     .bind(...vals, id, userId, ...guardVals).all();
   if (!done.results.length) throw new HttpError(409, 'Il movimento è cambiato nel frattempo: riaprilo e riprova');
+  // La spesa usata per calcolare il ricarico della carta non è più quella misurata: il collegamento si toglie (caso 57).
+  if (moneyChanged) await db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(userId, id).run();
   if (!moneyChanged && row.transfer_group && reason !== row.review_reason) {
     await db.prepare('UPDATE transactions SET review_reason = ?, status = ?, updated_at = ? WHERE user_id = ? AND transfer_group = ? AND id <> ? AND deleted_at IS NULL')
       .bind(reason, status, nowIso(), userId, row.transfer_group, id).run();
@@ -592,6 +594,7 @@ transactionsApi.delete('/:id', async (c) => {
     // Chi era segnato come suo doppione non può più essere "unito" a lui: resta da rivedere come spesa a sé (caso 105).
     db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = 'Il movimento di cui sembrava un doppione è stato eliminato', updated_at = ?
                 WHERE user_id = ? AND duplicate_of = ? AND deleted_at IS NULL`).bind(now, u, id),
+    db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(u, id),
   ]);
   return c.json({ ok: true });
 });
@@ -639,15 +642,16 @@ transactionsApi.post('/:id/split', async (c) => {
     ids.push(nid);
     stmts.push(
       db.prepare(`INSERT INTO transactions (id, user_id, type, account_id, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc, merchant_raw, merchant,
-                  note, category_id, nature, card, source, status, place, lat, lng, split_group, created_at, updated_at)
+                  note, category_id, nature, card, source, status, place, lat, lng, split_group, capture_id, created_at, updated_at)
                   SELECT ?, user_id, type, account_id, ?, currency, ?, fx_rate, fx_date, occurred_at, occurred_utc, merchant_raw, merchant,
-                  note, ?, ?, card, source, CASE WHEN ? IS NULL THEN 'review' ELSE 'confirmed' END, place, lat, lng, ?, ?, ?
+                  note, ?, ?, card, source, CASE WHEN ? IS NULL THEN 'review' ELSE 'confirmed' END, place, lat, lng, ?, capture_id, ?, ?
                   FROM transactions WHERE id = ? AND user_id = ?`)
         .bind(nid, amounts[i] * sign, eurs[i], parts[i].category_id ?? null, natures[i], parts[i].category_id ?? null, group, now, now, id, userId),
       db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ?, label_id FROM transaction_labels WHERE transaction_id = ?').bind(nid, id),
       db.prepare('INSERT OR IGNORE INTO trip_items (user_id, trip_id, transaction_id, mode) SELECT user_id, trip_id, ?, mode FROM trip_items WHERE transaction_id = ? AND user_id = ?').bind(nid, id, userId),
     );
   }
+  stmts.push(db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(userId, id));
   try {
     await db.batch(stmts);
   } catch (e) {

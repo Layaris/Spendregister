@@ -728,7 +728,7 @@ describe('audit 30 nov · importazione da Wallet', () => {
   const pages = async (c: Client, token: string, accounts: Record<string, string>, before: string | null = null) => {
     const out = { imported: 0, already: 0, skipped: 0, unmapped: 0 };
     for (let offset: number | null = 0; offset != null;) {
-      const r = (await c.post('/api/import/wallet/page', { token, offset, accounts, categories: {}, before })).json;
+      const r: any = (await c.post('/api/import/wallet/page', { token, offset, accounts, categories: {}, before })).json;
       for (const k of Object.keys(out) as Array<keyof typeof out>) out[k] += r[k] ?? 0;
       offset = r.next;
     }
@@ -781,5 +781,77 @@ describe('audit 30 nov · importazione da Wallet', () => {
     expect(second.aligned).toBe(1);
     expect((await balances(c))['Audit EUR']).toBe(80_000);
     expect(await items(c)).toHaveLength(3);
+  });
+});
+
+describe('audit 30 nov · carte', () => {
+  it('48 · il riepilogo carte conta solo le spese', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    await c.post(url, { title: 'Revolut', text: 'Hai pagato 10,00 EUR a Libreria', ref: 'c48a' });
+    await c.post(url, { title: 'Revolut', text: 'Hai ricevuto 75,00 EUR da Cliente', ref: 'c48b' });
+    await c.post(url, { title: 'Revolut', text: '💳 Cash withdrawal\n\n55.00 EUR | ATM CENTRO | Cash withdrawal', ref: 'c48c' });
+    const card = (await c.get(`/api/cards?month=${new Date().toISOString().slice(0, 7)}`)).json.items.find((x: any) => x.name === 'Revolut');
+    expect(card).toMatchObject({ count: 1, month_spent: 10_000 });
+  });
+
+  it('49 · unendo due carte calibrate il vecchio nome non conserva il ricarico', async () => {
+    const c = await guest();
+    const a = (await c.post('/api/transactions', { amount: 100, currency: 'SGD', merchant: 'Nord shop' })).json.id;
+    const b = (await c.post('/api/transactions', { amount: 100, currency: 'SGD', merchant: 'Sud shop' })).json.id;
+    await c.put(`/api/transactions/${a}`, { card: 'Nord' });
+    await c.put(`/api/transactions/${b}`, { card: 'Sud' });
+    await c.post('/api/cards/calibrate', { tx_id: a, charged: 73.5, currency: 'EUR' });
+    await c.post('/api/cards/calibrate', { tx_id: b, charged: 77, currency: 'EUR' });
+    await c.post('/api/cards/rename', { from: 'Nord', to: 'Sud' });
+    const fx = (await c.get('/api/cards')).json.items.find((x: any) => x.name === 'Sud').fx;
+    expect(fx.markup_bp).toBe(1000);
+    const n = (await c.post('/api/transactions', { amount: 50, currency: 'SGD', merchant: 'Nuova Nord' })).json.id;
+    await c.put(`/api/transactions/${n}`, { card: 'Nord' });
+    expect((await c.get(`/api/transactions/${n}`)).json.card_fx).toBeNull();
+  });
+
+  it('50 · «questo mese» è il mese del telefono', async () => {
+    const c = await guest();
+    await c.post('/api/transactions', { amount: 12, currency: 'EUR', merchant: 'Fine mese', occurred_at: '2026-11-30T23:30:00+08:00' });
+    await c.post('/api/transactions', { amount: 34, currency: 'EUR', merchant: 'Inizio mese', occurred_at: '2026-12-01T04:40:00+08:00' });
+    const ids = (await items(c)).map((t) => t.id);
+    for (const id of ids) await c.put(`/api/transactions/${id}`, { card: 'Locale' });
+    const dec = (await c.get('/api/cards?month=2026-12')).json.items.find((x: any) => x.name === 'Locale');
+    expect(dec.month_spent).toBe(34_000);
+  });
+
+  it('57 · una spesa campione modificata, divisa o tolta non è più indicata come prova del ricarico', async () => {
+    const c = await guest();
+    const id = (await c.post('/api/transactions', { amount: 100, currency: 'SGD', merchant: 'Campione' })).json.id;
+    await c.put(`/api/transactions/${id}`, { card: 'Carta FX' });
+    await c.post('/api/cards/calibrate', { tx_id: id, charged: 73.5, currency: 'EUR' });
+    await c.put(`/api/transactions/${id}`, { amount: 110 });
+    expect((await c.get(`/api/transactions/${id}`)).json.card_fx.sample_tx_id).toBeNull();
+  });
+
+  it('63 · cambiare la carta della fonte la cambia anche alle quote di una spesa divisa', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    const r = await c.post(url, { title: 'Revolut', text: 'Hai pagato 50,00 EUR a Market Uno', ref: 'c63a' });
+    await c.post(`/api/transactions/${r.json.transaction_id}/split`, { parts: [{ amount: 20 }, { amount: 30 }] });
+    const r2 = await c.post(url, { title: 'Revolut', text: 'Hai pagato 10,00 EUR a Market Due', ref: 'c63b' });
+    await c.put(`/api/transactions/${r2.json.transaction_id}`, { card: 'Carta gialla' });
+    expect((await items(c)).map((t) => t.card)).toEqual(['Carta gialla', 'Carta gialla', 'Carta gialla']);
+  });
+
+  it('64 · la carta scelta per un titolo vale solo per quel titolo; «nessuna carta» dura', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    const p1 = await c.post(url, { app: 'com.revolut.revolut', title: 'Carta personale 1111', text: 'Hai pagato 5,00 EUR a Uno', ref: 'c64a' });
+    await c.post(url, { app: 'com.revolut.revolut', title: 'Carta aziendale 2222', text: 'Hai pagato 6,00 EUR a Due', ref: 'c64b' });
+    await c.post(`/api/capture/captures/${p1.json.capture_id}/card`, { card: 'Personale' });
+    const n1 = await c.post(url, { app: 'com.revolut.revolut', title: 'Carta personale 1111', text: 'Hai pagato 7,00 EUR a Tre', ref: 'c64c' });
+    const n2 = await c.post(url, { app: 'com.revolut.revolut', title: 'Carta aziendale 2222', text: 'Hai pagato 8,00 EUR a Quattro', ref: 'c64d' });
+    expect((await c.get(`/api/transactions/${n1.json.transaction_id}`)).json.card).toBe('Personale');
+    expect((await c.get(`/api/transactions/${n2.json.transaction_id}`)).json.card).not.toBe('Personale');
+    await c.post(`/api/capture/captures/${p1.json.capture_id}/card`, { card: null });
+    const n3 = await c.post(url, { app: 'com.revolut.revolut', title: 'Carta personale 1111', text: 'Hai pagato 9,00 EUR a Cinque', ref: 'c64e' });
+    expect((await c.get(`/api/transactions/${n3.json.transaction_id}`)).json.card).toBeNull();
   });
 });

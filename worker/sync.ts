@@ -38,7 +38,7 @@ async function extras(db: D1Database, u: string) {
     db.prepare('SELECT name, last_capture_at FROM devices WHERE user_id = ? AND revoked_at IS NULL').bind(u).all<{ name: string; last_capture_at: string | null }>(),
     db.prepare('SELECT DISTINCT currency FROM accounts WHERE user_id = ?').bind(u).all<{ currency: string }>(),
     // Per la pagina Carte e banche: da quali notifiche arriva ogni carta (stesse query di GET /api/cards).
-    db.prepare('SELECT key, card FROM capture_sources WHERE user_id = ? AND card IS NOT NULL').bind(u).all<{ key: string; card: string }>(),
+    db.prepare("SELECT key, card FROM capture_sources WHERE user_id = ? AND card IS NOT NULL AND card <> ''").bind(u).all<{ key: string; card: string }>(),
     db.prepare('SELECT name, app FROM parsers WHERE user_id = ?').bind(u).all<{ name: string; app: string }>(),
   ]);
   const today = new Date().toISOString().slice(0, 10);

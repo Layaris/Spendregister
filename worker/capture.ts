@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { appLabel, guessAppFromTitle, sourceKey } from '../shared/apps';
+import { appLabel, guessAppFromTitle, sourceKey, titleKey } from '../shared/apps';
 import { isLikelyDuplicate, sha256Hex } from '../shared/dedupe';
 import { formatMoney, roundMilli, toMilli } from '../shared/money';
 import { canonicalMerchant } from './merchants';
@@ -150,11 +150,13 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const merchant = await canonicalMerchant(db, userId, cleanMerchantName(merchantRaw));
   // Carta e conto imparati per questa fonte (titolo o app), altrimenti il nome dell'app se si conosce.
   const key = sourceKey(p.app, p.title);
-  const source = key
-    ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>()
-    : null;
-  // Ordine: carta scritta dall'utente per questa fonte, poi il nome del lettore per banca, poi il nome dell'app.
-  const card = source?.card ?? parsed.bank ?? appLabel(p.app);
+  const precise = titleKey(p.app, p.title);
+  const source = precise
+    ? (await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, precise).first<{ card: string | null; account_id: string | null }>())
+      ?? (key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null)
+    : key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null;
+  // Ordine: carta scritta dall'utente per questa fonte ('' = nessuna carta, scelta), poi il lettore per banca, poi l'app.
+  const card = source && source.card != null ? source.card || null : parsed.bank ?? appLabel(p.app);
 
   const rules = await classify(db, userId, {
     merchant, merchant_raw: merchantRaw, text, app: p.app ?? null, currency: parsed.currency, account_id: null,
@@ -544,7 +546,8 @@ captureAdminApi.post('/captures/:id/card', async (c) => {
   const b = await body<{ card?: string | null }>(c);
   const cap = await c.env.DB.prepare('SELECT app, title FROM captures WHERE id = ? AND user_id = ?').bind(c.req.param('id'), uid(c)).first<{ app: string | null; title: string | null }>();
   if (!cap) notFound();
-  const key = sourceKey(cap.app, cap.title);
+  // La schermata promette "tutte quelle con lo stesso titolo": con app e titolo la scelta vale per quel titolo (caso 64).
+  const key = titleKey(cap.app, cap.title) ?? sourceKey(cap.app, cap.title);
   if (!key) bad('Questa notifica non ha né titolo né app: scegli la carta dal movimento');
   return c.json(await learnSource(c.env.DB, uid(c), key, b.card ?? null, undefined));
 });

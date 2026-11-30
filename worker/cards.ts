@@ -3,7 +3,8 @@
 // stesso totale delle spese, non si somma ad esso.
 import { Hono } from 'hono';
 import { appLabel } from '../shared/apps';
-import { bad, body, notFound, nowIso, uid, type AppEnv } from './lib';
+import { bad, body, getTimeZone, notFound, nowIso, uid, type AppEnv } from './lib';
+import { zonedIso } from '../shared/time';
 import { getEurRate } from './fx';
 import { roundMilli, toMilli } from '../shared/money';
 import { fxFeeEstimate, type CardFx } from '../shared/cardfx';
@@ -17,14 +18,20 @@ const clean = (v: string | null | undefined) => (v == null ? null : v.trim().sli
  */
 export async function learnSource(db: D1Database, userId: string, key: string, card: string | null | undefined, account: string | null | undefined, fallbackCard: string | null = null) {
   const old = await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>();
-  const nextCard = card !== undefined ? clean(card) : old?.card ?? fallbackCard;
+  // "Nessuna carta" è una scelta e si salva come testo vuoto, diverso da "nessuna impostazione" (caso 64).
+  const nextStored = card !== undefined ? clean(card) ?? '' : old?.card ?? fallbackCard;
+  const nextCard = nextStored || null;
   const nextAccount = account !== undefined ? account : old?.account_id ?? null;
-  const same = `capture_id IN (SELECT id FROM captures WHERE user_id = ? AND lower(COALESCE(NULLIF(app, ''), title)) = ?)`;
+  // Chiave "app|titolo": solo le notifiche con quel titolo (una banca con più carte, caso 64); altrimenti app o titolo.
+  const field = key.includes('|') ? "lower(COALESCE(app, '') || '|' || COALESCE(title, ''))" : "lower(COALESCE(NULLIF(app, ''), title))";
+  const same = `capture_id IN (SELECT id FROM captures WHERE user_id = ? AND ${field} = ?)`;
+  // Anche le quote di una spesa divisa nate da quelle notifiche (caso 63).
+  const split = `split_group IN (SELECT split_group FROM transactions WHERE user_id = ? AND split_group IS NOT NULL AND ${same})`;
   const res = await db.batch([
     db.prepare(`INSERT INTO capture_sources (user_id, key, card, account_id, updated_at) VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT (user_id, key) DO UPDATE SET card = excluded.card, account_id = excluded.account_id, updated_at = excluded.updated_at`)
-      .bind(userId, key, nextCard, nextAccount, nowIso()),
-    db.prepare(`UPDATE transactions SET card = ? WHERE user_id = ? AND ${same} RETURNING 1`).bind(nextCard, userId, userId, key),
+      .bind(userId, key, nextStored, nextAccount, nowIso()),
+    db.prepare(`UPDATE transactions SET card = ? WHERE user_id = ? AND (${same} OR ${split}) RETURNING 1`).bind(nextCard, userId, userId, key, userId, userId, key),
   ]);
   return { card: nextCard, applied: res[1].results?.length ?? 0 };
 }
@@ -35,13 +42,15 @@ export const cardsApi = new Hono<AppEnv>();
 cardsApi.get('/', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
-  const month = new Date().toISOString().slice(0, 7);
+  // Mese del telefono (caso 50), non quello UTC; senza indicazione, quello del fuso dell'account.
+  const month = /^\d{4}-\d{2}$/.test(c.req.query('month') ?? '') ? c.req.query('month')! : zonedIso(new Date(), await getTimeZone(db, u)).slice(0, 7);
+  // Solo le spese: prelievi ed entrate non sono spese della carta (caso 48).
   const [txs, sources, parsers] = await Promise.all([
-    db.prepare(`SELECT card AS name, COUNT(*) AS count,
-                  COALESCE(SUM(CASE WHEN amount_eur < 0 AND substr(occurred_at, 1, 7) = ? THEN -amount_eur ELSE 0 END), 0) AS month_spent
-                FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND card IS NOT NULL GROUP BY card`)
+    db.prepare(`SELECT card AS name, COUNT(CASE WHEN type = 'expense' THEN 1 END) AS count,
+                  COALESCE(SUM(CASE WHEN type = 'expense' AND amount_eur < 0 AND substr(occurred_at, 1, 7) = ? THEN -amount_eur ELSE 0 END), 0) AS month_spent
+                FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND card IS NOT NULL AND card <> '' GROUP BY card`)
       .bind(month, u).all<{ name: string; count: number; month_spent: number }>(),
-    db.prepare('SELECT key, card FROM capture_sources WHERE user_id = ? AND card IS NOT NULL').bind(u).all<{ key: string; card: string }>(),
+    db.prepare("SELECT key, card FROM capture_sources WHERE user_id = ? AND card IS NOT NULL AND card <> ''").bind(u).all<{ key: string; card: string }>(),
     db.prepare('SELECT name, app FROM parsers WHERE user_id = ?').bind(u).all<{ name: string; app: string }>(),
   ]);
   const map = new Map<string, { name: string; count: number; month_spent: number; sources: string[] }>();
@@ -71,6 +80,8 @@ cardsApi.post('/rename', async (c) => {
     db.prepare('UPDATE capture_sources SET card = ?, updated_at = ? WHERE user_id = ? AND card = ?').bind(to, nowIso(), u, from),
     ...(to ? [db.prepare('UPDATE parsers SET name = ? WHERE user_id = ? AND name = ?').bind(to, u, from)] : []),
     to ? db.prepare('UPDATE OR IGNORE card_settings SET card = ? WHERE user_id = ? AND card = ?').bind(to, u, from) : db.prepare('DELETE FROM card_settings WHERE user_id = ? AND card = ?').bind(u, from),
+    // Unendo due carte già calibrate vince quella di destinazione: il vecchio nome non conserva una tariffa orfana (caso 49).
+    db.prepare('DELETE FROM card_settings WHERE user_id = ? AND card = ?').bind(u, from),
   ]);
   return c.json({ ok: true, changed: res[0].results?.length ?? 0 });
 });

@@ -5,11 +5,11 @@ import { api } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar, type CardInfo } from '../ui';
-import { eur } from '../util';
+import { eur, localDay } from '../util';
 
 export function Cards() {
   const store = useStore();
-  const { data, error, reload } = useApi<{ items: CardInfo[] }>('/cards');
+  const { data, error, reload } = useApi<{ items: CardInfo[] }>(`/cards?month=${localDay().slice(0, 7)}`);
   const [open, setOpen] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [confirm, setConfirm] = useState<string | null>(null);
