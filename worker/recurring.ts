@@ -1,10 +1,11 @@
 // Spese ricorrenti: proposte dallo storico (shared/recurring.ts), confermate o scartate dall'utente.
 import { Hono } from 'hono';
-import { domFor, firstDue, groupOccurrences, matchWindowDays, nextDate, recurringView, similarAmount, type Occurrence, type Period, type SavedRecurring } from '../shared/recurring';
+import { domFor, firstDue, groupOccurrences, matchWindowDays, nextDate, recurringView, SAME_PAYMENT, similarAmount, type Occurrence, type Period, type SavedRecurring } from '../shared/recurring';
 import { sameMerchant } from '../shared/merchants';
 import { normalizePostedAt, zonedIso } from '../shared/time';
 import { bad, body, newId, notFound, nowIso, uid, type AppEnv, type Env } from './lib';
-import { defaultAccountId, insertTransaction } from './transactions';
+import { defaultAccountId, insertTransaction, splitTransaction, type TxRow } from './transactions';
+import { roundMilli } from '../shared/money';
 
 export const recurringApi = new Hono<AppEnv>();
 
@@ -150,7 +151,6 @@ interface AutoRec { id: string; user_id: string; merchant: string; category_id: 
 
 const shiftDay = (d: string, n: number) => new Date(Date.parse(`${d}T12:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 /** Un pagamento conta per un abbonamento solo se ha un importo simile (casi 65, 66, 86: un acquisto diverso nello stesso negozio no). */
-const SAME_PAYMENT = 0.25;
 
 /** Pagamenti (parti di una divisa sommate) di un negozio nei giorni indicati, tolti i doppioni e le rate di altri abbonamenti. */
 async function paymentsNear(db: D1Database, userId: string, from: string, to: string, recId: string) {
@@ -182,7 +182,7 @@ export async function runRecurring(env: Env): Promise<number> {
       const { results: mine } = await db.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
           WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
         .bind(r.user_id, r.merchant, today).all<Occurrence & { group: string }>();
-      const own = groupOccurrences(mine).filter((o) => similarAmount(o, r, 0.5));
+      const own = groupOccurrences(mine).filter((o) => similarAmount(o, r, SAME_PAYMENT));
       const lastDay = own.length ? own[own.length - 1].day : null;
       let due = firstDue(r.period, every, lastDay, r.last_date, r.day);
       // Al massimo 3 giri arretrati (es. server fermo): non si riempie lo storico di colpo.
@@ -248,6 +248,14 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
   }
   if (!twin) return none;
   const now = nowIso();
+  // Rata divisa a mano (es. Danza 60, Musica 40): la spesa vera prende la stessa divisione, in proporzione se l'importo
+  // è un po' diverso, invece di finire tutta nella categoria della prima parte (caso 187).
+  const split = twin.split_group && t.group === t.id
+    ? (await db.prepare('SELECT amount, category_id FROM transactions WHERE user_id = ? AND split_group = ? AND deleted_at IS NULL ORDER BY created_at, id')
+      .bind(userId, twin.split_group).all<{ amount: number; category_id: string | null }>()).results
+      // Una categoria scelta per la spesa vera, diversa da quelle della divisione, resta com'è.
+      .filter((_, __, all) => !t.category_id || all.some((p) => p.category_id === t.category_id))
+    : [];
   await db.batch([
     db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ?, note = 'Sostituita dalla spesa vera' WHERE user_id = ? AND deleted_at IS NULL AND ${twin.split_group ? 'split_group = ?' : 'id = ?'}`)
       .bind(now, now, userId, twin.split_group ?? twin.id),
@@ -256,6 +264,18 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
         .bind(twin.category_id, now, t.id, userId)]
       : []),
   ]);
+  if (split.length >= 2) {
+    const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(t.id, userId).first<TxRow>();
+    const total = split.reduce((a, p) => a + Math.abs(p.amount), 0);
+    if (row && !row.duplicate_of && total > 0) {
+      const abs = Math.abs(row.amount);
+      const amounts = split.map((p) => roundMilli(Math.round((abs * Math.abs(p.amount)) / total), row.currency));
+      amounts[amounts.length - 1] = abs - amounts.slice(0, -1).reduce((a, x) => a + x, 0);
+      if (amounts.every((a) => a > 0)) {
+        await splitTransaction(db, userId, row, split.map((p, i) => ({ amount: amounts[i], category_id: p.category_id }))).catch(() => {});
+      }
+    }
+  }
   return { replaced: true, category_id: t.category_id ?? twin.category_id };
 }
 

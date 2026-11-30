@@ -214,6 +214,33 @@ describe('verifica 30 nov · scritture interrotte nella cattura', () => {
 describe('verifica 30 nov · rate automatiche e calendario', () => {
   const today = new Date().toISOString().slice(0, 10);
   const cron = async () => expect((await fetch(`${BASE}/__scheduled?cron=0+1+*+*+*`)).status).toBe(200);
+  it('186 · un acquisto diverso nello stesso negozio non fa saltare la rata del mese', async () => {
+    const c = await guest();
+    const yesterday = new Date(Date.now() - 86400_000).toISOString().slice(0, 10);
+    const o = await own(c);
+    await c.post('/api/transactions', { amount: 145, currency: 'EUR', merchant: 'Servizi Aurora', category_id: o.cat_shop ?? null, occurred_at: `${yesterday} 10:00:00` });
+    await c.post('/api/recurring', { merchant: 'Servizi Aurora', period: 'month', every: 1, amount_eur: -100_000, status: 'confirmed', next_date: today, auto_add: true });
+    await cron();
+    expect((await items(c)).map((t) => [t.amount, t.source]).sort()).toEqual([[-100_000, 'recurring'], [-145_000, 'manual']].sort());
+    // Un pagamento simile (entro il 25%) è invece la rata stessa: niente doppione.
+    const d = await guest();
+    await d.post('/api/transactions', { amount: 110, currency: 'EUR', merchant: 'Servizi Aurora', occurred_at: `${yesterday} 10:00:00` });
+    await d.post('/api/recurring', { merchant: 'Servizi Aurora', period: 'month', every: 1, amount_eur: -100_000, status: 'confirmed', next_date: today, auto_add: true });
+    await cron();
+    expect((await items(d)).map((t) => t.amount)).toEqual([-110_000]);
+  });
+  it('187 · la spesa vera che sostituisce una rata divisa a mano tiene la stessa divisione', async () => {
+    const c = await guest();
+    const cats = (await c.get('/api/bootstrap')).json.categories.filter((x: any) => x.kind === 'expense' && x.parent_id).slice(0, 2);
+    await c.post('/api/recurring', { merchant: 'Abbonamento attività', period: 'month', every: 1, amount_eur: -100_000, status: 'confirmed', next_date: today, auto_add: true });
+    await cron();
+    const rata = (await items(c))[0];
+    await c.post(`/api/transactions/${rata.id}/split`, { parts: [{ amount: 60, category_id: cats[0].id }, { amount: 40, category_id: cats[1].id }] });
+    await c.post('/api/transactions', { amount: 100, currency: 'EUR', merchant: 'Abbonamento attività', occurred_at: `${today} 18:00:00` });
+    const now = await items(c);
+    expect(now.every((t) => t.source === 'manual')).toBe(true);
+    expect(now.map((t) => [t.amount, t.category_id]).sort()).toEqual([[-60_000, cats[0].id], [-40_000, cats[1].id]].sort());
+  });
   it('191 · una scrittura fallita non fa saltare la rata: al giro dopo si registra, una volta sola', async () => {
     const c = await guest();
     const m = 'Palestra SIMULA-DATABASE-GIU';
@@ -247,5 +274,38 @@ describe('verifica 30 nov · rate automatiche e calendario', () => {
     // La data spostata al 28 dal cron non cambia il giorno scelto; scegliere a mano il 15 sì.
     await c.put(`/api/recurring/${rec.id}`, { next_date: '2027-03-15' });
     expect((await c.get('/api/backup/export?table=recurring&after=0&limit=10')).json.rows.find((r: any) => r.merchant === 'Affitto 192').day).toBe(15);
+  });
+});
+
+describe('verifica 30 nov · doppioni fra telefoni', () => {
+  it('189 · due pizzerie diverse con la stessa prima parola a 2 minuti non sono doppioni', async () => {
+    const c = await guest();
+    const a = await phone(c);
+    const b = await phone(c);
+    await c.post(a, { title: 'Revolut', text: 'Hai pagato 18,00 EUR a Pizzeria Sole', posted_at: '2026-11-29T20:00:00+08:00' });
+    await c.post(b, { title: 'Jago', text: 'Hai pagato 18,00 EUR a Pizzeria Luna', posted_at: '2026-11-29T20:02:00+08:00' });
+    const all = await items(c);
+    expect(all.filter((t) => t.duplicate_of)).toHaveLength(0);
+    expect((await c.get('/api/stats?from=2000-01-01&to=2100-01-01')).json.spent).toBe(36_000);
+    // Lo stesso negozio scritto per intero e tagliato dalla banca resta un doppione.
+    await c.post(a, { title: 'Revolut', text: 'Hai pagato 9,00 EUR a Starbucks Seminyak', posted_at: '2026-11-29T21:00:00+08:00' });
+    await c.post(b, { title: 'Jago', text: 'Hai pagato 9,00 EUR a STARBUCKS SEMIN', posted_at: '2026-11-29T21:01:00+08:00' });
+    expect((await items(c)).filter((t) => t.duplicate_of)).toHaveLength(1);
+  });
+  it('195 · eliminare un prelievo dal lato contanti libera la copia come dal lato banca', async () => {
+    for (const side of ['in', 'out']) {
+      const c = await guest();
+      const a = await phone(c);
+      const b = await phone(c);
+      await c.post(a, { title: 'Nuova banca', text: 'Cash withdrawal 40.00 EUR ATM CENTRO', posted_at: '2026-11-29T10:00:00+08:00' });
+      await c.post(b, { title: 'Altra app', text: 'Cash withdrawal 40.00 EUR ATM CENTRO', posted_at: '2026-11-29T10:01:00+08:00' });
+      const legs = (await items(c)).filter((t) => t.type === 'transfer');
+      expect(legs).toHaveLength(4);
+      const orig = legs.find((t) => !t.duplicate_of && (side === 'in' ? t.amount > 0 : t.amount < 0));
+      await c.del(`/api/transactions/${orig.id}`);
+      const left = (await items(c)).filter((t) => t.type === 'transfer');
+      expect([side, left.map((t) => [t.amount, !!t.duplicate_of]).sort()]).toEqual([side, [[-40_000, false], [40_000, false]]]);
+      expect((await balances(c))['Contanti']).toBe(40_000);
+    }
   });
 });

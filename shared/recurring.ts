@@ -151,6 +151,14 @@ export function firstDue(period: Period, every: number, lastDay: string | null, 
   return lastDay ? nextDate(lastDay, period, every, domFor(anchor, lastDay, period, day)) : null;
 }
 
+/**
+ * Quanto può cambiare l'importo restando lo stesso pagamento. Per quelle che registra Ledgy da sola è lo stesso criterio
+ * con cui si salta una rata o la si sostituisce con la spesa vera (25%): un acquisto diverso nello stesso negozio non
+ * prende il posto della rata (caso 186). Per le altre si tollera di più, per accorgersi dei cambi di prezzo.
+ */
+export const SAME_PAYMENT = 0.25;
+export const paymentTolerance = (r: { auto_add?: number | boolean | null }) => (r.auto_add ? SAME_PAYMENT : 0.5);
+
 /** Giorni di tolleranza tra la data prevista di una ricorrente e quella vera (le banche addebitano anche 2-3 giorni dopo). */
 export const matchWindowDays = (period: Period, every = 1) => (period === 'week' && every === 1 ? 2 : 5);
 
@@ -188,7 +196,7 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
     new Set([...known].map((k) => k)));
   const confirmed = saved.filter((r) => r.status === 'confirmed').map((r) => {
     const every = r.every || 1;
-    const own = mine.filter((o) => lowerKey(o.merchant) === lowerKey(r.merchant) && similarAmount(o, r, 0.5));
+    const own = mine.filter((o) => lowerKey(o.merchant) === lowerKey(r.merchant) && similarAmount(o, r, paymentTolerance(r)));
     const l = own.length ? own.reduce((a, b) => (b.day >= a.day ? b : a)) : undefined;
     const due = nextDue(r.period, every, l?.day ?? null, r.last_date, today, r.day);
     const next = due.next;

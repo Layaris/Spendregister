@@ -11,7 +11,14 @@ const WINDOW_MS = 3 * 60 * 1000;
 
 function merchantKey(m: string | null): string {
   // Lettere di ogni alfabeto: due negozi cinesi diversi non diventano lo stesso (caso 106).
-  return (m ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').slice(0, 8);
+  return (m ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+/** Stesso negozio: nome uguale, o uno è l'inizio dell'altro (la banca lo taglia). «Pizzeria Sole» e «Pizzeria Luna» no (caso 189). */
+function sameShop(ka: string, kb: string): boolean {
+  if (ka === kb) return true;
+  const [short, long] = ka.length <= kb.length ? [ka, kb] : [kb, ka];
+  return short.length >= 4 && long.startsWith(short);
 }
 
 export function isLikelyDuplicate(a: DedupeCandidate, b: DedupeCandidate): boolean {
@@ -20,7 +27,7 @@ export function isLikelyDuplicate(a: DedupeCandidate, b: DedupeCandidate): boole
   if (!(dt <= WINDOW_MS)) return false;
   const ka = merchantKey(a.merchant_raw);
   const kb = merchantKey(b.merchant_raw);
-  return !ka || !kb || ka === kb;
+  return !ka || !kb || sameShop(ka, kb);
 }
 
 export async function sha256Hex(input: string): Promise<string> {

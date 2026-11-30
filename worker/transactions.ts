@@ -658,7 +658,11 @@ transactionsApi.delete('/:id', async (c) => {
       ? db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND transfer_group = ? AND deleted_at IS NULL').bind(now, now, u, row.transfer_group)
       : db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(now, now, id, u),
     // Chi era segnato come suo doppione non può più essere "unito" a lui: resta da rivedere come spesa a sé (caso 105).
-    db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = 'Il movimento di cui sembrava un doppione è stato eliminato', updated_at = ?
+    // Per un prelievo vale per entrambi i lati: la copia punta all'addebito anche se si elimina l'accredito (caso 195).
+    row?.transfer_group
+      ? db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = 'Il movimento di cui sembrava un doppione è stato eliminato', updated_at = ?
+                WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IN (SELECT id FROM transactions WHERE user_id = ? AND transfer_group = ?)`).bind(now, u, u, row.transfer_group)
+      : db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = 'Il movimento di cui sembrava un doppione è stato eliminato', updated_at = ?
                 WHERE user_id = ? AND duplicate_of = ? AND deleted_at IS NULL`).bind(now, u, id),
     db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(u, id),
   ]);
@@ -677,16 +681,24 @@ transactionsApi.post('/:id/split', async (c) => {
   const b = await body<{ parts?: Array<{ amount?: number | string; category_id?: string | null }> }>(c);
   const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, userId).first<TxRow>();
   if (!row) notFound();
+  const parts = b.parts ?? [];
+  const amounts = parts.map((p) => roundMilli(toMilli(typeof p.amount === 'string' ? Number(p.amount.replace(',', '.')) : p.amount ?? 0), row.currency));
+  for (const p of parts) await checkOwned(db, 'categories', p.category_id ?? null, userId);
+  const ids = await splitTransaction(db, userId, row, parts.map((p, i) => ({ amount: amounts[i], category_id: p.category_id ?? null })));
+  return c.json({ ids, split_group: row.split_group ?? row.id });
+});
+
+/** Divide un movimento in parti (importi in millesimi, positivi, nella sua valuta). Usata anche dalla rata sostituita (caso 187). */
+export async function splitTransaction(db: D1Database, userId: string, row: TxRow, parts: Array<{ amount: number; category_id: string | null }>): Promise<string[]> {
+  const id = row.id;
   if (row.type === 'transfer') bad('Gli spostamenti tra conti non si dividono');
   // Un possibile doppione si decide prima: dividerlo ne conterebbe le parti (caso 54).
   if (row.duplicate_of) bad('Prima decidi in Da rivedere se è un doppione, poi dividila');
-  const parts = b.parts ?? [];
   if (parts.length < 2 || parts.length > 10) bad('Servono da 2 a 10 parti');
   const sign = row.amount < 0 ? -1 : 1;
-  const amounts = parts.map((p) => roundMilli(toMilli(typeof p.amount === 'string' ? Number(p.amount.replace(',', '.')) : p.amount ?? 0), row.currency));
+  const amounts = parts.map((p) => p.amount);
   if (amounts.some((a) => !Number.isFinite(a) || a <= 0)) bad('Ogni parte deve avere un importo');
   if (amounts.reduce((a, x) => a + x, 0) !== Math.abs(row.amount)) bad('La somma delle parti deve essere uguale alla spesa');
-  for (const p of parts) await checkOwned(db, 'categories', p.category_id ?? null, userId);
   const natures = await Promise.all(parts.map((p) => defaultNature(db, p.category_id ?? null)));
   // Euro in proporzione, in centesimi interi che sommano al totale e non cambiano mai segno (caso 56).
   const eurs = shareCents(row.amount_eur, amounts);
@@ -724,8 +736,8 @@ transactionsApi.post('/:id/split', async (c) => {
     if (/overflow/i.test(String(e))) throw new HttpError(409, 'La spesa è cambiata nel frattempo: riaprila e riprova');
     throw e;
   }
-  return c.json({ ids, split_group: group });
-});
+  return ids;
+}
 
 /** Riunisce una spesa divisa: torna un movimento solo, con la categoria della prima parte. */
 transactionsApi.post('/:id/unsplit', async (c) => {
