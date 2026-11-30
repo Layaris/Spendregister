@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+
+// Casi 222, 225 e 230 della terza verifica (1 dic 2026) nell'interfaccia vera.
+export async function checkAudit196(browser, base, storageState) {
+  const context = await browser.newContext({ baseURL: base, storageState, serviceWorkers: 'block', viewport: { width: 390, height: 844 } });
+  try {
+    const page = await context.newPage();
+    const post = async (path, data) => (await context.request.post(path, { data })).json();
+    const get = async (path) => (await context.request.get(path)).json();
+    const put = async (path, data) => (await context.request.put(path, { data })).json();
+
+    // 225 · A scrive 90 nel campo in EUR, B passa il conto in IDR, A conferma: rifiutato, nessuna correzione.
+    const acc = (await post('/api/accounts', { name: 'Conto 225', currency: 'EUR', initial_balance: 100 })).id;
+    await page.goto(`${base}/#/altro`);
+    await page.getByRole('button', { name: /Conto 225/ }).click();
+    await page.getByLabel(/Saldo vero oggi, in EUR/).fill('90');
+    await put(`/api/accounts/${acc}`, { currency: 'IDR' }); // l'altro telefono
+    await page.getByRole('button', { name: 'Correggi' }).click();
+    await page.waitForTimeout(1500);
+    const adj = (await get('/api/transactions?limit=200')).items.filter((t) => t.source === 'adjustment' && t.account_id === acc);
+    assert.equal(adj.length, 0, '225: nessuna correzione nella valuta vecchia');
+    assert.ok(await page.getByText(/Il conto ora è in IDR/).isVisible(), '225: messaggio con la valuta nuova');
+
+    // 222 · budget del mese: «1,234» e «-100» non si salvano.
+    await page.goto(`${base}/#/budget`);
+    const field = page.getByLabel('Budget totale del mese');
+    for (const text of ['1,234', '-100']) {
+      await field.fill(text);
+      await page.getByRole('button', { name: 'Salva', exact: true }).click();
+      await page.waitForTimeout(800);
+      const b = await get(`/api/budgets?month=${new Date().toISOString().slice(0, 7)}`);
+      assert.ok(!b.total, `222: «${text}» non salva un budget`);
+    }
+
+    // 230 · scelto un backup valido e poi un file illeggibile, «Sostituisci» non ripristina il primo.
+    await page.goto(`${base}/#/altro`);
+    const input = page.locator('input[type=file][accept*="json"]');
+    const valid = { format: 'ledgy-backup', version: 1, exported_at: new Date().toISOString(), tables: { accounts: [], categories: [], transactions: [] } };
+    await input.setInputFiles({ name: 'A.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(valid)) });
+    await page.getByText('Come vuoi importarlo?').waitFor();
+    await input.setInputFiles({ name: 'B.json', mimeType: 'application/json', buffer: Buffer.from('{ non è json') });
+    await page.getByText(/non è un JSON valido/).waitFor();
+    assert.equal(await page.getByText('Come vuoi importarlo?').count(), 0, '230: il file di prima non resta pronto');
+  } finally {
+    await context.close();
+  }
+}

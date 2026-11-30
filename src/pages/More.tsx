@@ -332,12 +332,22 @@ function BackupSection() {
     store.toast(kind === 'json' ? 'Backup scaricato' : 'CSV scaricato');
   });
 
+  // Vale solo l'ultimo file scelto: un file illeggibile toglie quello di prima e una lettura lenta di un file scelto prima
+  // non lo sostituisce (caso 230: «Sostituisci» ripristinava il file A dopo aver scelto B).
+  const picked = useRef(0);
   const pick = async (file: File | undefined) => {
     if (!file) return;
+    const n = ++picked.current;
     setError(null);
     setConfirmReplace(false);
-    try { setPending(parseBackup(await file.text())); } catch (e) { setError((e as Error).message); }
+    setPending(null);
     if (fileRef.current) fileRef.current.value = '';
+    try {
+      const parsed = parseBackup(await file.text());
+      if (n === picked.current) setPending(parsed);
+    } catch (e) {
+      if (n === picked.current) setError((e as Error).message);
+    }
   };
 
   const doImport = (mode: 'merge' | 'replace') => run(async () => {
