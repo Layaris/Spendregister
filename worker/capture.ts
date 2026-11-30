@@ -473,9 +473,17 @@ async function giveUp(db: D1Database, q: { token_hash: string; content_type: str
  * passa come una notifica normale, con la sua ora; il codice unico evita i doppioni se il file torna di nuovo.
  * L'ultima è quella appena arrivata: solo per lei il comando può chiedere la categoria ad Apple Intelligence.
  */
+const BATCH_MAX_CHARS = 5_000_000;
 inboundApi.post('/:token/batch', async (c) => {
-  const raw = (await c.req.text()).slice(0, 400_000);
+  const raw = await c.req.text();
   const tokenHash = await sha256Hex(c.req.param('token'));
+  // Mai tagliare il file: il comando v5 lo svuota appena vede «count», e le spese oltre il taglio andavano perse (caso
+  // 188, 115 spese in 425.000 caratteri). Un file più grande di ogni coda realistica si rifiuta intero, senza «count»:
+  // resta sul telefono.
+  if (raw.length > BATCH_MAX_CHARS) {
+    await deviceByHash(c.env.DB, tokenHash);
+    return c.json({ error: 'File della coda troppo grande: le spese restano sul telefono' }, 413);
+  }
   const items = parseShortcutQueue(raw);
   if (!items.length) {
     await deviceByHash(c.env.DB, tokenHash); // indirizzo sbagliato o revocato: 401 come per le notifiche

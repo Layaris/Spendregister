@@ -158,3 +158,29 @@ describe('verifica 30 nov · ricevute e rate automatiche', () => {
     }
   });
 });
+
+describe('verifica 30 nov · comando iPhone v4/v5 (file della coda)', () => {
+  const rec = (ref: string, at: string, text: string) => `=====LEDGY=====\nledgy-q1\n${ref}\n${at}\nRevolut\n${text}\n`;
+  it('188 · un file grande (115 spese, oltre 400.000 caratteri) arriva tutto: nessuna spesa tagliata mentre il telefono svuota il file', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    const pad = ' '.repeat(3600);
+    const file = Array.from({ length: 115 }, (_, i) =>
+      rec(`q188-${i}`, `2026-11-${String(1 + (i % 28)).padStart(2, '0')}T10:${String(i % 60).padStart(2, '0')}:00+08:00`, `Paid ${i + 1}.00 USD at Negozio ${i}${pad}.`)).join('');
+    expect(file.length).toBeGreaterThan(400_000);
+    const r = await c.req('POST', `${url}/batch?v=5`, file, { 'content-type': 'text/plain' });
+    expect(r.status).toBe(200);
+    expect(r.json.count).toBe(115); // il telefono (v5) svuota il file solo con «count»: allora ci devono essere tutte
+    for (let i = 0; i < 40 && (await items(c)).length < 115; i++) { await c.get('/api/sync?since=0'); await new Promise((res) => setTimeout(res, 150)); }
+    const all = await items(c);
+    expect(all).toHaveLength(115);
+    expect(all.reduce((s, t) => s - t.amount, 0)).toBe((115 * 116 / 2) * 1000);
+  });
+  it('188 · un file oltre il limite è rifiutato senza «count»: il telefono lo tiene', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    const r = await c.req('POST', `${url}/batch?v=5`, rec('big', '2026-11-20T10:00:00+08:00', `Paid 1.00 USD at X${' '.repeat(5_100_000)}`), { 'content-type': 'text/plain' });
+    expect(r.status).toBe(413);
+    expect(r.json.count).toBeUndefined();
+  });
+});
