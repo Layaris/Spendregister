@@ -1548,7 +1548,8 @@ describe('spese ricorrenti', () => {
     expect(r.dismissed).toBe(1);
     expect((await c.get('/api/backup/export?table=recurring')).json.rows).toHaveLength(2);
     await c.del(`/api/recurring/${id}`);
-    expect((await c.get('/api/recurring/of/netflix')).json.item).toBeNull();
+    // "Non è più ricorrente" la lascia scartata (caso 82 dell'audit): non si ripropone sulle stesse date.
+    expect((await c.get('/api/recurring/of/netflix')).json.item.status).toBe('dismissed');
   });
 });
 

@@ -9,7 +9,7 @@ import { civilToday } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { countryOf, staysOf, type DayRow } from './countries';
 import { findDuplicates, type Alert } from './insights';
-import { detectRecurring, graceDays, nextDue, perMonth, type Occurrence, type Period } from './recurring';
+import { groupOccurrences, recurringView, type Period } from './recurring';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type Row = Record<string, any>;
@@ -602,29 +602,19 @@ export class LocalDb {
   // ---- /recurring (worker/recurring.ts) ----
   recurring(today: string) {
     const since = shift(today, -800);
+    const end = plusDay(today);
     const saved = this.rows('recurring').map((r) => ({
       id: r.id, merchant: r.merchant, category_id: r.category_id, amount_eur: r.amount_eur, period: r.period as Period, every: r.every, status: r.status,
-      last_date: r.last_date, auto_add: r.auto_add, account_id: r.account_id, amount: r.amount, currency: r.currency,
+      last_date: r.last_date, auto_add: r.auto_add, account_id: r.account_id, amount: r.amount, currency: r.currency, updated_at: r.updated_at,
     }));
-    const occ = (t: Row): Occurrence => ({ merchant: t.merchant, day: t.occurred_at.slice(0, 10), amount_eur: t.amount_eur, category_id: t.category_id });
-    const rows = this.period(since, null).filter((t) => live(t) && t.type === 'expense' && t.merchant != null).map(occ);
+    const occ = (t: Row) => ({
+      merchant: t.merchant, day: t.occurred_at.slice(0, 10), amount_eur: t.amount_eur, category_id: t.category_id, amount: t.amount, currency: t.currency,
+      account_id: t.account_id, group: t.split_group ?? t.id, fx_missing: t.fx_rate == null && t.currency !== 'EUR' && t.amount !== 0 ? 1 : 0,
+    });
+    const rows = this.period(since, null).filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end).map(occ);
     const confirmedNames = saved.filter((r) => r.status === 'confirmed').map((r) => r.merchant);
-    const mine = this.txs().filter((t) => t.deleted_at == null && t.type === 'expense' && t.merchant != null && confirmedNames.some((n) => nocaseEq(n, t.merchant))).map(occ);
-    const known = new Set(saved.map((r) => r.merchant.trim().toLowerCase()));
-    const seen = new Map<string, number>();
-    for (const r of rows) seen.set(r.merchant.toLowerCase(), (seen.get(r.merchant.toLowerCase()) ?? 0) + 1);
-    const suggestions = detectRecurring(rows.filter((r) => (seen.get(r.merchant.toLowerCase()) ?? 0) >= 2), today, known);
-    const last = new Map<string, Occurrence>();
-    for (const r of mine) last.set(r.merchant.trim().toLowerCase(), r);
-    const confirmed = saved.filter((r) => r.status === 'confirmed').map((r) => {
-      const every = r.every || 1;
-      const l = last.get(r.merchant.trim().toLowerCase());
-      const next = nextDue(r.period, every, l?.day ?? null, r.last_date, today).next;
-      const late = !!l && !!next && !r.auto_add && Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${next}T00:00:00Z`)) / 86400_000) > graceDays(r.period, every);
-      const changed = l && Math.abs(l.amount_eur - r.amount_eur) > Math.abs(r.amount_eur) * 0.05 ? l.amount_eur : null;
-      return { ...r, every, last_date: l?.day ?? null, next_date: next, late, new_amount: changed, per_month: perMonth(r.amount_eur, r.period, every) };
-    }).sort((a, b) => (a.next_date ?? '9').localeCompare(b.next_date ?? '9'));
-    return { confirmed, suggestions, per_month: sumBy(confirmed, (r) => r.per_month), dismissed: saved.filter((r) => r.status === 'dismissed').length };
+    const mine = this.txs().filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end && confirmedNames.some((n) => nocaseEq(n, t.merchant))).map(occ);
+    return recurringView(saved, groupOccurrences(rows), groupOccurrences(mine), today);
   }
 
   // ---- /cards (worker/cards.ts) ----

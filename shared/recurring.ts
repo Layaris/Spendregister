@@ -3,7 +3,8 @@
 // con qualche giorno di margine), almeno 3 volte, e l'ultima volta non è troppo lontana (è ancora attiva).
 
 export type Period = 'week' | 'month' | 'year';
-export interface Occurrence { merchant: string; day: string; amount_eur: number; category_id: string | null }
+/** Un pagamento: le parti di una spesa divisa sono già sommate (caso 80). `amount`/`currency` originali; `fx_missing` se manca il cambio. */
+export interface Occurrence { merchant: string; day: string; amount_eur: number; category_id: string | null; amount?: number; currency?: string; fx_missing?: number; account_id?: string | null }
 export interface Candidate { merchant: string; period: Period; every: number; amount_eur: number; last_date: string; next_date: string; count: number; category_id: string | null }
 
 /** Intervalli riconosciuti, con qualche giorno di margine. */
@@ -13,6 +14,8 @@ const PERIODS: Array<{ period: Period; every: number; min: number; max: number; 
   { period: 'month', every: 1, min: 26, max: 35, grace: 10 },
   { period: 'month', every: 2, min: 55, max: 66, grace: 14 },
   { period: 'month', every: 3, min: 84, max: 99, grace: 20 },
+  // Ogni 4 mesi: si sceglie nei menu, quindi si riconosce anche nello storico (caso 83).
+  { period: 'month', every: 4, min: 113, max: 131, grace: 22 },
   { period: 'month', every: 6, min: 172, max: 192, grace: 25 },
   { period: 'year', every: 1, min: 350, max: 380, grace: 30 },
 ];
@@ -22,9 +25,11 @@ const between = (a: string, b: string) => Math.round((dayMs(b) - dayMs(a)) / 864
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 /** Prossima data attesa: N settimane dopo, oppure stesso giorno N mesi/anni dopo (l'ultimo giorno se il mese è più corto). */
-export function nextDate(last: string, period: Period, every = 1): string {
+export function nextDate(last: string, period: Period, every = 1, dayOfMonth?: number): string {
   if (period === 'week') return iso(dayMs(last) + 7 * every * 86400_000);
-  const [y, m, d] = last.split('-').map(Number);
+  const [y, m, d0] = last.split('-').map(Number);
+  // Il giorno scelto (es. il 31) vale per ogni mese: febbraio lo accorcia solo per sé (caso 75).
+  const d = dayOfMonth ?? d0;
   const add = period === 'month' ? every : 12 * every;
   const ny = y + Math.floor((m - 1 + add) / 12);
   const nm = ((m - 1 + add) % 12) + 1;
@@ -108,15 +113,108 @@ export function detectRecurring(rows: Occurrence[], today: string, skip: Set<str
  * Prossimo addebito di una spesa ricorrente confermata: la data scelta a mano (`anchor`) se è dopo l'ultima spesa del
  * negozio (`lastDay`), altrimenti dall'ultima spesa; senza spese, dalla data scelta a mano, la prima da oggi in poi.
  */
+/**
+ * Giorno del mese da tenere: quello della data scelta se il pagamento è caduto a fine mese solo perché il mese è corto
+ * (il 31 → 28 febbraio, caso 75); altrimenti quello del pagamento (un addebito arrivato il 10 riparte dal 10).
+ */
+export function domFor(anchor: string | null, ref: string | null, period: Period): number | undefined {
+  if (!anchor || !ref || period === 'week') return undefined;
+  const want = Number(anchor.slice(8, 10));
+  const [y, m, d] = ref.split('-').map(Number);
+  const monthEnd = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return d === monthEnd && want > d ? want : undefined;
+}
+
 export function nextDue(period: Period, every: number, lastDay: string | null, anchor: string | null, today: string): { next: string | null; fromTx: boolean } {
-  const fromTx = lastDay ? nextDate(lastDay, period, every) : null;
-  if (anchor && lastDay && anchor > lastDay) return { next: anchor, fromTx: false };
+  const dom = domFor(anchor, lastDay, period);
+  const anchorDom = anchor && period !== 'week' ? Number(anchor.slice(8, 10)) : undefined;
+  const fromTx = lastDay ? nextDate(lastDay, period, every, dom) : null;
+  if (anchor && lastDay && anchor > lastDay) {
+    // Pagata qualche giorno prima della data prevista: quel giro è fatto (caso 74).
+    if (between(lastDay, anchor) <= matchWindowDays(period, every)) return { next: nextDate(anchor, period, every, anchorDom), fromTx: true };
+    return { next: anchor, fromTx: false };
+  }
   if (fromTx) return { next: fromTx, fromTx: true };
   if (!anchor) return { next: null, fromTx: false };
   let next = anchor;
-  for (let i = 0; i < 600 && next < today; i++) next = nextDate(next, period, every);
+  for (let i = 0; i < 600 && next < today; i++) next = nextDate(next, period, every, anchorDom);
   return { next, fromTx: false };
+}
+
+/** Primo addebito ancora da registrare per il cron: senza pagamenti, la data scelta anche se è già passata (caso 73). */
+export function firstDue(period: Period, every: number, lastDay: string | null, anchor: string | null): string | null {
+  const anchorDom = anchor && period !== 'week' ? Number(anchor.slice(8, 10)) : undefined;
+  if (anchor && (!lastDay || anchor > lastDay)) {
+    if (lastDay && between(lastDay, anchor) <= matchWindowDays(period, every)) return nextDate(anchor, period, every, anchorDom);
+    return anchor;
+  }
+  return lastDay ? nextDate(lastDay, period, every, domFor(anchor, lastDay, period)) : null;
 }
 
 /** Giorni di tolleranza tra la data prevista di una ricorrente e quella vera (le banche addebitano anche 2-3 giorni dopo). */
 export const matchWindowDays = (period: Period, every = 1) => (period === 'week' && every === 1 ? 2 : 5);
+
+
+/** Stesso abbonamento? Importo simile entro `tol` (nella valuta originale se è la stessa, altrimenti in euro). */
+export function similarAmount(o: { amount_eur: number; amount?: number; currency?: string; fx_missing?: number }, r: { amount_eur: number; amount: number | null; currency: string | null }, tol: number): boolean {
+  if (r.currency && r.amount != null && o.currency === r.currency && o.amount != null) return Math.abs(Math.abs(o.amount) - Math.abs(r.amount)) <= Math.abs(r.amount) * tol;
+  if (o.fx_missing) return false;
+  return Math.abs(Math.abs(o.amount_eur) - Math.abs(r.amount_eur)) <= Math.abs(r.amount_eur) * tol;
+}
+
+export interface SavedRecurring {
+  id: string; merchant: string; category_id: string | null; amount_eur: number; period: Period; every: number; status: string; last_date: string | null;
+  auto_add: number; account_id: string | null; amount: number | null; currency: string | null; updated_at?: string | null;
+}
+
+const lowerKey = (m: string) => m.trim().toLocaleLowerCase();
+
+/**
+ * La pagina Spese ricorrenti, uguale sul server e sul telefono: proposte dallo storico fino a oggi (caso 72) e le
+ * confermate con l'ultimo pagamento simile (un acquisto diverso nello stesso negozio non conta, casi 65-66), la prossima
+ * data, il ritardo e il prezzo cambiato confrontato nella valuta originale (casi 67, 77). Un abbonamento dichiarato
+ * finito non si ripropone sulle stesse date (caso 82).
+ */
+export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine: Occurrence[], today: string) {
+  const lastOcc = new Map<string, string>();
+  for (const r of rows) if (r.merchant) lastOcc.set(lowerKey(r.merchant), r.day > (lastOcc.get(lowerKey(r.merchant)) ?? '') ? r.day : lastOcc.get(lowerKey(r.merchant))!);
+  const known = new Set(saved.filter((r) => r.status === 'confirmed' || !r.updated_at || (lastOcc.get(lowerKey(r.merchant)) ?? '') <= r.updated_at.slice(0, 10))
+    .map((r) => lowerKey(r.merchant)));
+  const seen = new Map<string, number>();
+  for (const r of rows) seen.set(lowerKey(r.merchant), (seen.get(lowerKey(r.merchant)) ?? 0) + 1);
+  const suggestions = detectRecurring(rows.filter((r) => (seen.get(lowerKey(r.merchant)) ?? 0) >= 2).map((r) => ({ ...r, merchant: r.merchant })), today,
+    new Set([...known].map((k) => k)));
+  const confirmed = saved.filter((r) => r.status === 'confirmed').map((r) => {
+    const every = r.every || 1;
+    const own = mine.filter((o) => lowerKey(o.merchant) === lowerKey(r.merchant) && similarAmount(o, r, 0.5));
+    const l = own.length ? own.reduce((a, b) => (b.day >= a.day ? b : a)) : undefined;
+    const due = nextDue(r.period, every, l?.day ?? null, r.last_date, today);
+    const next = due.next;
+    // In ritardo: c'è già stata una spesa del negozio e la successiva non è arrivata entro qualche giorno
+    // (non per quelle che registra Ledgy da sola).
+    const late = !!l && !!next && !r.auto_add && between(next, today) > graceDays(r.period, every);
+    let changed: number | null = null;
+    let changedOriginal: number | null = null;
+    if (l && !l.fx_missing) {
+      const sameCur = r.currency && r.amount != null && l.currency === r.currency && l.amount != null;
+      const moved = sameCur ? Math.abs(Math.abs(l.amount!) - Math.abs(r.amount!)) > Math.abs(r.amount!) * 0.05 : Math.abs(l.amount_eur - r.amount_eur) > Math.abs(r.amount_eur) * 0.05;
+      if (moved) { changed = l.amount_eur; changedOriginal = l.amount ?? null; }
+    }
+    return {
+      ...r, every, last_date: l?.day ?? null, next_date: next, late, new_amount: changed, new_amount_original: changedOriginal, new_currency: changed != null ? l?.currency ?? null : null,
+      per_month: perMonth(r.amount_eur, r.period, every),
+    };
+  }).sort((a, b) => (a.next_date ?? '9').localeCompare(b.next_date ?? '9'));
+  return { confirmed, suggestions, per_month: confirmed.reduce((s, r) => s + r.per_month, 0), dismissed: saved.filter((r) => r.status === 'dismissed').length };
+}
+
+/** Pagamenti per l'elenco: le parti di una stessa spesa divisa diventano un pagamento solo (caso 80). */
+export function groupOccurrences(list: Array<Occurrence & { group: string }>): Occurrence[] {
+  const by = new Map<string, Occurrence>();
+  for (const o of list) {
+    const prev = by.get(o.group);
+    if (!prev) by.set(o.group, { merchant: o.merchant, day: o.day, amount_eur: o.amount_eur, category_id: o.category_id, amount: o.amount, currency: o.currency, fx_missing: o.fx_missing, account_id: o.account_id });
+    else by.set(o.group, { ...prev, amount_eur: prev.amount_eur + o.amount_eur, amount: (prev.amount ?? 0) + (o.amount ?? 0), fx_missing: Math.max(prev.fx_missing ?? 0, o.fx_missing ?? 0) });
+  }
+  return [...by.values()].sort((a, b) => a.day.localeCompare(b.day));
+}

@@ -385,3 +385,212 @@ describe('audit 30 nov · importi, cambi, saldi e revisione', () => {
     expect((await tx(c, later)).category_id).not.toBe(o.cat_transport);
   });
 });
+
+describe('audit 30 nov · spese ricorrenti', () => {
+  const tz = 'Asia/Makassar';
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date());
+  const day = (n: number) => new Date(Date.parse(`${today}T12:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
+  const at = (n: number, h = '10:00') => `${day(n)}T${h}:00+08:00`;
+  const cron = async () => expect((await fetch(`${(await import('./helpers')).BASE}/__scheduled?cron=0+1+*+*+*`)).status).toBe(200);
+  const of = async (c: Client, m: string) => (await items(c, `&q=${encodeURIComponent(m)}`));
+  const view = async (c: Client) => (await c.get(`/api/recurring?today=${today}`)).json;
+  const auto = (c: Client, merchant: string, amount_eur: number, extra: Record<string, unknown> = {}) =>
+    c.post('/api/recurring', { merchant, period: 'month', every: 1, amount_eur, status: 'confirmed', next_date: today, auto_add: true, ...extra });
+
+  it('65 · un acquisto diverso nello stesso negozio non cancella la rata; un vero addebito uguale sì', async () => {
+    const c = await guest();
+    await auto(c, 'Prime Studio', -9_900, { period: 'week' });
+    await cron();
+    await c.post('/api/transactions', { amount: 899, currency: 'EUR', merchant: 'Prime Studio', occurred_at: at(1) });
+    expect((await of(c, 'Prime Studio')).map((t) => t.amount).sort((a, b) => a - b)).toEqual([-899_000, -9_900]);
+    await c.post('/api/transactions', { amount: 9.9, currency: 'EUR', merchant: 'Prime Studio', occurred_at: at(1, '12:00') });
+    expect((await of(c, 'Prime Studio')).filter((t) => t.source === 'recurring')).toHaveLength(0);
+  });
+
+  it('66 · un acquisto diverso il giorno prima non impedisce la rata', async () => {
+    const c = await guest();
+    await c.post('/api/transactions', { amount: 300, currency: 'EUR', merchant: 'Cloud Box', occurred_at: at(-1) });
+    await auto(c, 'Cloud Box', -12_990);
+    await cron();
+    expect((await of(c, 'Cloud Box')).map((t) => t.amount).sort((a, b) => a - b)).toEqual([-300_000, -12_990]);
+  });
+
+  it('67 · aggiornare il prezzo conserva la valuta originale della rata', async () => {
+    const c = await guest();
+    await c.post('/api/recurring', { merchant: 'Gym SG', period: 'month', every: 1, amount_eur: -70_000, amount: -100_000, currency: 'SGD', status: 'confirmed', next_date: day(20) });
+    await c.post('/api/transactions', { amount: 120, currency: 'SGD', merchant: 'Gym SG', occurred_at: at(0) });
+    const r = (await view(c)).confirmed.find((x: any) => x.merchant === 'Gym SG');
+    expect(r).toMatchObject({ new_amount_original: -120_000, new_currency: 'SGD' });
+    await c.put(`/api/recurring/${r.id}`, { amount_eur: r.new_amount, amount: r.new_amount_original, currency: r.new_currency });
+    expect((await view(c)).confirmed.find((x: any) => x.merchant === 'Gym SG')).toMatchObject({ amount: -120_000, currency: 'SGD' });
+  });
+
+  it('68 · una rata da registrare senza data e senza storico si rifiuta; con la data si salva', async () => {
+    const c = await guest();
+    const base = { merchant: 'Senza data', period: 'month', every: 1, amount_eur: -12_000, status: 'confirmed', auto_add: true };
+    expect((await c.post('/api/recurring', base)).status).toBe(400);
+    expect((await c.post('/api/recurring', { ...base, next_date: today })).status).toBe(200);
+  });
+
+  it('69 · le maiuscole non raddoppiano un abbonamento', async () => {
+    const c = await guest();
+    const base = { period: 'month', every: 1, amount_eur: -17_000, status: 'confirmed', next_date: day(5) };
+    await c.post('/api/recurring', { ...base, merchant: 'Cinema Riviera' });
+    await c.post('/api/recurring', { ...base, merchant: 'CINEMA RIVIERA' });
+    const v = await view(c);
+    expect(v.confirmed).toHaveLength(1);
+    expect(v.per_month).toBe(-17_000);
+  });
+
+  it('70 · scegliere «Conto principale» azzera il conto scelto prima', async () => {
+    const c = await guest();
+    const b = (await c.post('/api/accounts', { name: 'Secondario', currency: 'EUR', initial_balance: 0 })).json.id;
+    await auto(c, 'Palestra', -30_000, { account_id: b, next_date: day(3) });
+    const id = (await view(c)).confirmed[0].id;
+    await c.put(`/api/recurring/${id}`, { account_id: null });
+    expect((await view(c)).confirmed[0].account_id).toBeNull();
+    await auto(c, 'Palestra', -30_000, { account_id: b, next_date: day(3) });
+    await auto(c, 'Palestra', -30_000, { account_id: null, next_date: day(3) });
+    expect((await view(c)).confirmed[0].account_id).toBeNull();
+  });
+
+  it('71 · con un nome cinese la rata e il pagamento vero restano una spesa', async () => {
+    const c = await guest();
+    await auto(c, '广州地铁月票', -18_000);
+    await cron();
+    await c.post('/api/transactions', { amount: 18, currency: 'EUR', merchant: '广州地铁月票', occurred_at: at(1) });
+    expect(await of(c, '广州地铁月票')).toHaveLength(1);
+  });
+
+  it('72 · un pagamento futuro non salta la rata di adesso', async () => {
+    const c = await guest();
+    await c.post('/api/transactions', { amount: 15, currency: 'EUR', merchant: 'Rivista', occurred_at: at(-30) });
+    await c.post('/api/transactions', { amount: 15, currency: 'EUR', merchant: 'Rivista', occurred_at: at(180) });
+    await auto(c, 'Rivista', -15_000);
+    expect((await view(c)).confirmed[0].next_date).toBe(today);
+    await cron();
+    expect((await of(c, 'Rivista')).filter((t) => t.source === 'recurring' && t.occurred_at.startsWith(today))).toHaveLength(1);
+  });
+
+  it('73 · la prima rata già scaduta si registra anche se il cron arriva il giorno dopo', async () => {
+    const c = await guest();
+    await auto(c, 'Prima rata', -16_000, { next_date: day(-1) });
+    await cron();
+    expect((await of(c, 'Prima rata')).map((t) => t.occurred_at.slice(0, 10))).toEqual([day(-1)]);
+  });
+
+  it('74 · un pagamento il giorno prima della data prevista non risulta mai arrivato', async () => {
+    const c = await guest();
+    await c.post('/api/recurring', { merchant: 'Fibra', period: 'month', every: 1, amount_eur: -30_000, status: 'confirmed', next_date: today });
+    await c.post('/api/transactions', { amount: 30, currency: 'EUR', merchant: 'Fibra', occurred_at: at(-1) });
+    const r = (await view(c)).confirmed[0];
+    expect(r.late).toBe(false);
+    expect(r.next_date > today).toBe(true);
+  });
+
+  it('76 · una rata senza cambio resta da rivedere', async () => {
+    const c = await guest();
+    await auto(c, 'Assicurazione CH', -90_000, { amount: -100_000, currency: 'CHF' });
+    await cron();
+    const t = (await of(c, 'Assicurazione CH'))[0];
+    expect(t).toMatchObject({ status: 'review', currency: 'CHF', amount: -100_000 });
+    expect(t.review_reason).toContain('Cambio non disponibile');
+  });
+
+  it('77 · un cambio mancante non propone di azzerare il prezzo; zero non è un prezzo', async () => {
+    const c = await guest();
+    await c.post('/api/recurring', { merchant: 'Abbonamento CH', period: 'month', every: 1, amount_eur: -75_000, amount: -90_000, currency: 'CHF', status: 'confirmed', next_date: day(20) });
+    await c.post('/api/transactions', { amount: 90, currency: 'CHF', merchant: 'Abbonamento CH', occurred_at: at(-10) });
+    const r = (await view(c)).confirmed[0];
+    expect(r.new_amount).toBeNull();
+    expect((await c.put(`/api/recurring/${r.id}`, { amount_eur: 0 })).status).toBe(400);
+  });
+
+  it('78 · un possibile doppione non sposta la scadenza', async () => {
+    const c = await guest();
+    const p1 = await phone(c);
+    const p2 = await phone(c);
+    await c.post('/api/recurring', { merchant: 'Abbonamento Doppio', period: 'month', every: 1, amount_eur: -14_000, status: 'confirmed' });
+    await c.post(p1, { title: 'Banca', text: 'Pagamento 14,00 EUR presso Abbonamento Doppio', merchant: 'Abbonamento Doppio', amount: 14, currency: 'EUR', posted_at: at(-1, '23:59') });
+    await c.post(p2, { title: 'Banca', text: 'Pagamento 14,00 EUR presso Abbonamento Doppio', merchant: 'Abbonamento Doppio', amount: 14, currency: 'EUR', posted_at: at(0, '00:01') });
+    expect((await view(c)).confirmed[0].last_date).toBe(day(-1));
+  });
+
+  it('79 · accettare una proposta in valuta estera riprende valuta, importo e conto dello storico', async () => {
+    const c = await guest();
+    const sg = (await c.post('/api/accounts', { name: 'Conto Singapore', currency: 'SGD', initial_balance: 1000 })).json.id;
+    for (const n of [-90, -60, -30]) await c.post('/api/transactions', { amount: 120, currency: 'SGD', merchant: 'Corso SG', account_id: sg, occurred_at: at(n) });
+    const s = (await view(c)).suggestions.find((x: any) => x.merchant === 'Corso SG');
+    await c.post('/api/recurring', { ...s, status: 'confirmed', auto_add: true });
+    expect((await view(c)).confirmed[0]).toMatchObject({ amount: -120_000, currency: 'SGD', account_id: sg });
+  });
+
+  it('80 · le parti di un pagamento diviso si sommano prima del confronto sul prezzo', async () => {
+    const c = await guest();
+    await c.post('/api/recurring', { merchant: 'Scuola', period: 'month', every: 1, amount_eur: -100_000, status: 'confirmed', next_date: day(20) });
+    const id = (await c.post('/api/transactions', { amount: 100, currency: 'EUR', merchant: 'Scuola', occurred_at: at(-10) })).json.id;
+    await c.post(`/api/transactions/${id}/split`, { parts: [{ amount: 60 }, { amount: 40 }] });
+    expect((await view(c)).confirmed[0].new_amount).toBeNull();
+  });
+
+  it('81 · la spesa vera toglie tutta la rata automatica anche se era stata divisa', async () => {
+    const c = await guest();
+    await auto(c, 'Affitto Box', -100_000);
+    await cron();
+    const rata = (await of(c, 'Affitto Box'))[0];
+    await c.post(`/api/transactions/${rata.id}/split`, { parts: [{ amount: 60 }, { amount: 40 }] });
+    await c.post('/api/transactions', { amount: 100, currency: 'EUR', merchant: 'Affitto Box', occurred_at: at(0, '18:30') });
+    expect((await of(c, 'Affitto Box')).map((t) => t.amount)).toEqual([-100_000]);
+  });
+
+  it('82 · «Non è più ricorrente» non ripropone subito lo stesso abbonamento', async () => {
+    const c = await guest();
+    for (const n of [-60, -30, 0]) await c.post('/api/transactions', { amount: 25, currency: 'EUR', merchant: 'Cinema Arancio', occurred_at: at(n) });
+    const s = (await view(c)).suggestions.find((x: any) => x.merchant === 'Cinema Arancio');
+    await c.post('/api/recurring', { ...s, status: 'confirmed' });
+    const id = (await view(c)).confirmed[0].id;
+    await c.del(`/api/recurring/${id}`);
+    const v = await view(c);
+    expect(v.confirmed).toHaveLength(0);
+    expect(v.suggestions.some((x: any) => x.merchant === 'Cinema Arancio')).toBe(false);
+  });
+
+  it('83 · gli addebiti ogni 4 mesi si riconoscono', async () => {
+    const c = await guest();
+    for (const n of [-240, -120, 0]) await c.post('/api/transactions', { amount: 41, currency: 'EUR', merchant: 'Quadrimestre', occurred_at: at(n) });
+    expect((await view(c)).suggestions.find((x: any) => x.merchant === 'Quadrimestre')).toMatchObject({ period: 'month', every: 4 });
+  });
+
+  it('84 · cambiare solo il conto non riporta prezzo e categoria di una fattura vecchia', async () => {
+    const c = await guest();
+    const o = await own(c);
+    const b = (await c.post('/api/accounts', { name: 'Nuovo conto', currency: 'EUR', initial_balance: 0 })).json.id;
+    await c.post('/api/recurring', { merchant: 'Corsi', period: 'month', every: 1, amount_eur: -40_000, category_id: o.cat_edu ?? null, status: 'confirmed', next_date: day(10), auto_add: true });
+    const r = (await view(c)).confirmed[0];
+    await c.put(`/api/recurring/${r.id}`, { account_id: b, auto_add: true, period: 'month', every: 1, next_date: day(10) });
+    expect((await view(c)).confirmed[0]).toMatchObject({ amount_eur: -40_000, category_id: r.category_id, account_id: b });
+  });
+
+  it('85 · tanti movimenti di altri negozi nei giorni vicini non fanno ricontare la rata', async () => {
+    const c = await guest();
+    await c.post('/api/transactions', { amount: 20, currency: 'EUR', merchant: 'Sport Cedro Premium', occurred_at: at(-1) });
+    await c.post('/api/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 });
+    for (let k = 0; k < 2; k++) {
+      const rows = Array.from({ length: 255 }, (_, i) => ({ id: `tx_altro_${k}_${i}_a85`, type: 'expense', amount: -5_000, currency: 'EUR', amount_eur: -5_000, fx_rate: 1,
+        occurred_at: `${day(-4 + (i % 3))}T0${i % 10}:00:00+08:00`, merchant: `Negozio ${i}`, source: 'import', status: 'confirmed' }));
+      expect((await c.post('/api/backup/import/chunk', { mode: 'merge', table: 'transactions', rows, maps: {} })).status).toBe(200);
+    }
+    await auto(c, 'Sport Cedro', -20_000);
+    await cron();
+    expect(await of(c, 'Sport Cedro')).toHaveLength(1);
+  });
+
+  it('86 · due abbonamenti dello stesso marchio vengono registrati entrambi', async () => {
+    const c = await guest();
+    const b = (await c.post('/api/accounts', { name: 'Altro conto', currency: 'EUR', initial_balance: 0 })).json.id;
+    await auto(c, 'Apple Music', -10_990);
+    await auto(c, 'Apple TV', -7_990, { account_id: b });
+    await cron();
+    expect((await items(c)).map((t) => t.amount).sort((a, b) => a - b)).toEqual([-10_990, -7_990]);
+  });
+});

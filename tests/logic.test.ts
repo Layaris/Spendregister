@@ -315,7 +315,7 @@ describe('lettore proposto da una notifica vera', () => {
   });
 });
 
-import { detectRecurring, nextDate } from '../shared/recurring';
+import { detectRecurring, nextDate, nextDue } from '../shared/recurring';
 
 describe('spese ricorrenti proposte', () => {
   const o = (merchant: string, day: string, eur: number) => ({ merchant, day, amount_eur: -eur * 1000, category_id: null });
@@ -474,5 +474,14 @@ describe('ripristino a differenze', () => {
     expect(p.remove.categories).toEqual(['figlia', 'madre']);
     expect(rowKey('trip_items', { trip_id: 't', transaction_id: 'x', mode: 'in' })).toEqual(['t', 'x']);
     expect(rowKey('merchant_aliases', { alias: 'starbucks seminyak', merchant: 'Starbucks' })).toBe('starbucks seminyak');
+  });
+});
+
+describe('ricorrenti: giorno del mese (audit 75)', () => {
+  it('75 · la rata del 31 torna al 31 dopo febbraio e va al 30 ad aprile', () => {
+    expect(nextDue('month', 1, '2027-02-28', '2027-01-31', '2027-03-01').next).toBe('2027-03-31');
+    expect(nextDate('2027-03-31', 'month', 1, 31)).toBe('2027-04-30');
+    expect(nextDue('month', 1, null, '2027-01-31', '2027-02-15').next).toBe('2027-02-28');
+    expect(nextDue('month', 1, '2027-02-15', '2027-01-15', '2027-03-01').next).toBe('2027-03-15');
   });
 });

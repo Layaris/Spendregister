@@ -10,7 +10,7 @@ import { displayCurrency, eur, formatDayShort, formatMoney, fromDisplay, localDa
 
 type Period = 'week' | 'month' | 'year';
 export interface Suggestion { merchant: string; period: Period; every: number; amount_eur: number; last_date: string; next_date: string; count: number; category_id: string | null }
-export interface Confirmed { id: string; merchant: string; category_id: string | null; amount_eur: number; period: Period; every: number; last_date: string | null; next_date: string | null; late: boolean; new_amount: number | null; per_month: number; auto_add?: number | boolean; account_id?: string | null }
+export interface Confirmed { id: string; merchant: string; category_id: string | null; amount_eur: number; period: Period; every: number; last_date: string | null; next_date: string | null; late: boolean; new_amount: number | null; new_amount_original?: number | null; new_currency?: string | null; per_month: number; auto_add?: number | boolean; account_id?: string | null }
 export interface RecurringData { confirmed: Confirmed[]; suggestions: Suggestion[]; per_month: number; dismissed: number }
 
 
@@ -22,10 +22,21 @@ export function useRecurring(enabled = true) {
 /** Riquadro "Sembra un abbonamento": Sì / No. */
 export function SuggestionCard({ s, onDone }: { s: Suggestion; onDone: () => void }) {
   const store = useStore();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Un errore resta vicino ai pulsanti e si può riprovare (caso 87).
   const answer = async (status: 'confirmed' | 'dismissed') => {
-    await api('/recurring', { method: 'POST', json: { ...s, status } });
-    store.toast(status === 'confirmed' ? `${s.merchant}: spesa ricorrente` : `${s.merchant}: non te la propongo più`);
-    onDone();
+    setError(null);
+    setBusy(true);
+    try {
+      await api('/recurring', { method: 'POST', json: { ...s, status } });
+      store.toast(status === 'confirmed' ? `${s.merchant}: spesa ricorrente` : `${s.merchant}: non te la propongo più`);
+      onDone();
+    } catch (e) {
+      setError(`${(e as Error).message}. Riprova.`);
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <div className="stack" style={{ gap: 8 }}>
@@ -36,9 +47,10 @@ export function SuggestionCard({ s, onDone }: { s: Suggestion; onDone: () => voi
           <span className="muted" style={{ fontSize: 13 }}>{s.count} volte, l’ultima il {formatDayShort(s.last_date)} · {s.next_date < localDay() ? 'era attesa il' : 'prossima verso il'} {formatDayShort(s.next_date)}</span>
         </div>
       </div>
+      <ErrorBox error={error} />
       <div className="row" style={{ gap: 8 }}>
-        <button className="btn grow" onClick={() => answer('dismissed')}>No</button>
-        <button className="btn primary grow" onClick={() => answer('confirmed')}>Sì, è ricorrente</button>
+        <button className="btn grow" disabled={busy} onClick={() => answer('dismissed')}>No</button>
+        <button className="btn primary grow" disabled={busy} onClick={() => answer('confirmed')}>Sì, è ricorrente</button>
       </div>
     </div>
   );
@@ -92,7 +104,7 @@ export function Recurring() {
                   {c.new_amount != null && (
                     <span className="row wrap" style={{ gap: 6, fontSize: 13 }}>
                       <span style={{ color: 'var(--warn)' }}>L’ultima volta {eur(-c.new_amount)}: è cambiato il prezzo?</span>
-                      <button className="btn small" onClick={() => act(() => api(`/recurring/${c.id}`, { method: 'PUT', json: { amount_eur: c.new_amount } }))}>Aggiorna</button>
+                      <button className="btn small" onClick={() => act(() => api(`/recurring/${c.id}`, { method: 'PUT', json: { amount_eur: c.new_amount, amount: c.new_amount_original ?? null, currency: c.new_currency ?? null } }))}>Aggiorna</button>
                     </span>
                   )}
                 </div>
@@ -229,7 +241,10 @@ function RecurringSheet({ t, item, onClose, onSaved }: { t: Parameters<typeof Re
     try {
       // Movimento senza negozio: il nome scelto diventa anche il suo.
       if (merchant !== t.merchant) await api(`/transactions/${t.id}`, { method: 'PUT', json: { merchant } });
-      await api('/recurring', { method: 'POST', json: {
+      // Già ricorrente: si cambiano solo frequenza, data, modo e conto; prezzo e categoria restano quelli attuali,
+      // anche se il dettaglio aperto è una fattura vecchia (caso 84).
+      if (item) await api(`/recurring/${item.id}`, { method: 'PUT', json: { period, every: Number(every), next_date: next, auto_add: auto, account_id: auto ? account : null } });
+      else await api('/recurring', { method: 'POST', json: {
         merchant, period, every: Number(every), amount_eur: t.amount_eur, amount: t.amount, currency: t.currency, category_id: t.category_id,
         status: 'confirmed', next_date: next, auto_add: auto, account_id: auto ? account : null,
       } });
