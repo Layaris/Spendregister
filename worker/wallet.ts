@@ -135,17 +135,24 @@ walletApi.post('/start', async (c) => {
   for (const a of (b.accounts ?? []).slice(0, 2000)) {
     if (!a?.id || a.target === 'skip') continue;
     if (a.target === 'new') {
-      const existing = await db.prepare('SELECT id FROM accounts WHERE user_id = ? AND external_id = ?').bind(u, `wallet:${a.id}`).first<{ id: string }>();
-      if (existing) { map[a.id] = existing.id; continue; }
+      const existing = await db.prepare('SELECT id, archived FROM accounts WHERE user_id = ? AND external_id = ?').bind(u, `wallet:${a.id}`).first<{ id: string; archived: number }>();
+      if (existing && !existing.archived) { map[a.id] = existing.id; continue; }
+      // «Conto nuovo» scelto esplicitamente e il conto di prima è archiviato: si crea davvero un conto attivo e il
+      // collegamento con Wallet passa a lui (caso 228: le spese finivano nel conto archiviato).
+      if (existing) stmts.push(db.prepare('UPDATE accounts SET external_id = NULL WHERE id = ? AND user_id = ?').bind(existing.id, u));
       const id = newId('acc');
       const cur = /^[A-Z]{3}$/.test(a.currency ?? '') ? a.currency : 'EUR';
       stmts.push(db.prepare('INSERT INTO accounts (id, user_id, name, type, currency, initial_balance, position, external_id, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)')
         .bind(id, u, String(a.name || 'Conto Wallet').slice(0, 80), TYPES[a.type ?? ''] ?? 'general', cur, pos + ++i, `wallet:${a.id}`, nowIso()));
       map[a.id] = id;
     } else {
-      const own = await db.prepare('SELECT id FROM accounts WHERE id = ? AND user_id = ?').bind(a.target, u).first<{ id: string }>();
+      const own = await db.prepare('SELECT id, external_id FROM accounts WHERE id = ? AND user_id = ?').bind(a.target, u).first<{ id: string; external_id: string | null }>();
       if (!own) bad('Conto non trovato');
       map[a.id] = own.id;
+      // Si ricorda l'abbinamento: la prossima importazione propone lo stesso conto invece di crearne uno nuovo (caso 200).
+      if (!own.external_id && !(await db.prepare('SELECT 1 FROM accounts WHERE user_id = ? AND external_id = ?').bind(u, `wallet:${a.id}`).first())) {
+        stmts.push(db.prepare('UPDATE accounts SET external_id = ? WHERE id = ? AND user_id = ? AND external_id IS NULL').bind(`wallet:${a.id}`, own.id, u));
+      }
     }
   }
   // Nomi confrontati con le regole di JavaScript anche per le lettere accentate (caso 101: "CAFFÈ").
@@ -210,7 +217,7 @@ walletApi.post('/page', async (c) => {
     const amt = walletAmounts(r);
     // Il controvalore dato da Wallet porta il suo cambio (euro / importo): niente tasso vuoto (caso 175).
     const fx = amt.amount_eur != null
-      ? { amount_eur: amt.amount_eur, fx_rate: amt.currency === 'EUR' ? 1 : amt.amount ? amt.amount_eur / amt.amount : null, fx_date: occurred.slice(0, 10) as string | null }
+      ? { amount_eur: amt.amount_eur, fx_rate: amt.currency === 'EUR' ? 1 : amt.fx_rate ?? (amt.amount ? amt.amount_eur / amt.amount : null), fx_date: occurred.slice(0, 10) as string | null }
       : await convertToEur(db, amt.amount, amt.currency, occurred);
     const cat = amt.type !== 'transfer' && r.category?.id ? categories[r.category.id] : undefined;
     const id = newId('tx');

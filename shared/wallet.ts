@@ -154,7 +154,7 @@ export function walletCategoryCandidates(c: Pick<WalletCategory, 'name' | 'paren
 export const toMilli = (value: number) => Math.round(value * 1000);
 
 /** Tipo, importo con segno e controvalore in euro (se Wallet lo dà) di un movimento di Wallet. */
-export function walletAmounts(r: WalletRecord): { type: 'expense' | 'income' | 'transfer'; amount: number; currency: string; amount_eur: number | null } {
+export function walletAmounts(r: WalletRecord): { type: 'expense' | 'income' | 'transfer'; amount: number; currency: string; amount_eur: number | null; fx_rate?: number | null } {
   const raw = toMilli(r.amount.value);
   const kind: 'expense' | 'income' = r.recordType ?? (raw < 0 ? 'expense' : 'income');
   const amount = r.transfer ? raw : kind === 'expense' ? -Math.abs(raw) : Math.abs(raw);
@@ -164,7 +164,9 @@ export function walletAmounts(r: WalletRecord): { type: 'expense' | 'income' | '
   else if (r.convertedAmount && !r.convertedAmount.error && r.convertedAmount.currencyCode === 'EUR' && typeof r.convertedAmount.value === 'number') {
     eur = Math.sign(amount) * Math.abs(toMilli(r.convertedAmount.value));
   }
-  return { type: r.transfer ? 'transfer' : kind, amount, currency, amount_eur: eur };
+  // Il cambio dato da Wallet vale più di quello ricavato da importi arrotondati (caso 231: 0,01 SGD / 0,01 € dava 1).
+  const ratio = currency !== 'EUR' && eur != null && typeof r.convertedAmount?.ratio === 'number' && r.convertedAmount.ratio > 0 ? r.convertedAmount.ratio : null;
+  return { type: r.transfer ? 'transfer' : kind, amount, currency, amount_eur: eur, fx_rate: ratio };
 }
 
 /** Movimenti da non portare: annullati o in attesa di assegnazione. */

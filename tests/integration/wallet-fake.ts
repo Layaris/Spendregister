@@ -63,6 +63,21 @@ export const AUDIT = {
     { id: 'ar-matt', accountId: 'aa-eur', amount: { value: -9, currencyCode: 'EUR' }, recordDate: '2026-11-04T01:00:00Z', recordType: 'expense', counterParty: 'Mattina', labels: [] },
   ],
 };
+/** Terza verifica (chiave "wallet-v3"): conto in franchi da riabbinare, cambi arrotondati, entrata e uscita in USD a cambi diversi. */
+const recent = (days: number) => new Date(Date.now() - days * 86400_000).toISOString();
+export const V3 = {
+  accounts: [
+    { id: 'v3-chf', name: 'Carta estera', accountType: 'CreditCard', currencyCode: 'CHF', archived: false, balance: { currentBalance: 100, currencyCode: 'CHF' } },
+    { id: 'v3-sgd', name: 'Spiccioli SGD', accountType: 'Cash', currencyCode: 'SGD', archived: false, balance: { currentBalance: 0, currencyCode: 'SGD' } },
+    { id: 'v3-usd', name: 'Conto USD', accountType: 'CurrentAccount', currencyCode: 'USD', archived: false, balance: { currentBalance: 0, currencyCode: 'USD' } },
+  ],
+  records: [
+    { id: 'v3-treno', accountId: 'v3-chf', amount: { value: -100, currencyCode: 'CHF' }, convertedAmount: { value: -70, currencyCode: 'EUR', ratio: 0.7 }, recordDate: recent(10), recordType: 'expense', counterParty: 'Viaggio in treno' },
+    { id: 'v3-spiccioli', accountId: 'v3-sgd', amount: { value: -0.01, currencyCode: 'SGD' }, convertedAmount: { value: -0.01, currencyCode: 'EUR', ratio: 0.65 }, recordDate: recent(9), recordType: 'expense', counterParty: 'Spiccioli' },
+    { id: 'v3-incasso', accountId: 'v3-usd', amount: { value: 100, currencyCode: 'USD' }, convertedAmount: { value: 70, currencyCode: 'EUR' }, recordDate: recent(8), recordType: 'income', counterParty: 'Cliente A' },
+    { id: 'v3-saldo', accountId: 'v3-usd', amount: { value: -100, currencyCode: 'USD' }, convertedAmount: { value: -90, currencyCode: 'EUR' }, recordDate: recent(7), recordType: 'expense', counterParty: 'Fornitore B' },
+  ] as Array<Record<string, unknown>>,
+};
 let pauseHits = 0;
 
 let slowHits = 0;
@@ -74,7 +89,8 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   const auth = String(req.headers.authorization ?? '');
   if (auth === 'Bearer wallet-sync') return send(409, { error: 'initial sync in progress' });
   const audit = auth === 'Bearer wallet-audit' || auth === 'Bearer wallet-pausa';
-  if (auth !== 'Bearer wallet-ok' && auth !== 'Bearer wallet-lento' && !audit) return send(401, { error: 'unauthorized' });
+  const v3 = auth === 'Bearer wallet-v3';
+  if (auth !== 'Bearer wallet-ok' && auth !== 'Bearer wallet-lento' && !audit && !v3) return send(401, { error: 'unauthorized' });
   const url = new URL(req.url ?? '/', 'http://x');
   const path = url.pathname.replace(/^\/wallet\/v1\/api/, '');
   const limit = Math.min(Number(url.searchParams.get('limit') ?? 30), 200);
@@ -86,7 +102,7 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   };
   // "wallet-pausa": alla seconda lettura dei conti (i saldi finali) Wallet chiede una pausa, poi risponde.
   if (path === '/accounts' && auth === 'Bearer wallet-pausa' && pauseHits++ === 1) return send(429, { error: 'rate limit' }, { 'Retry-After': '1' });
-  if (path === '/accounts') return pageOf(auth === 'Bearer wallet-pausa' ? AUDIT.accounts.slice(0, 2) : audit ? AUDIT.accounts : WALLET.accounts, 'accounts');
+  if (path === '/accounts') return pageOf(v3 ? V3.accounts : auth === 'Bearer wallet-pausa' ? AUDIT.accounts.slice(0, 2) : audit ? AUDIT.accounts : WALLET.accounts, 'accounts');
   if (path === '/categories') return pageOf(WALLET.categories, 'categories');
   if (path === '/labels') return pageOf(WALLET.labels, 'labels');
   if (path === '/records') {
@@ -95,7 +111,7 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
     const filters = url.searchParams.getAll('recordDate');
     // Come l'API vera: senza filtro sulla data solo gli ultimi 3 mesi.
     const conds = filters.length ? filters : [`gte.${new Date(Date.now() - 92 * 86400_000).toISOString()}`];
-    let items = (audit ? AUDIT.records as Array<Record<string, unknown>> : WALLET.records).filter((r) => conds.every((f) => {
+    let items = (v3 ? V3.records : audit ? AUDIT.records as Array<Record<string, unknown>> : WALLET.records).filter((r) => conds.every((f) => {
       const [op, v] = [f.slice(0, f.indexOf('.')), f.slice(f.indexOf('.') + 1)];
       const d = String(r.recordDate);
       return op === 'gte' ? d >= v : op === 'lt' ? d < v : op === 'lte' ? d <= v : op === 'gt' ? d > v : true;

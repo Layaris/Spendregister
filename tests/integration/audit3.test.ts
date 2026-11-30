@@ -317,3 +317,46 @@ describe('verifica 1 dic · ricevute, copie e riferimenti della banca', () => {
     expect(await items(c)).toHaveLength(1);
   });
 });
+
+describe('verifica 1 dic · Wallet', () => {
+  const T = 'wallet-v3';
+  const prep = async (c: Client) => (await c.post('/api/import/wallet/prepare', { token: T })).json;
+  const run = async (c: Client, targets: Record<string, string>) => {
+    const p = await prep(c);
+    const accounts = p.accounts.map((a: any) => ({ id: a.id, name: a.name, currency: a.currency, type: a.type, target: targets[a.id] ?? 'skip' }));
+    const map = (await c.post('/api/import/wallet/start', { accounts, labels: [] })).json.accounts as Record<string, string>;
+    for (let offset: number | null = 0; offset != null;) offset = (await c.post('/api/import/wallet/page', { token: T, offset, accounts: map, categories: {}, before: null })).json.next;
+    return map;
+  };
+  const chfAccounts = async (c: Client) => (await c.get('/api/bootstrap')).json.accounts.filter((a: any) => a.currency === 'CHF');
+
+  it('200 · la seconda importazione ripropone il conto abbinato la prima volta e non ne crea un altro', async () => {
+    const c = await guest();
+    const mine = await acc(c, 'Risparmi svizzeri', 'CHF', 0);
+    await run(c, { 'v3-chf': mine });
+    const again = (await prep(c)).accounts.find((a: any) => a.id === 'v3-chf');
+    expect(again.suggest).toBe(mine);
+    await run(c, { 'v3-chf': again.suggest });
+    expect((await chfAccounts(c)).map((a: any) => a.id)).toEqual([mine]);
+    expect((await items(c)).filter((t) => t.currency === 'CHF')).toHaveLength(1);
+  });
+  it('228 · «Conto nuovo» con il conto di prima archiviato crea un conto attivo con la spesa', async () => {
+    const c = await guest();
+    const map = await run(c, { 'v3-chf': 'new' });
+    await c.put(`/api/accounts/${map['v3-chf']}`, { archived: true });
+    await c.post('/api/account/wipe-transactions', { confirm: 'SVUOTA' });
+    const map2 = await run(c, { 'v3-chf': 'new' });
+    expect(map2['v3-chf']).not.toBe(map['v3-chf']);
+    const active = await chfAccounts(c);
+    expect(active.map((a: any) => a.id)).toEqual([map2['v3-chf']]);
+    expect((await items(c)).find((t) => t.currency === 'CHF')?.account_id).toBe(map2['v3-chf']);
+  });
+  it('231 · il cambio dato da Wallet vale anche per importi arrotondati: 100 SGD a 0,65 sono 65 €', async () => {
+    const c = await guest();
+    await run(c, { 'v3-sgd': 'new' });
+    const t = (await items(c)).find((x) => x.merchant === 'Spiccioli');
+    expect(t.fx_rate).toBeCloseTo(0.65, 6);
+    await c.put(`/api/transactions/${t.id}`, { amount: 100 });
+    expect((await c.get(`/api/transactions/${t.id}`)).json.amount_eur).toBe(-65_000);
+  });
+});
