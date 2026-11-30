@@ -2099,7 +2099,8 @@ describe('notifiche dell\'app installata', () => {
     expect(await pending('https://sconosciuto.example/x')).toEqual([]);
 
     // Budget: all'80% e superato, una volta sola ciascuno.
-    const month = new Date().toISOString().slice(0, 10);
+    // Giorno nel fuso del bilancio (+8): dopo le 16 UTC è già il giorno dopo.
+    const month = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(new Date());
     await c.put('/api/budgets', { category_id: '*', amount: 10_000 });
     await c.post('/api/transactions', { amount: 8.5, currency: 'EUR', merchant: 'Pepito', occurred_at: `${month}T10:00:00+08:00` });
     let got = await waitFor(() => pending(ep), (v) => v.length > 0);

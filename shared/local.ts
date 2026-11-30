@@ -155,11 +155,12 @@ export class LocalDb {
       case '/stats/countries': return q.from && q.to ? this.countries(q.from, q.to) : undefined;
       case '/stats/months': return this.months(q, utcToday);
       case '/budgets': {
-        const today = DAY.test(q.today ?? '') ? q.today : utcToday;
+        // Come il server: senza la data dell'app vale il giorno nel fuso del bilancio.
+        const today = DAY.test(q.today ?? '') ? q.today : zonedIso(now, this.extras.settings.timezone ?? 'Asia/Makassar').slice(0, 10);
         const month = /^\d{4}-\d{2}$/.test(q.month ?? '') ? q.month : today.slice(0, 7);
         return this.budgetView(month, today);
       }
-      case '/insights': return this.insights(DAY.test(q.today ?? '') ? q.today : utcToday);
+      case '/insights': return this.insights(DAY.test(q.today ?? '') ? q.today : zonedIso(now, this.extras.settings.timezone ?? 'Asia/Makassar').slice(0, 10));
       case '/recurring': return this.recurring(DAY.test(q.today ?? '') ? q.today : utcToday);
       case '/cards': return this.cards(now, q.month);
       case '/trips': return this.trips();

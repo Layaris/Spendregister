@@ -3,7 +3,8 @@
 import { Hono } from 'hono';
 import { accountInfo } from './auth';
 import { budgetView } from './budgets';
-import { uid, type AppEnv } from './lib';
+import { getTimeZone, uid, type AppEnv } from './lib';
+import { zonedIso } from '../shared/time';
 import { seedId } from './seed';
 import { findDuplicates, silentDevices, type Alert } from '../shared/insights';
 export { findDuplicates, type Alert };
@@ -22,7 +23,7 @@ const LIVE = "t.user_id = ?1 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL
 insightsApi.get('/', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
-  const today = DAY.test(c.req.query('today') ?? '') ? c.req.query('today')! : new Date().toISOString().slice(0, 10);
+  const today = DAY.test(c.req.query('today') ?? '') ? c.req.query('today')! : zonedIso(new Date(), await getTimeZone(c.env.DB, uid(c))).slice(0, 10);
   const features = (await accountInfo(db, u)).features;
   const out: { alerts: Alert[]; forecast: unknown; week: unknown } = { alerts: [], forecast: null, week: null };
 
