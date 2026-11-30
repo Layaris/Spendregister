@@ -368,3 +368,78 @@ describe('verifica 1 dic · Wallet', () => {
     expect((await c.get(`/api/transactions/${t.id}`)).json.amount_eur).toBe(-65_000);
   });
 });
+
+describe('verifica 1 dic · giroconti e modifiche', () => {
+  const importRows = async (c: Client, rows: any[]) => {
+    expect((await c.post('/api/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 })).status).toBe(200);
+    expect((await c.post('/api/backup/import/chunk', { mode: 'merge', table: 'transactions', rows, maps: {} })).status).toBe(200);
+  };
+  const leg = (id: string, account: string, amount: number, at: string, group: string) => ({
+    id, type: 'transfer', account_id: account, amount, currency: 'EUR', amount_eur: amount, fx_rate: 1, occurred_at: at, merchant: 'Giroconto', source: 'wallet', status: 'confirmed', transfer_group: group,
+  });
+  const atm = async (c: Client) => {
+    const url = await phone(c);
+    const banca = await acc(c, 'Banca', 'EUR', 500);
+    await c.post(url, { title: 'Nuova banca', text: 'Cash withdrawal 40.00 EUR ATM CENTRO', ref: `atm-${Math.random()}` });
+    const legs = (await items(c)).filter((t) => t.type === 'transfer');
+    const out = legs.find((t) => t.amount < 0);
+    const inn = legs.find((t) => t.amount > 0);
+    await c.put(`/api/transactions/${out.id}`, { account_id: banca });
+    return { out: out.id as string, inn: inn.id as string, banca, cash: inn.account_id as string };
+  };
+  const total = async (c: Client) => (await c.get('/api/bootstrap')).json.accounts.reduce((s: number, a: any) => s + a.balance, 0);
+
+  it('203 · il lato che entra non può restare senza conto', async () => {
+    const c = await guest();
+    const { inn } = await atm(c);
+    const before = await total(c);
+    expect((await c.put(`/api/transactions/${inn}`, { account_id: null })).status).toBe(400);
+    expect(await total(c)).toBe(before);
+  });
+  it('204 · due telefoni che spostano insieme i due lati sullo stesso conto: uno è rifiutato', async () => {
+    const [a, b] = await twoSessions();
+    for (let i = 0; i < Number(process.env.TRIES_204 ?? 40); i++) {
+      const { out, inn } = await atm(a);
+      const third = await acc(a, `Terzo ${i}`, 'EUR', 0);
+      await Promise.all([a.put(`/api/transactions/${out}`, { account_id: third }), b.put(`/api/transactions/${inn}`, { account_id: third })]);
+      const legs = (await items(a)).filter((t) => t.id === out || t.id === inn);
+      expect(legs[0].account_id).not.toBe(legs[1].account_id);
+    }
+  });
+  it('205 · cambiare l’ora dell’uscita di un giroconto con commissione (−105/+100) tiene l’accredito di 100 €', async () => {
+    const c = await guest();
+    const a = await acc(c, 'Origine', 'EUR', 500);
+    const b = await acc(c, 'Arrivo', 'EUR', 0);
+    await importRows(c, [leg('tx_205o', a, -105_000, '2026-11-20T10:00:00+08:00', 'trf_205'), leg('tx_205i', b, 100_000, '2026-11-20T10:00:00+08:00', 'trf_205')]);
+    const out = (await items(c)).find((t) => t.amount === -105_000);
+    expect(await total(c)).toBe(495_000);
+    await c.put(`/api/transactions/${out.id}`, { occurred_at: '2026-11-20T11:30:00+08:00' });
+    expect(await total(c)).toBe(495_000);
+    expect((await items(c)).find((t) => t.amount > 0).amount).toBe(100_000);
+  });
+  it('227 · cambiare l’ora dell’uscita non sposta l’accredito regolato in un altro giorno', async () => {
+    const c = await guest();
+    const a = await acc(c, 'Origine', 'EUR', 500);
+    const b = await acc(c, 'Arrivo', 'EUR', 0);
+    await importRows(c, [leg('tx_227o', a, -100_000, '2026-11-27T10:00:00+08:00', 'trf_227'), leg('tx_227i', b, 100_000, '2026-12-02T10:00:00+08:00', 'trf_227')]);
+    const out = (await items(c)).find((t) => t.amount < 0);
+    await c.put(`/api/transactions/${out.id}`, { occurred_at: '2026-11-27T11:00:00+08:00' });
+    expect((await items(c)).find((t) => t.amount > 0).occurred_at.slice(0, 10)).toBe('2026-12-02');
+    // Con le date uguali (prelievo) l'ora passa a entrambi, come prima.
+    const d = await guest();
+    const { out: o2, inn: i2 } = await atm(d);
+    await d.put(`/api/transactions/${o2}`, { occurred_at: '2026-11-25T08:00:00+08:00' });
+    expect((await d.get(`/api/transactions/${i2}`)).json.occurred_at).toBe('2026-11-25T08:00:00+08:00');
+  });
+  it('226 · cambiare l’ora della quota da 0 € non aggiunge un centesimo', async () => {
+    const c = await guest();
+    const id = (await c.post('/api/transactions', { amount: 0.02, currency: 'SGD', merchant: 'Caramelle', occurred_at: '2026-11-20 10:00:00' })).json.id;
+    const ids = (await c.post(`/api/transactions/${id}/split`, { parts: [{ amount: 0.01 }, { amount: 0.01 }] })).json.ids;
+    const parts = await items(c);
+    const sum = () => items(c).then((l) => l.reduce((s, t) => s + t.amount_eur, 0));
+    const before = await sum();
+    const zero = parts.find((t) => t.amount_eur === 0) ?? parts.find((t) => t.id === ids[1]);
+    await c.put(`/api/transactions/${zero.id}`, { occurred_at: '2026-11-20 10:30:00' });
+    expect(await sum()).toBe(before);
+  });
+});

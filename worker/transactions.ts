@@ -535,7 +535,12 @@ transactionsApi.put('/:id', async (c) => {
     // del giorno è diverso (caso 174: cambiare solo l'ora riscriveva 70 € in 65 €). Un movimento importato con il solo
     // controvalore (Wallet) ha il suo cambio implicito: euro / importo (caso 175).
     const ownRate = row.fx_rate ?? (row.amount && row.amount_eur && row.currency !== 'EUR' ? row.amount_eur / row.amount : null);
-    if (currency === row.currency && occurred.slice(0, 10) === row.occurred_at.slice(0, 10) && ownRate) {
+    const sameDay = occurred.slice(0, 10) === row.occurred_at.slice(0, 10);
+    if (currency === row.currency && amount === row.amount && sameDay) {
+      // Cambiata solo l'ora: il controvalore resta quello di prima, al centesimo (caso 226: una quota da 0 € diventava 0,01 €).
+      fx = { amount_eur: row.amount_eur, fx_rate: row.fx_rate, fx_date: row.fx_date };
+      if (fxMissing(row)) fx = null;
+    } else if (currency === row.currency && sameDay && ownRate) {
       fx = { amount_eur: currency === 'EUR' ? amount : roundMilli(amount * ownRate, 'EUR'), fx_rate: currency === 'EUR' ? 1 : ownRate, fx_date: row.fx_date ?? row.occurred_at.slice(0, 10) };
     } else fx = await convertToEur(db, amount, currency, occurred);
     if (fx) reasons = reasons.filter((r) => !r.startsWith(FX_MISSING));
@@ -554,6 +559,13 @@ transactionsApi.put('/:id', async (c) => {
     const other = await db.prepare('SELECT account_id FROM transactions WHERE user_id = ? AND transfer_group = ? AND id <> ? AND deleted_at IS NULL LIMIT 1')
       .bind(userId, row.transfer_group, id).first<{ account_id: string | null }>();
     if (b.account_id && other?.account_id === b.account_id) bad('I due lati dello spostamento devono stare su conti diversi');
+    // Il lato che entra ha bisogno del suo conto: senza, i soldi uscirebbero e basta (caso 203).
+    if (row.amount > 0 && !b.account_id) bad('Scegli il conto in cui entrano i soldi: uno spostamento senza arrivo toglierebbe soldi dal totale');
+    // Due dispositivi che spostano insieme i due lati sullo stesso conto: si controlla anche nell'istante della scrittura (caso 204).
+    if (b.account_id) {
+      guard.push('NOT EXISTS (SELECT 1 FROM transactions o WHERE o.user_id = ? AND o.transfer_group = ? AND o.id <> ? AND o.deleted_at IS NULL AND o.account_id = ?)');
+      guardVals.push(userId, row.transfer_group, id, b.account_id);
+    }
     // Prelievo da una fonte nuova: la coppia si conferma solo quando il lato che esce (negativo) ha il suo conto, non
     // cambiando il conto dei contanti (caso 170; caso 52).
     if (row.amount < 0 && b.account_id && reasons.includes(PICK_SOURCE)) {
@@ -587,12 +599,22 @@ transactionsApi.put('/:id', async (c) => {
   }
   const ownUpdate = db.prepare(`UPDATE transactions SET ${sets.join(', ')} WHERE id = ? AND user_id = ? AND deleted_at IS NULL${guard.map((g) => ` AND ${g}`).join('')}`)
     .bind(...vals, id, userId, ...guardVals);
-  const legUpdates = legs.map((o) => (o.currency === row.currency && o.currency === currency
-    ? db.prepare(`UPDATE transactions SET amount = ?, currency = ?, amount_eur = ?, fx_rate = ?, fx_date = ?, occurred_at = ?, occurred_utc = ?, status = ?, review_reason = ?, updated_at = ?
+  // L'altro lato segue importo e valuta solo se era davvero l'opposto (caso 205: una commissione −105/+100 diventava −105/+105)
+  // e la data solo se era la stessa (caso 227: un accredito regolato giorni dopo tornava al giorno dell'uscita).
+  const legUpdates: D1PreparedStatement[] = [];
+  for (const o of legs) {
+    const opposite = o.currency === row.currency && o.currency === currency && o.amount === -row.amount;
+    const sameDate = o.occurred_at.slice(0, 10) === row.occurred_at.slice(0, 10);
+    const when = sameDate ? occurred : o.occurred_at;
+    if (opposite && (amount !== row.amount || currency !== row.currency || when !== o.occurred_at)) {
+      legUpdates.push(db.prepare(`UPDATE transactions SET amount = ?, currency = ?, amount_eur = ?, fx_rate = ?, fx_date = ?, occurred_at = ?, occurred_utc = ?, status = ?, review_reason = ?, updated_at = ?
                   WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
-      .bind(-amount, currency, -(fx?.amount_eur ?? 0), fx?.fx_rate ?? null, fx?.fx_date ?? null, occurred, toUtc(occurred), status, reasons.join(' · ') || null, nowIso(), o.id, userId)
-    : db.prepare('UPDATE transactions SET occurred_at = ?, occurred_utc = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL')
-      .bind(occurred, toUtc(occurred), nowIso(), o.id, userId)));
+        .bind(-amount, currency, -(fx?.amount_eur ?? 0), fx?.fx_rate ?? null, fx?.fx_date ?? null, when, toUtc(when), status, reasons.join(' · ') || null, nowIso(), o.id, userId));
+    } else if (!opposite && sameDate && occurred !== row.occurred_at) {
+      legUpdates.push(db.prepare('UPDATE transactions SET occurred_at = ?, occurred_utc = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL')
+        .bind(occurred, toUtc(occurred), nowIso(), o.id, userId));
+    }
+  }
   try {
     const res = await db.batch([ownUpdate, db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END'), ...legUpdates]);
     void res;
