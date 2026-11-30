@@ -2,7 +2,9 @@
 
 export const BASE_CURRENCY = 'EUR';
 
-const ZERO_DECIMALS = new Set(['IDR', 'VND', 'JPY', 'KRW', 'CLP', 'ISK', 'PYG', 'UGX', 'XAF', 'XOF', 'LAK', 'MMK', 'KHR']);
+// Senza decimali per ISO 4217, più quelle che nella pratica non li usano mai (rupia, kip, kyat, riel).
+const ZERO_DECIMALS = new Set(['IDR', 'VND', 'JPY', 'KRW', 'CLP', 'ISK', 'PYG', 'UGX', 'XAF', 'XOF', 'XPF', 'LAK', 'MMK', 'KHR',
+  'BIF', 'DJF', 'GNF', 'KMF', 'RWF', 'VUV']);
 const THREE_DECIMALS = new Set(['BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND']);
 
 export function currencyDecimals(currency: string): number {
@@ -12,25 +14,56 @@ export function currencyDecimals(currency: string): number {
   return 2;
 }
 
-// Simboli e prefissi riconosciuti nelle notifiche. I più lunghi prima.
+// Simboli, sigle locali e nomi delle valute riconosciuti nelle notifiche. Un codice ISO scritto subito dopo vale più del
+// simbolo («Rs 500 LKR», «¥28.50 CNY»). Simboli usati da più valute: quella più probabile per chi viaggia in Asia
+// (₨ e Rs rupia indiana, peso filippino), il codice ISO dopo lo corregge. Restano fuori le sigle che sono anche parole
+// comuni («kr», «L», «K», «R», «lei», «sol», «won», «real», «peso», «franco»).
 export const CURRENCY_TOKENS: Array<[string, string]> = [
-  ['US$', 'USD'], ['S$', 'SGD'], ['A$', 'AUD'], ['HK$', 'HKD'], ['NZ$', 'NZD'],
-  ['Rp.', 'IDR'], ['Rp', 'IDR'], ['RM', 'MYR'], ['€', 'EUR'], ['£', 'GBP'], ['฿', 'THB'],
-  ['₫', 'VND'], ['₱', 'PHP'], ['¥', 'JPY'], ['₩', 'KRW'], ['₹', 'INR'], ['$', 'USD'],
+  ['US$', 'USD'], ['S$', 'SGD'], ['SG$', 'SGD'], ['A$', 'AUD'], ['AU$', 'AUD'], ['HK$', 'HKD'], ['NZ$', 'NZD'], ['NT$', 'TWD'],
+  ['CA$', 'CAD'], ['C$', 'CAD'], ['MX$', 'MXN'], ['R$', 'BRL'], ['B$', 'BND'], ['E£', 'EGP'], ['S/', 'PEN'],
+  ['Rp.', 'IDR'], ['Rp', 'IDR'], ['RM', 'MYR'], ['RMB', 'CNY'], ['Rs.', 'INR'], ['Rs', 'INR'], ['Dhs', 'AED'], ['Dh', 'AED'],
+  ['د.إ', 'AED'], ['ر.س', 'SAR'], ['TL', 'TRY'], ['zł', 'PLN'], ['Kč', 'CZK'], ['Ft', 'HUF'], ['Ks', 'MMK'],
+  ['€', 'EUR'], ['£', 'GBP'], ['฿', 'THB'], ['₫', 'VND'], ['đ', 'VND'], ['₱', 'PHP'], ['¥', 'JPY'], ['円', 'JPY'], ['元', 'CNY'],
+  ['₩', 'KRW'], ['원', 'KRW'], ['₹', 'INR'], ['₨', 'INR'], ['₺', 'TRY'], ['₽', 'RUB'], ['₴', 'UAH'], ['₪', 'ILS'], ['₦', 'NGN'],
+  ['₸', 'KZT'], ['₾', 'GEL'], ['₼', 'AZN'], ['₡', 'CRC'], ['₲', 'PYG'], ['₭', 'LAK'], ['៛', 'KHR'], ['₮', 'MNT'], ['৳', 'BDT'],
+  ['﷼', 'SAR'], ['$', 'USD'],
+];
+/** Nomi delle valute, in maiuscolo o minuscolo («12 euro», «5 dollari», «100 baht»). */
+export const CURRENCY_WORDS: Array<[string, string]> = [
+  ['euro', 'EUR'], ['euros', 'EUR'], ['dollar', 'USD'], ['dollars', 'USD'], ['dollaro', 'USD'], ['dollari', 'USD'],
+  ['rupiah', 'IDR'], ['ringgit', 'MYR'], ['baht', 'THB'], ['dong', 'VND'], ['pesos', 'PHP'],
+  ['kip', 'LAK'], ['riel', 'KHR'], ['riels', 'KHR'], ['kyat', 'MMK'], ['taka', 'BDT'], ['rupee', 'INR'], ['rupees', 'INR'],
+  ['rupia', 'INR'], ['rupie', 'INR'], ['yen', 'JPY'], ['yuan', 'CNY'], ['renminbi', 'CNY'], ['pound', 'GBP'],
+  ['pounds', 'GBP'], ['sterlina', 'GBP'], ['sterline', 'GBP'], ['franc', 'CHF'], ['francs', 'CHF'],
+  ['franchi', 'CHF'], ['dirham', 'AED'], ['dirhams', 'AED'], ['riyal', 'SAR'], ['riyals', 'SAR'], ['shekel', 'ILS'],
+  ['shekels', 'ILS'], ['zloty', 'PLN'], ['forint', 'HUF'], ['lira', 'TRY'], ['lire', 'TRY'], ['ruble', 'RUB'],
+  ['rubles', 'RUB'], ['rublo', 'RUB'], ['rubli', 'RUB'], ['rand', 'ZAR'], ['reais', 'BRL'], ['kronor', 'SEK'],
 ];
 
-const ISO_CODES = [
-  'EUR', 'USD', 'GBP', 'CHF', 'IDR', 'SGD', 'MYR', 'THB', 'VND', 'PHP', 'JPY', 'KRW', 'AUD', 'NZD',
-  'HKD', 'CNY', 'INR', 'TWD', 'CAD', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'AED', 'TRY', 'BRL', 'MXN',
-  'LAK', 'KHR', 'MMK', 'LKR', 'NPR', 'BHD', 'KWD', 'OMR', 'JOD',
-];
+// Tutte le valute in corso (ISO 4217).
+const ISO_CODES = (
+  'AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP ' +
+  'CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS ' +
+  'INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU ' +
+  'MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK ' +
+  'SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD ' +
+  'XOF XPF YER ZAR ZMW ZWL'
+).split(' ');
 export const KNOWN_CURRENCIES = new Set(ISO_CODES);
+/** Codici che in minuscolo sono parole comuni («all», «top», «try», «pen»…): valgono solo scritti in maiuscolo. */
+export const WORDLIKE_CODES = new Set(['ALL', 'BAM', 'BOB', 'COP', 'CUP', 'GEL', 'MAD', 'MOP', 'PEN', 'RUB', 'SOS', 'TOP', 'TRY', 'NAD', 'MUR',
+  'ANG', 'DOP', 'ERN']);
+/** Codici che nelle notifiche indonesiane sono altro (Bank BTN, BSD City): mai valute, neanche in maiuscolo. */
+export const NOT_CURRENCY = new Set(['BTN', 'BSD']);
 
 export function currencyFromToken(token: string): string | null {
   const t = token.trim();
   const upper = t.toUpperCase();
-  if (/^[A-Z]{3}$/.test(upper) && KNOWN_CURRENCIES.has(upper)) return upper;
-  for (const [sym, code] of CURRENCY_TOKENS) if (t === sym || upper === sym.toUpperCase()) return code;
+  if (/^[A-Z]{3}$/.test(upper) && KNOWN_CURRENCIES.has(upper) && !NOT_CURRENCY.has(upper) && (t === upper || !WORDLIKE_CODES.has(upper))) return upper;
+  for (const [sym, code] of CURRENCY_TOKENS) if (t === sym) return code;
+  for (const [sym, code] of CURRENCY_TOKENS) if (upper === sym.toUpperCase()) return code;
+  const lower = t.toLowerCase();
+  for (const [word, code] of CURRENCY_WORDS) if (lower === word) return code;
   return null;
 }
 

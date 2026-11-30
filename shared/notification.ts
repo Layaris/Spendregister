@@ -1,5 +1,5 @@
 // Lettura delle notifiche di pagamento: lettori salvati per app, poi lettura generica.
-import { amountAppearsInText, currencyFromToken, parseAmount } from './money';
+import { amountAppearsInText, CURRENCY_TOKENS, CURRENCY_WORDS, currencyFromToken, KNOWN_CURRENCIES, NOT_CURRENCY, parseAmount, WORDLIKE_CODES } from './money';
 
 export type Direction = 'expense' | 'income';
 
@@ -32,8 +32,17 @@ export interface AiHint {
   category?: string | null;
 }
 
-const CURRENCY_ALT =
-  'US\\$|S\\$|A\\$|HK\\$|NZ\\$|Rp\\.?|RM|€|£|฿|₫|₱|¥|₩|₹|\\$|[A-Z]{3}';
+// Simboli e sigle (i più lunghi prima), nomi delle valute in maiuscolo o minuscolo, codici ISO in maiuscolo e, tranne
+// quelli che sono anche parole («all», «top», «try»…), in minuscolo: la tastiera dell'iPhone spesso scrive «usd» o «Usd».
+const escapeToken = (t: string) => t.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+const anyCase = (w: string) => [...w].map((ch) => (ch.toUpperCase() === ch.toLowerCase() ? escapeToken(ch) : `[${ch.toUpperCase()}${ch.toLowerCase()}]`)).join('');
+const longestFirst = (a: string, b: string) => b.length - a.length;
+const CURRENCY_ALT = [
+  ...CURRENCY_TOKENS.map(([t]) => t).sort(longestFirst).map(escapeToken),
+  ...CURRENCY_WORDS.map(([w]) => w).sort(longestFirst).map(anyCase),
+  '[A-Z]{3}',
+  ...[...KNOWN_CURRENCIES].filter((c) => !WORDLIKE_CODES.has(c) && !NOT_CURRENCY.has(c)).map(anyCase),
+].join('|');
 const NUMBER = '\\d[\\d.,\\u00A0\\u202F\'’ ]*\\d|\\d';
 const PREFIX_RE = new RegExp(`(?:^|[^A-Za-z])(${CURRENCY_ALT})\\s?(${NUMBER})`, 'g');
 const SUFFIX_RE = new RegExp(`(${NUMBER})\\s?(${CURRENCY_ALT})(?![A-Za-z])`, 'g');

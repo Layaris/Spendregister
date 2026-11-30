@@ -509,3 +509,52 @@ describe('audit 30 nov · importi scritti nei conti (caso 46)', async () => {
     expect(parseSignedAmount('abc', 'EUR')).toBeNull();
   });
 });
+
+describe('valute in ogni forma (30 nov 2026: «12 usd coffee» non letto)', () => {
+  const cur = (t: string) => { const p = parseGeneric(t); return p && [p.amount, p.currency]; };
+  it('il caso del proprietario: codice in minuscolo dal comando iPhone', () => {
+    expect(parseGeneric('ntfy.sh/23-usd-reload\n\n12 usd coffee')).toMatchObject({ amount: 12, currency: 'USD', merchant: 'coffee' });
+  });
+  it('tutti i codici ISO, in maiuscolo, minuscolo o con la sola iniziale', () => {
+    for (const t of ['12 USD', '12 usd', '12 Usd', '12usd', 'usd 12', 'USD12']) expect(cur(`Pagato ${t} a Bar`)).toEqual([12, 'USD']);
+    expect(cur('Paid 45.000 cop at Tienda')).toBeNull(); // «cop» in minuscolo è una parola
+    expect(cur('Paid 45.000 COP at Tienda')).toEqual([45000, 'COP']);
+    expect(cur('Paid 1,250.50 zar')).toEqual([1250.5, 'ZAR']);
+    expect(cur('Pagamento 3.500 isk')).toEqual([3500, 'ISK']);
+    expect(cur('Paid 12,50 Sek Ica')).toEqual([12.5, 'SEK']);
+    expect(cur('Spent 200 KES at Java House')).toEqual([200, 'KES']);
+    expect(cur('Pagato 9,90 chf')).toEqual([9.9, 'CHF']);
+    expect(cur('Paid 100 Try')).toBeNull(); // «try» non è la lira turca se non in maiuscolo
+    expect(cur('Paid 100 TRY')).toEqual([100, 'TRY']);
+    expect(cur('Transfer BTN 1234567 sebesar Rp 50.000')).toEqual([50000, 'IDR']); // Bank BTN non è una valuta
+  });
+  it('simboli e sigle locali', () => {
+    const cases: Array<[string, number, string]> = [
+      ['Pagato €12,50 a Bar', 12.5, 'EUR'], ['Paid £8 at Pret', 8, 'GBP'], ['Paid ฿250 at 7-Eleven', 250, 'THB'],
+      ['Paid 50.000₫ at Pho', 50000, 'VND'], ['Paid 50.000đ at Pho', 50000, 'VND'], ['Paid ₱500 at Jollibee', 500, 'PHP'],
+      ['Paid ¥1,200 at Lawson', 1200, 'JPY'], ['Paid ₩15,000 at GS25', 15000, 'KRW'], ['Paid ₹450 at Cafe', 450, 'INR'],
+      ['Paid ₺120 at Simit', 120, 'TRY'], ['Paid 120 TL at Simit', 120, 'TRY'], ['Paid ₽300', 300, 'RUB'], ['Paid ₴200', 200, 'UAH'],
+      ['Paid ₪40 at Aroma', 40, 'ILS'], ['Paid ₦5,000', 5000, 'NGN'], ['Paid ₸2,000', 2000, 'KZT'], ['Paid ₾30', 30, 'GEL'],
+      ['Paid ₭50,000 at Joma', 50000, 'LAK'], ['Paid ៛4,000', 4000, 'KHR'], ['Paid ৳500', 500, 'BDT'], ['Paid ₮10,000', 10000, 'MNT'],
+      ['Paid S$12.40 at Toast Box', 12.4, 'SGD'], ['Paid RM 15.90 at Mamak', 15.9, 'MYR'], ['Rp 50.000 Indomaret', 50000, 'IDR'],
+      ['Paid R$25,00 na Padaria', 25, 'BRL'], ['Paid NT$150 at 7-Eleven', 150, 'TWD'], ['Paid HK$88 at Maxim', 88, 'HKD'],
+      ['Paid A$20 at Woolies', 20, 'AUD'], ['Paid NZ$20', 20, 'NZD'], ['Paid C$15 at Tim Hortons', 15, 'CAD'],
+      ['Paid MX$200 at Oxxo', 200, 'MXN'], ['Zapłacono 45,99 zł Biedronka', 45.99, 'PLN'], ['Zaplaceno 120 Kč Albert', 120, 'CZK'],
+      ['Fizetve 2500 Ft Spar', 2500, 'HUF'], ['Paid Dhs 45 at Carrefour', 45, 'AED'], ['Paid 3,000 Ks at Shop', 3000, 'MMK'],
+      ['Paid Rs 500 at Cargills', 500, 'INR'], ['Paid Rs 500 LKR at Cargills', 500, 'LKR'], ['Paid 28 元 at 瑞幸', 28, 'CNY'],
+      ['Paid RMB 28 at Luckin', 28, 'CNY'], ['Paid 1,200円 at Lawson', 1200, 'JPY'], ['Paid S/ 35 at Tambo', 35, 'PEN'],
+      ['Paid $12 at Starbucks', 12, 'USD'], ['Paid US$12 at Starbucks', 12, 'USD'],
+    ];
+    for (const [t, amount, currency] of cases) expect([t, cur(t)]).toEqual([t, [amount, currency]]);
+  });
+  it('nomi delle valute', () => {
+    expect(cur('spesa 12 dollari bar')).toEqual([12, 'USD']);
+    expect(cur('Pagato 7,50 euro da Mario')).toEqual([7.5, 'EUR']);
+    expect(cur('Paid 100 Baht massage')).toEqual([100, 'THB']);
+    expect(cur('50000 rupiah warung')).toEqual([50000, 'IDR']);
+    expect(cur('20 ringgit makan')).toEqual([20, 'MYR']);
+    expect(cur('Paid 500 pesos at Jollibee')).toEqual([500, 'PHP']);
+    expect(cur('peso 5 kg 12 euro')).toEqual([12, 'EUR']); // «peso» italiano non è una valuta
+    expect(cur('Pagato da lei 20 €')).toEqual([20, 'EUR']);
+  });
+});
