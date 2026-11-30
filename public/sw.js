@@ -1,14 +1,24 @@
 // Copia dei file dell'app sul telefono, così si apre anche senza rete (i dati arrivano dalla copia locale di api.ts).
 // Pagine: prima la rete, la copia solo se manca. File con l'impronta nel nome (/assets/…): dalla copia, non cambiano mai.
 // L'API non passa mai di qui.
-const CACHE = 'ledgy-app-v2';
+// Vite antepone la lista dei file e l'impronta della build al worker distribuito.
+const build = self.LEDGY_BUILD ?? { revision: 'dev', files: ['/'] };
+const CACHE = 'ledgy-app-' + build.revision;
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/theme.js', '/manifest.webmanifest', '/icon.svg'])).then(() => self.skipWaiting()));
+  e.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    await cache.addAll(build.files.map((path) => new Request(path, { cache: 'reload' })));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (e) => {
-  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => key.startsWith('ledgy-app-') && key !== CACHE).map((key) => caches.delete(key)));
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener('fetch', (e) => {
@@ -16,16 +26,27 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
   if (url.pathname.startsWith('/assets/')) {
-    e.respondWith(caches.match(req).then((hit) => hit || fetch(req).then((res) => {
-      if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
+    e.respondWith((async () => {
+      const cache = await caches.open(CACHE);
+      const hit = await cache.match(req);
+      if (hit) return hit;
+      const res = await fetch(req);
+      if (res.ok) await cache.put(req, res.clone()).catch(() => {});
       return res;
-    })));
+    })());
     return;
   }
-  e.respondWith(fetch(req).then((res) => {
-    if (res.ok && (req.mode === 'navigate' || url.pathname === '/theme.js')) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req.mode === 'navigate' ? '/' : req, copy)); }
-    return res;
-  }).catch(() => caches.match(req.mode === 'navigate' ? '/' : req).then((hit) => hit || Response.error())));
+  e.respondWith((async () => {
+    const navigate = req.mode === 'navigate';
+    let response;
+    try {
+      response = await fetch(req);
+      if (response.status < 500) return response;
+    } catch { /* usa la copia installata */ }
+    // L'HTML offline appartiene sempre ai bundle installati, anche durante un aggiornamento interrotto.
+    const cache = await caches.open(CACHE);
+    return (await cache.match(navigate ? '/' : req)) || response || Response.error();
+  })());
 });
 
 // Notifiche: il server manda una spinta vuota; qui si chiede cosa mostrare (l'iscrizione fa da chiave).

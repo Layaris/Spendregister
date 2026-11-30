@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkMovementsAndBudget } from './movimenti-budget.mjs';
 import { checkManualEntry } from './manual-entry.mjs';
+import { checkOfflineStart } from './offline-start.mjs';
 
 // Playwright può essere installato globalmente: lo si cerca anche in NODE_PATH.
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -26,12 +27,22 @@ const browser = await chromium.launch({ executablePath: process.env.E2E_CHROMIUM
 const page = await browser.newPage({ viewport: { width: 390, height: 844 }, acceptDownloads: true, colorScheme: 'dark' });
 const errors = [];
 page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
-page.on('console', (m) => { if (m.type() === 'error' && !/\b(401|409)\b/.test(m.text())) errors.push(`console: ${m.text()}`); });
+const recordConsole = (m) => { if (m.type() === 'error' && !/\b(401|409)\b/.test(m.text())) errors.push(`console: ${m.text()}`); };
+page.on('console', recordConsole);
 
 await page.goto(BASE);
 await page.waitForSelector('.tabbar');
 check(await page.isVisible('text=Stai usando Ledgy senza account'), "si usa subito, senza account, con l'invito a crearlo");
 check(await page.evaluate(() => getComputedStyle(document.body).backgroundColor) === 'rgb(224, 231, 218)', 'tema chiaro (Salvia) anche col telefono in modalità scura');
+
+// I messaggi di console da richieste senza rete sono previsti in questa prova.
+page.off('console', recordConsole);
+try {
+  await checkOfflineStart(page);
+  check(true, 'dalla prima visita ospite riapre senza rete, registra e sincronizza una volta sola');
+} finally {
+  page.on('console', recordConsole);
+}
 
 // Dati di prova inviati come farebbe un telefono.
 const api = (path, init) => page.evaluate(async ([p, i]) => { const r = await fetch(p, i); return r.json(); }, [path, init]);

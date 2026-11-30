@@ -37,8 +37,10 @@ export function App() {
     setState('checking');
     try {
       await api('/me').catch(async (e) => {
-        if (e instanceof ApiError && e.status === 401) await api('/guest', { method: 'POST' });
-        else throw e;
+        if (!(e instanceof ApiError) || e.status !== 401) throw e;
+        await api('/guest', { method: 'POST' });
+        // Anche al primo avvio da ospite serve una lettura riuscita per il prossimo ingresso offline.
+        await api('/me');
       });
       setGeneration((g) => g + 1);
       setState('ready');
