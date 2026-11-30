@@ -114,8 +114,10 @@ export function CategorySheet({ value, kind, onPick, onClose }: { value: string 
   const norm = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   const match = (s: string) => !q || norm(s).includes(norm(q));
   const groups = store.categories.filter((c) => !c.parent_id && (kind === 'all' || c.kind === kind));
+  const creating = useRef(false);
   const create = async () => {
-    if (!name.trim()) return;
+    if (!name.trim() || creating.current) return;
+    creating.current = true;
     setError(null);
     try {
       const parent = adding === 'root' ? null : adding;
@@ -126,6 +128,8 @@ export function CategorySheet({ value, kind, onPick, onClose }: { value: string 
       onPick(r.id);
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      creating.current = false;
     }
   };
   const addForm = (

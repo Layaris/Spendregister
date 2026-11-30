@@ -1113,3 +1113,126 @@ describe('audit 30 nov · saldo della Home', () => {
     void a; void cash;
   });
 });
+
+describe('audit 30 nov · regole e revisione', () => {
+  const preview = async (c: Client, definition: unknown) => (await c.post('/api/rules/preview', { definition })).json;
+  it('107 · un’entrata senza cambio accetta solo categorie di entrata', async () => {
+    const c = await guest();
+    const o = await own(c);
+    const t = (await c.post('/api/transactions', { type: 'income', amount: 18, currency: 'CHF', merchant: 'Rimborso' })).json.id;
+    const wrong = await c.post(`/api/transactions/${t}/confirm`, { category_id: o.cat_food_restaurant });
+    expect(wrong.status).toBe(400);
+    expect((await c.post(`/api/transactions/${t}/confirm`, { category_id: o.cat_income_refund })).status).toBe(200);
+  });
+  it('114 · «testo della notifica» e «app o carta» danno lo stesso esito dal vivo e sullo storico', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    await send(c, url, { app: 'com.revolut.revolut', title: 'Revolut', text: 'Paid 12.00 EUR at TesseraNord Bar', ref: 'r114a' });
+    const byText = { conditions: [{ field: 'text', op: 'contains', value: 'TesseraNord' }], actions: {} };
+    expect((await preview(c, byText)).matched).toBe(1);
+    const byApp = { conditions: [{ field: 'app', op: 'equals', value: 'com.revolut.revolut' }], actions: {} };
+    expect((await preview(c, byApp)).matched).toBe(1);
+    const card = (await items(c))[0].card;
+    expect((await preview(c, { conditions: [{ field: 'app', op: 'equals', value: card }], actions: {} })).matched).toBe(1);
+  });
+  it('115 · la regola che rinomina il negozio vale anche per l’inserimento a mano', async () => {
+    const c = await guest();
+    const o = await own(c);
+    await c.post('/api/rules', { name: 'Zoe', definition: { conditions: [{ field: 'merchant', op: 'contains', value: 'zoe' }], actions: { merchant: 'Libreria Zoe', category_id: o.cat_shop, labels: ['libri'] } } });
+    const id = (await c.post('/api/transactions', { amount: 9, currency: 'EUR', merchant: 'zoe srl', occurred_at: '2026-11-20 10:00:00' })).json.id;
+    const t = (await c.get(`/api/transactions/${id}`)).json;
+    expect(t).toMatchObject({ merchant: 'Libreria Zoe', category_id: o.cat_shop });
+    expect(t.labels).toEqual(['libri']);
+  });
+  it('117 · una soglia non numerica si rifiuta; «maggiore di 2,50» esclude 2,50', async () => {
+    const c = await guest();
+    const o = await own(c);
+    for (const value of [null, 'quattro', '']) {
+      expect((await c.post('/api/rules', { name: 'X', definition: { conditions: [{ field: 'amount_eur', op: 'gt', value }], actions: { category_id: o.cat_shop } } })).status).toBe(400);
+    }
+    for (const a of [1, 2.5, 3]) await c.post('/api/transactions', { amount: a, currency: 'EUR', merchant: `Soglia ${a}`, category_id: o.cat_food_bar, occurred_at: '2026-11-20 10:00:00' });
+    const r = await preview(c, { conditions: [{ field: 'amount_eur', op: 'gt', value: 2.5 }, { field: 'merchant', op: 'starts', value: 'Soglia' }], actions: { category_id: o.cat_shop } });
+    expect(r.matched).toBe(1);
+  });
+  it('118 · con il cambio ignoto le soglie in euro non scattano; con uno zero vero sì', async () => {
+    const c = await guest();
+    const o = await own(c);
+    await c.post('/api/rules', { name: 'Piccole', definition: { conditions: [{ field: 'amount_eur', op: 'lt', value: 2 }], actions: { category_id: o.cat_shop } } });
+    const vnd = (await c.post('/api/transactions', { amount: 1_000_000, currency: 'VND', merchant: 'Pho 118', occurred_at: '2026-11-20 10:00:00' })).json.id;
+    const idr = (await c.post('/api/transactions', { amount: 10, currency: 'IDR', merchant: 'Parcheggio 118', occurred_at: '2026-11-20 10:00:00' })).json.id;
+    expect((await c.get(`/api/transactions/${vnd}`)).json.category_id).not.toBe(o.cat_shop);
+    expect((await c.get(`/api/transactions/${idr}`)).json.category_id).toBe(o.cat_shop);
+    const r = await preview(c, { conditions: [{ field: 'amount_eur', op: 'lt', value: 2 }, { field: 'merchant', op: 'contains', value: '118' }], actions: { category_id: o.cat_shop } });
+    expect(r.matched).toBe(1);
+  });
+  it('125 · «il negozio è uguale a» trova lo stesso negozio, dal vivo e sullo storico', async () => {
+    const c = await guest();
+    const o = await own(c);
+    await c.post('/api/transactions', { amount: 3, currency: 'EUR', merchant: 'Modulo Qilin', occurred_at: '2026-11-20 10:00:00' });
+    const def = { conditions: [{ field: 'merchant', op: 'equals', value: 'Modulo Qilin' }], actions: { category_id: o.cat_food_bar } };
+    expect((await preview(c, def)).matched).toBe(1);
+    await c.post('/api/rules', { name: 'Qilin', definition: def });
+    const id = (await c.post('/api/transactions', { amount: 4, currency: 'EUR', merchant: 'Modulo Qilin', occurred_at: '2026-11-21 10:00:00' })).json.id;
+    expect((await c.get(`/api/transactions/${id}`)).json.category_id).toBe(o.cat_food_bar);
+  });
+});
+
+describe('audit 30 nov · preferiti e categorie', () => {
+  it('119 · un movimento nuovo non va su un conto archiviato', async () => {
+    const c = await guest();
+    const acc = (await c.post('/api/accounts', { name: 'Vecchio', currency: 'EUR', initial_balance: 0 })).json.id;
+    await c.put(`/api/accounts/${acc}`, { archived: true });
+    expect((await c.post('/api/transactions', { amount: 18.75, currency: 'EUR', merchant: 'Preferito', account_id: acc })).status).toBe(400);
+  });
+  it('123 · eliminando una categoria seguono la sostituta preferiti, budget, ricorrenti e scelte da rivedere', async () => {
+    const c = await guest();
+    const o = await own(c);
+    const old = (await c.post('/api/categories', { name: 'Da togliere', kind: 'expense' })).json.id;
+    await c.post('/api/favorites', { name: 'Fav', type: 'expense', amount: 5, currency: 'EUR', category_id: old });
+    await c.put('/api/budgets', { category_id: old, amount: 50_000 });
+    await c.post('/api/recurring', { merchant: 'Rata 123', period: 'month', every: 1, amount_eur: -15_000, category_id: old, last_date: '2026-11-01' });
+    await c.post('/api/rules', { name: 'Chiedi', definition: { conditions: [{ field: 'merchant', op: 'contains', value: 'scelta123' }], actions: { ask: [old, o.cat_food_bar] } } });
+    const t = (await c.post('/api/transactions', { amount: 14, currency: 'EUR', merchant: 'scelta123' })).json.id;
+    expect((await c.del(`/api/categories/${old}?into=${o.cat_shop}`)).status).toBe(200);
+    expect((await c.get('/api/favorites')).json.items[0].category_id).toBe(o.cat_shop);
+    expect((await c.get('/api/budgets?month=2026-11&today=2026-11-15')).json.categories.map((b: any) => b.category_id)).toEqual([o.cat_shop]);
+    const rec = (await c.get('/api/recurring')).json.confirmed.find((r: any) => r.merchant === 'Rata 123');
+    expect(rec.category_id).toBe(o.cat_shop);
+    const tx = (await c.get(`/api/transactions/${t}`)).json;
+    expect(tx.review_choices.includes(old)).toBe(false);
+  });
+  it('124 · le categorie spente e i conti archiviati tengono il nome per lo storico (server e telefono)', async () => {
+    const c = await guest();
+    const cat = (await c.post('/api/categories', { name: 'Farmacia locale', kind: 'expense' })).json.id;
+    await c.put(`/api/categories/${cat}`, { archived: true });
+    const acc = (await c.post('/api/accounts', { name: 'Conto chiuso', currency: 'EUR', initial_balance: 0 })).json.id;
+    await c.put(`/api/accounts/${acc}`, { archived: true });
+    const b = await same(c, '/bootstrap');
+    expect(b.archived_categories.find((x: any) => x.id === cat).name).toBe('Farmacia locale');
+    expect(b.archived_accounts.find((x: any) => x.id === acc).name).toBe('Conto chiuso');
+  });
+  it('127 · due «Crea» insieme fanno una sola categoria; un nome diverso ne fa un’altra', async () => {
+    const c = await guest();
+    const [a, b] = await Promise.all([c.post('/api/categories', { name: 'Doppio orto', kind: 'expense' }), c.post('/api/categories', { name: 'Doppio orto', kind: 'expense' })]);
+    expect(a.json.id).toBe(b.json.id);
+    const cats = (await c.get('/api/bootstrap')).json.categories.filter((x: any) => x.name === 'Doppio orto');
+    expect(cats).toHaveLength(1);
+  });
+  it('128 · «CAFFÈ» e «caffè» sono la stessa etichetta', async () => {
+    const c = await guest();
+    const t1 = (await c.post('/api/transactions', { amount: 1, currency: 'EUR', merchant: 'A', labels: ['CAFFÈ', 'SPORT'] })).json.id;
+    const t2 = (await c.post('/api/transactions', { amount: 1, currency: 'EUR', merchant: 'B', labels: ['caffè', 'sport'] })).json.id;
+    const labels = (await c.get('/api/bootstrap')).json.labels;
+    expect(labels).toHaveLength(2);
+    void t1; void t2;
+  });
+  it('129 · una sottocategoria attiva non si sposta sotto un gruppo spento', async () => {
+    const c = await guest();
+    const off = (await c.post('/api/categories', { name: 'Gruppo spento', kind: 'expense' })).json.id;
+    await c.put(`/api/categories/${off}`, { archived: true });
+    const on = (await c.post('/api/categories', { name: 'Gruppo acceso', kind: 'expense' })).json.id;
+    const child = (await c.post('/api/categories', { name: 'Manuali dei corsi', kind: 'expense', parent_id: on })).json.id;
+    expect((await c.put(`/api/categories/${child}`, { parent_id: off })).status).toBe(400);
+    expect((await c.post('/api/categories', { name: 'Figlia', kind: 'expense', parent_id: off })).status).toBe(400);
+  });
+});

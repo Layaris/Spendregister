@@ -159,8 +159,8 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const card = source && source.card != null ? source.card || null : parsed.bank ?? appLabel(p.app);
 
   const rules = await classify(db, userId, {
-    merchant, merchant_raw: merchantRaw, text, app: p.app ?? null, currency: parsed.currency, account_id: null,
-    amount_eur: (conv?.amount_eur ?? 0) / 1000, occurred_at: occurred, source: 'capture',
+    merchant, merchant_raw: merchantRaw, text, app: p.app ?? null, card, currency: parsed.currency, account_id: null,
+    amount_eur: (conv?.amount_eur ?? 0) / 1000, amount_known: parsed.currency === 'EUR' || !!conv, occurred_at: occurred, source: 'capture',
   }, parsed.direction, [hint?.category, text]);
   if (rules.ignore) {
     await save('ignored', `Ignorata dalla regola ${rules.matched.join(', ')}`);

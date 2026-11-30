@@ -56,6 +56,10 @@ export interface RuleInput {
   amount_eur: number;
   occurred_at: string;
   source: string;
+  /** Carta o banca del movimento: «L'app o carta» confronta app e carta, dal vivo e sullo storico (caso 114). */
+  card?: string | null;
+  /** false se il controvalore in euro non si conosce (cambio mancante): soglie e fasce non si valutano (caso 118). */
+  amount_known?: boolean;
 }
 
 export interface RuleResult {
@@ -70,16 +74,21 @@ export interface RuleResult {
   matched: string[];
 }
 
-function fieldValue(input: RuleInput, field: ConditionField): string | number | null {
+function fieldValue(input: RuleInput, field: ConditionField): string | number | string[] | null {
   // occurred_at conserva il fuso del telefono: giorno e ora si leggono dalla stringa.
   const d = new Date(`${input.occurred_at.slice(0, 10)}T00:00:00Z`);
   switch (field) {
-    case 'merchant':
-      return [input.merchant, input.merchant_raw].filter(Boolean).join(' | ');
+    case 'merchant': {
+      // Nome e nome originale si confrontano uno per uno: «è uguale a» funziona su ciascuno (caso 125).
+      const all = [input.merchant, input.merchant_raw].filter((x): x is string => !!x);
+      return all.length ? all : null;
+    }
     case 'text':
       return input.text;
-    case 'app':
-      return input.app;
+    case 'app': {
+      const all = [input.app, input.card].filter((x): x is string => !!x);
+      return all.length ? all : null;
+    }
     case 'currency':
       return input.currency;
     case 'account':
@@ -96,8 +105,17 @@ function fieldValue(input: RuleInput, field: ConditionField): string | number | 
 }
 
 export function matchCondition(c: Condition, input: RuleInput): boolean {
+  if (c.field === 'amount_eur' && input.amount_known === false) return false;
   const v = fieldValue(input, c.field);
   if (v == null) return c.op === 'not_contains';
+  if (Array.isArray(v)) {
+    // Più valori (nome e nome originale, app e carta): «non contiene» vale se nessuno contiene, il resto se uno basta.
+    return c.op === 'not_contains' ? v.every((x) => matchOne(c, x)) : v.some((x) => matchOne(c, x));
+  }
+  return matchOne(c, v);
+}
+
+function matchOne(c: Condition, v: string | number): boolean {
   if (['lt', 'lte', 'gt', 'gte', 'between'].includes(c.op)) {
     const n = Number(v);
     const a = Number(c.value);
@@ -146,7 +164,7 @@ export function evaluateRules(rules: Rule[], original: RuleInput): RuleResult {
   for (const rule of sorted) {
     if (!ruleMatches(rule, input)) continue;
     out.matched.push(rule.id);
-    const band = bandFor(rule.definition.bands, input.amount_eur);
+    const band = input.amount_known === false ? null : bandFor(rule.definition.bands, input.amount_eur);
     const actions: RuleActions = { ...rule.definition.actions, ...(band?.actions ?? {}) };
     if (actions.merchant && !out.merchant) {
       out.merchant = actions.merchant;

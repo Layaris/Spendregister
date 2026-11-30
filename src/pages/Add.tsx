@@ -99,12 +99,17 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
   const useFav = (f: Favorite) => {
     setKind(f.type);
     setCurrency(f.currency);
-    setMerchant(f.merchant ?? f.name);
-    setCategory(f.category_id);
-    if (f.account_id) setAccount(f.account_id);
+    // Il nome del preferito non è un negozio: senza negozio il campo resta vuoto (caso 120).
+    setMerchant(f.merchant ?? '');
+    // Una categoria tolta nel frattempo non si ripropone (caso 123).
+    setCategory(f.category_id && store.cat(f.category_id) ? f.category_id : null);
+    // Solo un conto attivo: con il conto del preferito archiviato resta quello scelto e lo si dice (caso 119).
+    if (f.account_id && store.accounts.some((a) => a.id === f.account_id)) setAccount(f.account_id);
+    else if (f.account_id) store.toast('Il conto di questo preferito è archiviato: uso il conto mostrato qui');
     setNote(f.note ?? '');
     setDigits(f.amount ? String(fromMilli(roundMilli(toMilli(Math.abs(f.amount)), f.currency))).replace('.', ',') : '');
     setShowFavs(false);
+    setEditFav(false);
     setPad(true);
   };
   const removeFav = async (f: Favorite) => {
@@ -164,12 +169,14 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
       <header className="row between add-header">
         <button className="iconbtn" aria-label="Chiudi" onClick={() => back('/')}><Icon name="close" /></button>
         <h1>{kind === 'expense' ? 'Nuova spesa' : 'Nuova entrata'}</h1>
-        <button className="iconbtn" aria-label="Preferiti" onClick={() => setShowFavs(true)}><Icon name="star" size={19} /></button>
+        {/* Si apre sempre per usare i preferiti, non nella modalità cancellazione lasciata aperta (caso 122). */}
+        <button className="iconbtn" aria-label="Preferiti" onClick={() => { setEditFav(false); setShowFavs(true); }}><Icon name="star" size={19} /></button>
       </header>
 
       <div className="seg movement-kind" role="group" aria-label="Tipo di movimento">
-        <button aria-pressed={kind === 'expense'} onClick={() => { setKind('expense'); setCategory(null); }}>Spesa</button>
-        <button aria-pressed={kind === 'income'} onClick={() => { setKind('income'); setCategory(null); }}>Entrata</button>
+        {/* Toccare il tipo già scelto non toglie la categoria (caso 121). */}
+        <button aria-pressed={kind === 'expense'} onClick={() => { if (kind !== 'expense') { setKind('expense'); setCategory(null); } }}>Spesa</button>
+        <button aria-pressed={kind === 'income'} onClick={() => { if (kind !== 'income') { setKind('income'); setCategory(null); } }}>Entrata</button>
       </div>
 
       <div className="amount-card" role="group" aria-label="Importo">
@@ -262,13 +269,13 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
       )}
 
       {showFavs && (
-        <div className="modal-backdrop" onClick={() => setShowFavs(false)}>
+        <div className="modal-backdrop" onClick={() => { setShowFavs(false); setEditFav(false); }}>
           <div className="modal card sheet" role="dialog" aria-modal="true" aria-label="Preferiti" onClick={(e) => e.stopPropagation()}>
             <div className="row between">
               <h2 className="h2">Preferiti</h2>
               <div className="row" style={{ gap: 16 }}>
                 {(favs.data?.items.length ?? 0) > 0 && <button className="btn ghost" onClick={() => setEditFav(!editFav)}>{editFav ? 'Fatto' : 'Modifica'}</button>}
-                <button className="btn ghost" onClick={() => setShowFavs(false)}>Chiudi</button>
+                <button className="btn ghost" onClick={() => { setShowFavs(false); setEditFav(false); }}>Chiudi</button>
               </div>
             </div>
             {!favs.data?.items.length && <p className="muted" style={{ margin: 0 }}>Nessun preferito. Quando salvi un movimento tocca la stella ☆ e lo ritrovi qui, pronto con un tap.</p>}

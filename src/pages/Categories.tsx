@@ -94,7 +94,8 @@ function Editable({ item, items, onRun, onRemove, isGroup }: { item: Item; items
           <select className="input" style={{ width: 'auto', minHeight: 36, padding: '4px 8px', fontSize: 14 }} aria-label={`Sposta ${item.name} sotto`} value={item.parent_id ?? ''}
             onChange={(e) => onRun(() => api(`/categories/${item.id}`, { method: 'PUT', json: { parent_id: e.target.value || null } }), 'Categoria spostata')}>
             <option value="">Gruppo a sé</option>
-            {parents.map((p) => <option key={p.id} value={p.id}>Sotto {p.name}</option>)}
+            {/* I gruppi spenti si vedono ma non si scelgono: la categoria sparirebbe dalla scelta (caso 129). */}
+            {parents.map((p) => <option key={p.id} value={p.id} disabled={!!(p as Item).archived && p.id !== item.parent_id}>Sotto {p.name}{(p as Item).archived ? ' (spento)' : ''}</option>)}
           </select>
         )}
         <button className="btn small" style={{ color: 'var(--danger)' }} onClick={onRemove}>Elimina</button>

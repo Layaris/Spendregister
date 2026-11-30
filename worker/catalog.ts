@@ -7,7 +7,7 @@ import { accountInfo, FEATURE_DEFAULTS } from './auth';
 import { getEurRate } from './fx';
 import { upgradeCatalog } from './seed';
 import { addWrites, checkWrites } from './quota';
-import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, runBatch, uid, type AppEnv } from './lib';
+import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, parseJson, runBatch, uid, type AppEnv } from './lib';
 import { checkOwned, convertToEur, insertTransaction, loadRules, ruleInputFromTx, type TxRow } from './transactions';
 import { zonedIso } from '../shared/time';
 
@@ -21,7 +21,7 @@ catalogApi.get('/bootstrap', async (c) => {
   c.executionCtx.waitUntil(drainInbound(c.env, c.executionCtx).catch(() => 0));
   c.executionCtx.waitUntil(pendingHints(c.env, c.executionCtx, u).catch(() => {}));
   await upgradeCatalog(db, u); // una volta sola, per gli account con le categorie della versione 1
-  const [accounts, categories, labels, review, balances, account] = await Promise.all([
+  const [accounts, categories, labels, review, balances, account, offCats, offAccs] = await Promise.all([
     db.prepare('SELECT * FROM accounts WHERE user_id = ? AND archived = 0 ORDER BY position, name').bind(u).all(),
     db.prepare('SELECT * FROM categories WHERE user_id = ? AND archived = 0 ORDER BY position, name').bind(u).all(),
     db.prepare('SELECT * FROM labels WHERE user_id = ? ORDER BY name').bind(u).all(),
@@ -33,6 +33,9 @@ catalogApi.get('/bootstrap', async (c) => {
                 WHERE a.user_id = ?
                 GROUP BY a.id`).bind(u).all<{ id: string; currency: string; initial_balance: number; same_cur: number; other_eur: number }>(),
     accountInfo(db, u),
+    // Nomi di categorie e conti spenti o archiviati: lo storico li mostra ancora col loro nome (caso 124).
+    db.prepare('SELECT id, name, parent_id, kind, color, icon FROM categories WHERE user_id = ? AND archived = 1 ORDER BY position, name').bind(u).all(),
+    db.prepare('SELECT id, name, currency FROM accounts WHERE user_id = ? AND archived = 1 ORDER BY position, name').bind(u).all(),
   ]);
   const bal = new Map(balances.results.map((b) => [b.id, b]));
   // Movimenti in un'altra valuta: il loro controvalore in euro, riportato nella valuta del conto al cambio di oggi.
@@ -53,6 +56,8 @@ catalogApi.get('/bootstrap', async (c) => {
       return { ...a, balance, balance_eur: rate ? Math.round(balance * rate) : null, unconverted_eur: b?.other_eur && !rate ? b.other_eur : 0 };
     }),
     categories: categories.results,
+    archived_categories: offCats.results,
+    archived_accounts: offAccs.results,
     labels: labels.results,
     review_count: review?.n ?? 0,
     settings: { timezone: account.timezone, recovery_created_at: account.recovery_created_at, display_currency: account.display_currency, theme: account.theme, home_layout: account.home_layout, features: account.features, hero_style: account.hero_style },
@@ -184,15 +189,31 @@ catalogApi.put('/accounts/:id', async (c) => {
   return c.json({ ok: true, currency, initial_balance: initial });
 });
 
+async function checkActiveParent(db: D1Database, u: string, parent: string | null | undefined) {
+  if (!parent) return;
+  const p = await db.prepare('SELECT archived FROM categories WHERE id = ? AND user_id = ?').bind(parent, u).first<{ archived: number }>();
+  if (p?.archived) bad('Questo gruppo è spento: riaccendilo prima di metterci una categoria');
+}
+
 catalogApi.post('/categories', async (c) => {
   const b = await body<{ name?: string; parent_id?: string | null; kind?: string; nature?: string | null; color?: string; icon?: string }>(c);
   if (!b.name?.trim()) bad('Nome della categoria mancante');
   await checkOwned(c.env.DB, 'categories', b.parent_id, uid(c));
+  await checkActiveParent(c.env.DB, uid(c), b.parent_id);
   const id = newId('cat');
-  await c.env.DB
-    .prepare('INSERT INTO categories (id, user_id, name, parent_id, kind, nature, color, icon, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM categories WHERE user_id = ?))')
-    .bind(id, uid(c), b.name.trim().slice(0, 80), b.parent_id ?? null, b.kind === 'income' ? 'income' : 'expense', b.nature ?? null, b.color ?? null, b.icon ?? null, uid(c))
-    .run();
+  const name = b.name.trim().slice(0, 80);
+  const kind = b.kind === 'income' ? 'income' : 'expense';
+  // Un doppio tocco su «Crea» manda due richieste uguali: la seconda trova la prima e non ne crea un'altra (caso 127).
+  const made = await c.env.DB
+    .prepare(`INSERT INTO categories (id, user_id, name, parent_id, kind, nature, color, icon, position)
+      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT COALESCE(MAX(position), 0) + 1 FROM categories WHERE user_id = ?2)
+      WHERE NOT EXISTS (SELECT 1 FROM categories WHERE user_id = ?2 AND name = ?3 AND parent_id IS ?4 AND kind = ?5 AND archived = 0) RETURNING 1`)
+    .bind(id, uid(c), name, b.parent_id ?? null, kind, b.nature ?? null, b.color ?? null, b.icon ?? null)
+    .all();
+  if (!made.results.length) {
+    const same = await c.env.DB.prepare('SELECT id FROM categories WHERE user_id = ? AND name = ? AND parent_id IS ? AND kind = ? AND archived = 0').bind(uid(c), name, b.parent_id ?? null, kind).first<{ id: string }>();
+    return c.json({ id: same?.id ?? id, repeated: true });
+  }
   return c.json({ id }, 201);
 });
 
@@ -201,6 +222,8 @@ catalogApi.put('/categories/:id', async (c) => {
   const cat = await c.env.DB.prepare('SELECT * FROM categories WHERE id = ? AND user_id = ?').bind(c.req.param('id'), uid(c)).first<Record<string, unknown>>();
   if (!cat) notFound();
   if (b.parent_id) await checkOwned(c.env.DB, 'categories', b.parent_id, uid(c));
+  // Una sottocategoria attiva non va sotto un gruppo spento: sparirebbe dalla scelta (caso 129).
+  if (b.parent_id && b.parent_id !== cat.parent_id && !(b.archived ?? cat.archived)) await checkActiveParent(c.env.DB, uid(c), b.parent_id);
   await c.env.DB
     .prepare('UPDATE categories SET name = ?, parent_id = ?, nature = ?, color = ?, icon = ?, archived = ? WHERE id = ? AND user_id = ?')
     .bind(b.name ?? cat.name, b.parent_id !== undefined ? b.parent_id : cat.parent_id, b.nature !== undefined ? b.nature : cat.nature,
@@ -273,6 +296,20 @@ catalogApi.delete('/categories/:id', async (c) => {
     if (!gone.some((g) => r.definition.includes(`"${g}"`))) continue;
     stmts.push(db.prepare('UPDATE rules SET definition = ? WHERE id = ?').bind(JSON.stringify(fix(JSON.parse(r.definition))), r.id));
   }
+  // Ogni altro riferimento segue la categoria sostitutiva (o resta senza categoria): preferiti, ricorrenti, budget e
+  // scelte delle spese da rivedere non puntano più a un id cancellato (caso 123).
+  const now = nowIso();
+  stmts.push(db.prepare(`UPDATE favorites SET category_id = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, u, ...gone));
+  stmts.push(db.prepare(`UPDATE recurring SET category_id = ?, updated_at = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, now, u, ...gone));
+  if (into) stmts.push(db.prepare(`UPDATE OR IGNORE budgets SET category_id = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, u, ...gone));
+  stmts.push(db.prepare(`DELETE FROM budgets WHERE user_id = ? AND category_id IN (${marks})`).bind(u, ...gone));
+  const choices = (await db.prepare(`SELECT id, review_choices FROM transactions WHERE user_id = ? AND review_choices IS NOT NULL AND deleted_at IS NULL`).bind(u).all<{ id: string; review_choices: string }>()).results;
+  for (const t of choices) {
+    const list = parseJson<string[]>(t.review_choices, []);
+    if (!list.some((x) => goneSet.has(x))) continue;
+    const next = [...new Set(list.map((x) => (goneSet.has(x) ? into : x)).filter((x): x is string => !!x))];
+    stmts.push(db.prepare('UPDATE transactions SET review_choices = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(next.length > 1 ? JSON.stringify(next) : null, now, t.id, u));
+  }
   stmts.push(db.prepare(`DELETE FROM categories WHERE user_id = ? AND parent_id = ?`).bind(u, id));
   stmts.push(db.prepare('DELETE FROM categories WHERE user_id = ? AND id = ?').bind(u, id));
   await runBatch(db, stmts);
@@ -344,6 +381,10 @@ async function validateDefinition(db: D1Database, userId: string, d: RuleDefinit
     if (cond.op === 'regex') {
       try { new RegExp(String(cond.value)); } catch { bad(`Espressione non valida: ${cond.value}`); }
     }
+    // Una soglia deve essere un numero: null o testo valevano zero (caso 117).
+    const numeric = ['lt', 'lte', 'gt', 'gte', 'between'].includes(cond.op);
+    const isNum = (v: unknown) => typeof v === 'number' ? Number.isFinite(v) : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v));
+    if (numeric && (!isNum(cond.value) || (cond.op === 'between' && !isNum(cond.value2)))) bad(`Soglia non valida: ${String(cond.value)}`);
   }
   const all: RuleActions[] = [d.actions, ...(d.bands ?? []).map((b) => b.actions ?? {})];
   for (const a of all) {
@@ -395,10 +436,10 @@ function sqlPrefilter(def: RuleDefinition): { where: string[]; args: unknown[] }
     const v = String(c.value).toLowerCase();
     if (c.field === 'merchant' && ['contains', 'equals', 'starts'].includes(c.op)) {
       const pattern = c.op === 'contains' ? `%${v}%` : c.op === 'starts' ? `${v}%` : v;
-      where.push('(LOWER(COALESCE(merchant, \'\')) LIKE ? OR LOWER(COALESCE(merchant_raw, \'\')) LIKE ?)');
+      where.push('(LOWER(COALESCE(t.merchant, \'\')) LIKE ? OR LOWER(COALESCE(t.merchant_raw, \'\')) LIKE ?)');
       args.push(pattern, pattern);
     } else if (c.field === 'currency' && c.op === 'equals') {
-      where.push('currency = ?');
+      where.push('t.currency = ?');
       args.push(String(c.value).toUpperCase());
     }
   }
@@ -408,16 +449,19 @@ function sqlPrefilter(def: RuleDefinition): { where: string[]; args: unknown[] }
 async function historyPage(db: D1Database, userId: string, def: RuleDefinition, ruleId: string, after: number) {
   const pre = sqlPrefilter(def);
   const { results } = await db
-    .prepare(`SELECT rowid AS _rowid, id, type, merchant, merchant_raw, card, currency, account_id, amount_eur, occurred_at, source, category_id
-              FROM transactions WHERE user_id = ? AND rowid > ? AND deleted_at IS NULL AND type <> 'transfer' ${pre.where.map((w) => `AND ${w}`).join(' ')}
-              ORDER BY rowid LIMIT ?`)
+    // Testo e app della notifica come nella cattura dal vivo: la stessa regola dà lo stesso esito sullo storico (caso 114).
+    .prepare(`SELECT t.rowid AS _rowid, t.id, t.type, t.merchant, t.merchant_raw, t.card, t.currency, t.account_id, t.amount, t.amount_eur, t.fx_rate,
+                     t.occurred_at, t.source, t.category_id, cp.text AS cap_text, cp.app AS cap_app
+              FROM transactions t LEFT JOIN captures cp ON cp.id = t.capture_id AND cp.user_id = t.user_id
+              WHERE t.user_id = ? AND t.rowid > ? AND t.deleted_at IS NULL AND t.type <> 'transfer' ${pre.where.map((w) => `AND ${w}`).join(' ')}
+              ORDER BY t.rowid LIMIT ?`)
     .bind(userId, after, ...pre.args, PAGE)
-    .all<TxRow & { _rowid: number }>();
+    .all<TxRow & { _rowid: number; cap_text: string | null; cap_app: string | null }>();
   const rule = { id: ruleId, name: 'anteprima', enabled: true, priority: 0, definition: def };
   const changes: Array<{ id: string; from: string | null; to: string; nature?: string }> = [];
   let matched = 0;
   for (const t of results) {
-    const r = evaluateRules([rule], ruleInputFromTx(t));
+    const r = evaluateRules([rule], ruleInputFromTx(t, t.cap_text, t.cap_app));
     if (!r.matched.length) continue;
     matched++;
     if (r.category_id && r.category_id !== t.category_id) changes.push({ id: t.id, from: t.category_id, to: r.category_id, nature: r.nature });

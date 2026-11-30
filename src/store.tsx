@@ -60,6 +60,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Store>(() => {
     const byId = new Map(data.categories.map((c) => [c.id, c]));
     const cat = (id: string | null | undefined) => (id ? byId.get(id) : undefined);
+    // Una categoria spenta non si sceglie più, ma lo storico ne mostra ancora il nome (caso 124).
+    const off = new Map((data.archived_categories ?? []).map((c) => [c.id, c]));
     return {
       ...data,
       loaded,
@@ -67,7 +69,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       saveAppearance,
       cat,
       parentOf: (id) => { const c = cat(id); return c?.parent_id ? cat(c.parent_id) : c; },
-      catName: (id) => cat(id)?.name ?? 'Senza categoria',
+      catName: (id) => cat(id)?.name ?? (id ? off.get(id)?.name : undefined) ?? 'Senza categoria',
       discreet,
       setDiscreet: (v) => { setDiscreetState(v); try { localStorage.setItem('ledgy-discreet', v ? '1' : '0'); } catch { /* ignora */ } },
       toast: setMessage,

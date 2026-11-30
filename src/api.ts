@@ -140,7 +140,12 @@ export interface Label { id: string; name: string }
 export type Theme = 'light' | 'aqua1' | 'blue' | 'navy' | 'minimal' | 'sakura' | 'dark' | 'system';
 export interface Settings { timezone: string; recovery_created_at: string | null; display_currency: string; theme: Theme; home_layout: string[] | null; features?: Record<string, boolean>; hero_style?: 'compact' | 'ring' }
 export type HomeAppearance = Partial<Pick<Settings, 'theme' | 'home_layout'>>;
-export interface Bootstrap { accounts: Account[]; categories: Category[]; labels: Label[]; review_count: number; settings: Settings; account: { email: string | null } }
+export interface Bootstrap {
+  accounts: Account[]; categories: Category[]; labels: Label[]; review_count: number; settings: Settings; account: { email: string | null };
+  /** Spente o archiviate: solo per mostrare il nome nello storico (caso 124). */
+  archived_categories?: Array<Pick<Category, 'id' | 'name' | 'parent_id' | 'kind' | 'color' | 'icon'>>;
+  archived_accounts?: Array<{ id: string; name: string; currency: string }>;
+}
 
 export interface Tx {
   id: string;

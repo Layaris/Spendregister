@@ -150,6 +150,8 @@ export async function categoryFromWords(db: D1Database, userId: string, kind: 'e
 
 export interface Classified {
   merchant: string | null;
+  /** Nome dato da una regola dell'utente (non dai nomi puliti delle catene predefiniti). */
+  user_merchant?: string | null;
   category_id: string | null;
   via: 'regola' | 'storico' | 'regola predefinita' | 'parole chiave' | null;
   nature: string | null;
@@ -172,7 +174,7 @@ export async function classify(db: D1Database, userId: string, input: RuleInput,
   const soft = evaluateRules(all.filter((r) => r.definition.soft), { ...input, merchant: hard.merchant ?? input.merchant });
   const finalMerchant = hard.merchant ?? soft.merchant ?? input.merchant;
   const out: Classified = {
-    merchant: finalMerchant ?? null, category_id: null, via: null, nature: hard.nature ?? null, labels: [...hard.labels], ask: hard.ask ?? null,
+    merchant: finalMerchant ?? null, user_merchant: hard.merchant ?? null, category_id: null, via: null, nature: hard.nature ?? null, labels: [...hard.labels], ask: hard.ask ?? null,
     account_id: hard.account_id ?? null, ignore: hard.ignore, review: hard.review, matched: [...hard.matched],
   };
   if (soft.merchant && !hard.merchant) out.matched.push(...soft.matched.filter((id) => !out.matched.includes(id)));
@@ -206,7 +208,8 @@ async function ensureLabels(db: D1Database, userId: string, names: string[]): Pr
   for (const raw of names) {
     const name = raw.trim();
     if (!name) continue;
-    const found = await db.prepare('SELECT id FROM labels WHERE user_id = ? AND name = ? COLLATE NOCASE').bind(userId, name).first<{ id: string }>();
+    // Stessa etichetta anche con maiuscole accentate: «CAFFÈ» e «caffè» sono una (caso 128; NOCASE vale solo per l'ASCII).
+    const found = await db.prepare(`SELECT id FROM labels WHERE user_id = ? AND ${foldSql('name')} = ? ORDER BY rowid LIMIT 1`).bind(userId, foldSearch(name)).first<{ id: string }>();
     if (found) ids.push(found.id);
     else {
       const id = newId('lab');
@@ -279,8 +282,8 @@ async function withLabels(db: D1Database, rows: TxRow[]) {
 
 export function ruleInputFromTx(t: TxRow, text: string | null = null, app: string | null = null): RuleInput {
   return {
-    merchant: t.merchant, merchant_raw: t.merchant_raw, text, app: app ?? t.card, currency: t.currency,
-    account_id: t.account_id, amount_eur: t.amount_eur / 1000, occurred_at: t.occurred_at, source: t.source,
+    merchant: t.merchant, merchant_raw: t.merchant_raw, text, app, card: t.card, currency: t.currency,
+    account_id: t.account_id, amount_eur: t.amount_eur / 1000, occurred_at: t.occurred_at, source: t.source, amount_known: !fxMissing(t),
   };
 }
 
@@ -413,6 +416,10 @@ transactionsApi.post('/', async (c) => {
   }
   await checkOwned(c.env.DB, 'categories', b.category_id, userId);
   await checkOwned(c.env.DB, 'accounts', b.account_id, userId);
+  // Un movimento nuovo non va su un conto archiviato, che non conta nei saldi della Home (caso 119).
+  if (b.account_id && await c.env.DB.prepare('SELECT 1 FROM accounts WHERE id = ? AND user_id = ? AND archived = 1').bind(b.account_id, userId).first()) {
+    bad('Il conto scelto è archiviato: scegline un altro o riattivalo');
+  }
   const occurred = normalizePostedAt(b.occurred_at, await getTimeZone(c.env.DB, userId));
   const milli = roundMilli(toMilli(b.amount), currency) * (type === 'income' ? 1 : -1);
   const merchantRaw = b.merchant?.trim() || null;
@@ -421,20 +428,26 @@ transactionsApi.post('/', async (c) => {
   let nature = b.nature ?? null;
   let labels = b.labels ?? [];
   const ruleIds: string[] = [];
+  let renamed: string | null = null;
+  let ruleAccount: string | null = null;
   if (!category && merchant) {
     const conv = await convertToEur(c.env.DB, milli, currency, occurred);
-    const r = await classify(c.env.DB, userId, { merchant, merchant_raw: merchantRaw, text: null, app: null, currency, account_id: b.account_id ?? null, amount_eur: (conv?.amount_eur ?? 0) / 1000, occurred_at: occurred, source: 'manual' }, type === 'income' ? 'income' : 'expense');
+    const r = await classify(c.env.DB, userId, { merchant, merchant_raw: merchantRaw, text: null, app: null, card: b.card ?? null, currency, account_id: b.account_id ?? null, amount_eur: (conv?.amount_eur ?? 0) / 1000, amount_known: currency === 'EUR' || !!conv, occurred_at: occurred, source: 'manual' }, type === 'income' ? 'income' : 'expense');
     category = r.category_id;
     nature = nature ?? (r.nature as typeof nature) ?? null;
     labels = [...labels, ...r.labels];
     ruleIds.push(...r.matched);
+    // Tutte le azioni delle regole dell'utente, come nella cattura: anche il nome del negozio e il conto (caso 115).
+    // Il nome scritto a mano non si cambia con i nomi puliti predefiniti delle catene.
+    renamed = r.user_merchant ?? null;
+    ruleAccount = r.account_id ?? null;
   }
   nature = nature ?? (await defaultNature(c.env.DB, category));
   let id: string;
   try {
     id = await insertTransaction(c.env.DB, userId, {
-      type, account_id: b.account_id ?? (await defaultAccountId(c.env.DB, userId)), amount: milli, currency, occurred_at: occurred, merchant_raw: merchantRaw,
-      merchant: merchant ?? merchantRaw, note: b.note ?? null, category_id: category, nature, source: 'manual', labels, rule_ids: ruleIds, place: b.place ?? null,
+      type, account_id: b.account_id ?? ruleAccount ?? (await defaultAccountId(c.env.DB, userId)), amount: milli, currency, occurred_at: occurred, merchant_raw: merchantRaw,
+      merchant: renamed ?? merchant ?? merchantRaw, note: b.note ?? null, category_id: category, nature, source: 'manual', labels, rule_ids: ruleIds, place: b.place ?? null,
       external_id: externalId,
     });
   } catch (e) {

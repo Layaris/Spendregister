@@ -201,6 +201,10 @@ export class LocalDb {
         return { ...a, balance, balance_eur: rate ? Math.round(balance * rate) : null, unconverted_eur: s.other && !rate ? s.other : 0 };
       }),
       categories: this.rows('categories').filter((c) => !c.archived).sort((a, b) => a.position - b.position || cmp(a.name, b.name)),
+      archived_categories: this.rows('categories').filter((c) => c.archived).sort((a, b) => a.position - b.position || cmp(a.name, b.name))
+        .map((c) => ({ id: c.id, name: c.name, parent_id: c.parent_id, kind: c.kind, color: c.color, icon: c.icon })),
+      archived_accounts: this.rows('accounts').filter((a) => a.archived).sort((a, b) => a.position - b.position || cmp(a.name, b.name))
+        .map((a) => ({ id: a.id, name: a.name, currency: a.currency })),
       labels: this.rows('labels').sort((a, b) => cmp(a.name, b.name)),
       review_count: this.rows('transactions').filter((t) => t.status === 'review' && t.deleted_at == null).length,
       settings: this.extras.settings,

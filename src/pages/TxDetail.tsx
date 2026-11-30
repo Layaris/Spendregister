@@ -104,6 +104,8 @@ export function TxDetail({ id }: { id: string }) {
   const income = t.amount > 0;
   const primaryAmount = movementAmount(t);
   const acc = store.accounts.find((x) => x.id === t.account_id);
+  // Conto archiviato: si mostra il suo nome, non «Nessuno» (caso 124).
+  const offAcc = !acc && t.account_id ? store.archived_accounts?.find((x) => x.id === t.account_id) : undefined;
   const cat = store.cat(t.category_id);
   const blurSave = (field: 'card', value: string, current: string | null) => {
     if (value.trim() !== (current ?? '')) save({ [field]: value.trim() || null }, 'Salvato');
@@ -216,7 +218,7 @@ export function TxDetail({ id }: { id: string }) {
         <label className="lrow">
           <span className="lrow-ic"><Icon name="wallet" size={18} /></span>
           <span className="lrow-label">Conto</span>
-          <span className="lrow-value set">{acc ? `${acc.name} · ${acc.currency}` : 'Nessuno'}</span>
+          <span className="lrow-value set">{acc ? `${acc.name} · ${acc.currency}` : offAcc ? `${offAcc.name} · archiviato` : 'Nessuno'}</span>
           <Icon name="next" size={18} />
           <select className="overlay" aria-label="Conto" value={t.account_id ?? ''} onChange={(e) => save({ account_id: e.target.value || null }, 'Conto salvato')}>
             <option value="">Nessuno</option>

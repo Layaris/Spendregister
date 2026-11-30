@@ -70,7 +70,8 @@ export async function localCopy(c: Client) {
 export async function same(c: Client, path: string) {
   const server = (await c.get(`/api${path}`)).json;
   // Come nel confronto di api.test.ts: le righe del server portano anche user_id, la copia no.
-  for (const t of server?.items ?? []) delete t.user_id;
+  const strip = (x: any): void => { if (Array.isArray(x)) x.forEach(strip); else if (x && typeof x === 'object') { delete x.user_id; Object.values(x).forEach(strip); } };
+  strip(server);
   const local = (await localCopy(c)).get(path) as any;
   if (process.env.DEBUG_SAME && JSON.stringify(local) !== JSON.stringify(server)) {
     const keys = (o: any) => Object.keys(o?.items?.[0] ?? o ?? {});
