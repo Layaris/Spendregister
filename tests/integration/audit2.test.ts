@@ -309,3 +309,36 @@ describe('verifica 30 nov · doppioni fra telefoni', () => {
     }
   });
 });
+
+describe('verifica 30 nov · unione di archivi', () => {
+  const tx = (id: string, amount: number, extra: Record<string, unknown> = {}) => ({
+    id, type: 'expense', account_id: null, amount, currency: 'CHF', amount_eur: 0, occurred_at: '2026-11-10T10:00:00+08:00', merchant: 'Coop', source: 'wallet', status: 'confirmed', ...extra,
+  });
+  const importTx = async (c: Client, rows: any[]) => {
+    expect((await c.post('/api/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 })).status).toBe(200);
+    const maps: Record<string, Record<string, string>> = {};
+    for (const r of rows) { // un blocco per riga: la quota arriva in un blocco diverso dall'originale
+      const res = await c.post('/api/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: [r], maps });
+      expect(res.status).toBe(200);
+      if (res.json.map) maps.transactions = { ...(maps.transactions ?? {}), ...res.json.map };
+    }
+  };
+  const chf = async (c: Client) => (await items(c)).reduce((s, t) => s + t.amount, 0);
+  it('164 · «Aggiungi ai dati attuali» con lo stesso pagamento Wallet diviso in 60 e 40 non aggiunge la quota', async () => {
+    const c = await guest();
+    await importTx(c, [tx('tx_w1', -100_000, { external_id: 'wallet:abc' })]);
+    expect(await chf(c)).toBe(-100_000);
+    await importTx(c, [tx('tx_h', -60_000, { external_id: 'wallet:abc', split_group: 'tx_h' }), tx('tx_p', -40_000, { split_group: 'tx_h' })]);
+    expect(await chf(c)).toBe(-100_000);
+  });
+  it('164 · lo stesso entrando da ospite con «Unisci»', async () => {
+    const acc = await guest();
+    const email = `u164-${Date.now()}@example.com`;
+    expect((await acc.post('/api/register', { email, password: 'password-164-ok', choice: 'fresh' })).status).toBe(201);
+    await importTx(acc, [tx('tx_w1', -100_000, { external_id: 'wallet:abc' })]);
+    const g = await guest();
+    await importTx(g, [tx('tx_h', -60_000, { external_id: 'wallet:abc', split_group: 'tx_h' }), tx('tx_p', -40_000, { split_group: 'tx_h' })]);
+    expect((await g.post('/api/login', { email, password: 'password-164-ok', choice: 'merge' })).status).toBe(200);
+    expect(await chf(g)).toBe(-100_000);
+  });
+});

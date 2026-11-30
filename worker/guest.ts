@@ -149,7 +149,11 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     stmts.push(db.prepare('UPDATE OR IGNORE transaction_labels SET label_id = ? WHERE label_id = ?').bind(to, from));
   }
   // Un movimento con lo stesso id esterno (es. importato due volte da Wallet) resta all'ospite e si cancella.
-  stmts.push(db.prepare('UPDATE OR IGNORE transactions SET user_id = ? WHERE user_id = ?').bind(a, g));
+  // Le altre quote di una spesa divisa il cui originale l'account ha già (stesso id esterno) restano con lui: l'account
+  // conta già il pagamento intero (caso 164: 100 CHF più altri 40).
+  stmts.push(db.prepare(`UPDATE OR IGNORE transactions SET user_id = ?1 WHERE user_id = ?2 AND NOT (split_group IS NOT NULL AND split_group IN (
+      SELECT h.id FROM transactions h WHERE h.user_id = ?2 AND h.external_id IS NOT NULL
+        AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.external_id = h.external_id)))`).bind(a, g));
   for (const t of ['devices', 'parsers', 'captures']) stmts.push(move(t));
   // Chiavi dell'AI: passano all'account solo se l'account non ne ha già.
   stmts.push(aiCopy(db, g, a));

@@ -468,7 +468,10 @@ async function importChunk(c: AppContext): Promise<Response> {
     }
     const txMap: Record<string, string> = { ...(maps.transactions ?? {}) };
     for (const r of rows) { const k = known.get(String(r.external_id ?? '')); if (k && k !== r.id) txMap[String(r.id)] = k; }
-    const id = await translator(db, 'transactions', rows.flatMap((r) => [r.id, r.duplicate_of]), u, txMap);
+    const id = await translator(db, 'transactions', rows.flatMap((r) => [r.id, r.duplicate_of, r.split_group]), u, txMap);
+    // Quota di una spesa divisa il cui originale l'account ha già intero (stesso id esterno, anche in un blocco
+    // precedente): il pagamento è già contato, la quota non si aggiunge (caso 164).
+    const partOfKnown = (r: Row) => merge && r.split_group != null && String(r.split_group) !== String(r.id) && !!txMap[String(r.split_group)];
     const cap = await translator(db, 'captures', rows.map((r) => r.capture_id), u);
     // Le scelte "chiedimi" e le regole applicate sono id dentro il testo: si traducono come categorie e regole (caso 91).
     const choices = rows.map((r) => parseList(r.review_choices));
@@ -480,6 +483,7 @@ async function importChunk(c: AppContext): Promise<Response> {
       ...r,
       id: id(r.id),
       duplicate_of: id(r.duplicate_of),
+      split_group: r.split_group == null ? null : id(r.split_group),
       capture_id: cap(r.capture_id),
       account_id: acc(r.account_id),
       category_id: cat(r.category_id),
@@ -490,7 +494,8 @@ async function importChunk(c: AppContext): Promise<Response> {
       created_at: r.created_at ?? nowIso(),
     }));
     if (merge) {
-      const inserted = await insertAll(db, table, cols, (await keepRefs(db, u, out)).filter((r) => !known.has(String(r.external_id ?? ''))), u);
+      const skip = new Set(rows.filter(partOfKnown).map((r) => id(r.id)));
+      const inserted = await insertAll(db, table, cols, (await keepRefs(db, u, out)).filter((r) => !known.has(String(r.external_id ?? '')) && !skip.has(String(r.id))), u);
       return c.json({ inserted, skipped: out.length - inserted, map: txMap });
     }
   } else if (table === 'favorites') {
