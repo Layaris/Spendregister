@@ -149,6 +149,12 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     stmts.push(db.prepare('UPDATE OR IGNORE transaction_labels SET label_id = ? WHERE label_id = ?').bind(to, from));
   }
   // Un movimento con lo stesso id esterno (es. importato due volte da Wallet) resta all'ospite e si cancella.
+  // Movimento che l'account ha già (stesso id esterno): etichette e viaggi dell'ospite passano al movimento dell'account
+  // (caso 201: l'etichetta spariva e il viaggio passava da 70 € a zero).
+  const twinOf = (col: string) => `(SELECT x.id FROM transactions x JOIN transactions h ON h.external_id = x.external_id WHERE h.id = ${col} AND h.user_id = ?2 AND x.user_id = ?1)`;
+  const dupes = `(SELECT h.id FROM transactions h WHERE h.user_id = ?2 AND h.external_id IS NOT NULL AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.external_id = h.external_id))`;
+  stmts.push(db.prepare(`INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ${twinOf('tl.transaction_id')}, tl.label_id FROM transaction_labels tl WHERE tl.transaction_id IN ${dupes}`).bind(a, g));
+  stmts.push(db.prepare(`UPDATE OR IGNORE trip_items SET transaction_id = ${twinOf('trip_items.transaction_id')} WHERE user_id = ?2 AND transaction_id IN ${dupes}`).bind(a, g));
   // Le altre quote di una spesa divisa il cui originale l'account ha già (stesso id esterno) restano con lui: l'account
   // conta già il pagamento intero (caso 164: 100 CHF più altri 40).
   stmts.push(db.prepare(`UPDATE OR IGNORE transactions SET user_id = ?1 WHERE user_id = ?2 AND NOT (split_group IS NOT NULL AND split_group IN (

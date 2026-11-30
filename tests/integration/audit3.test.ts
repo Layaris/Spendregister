@@ -461,3 +461,28 @@ describe('verifica 1 dic · viaggi', () => {
     expect(await spentOf()).toBe(100_000);
   });
 });
+
+describe('verifica 1 dic · unione dell’ospite', () => {
+  it('201 · lo stesso pagamento Wallet nei due profili: dopo «Unisci» restano l’etichetta e i 70 € del viaggio', async () => {
+    const row = { id: 'tx_w201', type: 'expense', account_id: null, amount: -100_000, currency: 'CHF', amount_eur: -70_000, fx_rate: 0.7, occurred_at: '2026-11-10T10:00:00+08:00', merchant: 'Treno', source: 'wallet', status: 'confirmed', external_id: 'wallet:201' };
+    const put = async (c: Client) => {
+      await c.post('/api/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 });
+      await c.post('/api/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: [row], maps: {} });
+    };
+    const owner = await guest();
+    const email = `v3-201-${Date.now()}@example.com`;
+    expect((await owner.post('/api/register', { email, password: 'password-201-ok', choice: 'fresh' })).status).toBe(201);
+    await put(owner);
+    const g = await guest();
+    await put(g);
+    const tx = (await items(g))[0];
+    await g.put(`/api/transactions/${tx.id}`, { labels: ['Rimborso'] });
+    const trip = (await g.post('/api/trips', { name: 'Zurigo', place: 'Svizzera', start_date: '2026-01-01', end_date: '2026-01-02' })).json.id;
+    await g.put(`/api/trips/of/${tx.id}`, { trip_id: trip });
+    expect((await g.post('/api/login', { email, password: 'password-201-ok', choice: 'merge' })).status).toBe(200);
+    const list = await items(g);
+    expect(list).toHaveLength(1);
+    expect(list[0].labels).toEqual(['Rimborso']);
+    expect((await g.get('/api/trips')).json.items.find((x: any) => x.name === 'Zurigo').spent).toBe(70_000);
+  });
+});
