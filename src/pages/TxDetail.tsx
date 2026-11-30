@@ -101,7 +101,7 @@ export function TxDetail({ id }: { id: string }) {
           </span>
         )}
         <div className="row wrap" style={{ gap: 6, justifyContent: 'center' }}>
-          {t.source === 'capture' && <span className="chip ok"><Icon name="bolt" size={12} stroke={2.2} />Automatica{t.card ? ` · ${t.card}` : ''}</span>}
+          {t.source === 'capture' && <span className="chip ok"><Icon name="bolt" size={12} />Automatica{t.card ? ` · ${t.card}` : ''}</span>}
           {t.status === 'review' && <span className="chip warn">{t.review_reason ?? 'Da rivedere'}</span>}
         </div>
       </section>

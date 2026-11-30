@@ -16,6 +16,8 @@ export async function checkOfflineStart(page) {
     await context.setOffline(true);
     await offline.goto(new URL('/#/aggiungi', page.url()).href);
     await offline.getByRole('heading', { name: 'Nuova spesa' }).waitFor();
+    // Il tastierino usa lo stesso sprite esterno della navigazione. Deve disegnarsi anche al primo avvio offline.
+    await offline.waitForFunction(() => document.querySelector('button[aria-label="Cancella cifra"] use')?.getBBox().width > 0);
     await offline.getByLabel('Valuta', { exact: true }).selectOption('EUR');
     await offline.locator('.pad').getByRole('button', { name: '5', exact: true }).click();
     await offline.getByRole('button', { name: 'Salva spesa', exact: true }).click();

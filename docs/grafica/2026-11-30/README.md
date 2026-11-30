@@ -20,12 +20,12 @@ A sinistra compare la schermata di partenza. A destra compare un prototipo della
 | 03 · Statistiche | In quali giorni e categorie ho speso di più? Quattro schede selezionabili aprono Spese, Entrate, Flusso e Saldo. | [Prima e proposta](03-statistiche-prima-dopo-v2.jpg) |
 | 04 · Budget | Dei 260,13 € disponibili, quanti posso ancora spendere in Ristoranti? La ripartizione mostra 198,45 € per Ristoranti e 61,68 € per tutto il resto. | [Prima e proposta](04-budget-prima-dopo-v2.jpg) |
 
-## Icone proposte
+## Icone approvate e implementate
 
-La tavola confronta i simboli attuali di Lucide con i disegni Ledgy alla stessa dimensione. La famiglia copre le 68 chiavi usate da `src/icons.tsx` in `5fdba88` e aggiunge la tazzina `coffee` per Bar e caffè. I 69 file SVG hanno una griglia di 24 unità e seguono il colore del tema. Il catalogo mostra anche l’effetto nella barra di navigazione e nelle righe dei movimenti. Il marchio a quaderno con angolo a foglia è una decisione separata.
+La tavola confronta i precedenti simboli Lucide con i disegni Ledgy alla stessa dimensione. La famiglia copre le 68 chiavi usate da `src/icons.tsx` in `5fdba88` e aggiunge la tazzina `coffee` per Bar e caffè. I 69 file SVG hanno una griglia di 24 unità e seguono il colore del tema. Il catalogo mostra anche l’effetto nella barra di navigazione e nelle righe dei movimenti. Il marchio a quaderno con angolo a foglia è una decisione separata.
 
 - [Anteprima prima e dopo](icone-prima-dopo.png)
 - [Catalogo completo di sei pagine](catalogo-icone-ledgy.pdf)
 - [69 SVG, sprite, indice e marchio facoltativo](set-ledgy-69-svg.zip)
 
-Per riprendere il lavoro, registrare qui le scelte del proprietario. L’app continua a usare la sua famiglia di icone corrente. Le tavole e gli SVG proposti si trovano solo nella documentazione.
+L’interfaccia usa il [file SVG approvato](../../../src/assets/ledgy-icons.svg). I colori seguono il tema e le icone sono disponibili anche nella PWA offline. La tazzina identifica Bar e caffè in elenco e nel dettaglio anche per i conti esistenti. Le tre proposte di schermata e il marchio a quaderno attendono una decisione separata.

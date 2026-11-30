@@ -52,7 +52,7 @@ function ReviewCard({ t, onConfirm, onMerge, onKeep, onDelete }: { t: Tx; onConf
   return (
     <section className={`card ${t.duplicate_of ? 'warn' : ''}`}>
       <div className="row muted" style={{ fontSize: 12, fontWeight: 600, gap: 6 }}>
-        <Icon name={t.duplicate_of ? 'copy' : 'bolt'} size={14} stroke={2} />
+        <Icon name={t.duplicate_of ? 'copy' : 'bolt'} size={14} />
         {t.duplicate_of ? 'Possibile doppione' : `${t.source === 'capture' ? `Notifica${t.card ? ` ${t.card}` : ''}` : 'Inserito'} · ${formatWhen(t.occurred_at)}`}
       </div>
       <a href={`#/m/${t.id}`} className="row" style={{ textDecoration: 'none', color: 'inherit' }}>

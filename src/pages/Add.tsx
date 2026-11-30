@@ -164,7 +164,7 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
       <div className="amount-card" role="group" aria-label="Importo">
         <span className="amount-label">Importo</span>
         <label className="cur-chip">
-          {currency}<Icon name="down" size={14} stroke={2.4} />
+          {currency}<Icon name="down" size={14} />
           <select aria-label="Valuta" value={currency} onChange={(e) => changeCurrency(e.target.value)}>
             {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>

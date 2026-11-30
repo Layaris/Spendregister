@@ -283,6 +283,8 @@ check((await me()).email === EMAIL && (await api('/api/transactions?limit=500'))
 const barCat = (await api('/api/bootstrap')).categories.find((c) => c.name === 'Bar e caffè').id;
 const ruleTx = await api('/api/transactions', json({ amount: 4, currency: 'EUR', merchant: 'Caffetteria Regola E2E', category_id: barCat }));
 await page.goto(`${BASE}/#/m/${ruleTx.id}`);
+await page.waitForSelector('.category-icon use[href$="#ledgy-coffee"]', { state: 'attached' });
+check(true, 'Bar e caffè mostra la tazzina anche con la categoria storica del conto');
 await page.click('a:has-text("Crea una regola per Caffetteria Regola E2E")');
 await page.waitForFunction(() => document.querySelector('input[aria-label="Valore"]')?.value);
 check(await page.inputValue('input[aria-label="Valore"]') === 'caffetteria regola e2e', "l'editor parte con il negozio del movimento");
