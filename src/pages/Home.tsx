@@ -75,8 +75,9 @@ export function Home() {
   const layout = (store.settings.home_layout ?? DEFAULT_HOME).filter((k) => known.has(k));
   const on = (k: string) => layout.includes(k);
   const period = periodOf(spec);
-  const stats = useApi<Stats>(`/stats?from=${period.from}&to=${period.to}`, [store.review_count]);
-  const balance = useApi<{ series: Array<{ day: string; balance: number }> }>(on('balance') ? '/stats/balance?days=30' : null, [store.review_count]);
+  const today = localDay();
+  const stats = useApi<Stats>(`/stats?from=${period.from}&to=${period.to}&today=${today}`, [store.review_count]);
+  const balance = useApi<{ series: Array<{ day: string; balance: number }> }>(on('balance') ? `/stats/balance?days=30&today=${today}` : null, [store.review_count]);
   // Una volta sola: chi aveva già una disposizione salvata riceve in cima le schede del mockup (saldo, budget, conti…).
   useEffect(() => {
     let done = false;
@@ -90,9 +91,9 @@ export function Home() {
   }, [store.loaded]);
   // Saldo di tutti i conti: la somma dei saldi mostrati in "Conti", ciascuno al cambio di oggi.
   const total = store.accounts.reduce((sum, a) => sum + (a.balance_eur ?? 0), 0);
-  const budget = useApi<BudgetView>(on('budget') || on('hero') ? `/budgets?today=${localDay()}` : null, [store.review_count]);
+  const budget = useApi<BudgetView>(on('budget') || on('hero') ? `/budgets?today=${today}` : null, [store.review_count]);
   const recurring = useRecurring(on('recurring'));
-  const insights = useApi<Insights>(`/insights?today=${localDay()}`, [store.review_count]);
+  const insights = useApi<Insights>(`/insights?today=${today}`, [store.review_count]);
   const [dismissed, setDismissed] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('ledgy-dismissed') ?? '[]') as string[]; } catch { return []; } });
   const dismiss = (id: string) => {
     const next = [...dismissed, id].slice(-200);
@@ -104,19 +105,20 @@ export function Home() {
   const recent = useApi<{ items: Tx[] }>('/transactions?limit=5', [store.review_count]);
   const review = useApi<{ items: Tx[] }>('/transactions?status=review&limit=1', [store.review_count]);
 
-  const s = stats.data;
+  const s = stats.data?.from === period.from && stats.data.to === period.to ? stats.data : null;
   const firstReview = review.data?.items[0];
   // Percentuale solo se il periodo prima non era quasi vuoto e la differenza non è assurda (+56279% non dice niente).
   const rawDiff = s && s.previous.spent >= 10_000 ? Math.round(((s.spent - s.previous.spent) / s.previous.spent) * 100) : null;
   const diff = rawDiff != null && Math.abs(rawDiff) <= 300 ? rawDiff : null;
-  const daysLeft = s ? Math.max(s.days.total - s.days.elapsed, 0) : 0;
-  const ongoing = daysLeft > 0 && s != null && s.days.elapsed > 0;
+  const ongoing = s != null && period.from <= today && today < period.to;
+  const daysLeft = ongoing ? s.days.total - s.days.elapsed + 1 : 0;
   const current = spec.offset === 0 && spec.kind !== 'custom';
   const spentLabel = current ? CURRENT_LABEL[spec.kind] : 'Speso nel periodo';
   const endWord = spec.kind === 'month' ? 'mese' : spec.kind === 'year' || spec.kind === 'ytd' ? 'anno' : spec.kind === 'week' ? 'settimana' : 'periodo';
   const [prevShort, prevWord] = spec.kind === 'month' ? ['sul mese prima', 'allo stesso periodo del mese prima']
     : spec.kind === 'year' ? ['sull’anno prima', 'all’anno prima'] : ['sul periodo prima', 'al periodo precedente della stessa durata'];
-  const sub = !s ? '' : ongoing ? (daysLeft === 1 ? 'Ultimo giorno' : `Mancano ${daysLeft} giorni`) : spec.kind === 'day' ? '' : `${s.days.total} giorni · concluso`;
+  const sub = !s || spec.kind === 'day' ? '' : today < period.from ? 'Deve ancora iniziare'
+    : spec.kind === 'ytd' ? `${s.days.elapsed} giorni` : ongoing ? (daysLeft === 1 ? 'Ultimo giorno' : `Mancano ${daysLeft} giorni`) : `${s.days.total} giorni · concluso`;
   // Nome concreto del periodo (la scheda sotto dice già "questo mese").
   const year = Number(period.from.slice(0, 4));
   const title = spec.kind === 'month' ? monthPeriod(spec.offset).label : spec.kind === 'year' ? String(year) : spec.kind === 'ytd' ? `Da inizio ${year}` : period.label;
@@ -185,7 +187,7 @@ export function Home() {
                 {stat(ongoing ? 'Speso finora' : 'Speso', s ? eur(spent) : '…')}
                 {stat('Al giorno', s ? eur(perDay) : '…')}
               </div>
-              {s && ongoing && <span className="muted" style={{ fontSize: 13 }}>Previsti <b className="num money" style={{ color: 'var(--ink)' }}>{eur(s.forecast)}</b> a fine {endWord}</span>}
+              {s && ongoing && daysLeft > 1 && <span className="muted" style={{ fontSize: 13 }}>Previsti <b className="num money" style={{ color: 'var(--ink)' }}>{eur(s.forecast)}</b> a fine {endWord}</span>}
               {monthNow && budget.data && <a href="#/budget" style={{ fontSize: 14, fontWeight: 600, textDecoration: 'none' }}>Imposta un budget mensile ›</a>}
             </div>
           </div>

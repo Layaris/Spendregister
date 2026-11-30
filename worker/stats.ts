@@ -5,6 +5,8 @@ import { cardFxAll, fxFeeEstimate } from './cards';
 import { bad, uid, type AppEnv } from './lib';
 import { countryOf, staysOf, type DayRow } from '../shared/countries';
 
+import { civilToday } from '../shared/time';
+
 export const statsApi = new Hono<AppEnv>();
 
 function shiftPeriod(from: string, to: string): [string, string] {
@@ -85,7 +87,7 @@ statsApi.get('/', async (c) => {
   const byCard = { results: [...cardSum].map(([card, v]) => ({ card, ...v })).sort(byDesc) };
 
   // Previsione a fine periodo: media giornaliera finora, proiettata sui giorni rimanenti.
-  const today = new Date().toISOString().slice(0, 10);
+  const today = civilToday(c.req.query('today'));
   const totalDays = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000);
   const elapsed = today < from ? 0 : today >= to ? totalDays : Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000) + 1;
   const spent = totals?.spent ?? 0;
@@ -104,9 +106,9 @@ statsApi.get('/', async (c) => {
 statsApi.get('/balance', async (c) => {
   const qf = c.req.query('from');
   const qt = c.req.query('to');
-  const today = new Date().toISOString().slice(0, 10);
+  const today = civilToday(c.req.query('today'));
   let days = Math.min(Number(c.req.query('days')) || 30, 366);
-  let start = new Date(Date.now() - (days - 1) * 86400_000).toISOString().slice(0, 10);
+  let start = new Date(Date.parse(`${today}T00:00:00Z`) - (days - 1) * 86400_000).toISOString().slice(0, 10);
   if (qf && qt && /^\d{4}-\d{2}-\d{2}$/.test(qf) && /^\d{4}-\d{2}-\d{2}$/.test(qt)) {
     const end = qt > today ? new Date(Date.parse(`${today}T00:00:00Z`) + 86400_000).toISOString().slice(0, 10) : qt;
     start = qf;

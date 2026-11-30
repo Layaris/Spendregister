@@ -462,6 +462,14 @@ describe('statistiche', () => {
     const r = (await me.get('/api/stats/balance?days=10')).json;
     expect(r.series.length).toBe(10);
   });
+  it('previsioni e saldo seguono il giorno civile del dispositivo a cavallo di mese', async () => {
+    const period = '/api/stats?from=2028-02-01&to=2028-03-01&today=';
+    expect((await me.get(`${period}2028-02-28`)).json.days).toEqual({ total: 29, elapsed: 28 });
+    expect((await me.get(`${period}2028-02-29`)).json.days).toEqual({ total: 29, elapsed: 29 });
+    expect((await me.get(`${period}2028-01-31`)).json.days.elapsed).toBe(0);
+    const s = (await me.get('/api/stats/balance?days=2&today=2028-03-01')).json;
+    expect(s.series.map((d: any) => d.day)).toEqual(['2028-02-29', '2028-03-01']);
+  });
   it('chiede le date', async () => {
     expect((await me.get('/api/stats')).status).toBe(400);
   });
@@ -1054,10 +1062,11 @@ describe('carte e banche', () => {
     expect(items.map((i: any) => i.name)).toContain('Revolut');
   });
   it('la spesa per carta divide lo stesso totale, non si somma', async () => {
-    const today = new Date();
-    const from = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0, 10);
-    const to = new Date(today.getFullYear(), today.getMonth() + 1, 1).toISOString().slice(0, 10);
-    await c.post('/api/transactions', { amount: 4, currency: 'EUR', merchant: 'Mercato' });
+    const when = (await c.get(`/api/transactions/${rev}`)).json.occurred_at as string;
+    const from = `${when.slice(0, 7)}-01`;
+    const [year, month] = from.split('-').map(Number);
+    const to = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10);
+    await c.post('/api/transactions', { amount: 4, currency: 'EUR', merchant: 'Mercato', occurred_at: when });
     const s = (await c.get(`/api/stats?from=${from}&to=${to}`)).json;
     const sum = s.by_card.reduce((a: number, x: any) => a + x.total, 0);
     expect(sum).toBe(s.spent);
@@ -1453,6 +1462,29 @@ describe('filtri dei movimenti e viaggi', () => {
     expect((await get(`label=${label}`)).items.map((t: any) => t.merchant)).toEqual(['Som Tam Nua']);
     expect((await get('from=2026-12-01&to=2026-12-06&type=expense')).summary.count).toBe(2);
   });
+  it('cerca percentuali e trattini bassi letterali nei nomi di negozio', async () => {
+    for (const merchant of ['Sconto 10%', 'Sconto 1000', 'Spesa_Roma', 'Spesa Roma']) await add(1, merchant, '2026-08-18');
+    for (const q of ['sconto 10%', 'spesa_Roma']) {
+      const rows = (await c.get(`/api/transactions?q=${encodeURIComponent(q)}`)).json.items;
+      expect(rows.map((t: any) => t.merchant.toLowerCase())).toEqual([q.toLowerCase()]);
+    }
+  });
+  it('restituisce il netto del giorno intero con pagine troncate e fusi alternati, entro i filtri', async () => {
+    const merchant = 'Due giorni di viaggio';
+    await add(3, merchant, '2026-08-02', { occurred_at: '2026-08-02T18:00:00+08:00' });
+    await add(5, merchant, '2026-08-01', { occurred_at: '2026-08-01T21:00:00-10:00' });
+    await add(8, merchant, '2026-08-02', { occurred_at: '2026-08-02T01:00:00+08:00', type: 'income' });
+    await add(99, 'Fuori dal filtro', '2026-08-02');
+    const path = `/api/transactions?day_net=1&sum=1&limit=1&merchant=${encodeURIComponent(merchant)}`;
+    const first = (await c.get(path)).json;
+    expect(first.items).toHaveLength(1);
+    expect(first.summary).toEqual({ count: 3, spent: 8000, income: 8000 });
+    expect(first.day_net).toEqual({ '2026-08-02': 5000 });
+    expect((await c.get(`${path}&offset=1`)).json.day_net).toEqual({ '2026-08-01': -5000 });
+    expect((await c.get(`${path}&offset=2`)).json.day_net).toEqual(first.day_net);
+    expect((await c.get(`${path}&offset=3`)).json.day_net).toEqual({});
+    expect((await c.get(`${path}&type=expense`)).json.day_net).toEqual({ '2026-08-02': -3000 });
+  });
   it('un viaggio raccoglie le spese delle sue date, più e meno quelle scelte a mano', async () => {
     expect((await c.post('/api/trips', { name: 'Bangkok', start_date: '2026-12-10', end_date: '2026-12-01' })).status).toBe(400);
     const trip = (await c.post('/api/trips', { name: 'Bangkok', place: 'Thailandia', start_date: '2026-12-03', end_date: '2026-12-08' })).json.id;
@@ -1761,6 +1793,7 @@ describe('righe lette dal database (limite gratuito: 5 milioni al giorno per tut
   });
   it('liste di movimenti: prima pagina, un mese vecchio e quelli da rivedere', async () => {
     expect(await rows('/api/transactions?limit=100')).toBeLessThan(1000);
+    expect(await rows('/api/transactions?day_net=1&limit=61')).toBeLessThan(1000);
     expect(await rows(`/api/transactions?from=${Number(today.slice(0, 4)) - 3}-10-01&to=${Number(today.slice(0, 4)) - 3}-11-01&sum=1&limit=100`)).toBeLessThan(1000);
     expect(await rows('/api/transactions?status=review&limit=100')).toBeLessThan(200);
   });
@@ -2257,16 +2290,45 @@ describe('copia completa sul telefono', () => {
     const trip = db.trips().items[0]?.id;
     return [
       '/bootstrap', '/cards', '/trips',
+      '/transactions?day_net=1&sum=1&limit=60', '/transactions?day_net=1&limit=10&offset=10&type=expense',
       '/transactions?limit=500', '/transactions?status=review&limit=200', '/transactions?limit=50&offset=50', '/transactions?q=pe&sum=1&limit=500',
       '/transactions?type=expense&sum=1&limit=500', `/transactions?from=${y - 1}-01-01&to=${y}-07-01&sum=1&limit=500`, '/transactions?card=-&limit=500',
-      '/transactions?min=20000&max=500000&limit=500', '/transactions?currency=IDR&sum=1&limit=500',
+      '/transactions?q=%25&sum=1', '/transactions?q=_&sum=1', '/transactions?min=20000&max=500000&limit=500', '/transactions?currency=IDR&sum=1&limit=500',
       ...(cat ? [`/transactions?category=${cat}&sum=1&limit=500`] : []), ...(label ? [`/transactions?label=${label}&limit=500`] : []), ...(trip ? [`/transactions?trip=${trip}&sum=1&limit=500`] : []),
       `/stats?from=${month}-01&to=${today}`, `/stats?from=${y}-01-01&to=${y + 1}-01-01`, '/stats?from=2000-01-01&to=2100-01-01', `/stats?from=${y - 2}-01-01&to=${y + 1}-01-01&currency=IDR`,
-      '/stats/balance?days=30', `/stats/balance?from=${y}-01-01&to=${y + 1}-01-01`,
+      '/stats/balance?days=30', '/stats/balance?days=10&today=2028-02-29', '/stats?from=2028-02-01&to=2028-03-01&today=2028-02-28', `/stats/balance?from=${y}-01-01&to=${y + 1}-01-01`,
       '/stats/fees?from=2000-01-01&to=2100-01-01', `/stats/countries?from=${y - 1}-01-01&to=${y + 1}-01-01`, `/stats/months?months=12&today=${today}`,
       `/budgets?today=${today}`, `/budgets?today=${today}&month=${month}`, `/insights?today=${today}`, `/recurring?today=${today}`,
     ];
   }
+
+  it('Worker e copia assegnano le spese al solo ritaglio più specifico finanziato', async () => {
+    const c = new Client('10.53.0.2');
+    await c.post('/api/guest');
+    const ids: Record<string, string> = {};
+    await loadOwn(c, ids);
+    for (const [category_id, amount] of [['*', 1_000_000], [ids.cat_food, 300_000], [ids.cat_food_groceries, 100_000]]) {
+      await c.put('/api/budgets', { category_id, amount });
+    }
+    for (const [category_id, amount] of [[ids.cat_food_restaurant, 200], [ids.cat_food_groceries, 150], [ids.cat_transport_taxi, 100]]) {
+      await c.post('/api/transactions', { category_id, amount, currency: 'EUR', occurred_at: '2026-11-10T12:00:00+08:00' });
+    }
+    const path = '/budgets?month=2026-11&today=2026-11-17';
+    const v = (await c.get(`/api${path}`)).json;
+    const local = await download(c);
+    expect(local.get(path)).toEqual(v);
+    expect(v.categories).toEqual(expect.arrayContaining([
+      expect.objectContaining({ category_id: ids.cat_food, spent: 200_000 }),
+      expect.objectContaining({ category_id: ids.cat_food_groceries, spent: 150_000, left: -50_000 }),
+    ]));
+    expect(v.rest).toEqual({ amount: 600_000, spent: 100_000, left: 450_000 });
+    expect(v.total.spent).toBe(450_000);
+    await c.put('/api/budgets', { category_id: ids.cat_food_groceries, amount: null });
+    const withParentOnly = (await c.get(`/api${path}`)).json;
+    local.apply((await c.get(`/api/sync?since=${local.cursor}`)).json);
+    expect(local.get(path)).toEqual(withParentOnly);
+    expect(withParentOnly.categories[0]).toMatchObject({ category_id: ids.cat_food, spent: 350_000 });
+  });
 
   it('archivio da 5.000 movimenti: ogni risposta locale è uguale a quella del server', async () => {
     const c = new Client('10.90.0.1');

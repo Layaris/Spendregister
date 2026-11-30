@@ -19,8 +19,9 @@ function useStatsData() {
   const store = useStore();
   const spec = usePeriodSpec();
   const period = periodOf(spec);
-  const stats = useApi<StatsData>(`/stats?from=${period.from}&to=${period.to}`, [store.review_count]);
-  const balance = useApi<{ series: Array<{ day: string; balance: number }> }>(`/stats/balance?from=${period.from}&to=${period.to}`, [store.review_count]);
+  const today = localDay();
+  const stats = useApi<StatsData>(`/stats?from=${period.from}&to=${period.to}&today=${today}`, [store.review_count]);
+  const balance = useApi<{ series: Array<{ day: string; balance: number }> }>(`/stats/balance?from=${period.from}&to=${period.to}&today=${today}`, [store.review_count]);
   return { store, period, s: stats.data, error: stats.error, series: balance.data?.series ?? [] };
 }
 
@@ -579,7 +580,7 @@ function Countries() {
 
 function CountryDetail({ currency, from, to }: { currency: string; from: string; to: string }) {
   const store = useStore();
-  const r = useApi<StatsData>(`/stats?from=${from}&to=${to}&currency=${currency}`, [store.review_count]);
+  const r = useApi<StatsData>(`/stats?from=${from}&to=${to}&currency=${currency}&today=${localDay()}`, [store.review_count]);
   if (!r.data) return <Loading />;
   return (
     <div className="stack" style={{ gap: 6 }}>

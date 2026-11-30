@@ -27,6 +27,15 @@ export function isValidTimeZone(tz: string): boolean {
   }
 }
 
+/** Un giorno civile indicato dal telefono, con fallback UTC per i chiamanti precedenti. */
+export function civilToday(day?: string, now = new Date()): string {
+  if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    const t = Date.parse(`${day}T00:00:00Z`);
+    if (Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === day) return day;
+  }
+  return now.toISOString().slice(0, 10);
+}
+
 /** Scostamento in minuti del fuso rispetto a UTC in un dato istante. */
 export function zoneOffsetMinutes(at: Date, timeZone: string): number {
   const parts = new Intl.DateTimeFormat('en-US', {

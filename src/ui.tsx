@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { api, type Tx } from './api';
 import { Icon } from './icons';
 import { back } from './router';
@@ -81,6 +81,27 @@ export function CategorySelect({ value, onChange, kind = 'expense', id }: { valu
   );
 }
 
+/** Il browser contiene il focus nel pannello in primo piano, anche se si apre una seconda scheda sopra la prima. */
+export function SheetDialog({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const panel = ref.current!;
+    const trigger = document.activeElement;
+    panel.showModal();
+    return () => {
+      panel.close();
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, []);
+  return (
+    <dialog ref={ref} className="modal-backdrop native-sheet" aria-label={label}
+      onCancel={(e) => { e.preventDefault(); e.stopPropagation(); onClose(); }}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      {children}
+    </dialog>
+  );
+}
+
 export function CategorySheet({ value, kind, onPick, onClose }: { value: string | null; kind: 'expense' | 'income' | 'all'; onPick: (v: string | null) => void; onClose: () => void }) {
   const store = useStore();
   const [q, setQ] = useState('');
@@ -112,8 +133,8 @@ export function CategorySheet({ value, kind, onPick, onClose }: { value: string 
     </div>
   );
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal card sheet" role="dialog" aria-modal="true" aria-label="Scegli la categoria" onClick={(e) => e.stopPropagation()}>
+    <SheetDialog label="Scegli la categoria" onClose={onClose}>
+      <div className="modal card sheet">
         <div className="row between"><h2 className="h2">Categoria</h2><button className="btn ghost" onClick={onClose}>Chiudi</button></div>
         <input className="input" type="search" placeholder="Cerca" value={q} onChange={(e) => setQ(e.target.value)} />
         <ErrorBox error={error} />
@@ -140,7 +161,7 @@ export function CategorySheet({ value, kind, onPick, onClose }: { value: string 
           <a href="#/categorie" className="muted" style={{ fontSize: 14, alignSelf: 'center' }} onClick={onClose}>Gestisci le categorie</a>
         </div>
       </div>
-    </div>
+    </SheetDialog>
   );
 }
 

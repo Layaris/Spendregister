@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { checkMovementsAndBudget } from './movimenti-budget.mjs';
 import { checkManualEntry } from './manual-entry.mjs';
 
 // Playwright può essere installato globalmente: lo si cerca anche in NODE_PATH.
@@ -305,6 +306,9 @@ check(await page.waitForSelector('a[href="#/cattura"] >> text=/Attiva su|Nessun 
 
 await checkManualEntry(browser, BASE, await page.context().storageState());
 check(true, 'inserimento manuale: importi, fusi, preferito, spazio esaurito e reinvio della coda');
+
+await checkMovementsAndBudget(browser, BASE, await page.context().storageState());
+check(true, 'movimenti e budget: pagine, fusi, ricerche sovrapposte, tastiera, valuta e ultimo giorno');
 
 // Svuota il bilancio: chiede conferma, toglie solo i movimenti, tiene conti, categorie e impostazioni.
 const accountsBefore = (await api('/api/bootstrap')).accounts.length;

@@ -1,12 +1,12 @@
 // Budget mensile: un totale (il tetto) e, se vuoi, budget per categoria ritagliati dal totale.
 // Quello che una categoria spende oltre il suo budget si toglie da "tutto il resto".
 import { useState } from 'react';
-import { parseAmount } from '../../shared/money';
+import { currencyDecimals, parseAmount } from '../../shared/money';
 import { api } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
-import { displayCurrency, eur, fitSize, fromDisplay, localDay, monthPeriod } from '../util';
+import { displayCurrency, eur, fitSize, fromDisplay, localDay, monthPeriod, toDisplay } from '../util';
 
 export interface BudgetView {
   month: string;
@@ -38,13 +38,15 @@ export function BudgetBar({ spent, amount, dayPct, height = 10 }: { spent: numbe
 }
 
 function AmountEditor({ label, initial, onSave, onRemove }: { label: string; initial: number | null; onSave: (milliEur: number) => Promise<void>; onRemove?: () => Promise<void> }) {
-  const [text, setText] = useState(initial ? String(Math.round(initial / 1000 * 100) / 100).replace('.', ',') : '');
+  const initialText = initial == null ? '' : (toDisplay(initial) / 1000).toFixed(currencyDecimals(displayCurrency())).replace('.', ',');
+  const [text, setText] = useState(initialText);
   const [error, setError] = useState<string | null>(null);
   const save = async () => {
     const v = parseAmount(text, displayCurrency());
     if (!v || v.value <= 0) { setError('Scrivi un importo'); return; }
     setError(null);
-    await onSave(fromDisplay(Math.round(v.value * 1000)));
+    // Il cambio e i decimali visibili possono arrotondare: salvare la stessa cifra conserva i millesimi originali.
+    await onSave(initial != null && text === initialText ? initial : fromDisplay(Math.round(v.value * 1000)));
   };
   return (
     <div className="stack" style={{ gap: 8 }}>
