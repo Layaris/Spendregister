@@ -115,3 +115,46 @@ describe('verifica 30 nov · giroconti e cambi nelle modifiche', () => {
     expect((await c.get(`/api/transactions/${id}`)).json.amount_eur).toBe(-190_000);
   });
 });
+
+describe('verifica 30 nov · ricevute e rate automatiche', () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const cron = async () => expect((await fetch(`${BASE}/__scheduled?cron=0+1+*+*+*`)).status).toBe(200);
+  const rata = (c: Client, merchant: string, eur: number) =>
+    c.post('/api/recurring', { merchant, period: 'month', every: 1, amount_eur: -eur * 1000, status: 'confirmed', next_date: today, auto_add: true });
+  const netto = async (c: Client) => (await items(c)).reduce((s, t) => s + t.amount, 0);
+
+  it('184 · la ricevuta di un negozio diverso con la stessa prima parola non cancella l’altra rata', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    await rata(c, 'Centro Tennis Aurora', 25);
+    await rata(c, 'Apple Music', 10);
+    await cron();
+    expect(await netto(c)).toBe(-35_000);
+    await c.post(url, { title: 'Revolut', text: 'Hai pagato 25,00 EUR a Centro Ottico Miro', ref: 'ottico' });
+    await c.post(url, { title: 'Revolut', text: 'Hai pagato 10,00 EUR a Apple TV', ref: 'appletv' });
+    const names = (await items(c)).map((t) => t.merchant).sort();
+    expect(names).toEqual(['Apple Music', 'Apple TV', 'Centro Ottico Miro', 'Centro Tennis Aurora']);
+    expect(await netto(c)).toBe(-70_000);
+    const { sameMerchant } = await import('../../shared/merchants');
+    expect(sameMerchant('Ottica Miro', 'Centro Ottico Miro')).toBe(false); // nomi lontani: restano separati
+    expect(sameMerchant('APPLE.COM/BILL', 'Apple Music')).toBe(true);
+    expect(sameMerchant('Starbucks Seminyak', 'STARBUCKS')).toBe(true);
+  });
+
+  it('185 · il reinvio della stessa ricevuta («duplicate») lascia invariati i movimenti', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    await rata(c, 'Centro Tennis Aurora', 25);
+    await rata(c, 'Centro Ottico Miro', 25);
+    await cron();
+    const body = { title: 'Revolut', text: 'Hai pagato 25,00 EUR a Centro Tennis Aurora', ref: 'tennis-1' };
+    const first = (await c.post(url, body)).json;
+    expect(await netto(c)).toBe(-50_000);
+    for (let i = 0; i < 2; i++) {
+      const again = (await c.post(url, body)).json;
+      expect(again).toMatchObject({ status: 'duplicate', transaction_id: first.transaction_id });
+      expect((await items(c)).map((t) => t.merchant).sort()).toEqual(['Centro Ottico Miro', 'Centro Tennis Aurora']);
+      expect(await netto(c)).toBe(-50_000);
+    }
+  });
+});

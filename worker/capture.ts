@@ -320,7 +320,8 @@ async function receive(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, token
   if (receivedAt && !payload.posted_at) payload.posted_at = receivedAt;
   const { needs_ai: needsAi, direction, ...result } = await processCapture(env.DB, dev.user_id, dev.id, payload);
   // Spesa ricorrente già registrata da sola nei giorni vicini: vale questa vera (niente doppione), con la sua categoria.
-  const twin = result.transaction_id && direction !== 'income' ? await replaceAutoTwin(env.DB, dev.user_id, result.transaction_id) : null;
+  // Solo per una spesa nuova: il reinvio della stessa ricevuta («duplicate», stesso movimento) non tocca altre rate (caso 185).
+  const twin = result.transaction_id && direction !== 'income' && result.status !== 'duplicate' ? await replaceAutoTwin(env.DB, dev.user_id, result.transaction_id) : null;
   const needs_ai = needsAi && !twin?.category_id;
   // Budget all'80% o superato: avviso sul telefono (solo per chi ha attivato le notifiche).
   if (result.transaction_id && direction !== 'income') ctx.waitUntil(budgetPush(env, dev.user_id).catch(() => {}));

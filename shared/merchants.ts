@@ -84,5 +84,17 @@ export function sameMerchant(a: string | null | undefined, b: string | null | un
   const wb = kb.split(' ');
   const ba = brandWord(ka) ?? (wa.length === 1 && ka.length >= 4 ? ka : null);
   const bb = brandWord(kb) ?? (wb.length === 1 && kb.length >= 4 ? kb : null);
-  return (!!ba && wb.includes(ba)) || (!!bb && wa.includes(bb));
+  const brand = ba && wb.includes(ba) ? ba : bb && wa.includes(bb) ? bb : null;
+  if (!brand) return false;
+  // Stessa prima parola ma il resto dice negozi diversi: «Centro Tennis Aurora» e «Centro Ottico Miro», «Apple Music» e
+  // «Apple TV» (caso 184: una ricevuta cancellava la rata dell'altro). Codici, numeri e parole di contorno
+  // («com», «bill», «coffee»…) non distinguono: «Starbucks Seminyak» e «Starbucks Coffee» restano lo stesso.
+  const extras = (ws: string[]) => ws.filter((w) => w !== brand && w.length >= 2 && !/\d/.test(w) && !NOISE.has(w) && !GENERIC.has(w));
+  const ea = extras(wa);
+  const eb = extras(wb);
+  return !(ea.length && eb.length && !ea.some((w) => eb.includes(w)));
 }
+
+/** Parole che non distinguono un negozio da un altro (domini, forme societarie, «pagamento»…). */
+const NOISE = new Set(['com', 'net', 'org', 'co', 'id', 'sg', 'my', 'th', 'io', 'www', 'inc', 'ltd', 'llc', 'pte', 'plc', 'gmbh', 'srl', 'spa', 'ab', 'bv', 'sa',
+  'limited', 'tbk', 'corp', 'bill', 'billing', 'payment', 'payments', 'pay', 'subscription', 'sub', 'store', 'online', 'shop', 'official', 'indonesia', 'international']);
