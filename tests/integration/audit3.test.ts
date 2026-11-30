@@ -145,3 +145,97 @@ describe('verifica 1 dic · ripristino interrotto', () => {
     }
   });
 });
+
+describe('verifica 1 dic · rate automatiche e spese vere', () => {
+  // Il cron usa la data del fuso del bilancio (Asia/Makassar, +8).
+  const local = (n = 0) => new Date(Date.now() + 8 * 3600_000 + n * 86400_000).toISOString().slice(0, 10);
+  const cron = async () => expect((await fetch(`${BASE}/__scheduled?cron=0+1+*+*+*`)).status).toBe(200);
+  const rata = (c: Client, merchant: string, eur: number, extra: Record<string, unknown> = {}) =>
+    c.post('/api/recurring', { merchant, period: 'month', every: 1, amount_eur: -eur * 1000, status: 'confirmed', next_date: local(), auto_add: true, ...extra });
+  const live = async (c: Client) => (await items(c)).filter((t) => !t.duplicate_of);
+  const total = async (c: Client) => (await live(c)).reduce((s, t) => s + t.amount, 0);
+  const drain = async (c: Client) => { for (let i = 0; i < 4; i++) { await c.get('/api/bootstrap'); await new Promise((r) => setTimeout(r, 150)); } };
+  const cats = async (c: Client) => (await c.get('/api/bootstrap')).json.categories.filter((x: any) => x.kind === 'expense' && x.parent_id);
+
+  it('210 · «Centro Ottico Bologna» non sostituisce la rata di «Centro Tennis Bologna»', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    await rata(c, 'Centro Tennis Bologna', 25);
+    await cron();
+    await c.post(url, { title: 'Revolut', text: 'Hai pagato 25,00 EUR a Centro Ottico Bologna', ref: 'r210' });
+    expect(await total(c)).toBe(-50_000);
+    const { sameMerchant } = await import('../../shared/merchants');
+    expect(sameMerchant('Centro Ottico Parma', 'Centro Tennis Bologna')).toBe(false);
+    expect(sameMerchant('Starbucks Seminyak', 'STARBUCKS COFFEE SEMINYAK')).toBe(true);
+  });
+  it('211 · la copia di una ricevuta arrivata dopo mezzanotte non cancella la rata', async () => {
+    const c = await guest();
+    const a = await phone(c);
+    const b = await phone(c);
+    await c.post(a, { title: 'Revolut', text: 'Hai pagato 25,00 EUR a Palestra Mezzanotte', posted_at: `${local(-6)}T23:59:00+08:00` });
+    await rata(c, 'Palestra Mezzanotte', 25);
+    await cron();
+    await c.post(b, { title: 'Jago', text: 'Hai pagato 25,00 EUR a Palestra Mezzanotte', posted_at: `${local(-5)}T00:01:00+08:00` });
+    expect(await total(c)).toBe(-50_000);
+    expect((await items(c)).filter((t) => t.source === 'recurring')).toHaveLength(1);
+  });
+  it('213 · cattura: se la sostituzione della rata fallisce, al reinvio resta un solo addebito da 25 €', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    await rata(c, 'Palestra 213', 25);
+    await cron();
+    const r = await c.post(url, { title: 'Revolut', text: 'Hai pagato 25,00 EUR a Palestra 213 SIMULA-DATABASE-RICONCILIA', ref: 'r213' });
+    expect(r.status).toBe(202);
+    await drain(c);
+    await c.post(url, { title: 'Revolut', text: 'Hai pagato 25,00 EUR a Palestra 213 SIMULA-DATABASE-RICONCILIA', ref: 'r213' });
+    expect(await total(c)).toBe(-25_000);
+    expect((await live(c)).map((t) => t.source)).toEqual(['capture']);
+  });
+  it('213 · app: la spesa in coda rimandata dopo l’errore sostituisce la rata, un solo addebito', async () => {
+    const c = await guest();
+    await rata(c, 'Palestra W', 25);
+    await cron();
+    const body = { amount: 25, currency: 'EUR', merchant: 'Palestra W SIMULA-DATABASE-RICONCILIA', client_id: `cid-213-${Date.now()}` };
+    expect((await c.post('/api/transactions', body)).status).toBe(500);
+    expect(await total(c)).toBe(-25_000); // la rata, niente spesa a metà
+    expect((await c.post('/api/transactions', body)).status).toBe(201);
+    expect(await total(c)).toBe(-25_000);
+    expect((await live(c)).map((t) => t.source)).toEqual(['manual']);
+  });
+  it('214 · la rata divisa 60/40 passa la divisione anche se la cattura dà una categoria automatica', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    const [k1, k2] = await cats(c);
+    await rata(c, 'Netflix', 100);
+    await cron();
+    const r0 = (await items(c))[0];
+    await c.post(`/api/transactions/${r0.id}/split`, { parts: [{ amount: 60, category_id: k1.id }, { amount: 40, category_id: k2.id }] });
+    await c.post(url, { title: 'Revolut', text: 'Hai pagato 100,00 EUR a Netflix', ref: 'r214' });
+    const now = await live(c);
+    expect(now.every((t) => t.source === 'capture')).toBe(true);
+    expect(now.map((t) => [t.amount, t.category_id]).sort()).toEqual([[-60_000, k1.id], [-40_000, k2.id]].sort());
+  });
+  it('215 · la spesa vera senza cambio che sostituisce la rata resta da rivedere', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    const [k1] = await cats(c);
+    await rata(c, 'Abbonamento ZRX', 100, { amount: -100_000, currency: 'CHF', category_id: k1.id });
+    await cron();
+    await c.post(url, { title: 'Revolut', text: 'Hai pagato 100,00 CHF a Abbonamento ZRX', ref: 'r215' });
+    const now = await live(c);
+    expect(now).toHaveLength(1);
+    expect(now[0]).toMatchObject({ source: 'capture', status: 'review', category_id: k1.id });
+    expect((await c.get('/api/transactions?status=review&limit=10')).json.items).toHaveLength(1);
+  });
+  it('219 · un acquisto personale dello stesso operatore su un altro conto non cancella il canone', async () => {
+    const c = await guest();
+    const utenze = await acc(c, 'Utenze', 'EUR', 100);
+    const mio = await acc(c, 'Personale', 'EUR', 100);
+    const [k1, k2] = await cats(c);
+    await rata(c, 'Biznet', 20, { account_id: utenze, category_id: k1.id });
+    await cron();
+    await c.post('/api/transactions', { amount: 22, currency: 'EUR', merchant: 'Biznet', account_id: mio, category_id: k2.id, note: 'Cavo' });
+    expect(await total(c)).toBe(-42_000);
+    expect((await balances(c)).Utenze).toBe(80_000);
+  });
+});

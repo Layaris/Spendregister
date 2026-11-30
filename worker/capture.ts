@@ -110,6 +110,13 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   }
 }
 
+/** Toglie una notifica già elaborata (movimenti, notifica ricevuta e prenotazione) per rifarla da capo al reinvio. */
+async function undoCapture(db: D1Database, userId: string, captureId: string) {
+  const cap = await db.prepare('SELECT hash FROM captures WHERE id = ? AND user_id = ?').bind(captureId, userId).first<{ hash: string }>();
+  await undoAttempt(db, userId, captureId, '0000', true);
+  if (cap) await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, cap.hash).run();
+}
+
 /** Toglie i movimenti (con le etichette) e la notifica ricevuta scritti da un tentativo fallito. */
 async function undoAttempt(db: D1Database, userId: string, captureId: string, since: string, dropCapture: boolean) {
   const own = 'SELECT id FROM transactions WHERE user_id = ? AND capture_id = ? AND created_at >= ?';
@@ -353,7 +360,19 @@ async function receive(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, token
   const { needs_ai: needsAi, direction, ...result } = await processCapture(env.DB, dev.user_id, dev.id, payload, undefined, { failAfterInsert });
   // Spesa ricorrente già registrata da sola nei giorni vicini: vale questa vera (niente doppione), con la sua categoria.
   // Solo per una spesa nuova: il reinvio della stessa ricevuta («duplicate», stesso movimento) non tocca altre rate (caso 185).
-  const twin = result.transaction_id && direction !== 'income' && result.status !== 'duplicate' ? await replaceAutoTwin(env.DB, dev.user_id, result.transaction_id) : null;
+  let twin: Awaited<ReturnType<typeof replaceAutoTwin>> | null = null;
+  if (result.transaction_id && direction !== 'income' && result.status !== 'duplicate') {
+    try {
+      // Solo test: «-RICONCILIA» nel testo fa fallire la prima sostituzione della rata (caso 213).
+      const failWrite = !!env.TEST_DB_DOWN && raw.includes(env.TEST_DB_DOWN.replace('GIU', 'RICONCILIA')) && !receivedAt;
+      twin = await replaceAutoTwin(env.DB, dev.user_id, result.transaction_id, { failWrite });
+    } catch (e) {
+      // La sostituzione della rata non è riuscita: si toglie anche la spesa appena scritta, così il reinvio (dalla coda)
+      // rifà tutto invece di trovare un «doppione» e lasciare spesa e rata insieme (caso 213).
+      await undoCapture(env.DB, dev.user_id, result.capture_id).catch(() => {});
+      throw e;
+    }
+  }
   const needs_ai = needsAi && !twin?.category_id;
   // Budget all'80% o superato: avviso sul telefono (solo per chi ha attivato le notifiche).
   if (result.transaction_id && direction !== 'income') ctx.waitUntil(budgetPush(env, dev.user_id).catch(() => {}));

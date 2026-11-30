@@ -416,6 +416,7 @@ interface TxInput {
   client_id?: string;
 }
 
+const testFailed = new Set<string>();
 transactionsApi.post('/', async (c) => {
   const b = await body<TxInput>(c);
   if (!b.amount || !(b.amount > 0)) bad('Importo mancante');
@@ -477,7 +478,21 @@ transactionsApi.post('/', async (c) => {
     throw e;
   }
   if (type === 'expense') {
-    await replaceAutoTwin(c.env.DB, userId, id);
+    try {
+      // Solo test: «-RICONCILIA» nel negozio fa fallire la prima sostituzione della rata per questo client_id (caso 213).
+      const marker = c.env.TEST_DB_DOWN?.replace('GIU', 'RICONCILIA');
+      const failWrite = !!marker && !!merchantRaw?.includes(marker) && !!b.client_id && !testFailed.has(b.client_id);
+      if (failWrite) testFailed.add(b.client_id!);
+      await replaceAutoTwin(c.env.DB, userId, id, { chosenCategory: !!b.category_id, failWrite });
+    } catch (e) {
+      // Rata non sostituita: la spesa appena scritta si toglie, così l'app la rimanda e tutto si rifà (caso 213: dopo
+      // il reinvio restavano spesa e rata, 50 € invece di 25 €).
+      await c.env.DB.batch([
+        c.env.DB.prepare('DELETE FROM transaction_labels WHERE transaction_id = ?').bind(id),
+        c.env.DB.prepare('DELETE FROM transactions WHERE id = ? AND user_id = ?').bind(id, userId),
+      ]).catch(() => {});
+      throw e;
+    }
     c.executionCtx.waitUntil(budgetPush(c.env, userId).catch(() => {}));
   }
   return c.json({ id }, 201);
@@ -701,6 +716,18 @@ transactionsApi.post('/:id/split', async (c) => {
 
 /** Divide un movimento in parti (importi in millesimi, positivi, nella sua valuta). Usata anche dalla rata sostituita (caso 187). */
 export async function splitTransaction(db: D1Database, userId: string, row: TxRow, parts: Array<{ amount: number; category_id: string | null }>): Promise<string[]> {
+  const { ids, stmts } = await splitStatements(db, userId, row, parts);
+  try {
+    await db.batch(stmts);
+  } catch (e) {
+    if (/overflow/i.test(String(e))) throw new HttpError(409, 'La spesa è cambiata nel frattempo: riaprila e riprova');
+    throw e;
+  }
+  return ids;
+}
+
+/** Le istruzioni di una divisione, da mandare in un batch (anche insieme ad altre: la rata sostituita, caso 213). */
+export async function splitStatements(db: D1Database, userId: string, row: TxRow, parts: Array<{ amount: number; category_id: string | null }>): Promise<{ ids: string[]; stmts: D1PreparedStatement[] }> {
   const id = row.id;
   if (row.type === 'transfer') bad('Gli spostamenti tra conti non si dividono');
   // Un possibile doppione si decide prima: dividerlo ne conterebbe le parti (caso 54).
@@ -743,13 +770,7 @@ export async function splitTransaction(db: D1Database, userId: string, row: TxRo
     );
   }
   stmts.push(db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(userId, id));
-  try {
-    await db.batch(stmts);
-  } catch (e) {
-    if (/overflow/i.test(String(e))) throw new HttpError(409, 'La spesa è cambiata nel frattempo: riaprila e riprova');
-    throw e;
-  }
-  return ids;
+  return { ids, stmts };
 }
 
 /** Riunisce una spesa divisa: torna un movimento solo, con la categoria della prima parte. */

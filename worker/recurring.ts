@@ -4,7 +4,7 @@ import { domFor, firstDue, groupOccurrences, matchWindowDays, nextDate, recurrin
 import { sameMerchant } from '../shared/merchants';
 import { normalizePostedAt, zonedIso } from '../shared/time';
 import { bad, body, newId, notFound, nowIso, uid, type AppEnv, type Env } from './lib';
-import { defaultAccountId, insertTransaction, splitTransaction, type TxRow } from './transactions';
+import { defaultAccountId, FX_MISSING, insertTransaction, splitStatements, type TxRow } from './transactions';
 import { roundMilli } from '../shared/money';
 
 export const recurringApi = new Hono<AppEnv>();
@@ -223,19 +223,32 @@ export async function runRecurring(env: Env): Promise<number> {
  * o dopo: vale quella vera. Solo se è lo stesso abbonamento: stesso negozio e importo simile a quello della sua rata
  * (casi 65, 86); se la rata era stata divisa, si toglie tutta (caso 81). Se la vera non ha categoria, prende quella della ricorrente.
  */
-export async function replaceAutoTwin(db: D1Database, userId: string, txId: string): Promise<{ replaced: boolean; category_id: string | null }> {
+export interface TwinOptions {
+  /** Categoria scelta dall'utente (inserimento a mano): vince sulla rata. Una categoria automatica no (caso 214). */
+  chosenCategory?: boolean;
+  /** Solo test: la scrittura della sostituzione fallisce (caso 213). */
+  failWrite?: boolean;
+}
+
+/**
+ * Spesa vera arrivata (notifica o a mano) per una rata che Ledgy aveva registrato da sola: la rata si toglie e la spesa
+ * vera ne prende categoria e divisione. Tutto in un'unica scrittura: un errore a metà non lascia rata e spesa insieme
+ * né una divisione persa (casi 213, 214). Una copia (doppione) non sostituisce niente (caso 211); un pagamento su un altro
+ * conto scelto, o con un'altra categoria scelta a mano, non è la rata (caso 219); senza cambio la spesa resta da rivedere (caso 215).
+ */
+export async function replaceAutoTwin(db: D1Database, userId: string, txId: string, opts: TwinOptions = {}): Promise<{ replaced: boolean; category_id: string | null }> {
   const none = { replaced: false, category_id: null };
   const has = await db.prepare('SELECT 1 FROM recurring WHERE user_id = ? AND auto_add = 1 LIMIT 1').bind(userId).first();
   if (!has) return none;
-  const t = await db.prepare(`SELECT ${OCC}, id, occurred_at, source FROM transactions WHERE id = ? AND user_id = ? AND type = 'expense' AND deleted_at IS NULL`)
-    .bind(txId, userId).first<Occurrence & { group: string; id: string; occurred_at: string; source: string }>();
-  if (!t || t.source === 'recurring' || !t.merchant) return none;
+  const t = await db.prepare(`SELECT ${OCC}, id, occurred_at, source, account_id, duplicate_of FROM transactions WHERE id = ? AND user_id = ? AND type = 'expense' AND deleted_at IS NULL`)
+    .bind(txId, userId).first<Occurrence & { group: string; id: string; occurred_at: string; source: string; account_id: string | null; duplicate_of: string | null }>();
+  if (!t || t.source === 'recurring' || !t.merchant || t.duplicate_of) return none;
   const day = t.occurred_at.slice(0, 10);
-  const { results } = await db.prepare(`SELECT ${OCC}, id, external_id, split_group FROM transactions INDEXED BY tx_user_occurred
+  const { results } = await db.prepare(`SELECT ${OCC}, id, external_id, split_group, account_id FROM transactions INDEXED BY tx_user_occurred
       WHERE user_id = ? AND source = 'recurring' AND deleted_at IS NULL AND occurred_at >= ? AND occurred_at < ? ORDER BY occurred_at`)
-    .bind(userId, shiftDay(day, -5), shiftDay(day, 6)).all<Occurrence & { group: string; id: string; external_id: string | null; split_group: string | null }>();
-  const recs = new Map((await db.prepare('SELECT id, merchant, amount_eur, amount, currency, period, every, category_id FROM recurring WHERE user_id = ?').bind(userId)
-    .all<{ id: string; merchant: string; amount_eur: number; amount: number | null; currency: string | null; period: Period; every: number; category_id: string | null }>()).results.map((r) => [r.id, r]));
+    .bind(userId, shiftDay(day, -5), shiftDay(day, 6)).all<Occurrence & { group: string; id: string; external_id: string | null; split_group: string | null; account_id: string | null }>();
+  const recs = new Map((await db.prepare('SELECT id, merchant, amount_eur, amount, currency, period, every, category_id, account_id FROM recurring WHERE user_id = ?').bind(userId)
+    .all<{ id: string; merchant: string; amount_eur: number; amount: number | null; currency: string | null; period: Period; every: number; category_id: string | null; account_id: string | null }>()).results.map((r) => [r.id, r]));
   let twin: (typeof results)[number] | undefined;
   for (const key of new Set(results.map((x) => x.group))) {
     const parts = results.filter((x) => x.group === key);
@@ -243,39 +256,52 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
     const first = parts[0];
     const rec = first.external_id?.startsWith('rec:') ? recs.get(first.external_id.split(':')[1]) : undefined;
     if (!rec) continue;
+    if (rec.account_id && t.account_id && rec.account_id !== t.account_id) continue;
+    if (opts.chosenCategory && t.category_id && rec.category_id && t.category_id !== rec.category_id) continue;
     const near = Math.abs(Date.parse(`${whole.day}T00:00:00Z`) - Date.parse(`${day}T00:00:00Z`)) <= matchWindowDays(rec.period, rec.every || 1) * 86400_000;
     if (near && sameMerchant(rec.merchant, t.merchant) && similarAmount(t, rec, SAME_PAYMENT)) { twin = first; break; }
   }
   if (!twin) return none;
   const now = nowIso();
   // Rata divisa a mano (es. Danza 60, Musica 40): la spesa vera prende la stessa divisione, in proporzione se l'importo
-  // è un po' diverso, invece di finire tutta nella categoria della prima parte (caso 187).
+  // è un po' diverso (caso 187), anche se la cattura le aveva dato una categoria automatica (caso 214).
   const split = twin.split_group && t.group === t.id
     ? (await db.prepare('SELECT amount, category_id FROM transactions WHERE user_id = ? AND split_group = ? AND deleted_at IS NULL ORDER BY created_at, id')
       .bind(userId, twin.split_group).all<{ amount: number; category_id: string | null }>()).results
-      // Una categoria scelta per la spesa vera, diversa da quelle della divisione, resta com'è.
-      .filter((_, __, all) => !t.category_id || all.some((p) => p.category_id === t.category_id))
+      .filter((_, __, all) => !opts.chosenCategory || !t.category_id || all.some((p) => p.category_id === t.category_id))
     : [];
-  await db.batch([
+  const stmts: D1PreparedStatement[] = [
     db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ?, note = 'Sostituita dalla spesa vera' WHERE user_id = ? AND deleted_at IS NULL AND ${twin.split_group ? 'split_group = ?' : 'id = ?'}`)
       .bind(now, now, userId, twin.split_group ?? twin.id),
-    ...(!t.category_id && twin.category_id
-      ? [db.prepare("UPDATE transactions SET category_id = ?, status = CASE WHEN duplicate_of IS NULL THEN 'confirmed' ELSE status END, review_reason = NULL, updated_at = ? WHERE id = ? AND user_id = ?")
-        .bind(twin.category_id, now, t.id, userId)]
-      : []),
-  ]);
+  ];
+  let splitDone = false;
   if (split.length >= 2) {
     const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(t.id, userId).first<TxRow>();
     const total = split.reduce((a, p) => a + Math.abs(p.amount), 0);
-    if (row && !row.duplicate_of && total > 0) {
+    if (row && total > 0) {
       const abs = Math.abs(row.amount);
       const amounts = split.map((p) => roundMilli((abs * Math.abs(p.amount)) / total, row.currency));
       amounts[amounts.length - 1] = abs - amounts.slice(0, -1).reduce((a, x) => a + x, 0);
       if (amounts.every((a) => a > 0)) {
-        await splitTransaction(db, userId, row, split.map((p, i) => ({ amount: amounts[i], category_id: p.category_id }))).catch(() => {});
+        stmts.push(...(await splitStatements(db, userId, row, split.map((p, i) => ({ amount: amounts[i], category_id: p.category_id })))).stmts);
+        splitDone = true;
       }
     }
   }
-  return { replaced: true, category_id: t.category_id ?? twin.category_id };
+  if (!splitDone && twin.category_id && !t.category_id) {
+    // Senza cambio resta da rivedere: la categoria non dà il controvalore in euro (caso 215).
+    stmts.push(db.prepare(`UPDATE transactions SET category_id = ?, updated_at = ?,
+        status = CASE WHEN currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0 THEN 'review' ELSE 'confirmed' END,
+        review_reason = CASE WHEN currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0 THEN '${FX_MISSING}' ELSE NULL END
+        WHERE id = ? AND user_id = ? AND duplicate_of IS NULL`).bind(twin.category_id, now, t.id, userId));
+  }
+  if (opts.failWrite) throw new Error('D1_ERROR: scrittura finta fallita');
+  try {
+    await db.batch(stmts);
+  } catch (e) {
+    if (/overflow/i.test(String(e))) return none; // la spesa è cambiata nel frattempo: niente sostituzione a metà
+    throw e;
+  }
+  return { replaced: true, category_id: splitDone ? split[0].category_id : t.category_id ?? twin.category_id };
 }
 

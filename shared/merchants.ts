@@ -92,7 +92,9 @@ export function sameMerchant(a: string | null | undefined, b: string | null | un
   const extras = (ws: string[]) => ws.filter((w) => w !== brand && w.length >= 2 && !/\d/.test(w) && !NOISE.has(w) && !GENERIC.has(w));
   const ea = extras(wa);
   const eb = extras(wb);
-  return !(ea.length && eb.length && !ea.some((w) => eb.includes(w)));
+  // Ognuno ha una parola che l'altro non ha: negozi diversi, anche se condividono la città (caso 210: «Centro Tennis
+  // Bologna» e «Centro Ottico Bologna»). Un nome che aggiunge solo parole all'altro resta lo stesso negozio.
+  return !(ea.some((w) => !eb.includes(w)) && eb.some((w) => !ea.includes(w)));
 }
 
 /** Parole che non distinguono un negozio da un altro (domini, forme societarie, «pagamento»…). */
