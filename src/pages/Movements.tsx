@@ -6,7 +6,7 @@ import { Icon } from '../icons';
 import { onLocalChange } from '../localcopy';
 import { useApi, useStore } from '../store';
 import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow } from '../ui';
-import { displayCurrency, eur, formatDayShort, formatWhen, fromDisplay, localDay, monthPeriod } from '../util';
+import { displayCurrency, eur, formatDayShort, formatWhen, fromDisplay, localDay, missingExchangeRate, monthPeriod } from '../util';
 
 const PAGE = 60;
 
@@ -160,6 +160,7 @@ export function Movements({ category }: { category?: string }) {
         </span>
       )}
       {!filtering && store.review_count > 0 && <a className="btn" href="#/rivedere" style={{ alignSelf: 'flex-start' }}>Da rivedere · {store.review_count}</a>}
+      {items?.some(missingExchangeRate) && <p className="muted" style={{ margin: 0 }}>I totali includono i movimenti con un cambio disponibile.</p>}
       <ErrorBox error={error} />
       {!items ? (error ? <button className="btn" onClick={() => load()}>Riprova</button> : <Loading />) : !items.length ? <p className="empty">Nessun movimento trovato.</p> : days.map((day) => (
         <section key={day} className="movement-day">

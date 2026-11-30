@@ -3,7 +3,7 @@ import { api, type Tx } from './api';
 import { Icon } from './icons';
 import { back } from './router';
 import { useApi, useStore } from './store';
-import { displayCurrency, eur, formatMoney } from './util';
+import { displayCurrency, eur, formatMoney, missingExchangeRate, movementAmount } from './util';
 
 export function CategoryIcon({ id, size = 40, inMovements = false }: { id: string | null | undefined; size?: number; inMovements?: boolean }) {
   const { cat, parentOf } = useStore();
@@ -27,10 +27,10 @@ export function TxRow({ t, inMovements = false }: { t: Tx; inMovements?: boolean
   const { catName } = useStore();
   // Nella valuta di visualizzazione si mostra l'importo originale (niente cambio avanti e indietro); le altre valute sotto.
   const size = inMovements ? 38 : 40;
-  const same = t.currency === displayCurrency();
-  const foreign = !same;
+  const foreign = t.currency !== displayCurrency();
+  const missingRate = missingExchangeRate(t);
   return (
-    <a href={`#/m/${t.id}`} className="txrow" data-expense={t.type === 'expense' && t.amount_eur < 0}>
+    <a href={`#/m/${t.id}`} className="txrow" data-expense={t.type === 'expense' && t.amount < 0}>
       {t.type === 'transfer'
         ? <div className="ic" style={{ width: size, height: size, background: 'var(--blue-soft)', color: 'var(--blue-ink)' }}><Icon name={t.source === 'adjustment' ? 'wallet' : 'transfer'} size={22} /></div>
         : <CategoryIcon id={t.category_id} size={size} inMovements={inMovements} />}
@@ -44,8 +44,9 @@ export function TxRow({ t, inMovements = false }: { t: Tx; inMovements?: boolean
         ) : null}
       </div>
       <div className="amt">
-        <span className="num money" style={{ fontWeight: 600, color: t.amount_eur > 0 ? 'var(--pos)' : undefined }}>{same ? formatMoney(t.amount, t.currency, { sign: t.amount > 0 }) : eur(t.amount_eur, t.amount_eur > 0)}</span>
-        {foreign && <span className="muted num money" style={{ fontSize: 12 }}>{formatMoney(Math.abs(t.amount), t.currency)}</span>}
+        <span className="num money" style={{ fontWeight: 600, color: t.amount > 0 ? 'var(--pos)' : undefined }}>{movementAmount(t)}</span>
+        {missingRate && <span className="muted" style={{ fontSize: 12 }}>Cambio assente</span>}
+        {foreign && !missingRate && <span className="muted num money" style={{ fontSize: 12 }}>{formatMoney(Math.abs(t.amount), t.currency)}</span>}
       </div>
     </a>
   );

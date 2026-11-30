@@ -104,7 +104,7 @@ function provisional(): Row[] {
     const rate = currency === 'EUR' ? 1 : rates[currency] ?? null;
     const at = String(j.occurred_at ?? p.at);
     return {
-      id: `attesa-${p.client_id}`, type: j.type ?? 'expense', account_id: j.account_id ?? null, amount, currency, amount_eur: rate ? Math.round(amount * rate) : 0,
+      id: `attesa-${p.client_id}`, type: j.type ?? 'expense', account_id: j.account_id ?? null, amount, currency, amount_eur: rate ? Math.round(amount * rate) : 0, fx_rate: rate,
       occurred_at: at, occurred_utc: new Date(Date.parse(at) || Date.now()).toISOString(), merchant: j.merchant ?? null, merchant_raw: j.merchant ?? null,
       note: j.note ?? null, category_id: j.category_id ?? null, nature: null, card: null, source: 'manual', status: 'confirmed', created_at: p.at, updated_at: p.at,
       deleted_at: null, duplicate_of: null, label_ids: null, review_choices: null, rule_ids: null, split_group: null, pending: true,
