@@ -1,11 +1,12 @@
-import { onLocalChange } from './localcopy';
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { api, type Bootstrap, type Category, type Theme } from './api';
+import { localSession, onLocalChange, rememberHomeAppearance } from './localcopy';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { api, type Bootstrap, type Category, type HomeAppearance, type Theme } from './api';
 import { setDisplayCurrency } from './util';
 
 interface Store extends Bootstrap {
   loaded: boolean;
   refresh: () => Promise<void>;
+  saveAppearance: (patch: HomeAppearance) => Promise<void>;
   cat: (id: string | null | undefined) => Category | undefined;
   parentOf: (id: string | null | undefined) => Category | undefined;
   catName: (id: string | null | undefined) => string;
@@ -24,19 +25,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   });
   const [message, setMessage] = useState<string | null>(null);
 
+  const refreshVersion = useRef(0);
   const refresh = useCallback(async () => {
+    const request = ++refreshVersion.current;
     const b = await api<Bootstrap>('/bootstrap');
-    applyTheme(b.settings.theme);
     const cur = b.settings.display_currency || 'EUR';
-    if (cur === 'EUR') setDisplayCurrency('EUR', 1);
-    else {
-      const r = await api<{ eurPerUnit: number | null }>(`/fx?currency=${cur}`).catch(() => ({ eurPerUnit: null }));
-      // Senza tasso si resta in euro piuttosto che mostrare numeri sbagliati.
-      if (r.eurPerUnit) setDisplayCurrency(cur, 1 / r.eurPerUnit);
-      else setDisplayCurrency('EUR', 1);
-    }
+    const rate = cur === 'EUR' ? 1 : (await api<{ eurPerUnit: number | null }>(`/fx?currency=${cur}`).catch(() => ({ eurPerUnit: null }))).eurPerUnit;
+    if (request !== refreshVersion.current) return;
+    applyTheme(b.settings.theme);
+    setDisplayCurrency(rate ? cur : 'EUR', rate ? 1 / rate : 1);
     setData(b);
     setLoaded(true);
+  }, []);
+
+  const saveAppearance = useCallback(async (patch: HomeAppearance) => {
+    const session = localSession();
+    await api('/settings', { method: 'PUT', json: patch });
+    ++refreshVersion.current;
+    if (!rememberHomeAppearance(session, patch)) return;
+    if (patch.theme) applyTheme(patch.theme);
+    setData((previous) => ({ ...previous, settings: { ...previous.settings, ...patch } }));
   }, []);
 
   useEffect(() => { refresh().catch(() => setLoaded(true)); }, [refresh]);
@@ -56,6 +64,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ...data,
       loaded,
       refresh,
+      saveAppearance,
       cat,
       parentOf: (id) => { const c = cat(id); return c?.parent_id ? cat(c.parent_id) : c; },
       catName: (id) => cat(id)?.name ?? 'Senza categoria',
@@ -63,7 +72,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setDiscreet: (v) => { setDiscreetState(v); try { localStorage.setItem('ledgy-discreet', v ? '1' : '0'); } catch { /* ignora */ } },
       toast: setMessage,
     };
-  }, [data, loaded, refresh, discreet]);
+  }, [data, loaded, refresh, saveAppearance, discreet]);
 
   return (
     <Ctx.Provider value={value}>

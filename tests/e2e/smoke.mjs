@@ -24,7 +24,8 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'ERRORE'} ${what}`); 
 
 const browser = await chromium.launch({ executablePath: process.env.E2E_CHROMIUM });
 // Telefono in modalità scura: l'app deve partire comunque con il tema chiaro del mockup.
-const page = await browser.newPage({ viewport: { width: 390, height: 844 }, acceptDownloads: true, colorScheme: 'dark' });
+const context = await browser.newContext({ viewport: { width: 390, height: 844 }, acceptDownloads: true, colorScheme: 'dark' });
+const page = await context.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 const recordConsole = (m) => { if (m.type() === 'error' && !/\b(401|409)\b/.test(m.text())) errors.push(`console: ${m.text()}`); };
@@ -232,12 +233,14 @@ await page.click("button:has-text(\"L'ho salvato\")");
 check(await page.isVisible('text=Attivo dal'), 'dopo il salvataggio il codice risulta attivo e non è più visibile');
 
 // Backup: esporta e reimporta in "aggiungi" (non deve duplicare nulla).
-const before = (await api('/api/transactions?limit=500')).items.length;
+const activeIds = (await api('/api/transactions?limit=500')).items.map((t) => t.id).sort();
+const before = activeIds.length;
 const [download] = await Promise.all([page.waitForEvent('download'), page.click('button:has-text("Esporta backup")')]);
 const file = join(mkdtempSync(join(tmpdir(), 'ledgy-e2e-')), 'backup.json');
 await download.saveAs(file);
 const backup = JSON.parse(readFileSync(file, 'utf8'));
-check(backup.format === 'ledgy-backup' && backup.tables.transactions.length === before, `esporta il backup (${before} movimenti)`);
+const exportedIds = backup.tables.transactions.filter((t) => t.deleted_at == null).map((t) => t.id).sort();
+check(backup.format === 'ledgy-backup' && JSON.stringify(exportedIds) === JSON.stringify(activeIds), `esporta il backup (${before} movimenti attivi)`);
 const [csv] = await Promise.all([page.waitForEvent('download'), page.click('button:has-text("Esporta CSV")')]);
 check(csv.suggestedFilename().endsWith('.csv'), 'esporta il CSV');
 await page.setInputFiles('input[type=file]', file);

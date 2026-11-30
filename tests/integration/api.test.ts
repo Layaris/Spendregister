@@ -470,6 +470,18 @@ describe('statistiche', () => {
     const s = (await me.get('/api/stats/balance?days=2&today=2028-03-01')).json;
     expect(s.series.map((d: any) => d.day)).toEqual(['2028-02-29', '2028-03-01']);
   });
+  it('il saldo storico conserva entrambe le estremità e le variazioni nei giorni fra i campioni', async () => {
+    const endpoint = '/api/stats/balance';
+    const today = '2026-11-30';
+    const { series } = (await me.get(`${endpoint}?from=2010-01-01&to=2028-01-01&today=${today}`)).json;
+    expect(series).toHaveLength(1100);
+    expect(series[0].day).toBe('2010-01-01');
+    expect(series.at(-1).day).toBe(today);
+    const lastDay = (await me.get(`${endpoint}?days=1&today=${today}`)).json.series[0];
+    expect(series.at(-1)).toEqual(lastDay);
+    expect((await me.get(`${endpoint}?from=2026-12-01&to=2027-01-01&today=${today}`)).json.series).toEqual([]);
+    expect((await me.get(`${endpoint}?from=2026-11-30&to=2026-11-30&today=${today}`)).json.series).toEqual([]);
+  });
   it('chiede le date', async () => {
     expect((await me.get('/api/stats')).status).toBe(400);
   });
@@ -2296,11 +2308,29 @@ describe('copia completa sul telefono', () => {
       '/transactions?q=%25&sum=1', '/transactions?q=_&sum=1', '/transactions?min=20000&max=500000&limit=500', '/transactions?currency=IDR&sum=1&limit=500',
       ...(cat ? [`/transactions?category=${cat}&sum=1&limit=500`] : []), ...(label ? [`/transactions?label=${label}&limit=500`] : []), ...(trip ? [`/transactions?trip=${trip}&sum=1&limit=500`] : []),
       `/stats?from=${month}-01&to=${today}`, `/stats?from=${y}-01-01&to=${y + 1}-01-01`, '/stats?from=2000-01-01&to=2100-01-01', `/stats?from=${y - 2}-01-01&to=${y + 1}-01-01&currency=IDR`,
-      '/stats/balance?days=30', '/stats/balance?days=10&today=2028-02-29', '/stats?from=2028-02-01&to=2028-03-01&today=2028-02-28', `/stats/balance?from=${y}-01-01&to=${y + 1}-01-01`,
+      '/stats/balance?days=30', '/stats/balance?days=10&today=2028-02-29', '/stats/balance?from=2028-03-01&to=2028-03-10&today=2028-02-29', '/stats?from=2028-02-01&to=2028-03-01&today=2028-02-28', `/stats/balance?from=${y}-01-01&to=${y + 1}-01-01`,
       '/stats/fees?from=2000-01-01&to=2100-01-01', `/stats/countries?from=${y - 1}-01-01&to=${y + 1}-01-01`, `/stats/months?months=12&today=${today}`,
       `/budgets?today=${today}`, `/budgets?today=${today}&month=${month}`, `/insights?today=${today}`, `/recurring?today=${today}`,
     ];
   }
+
+  it('archiviare un conto toglie il suo saldo dalla Home e conserva tutto lo storico anche sul telefono', async () => {
+    const c = new Client('10.51.0.2');
+    await c.post('/api/guest');
+    const account = (await c.post('/api/accounts', { name: 'Conto chiuso', currency: 'USD', initial_balance: 100 })).json.id;
+    await c.post('/api/transactions', { account_id: account, currency: 'USD', amount: 20, occurred_at: '2026-01-16T10:00:00+08:00' });
+    const path = '/stats/balance?from=2010-01-01&to=2027-01-01&today=2026-11-30';
+    const active = (await c.get(`/api${path}`)).json;
+    expect(active.series.at(-1).balance).toBe(72_000); // 80 USD × 0,9
+    const local = await download(c);
+    expect(local.get(path)).toEqual(active);
+    await c.put(`/api/accounts/${account}`, { archived: true });
+    expect((await c.get('/api/bootstrap')).json.accounts.some((a: any) => a.id === account)).toBe(false);
+    expect((await c.get(`/api${path}`)).json).toEqual(active);
+    local.apply((await c.get(`/api/sync?since=${local.cursor}`)).json);
+    expect(local.bootstrap().accounts.some((a: any) => a.id === account)).toBe(false);
+    expect(local.get(path)).toEqual(active);
+  });
 
   it('Worker e copia assegnano le spese al solo ritaglio più specifico finanziato', async () => {
     const c = new Client('10.53.0.2');

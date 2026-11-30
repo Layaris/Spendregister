@@ -22,7 +22,7 @@ function useStatsData() {
   const today = localDay();
   const stats = useApi<StatsData>(`/stats?from=${period.from}&to=${period.to}&today=${today}`, [store.review_count]);
   const balance = useApi<{ series: Array<{ day: string; balance: number }> }>(`/stats/balance?from=${period.from}&to=${period.to}&today=${today}`, [store.review_count]);
-  return { store, period, s: stats.data, error: stats.error, series: balance.data?.series ?? [] };
+  return { store, period, s: stats.data, error: stats.error ?? balance.error, series: balance.data?.series };
 }
 
 /** Variazione rispetto al periodo precedente; `up` dice se salire è un bene (entrate) o un male (spese). */
@@ -56,7 +56,7 @@ function Overview() {
       <ErrorBox error={error} />
       {!s ? <Loading /> : (
         <>
-          <Tile to="saldo" label="Saldo" value={eur(series.at(-1)?.balance ?? 0)} chart={<Spark values={series.map((p) => p.balance)} />} />
+          <Tile to="saldo" label="Saldo" value={series?.length ? eur(series[series.length - 1].balance) : '—'} chart={series?.length ? <Spark values={series.map((p) => p.balance)} /> : undefined} />
           <Tile to="spese" label="Spesa" value={eur(s.spent)} chart={<Donut parts={s.by_category.map((c) => ({ value: c.total, color: store.cat(c.category_id)?.color ?? GREY }))} />} />
           <Tile to="flusso" label="Flusso di cassa" value={eur(flow, true)} tone={flow >= 0 ? 'pos' : 'neg'}
             chart={<MiniBars income={s.income} spent={s.spent} />} extra={<Delta now={flow} before={prevFlow} up="good" />} />
@@ -287,13 +287,15 @@ function Income({ s }: { s: StatsData }) {
   );
 }
 
-function Balance({ series, label }: { series: Array<{ day: string; balance: number }>; label: string }) {
+function Balance({ series, label }: { series?: Array<{ day: string; balance: number }>; label: string }) {
+  if (!series) return <Loading />;
   const values = series.map((p) => p.balance);
   return (
     <section className="card">
       <span className="label">{label}</span>
-      <span className="big money" style={{ fontSize: 28 }}>{eur(values.at(-1) ?? 0)}</span>
-      {values.length > 1 ? <Line values={values} first={series[0].day} last={series[series.length - 1].day} /> : <p className="empty">Nessun dato in questo periodo.</p>}
+      {values.length ? <span className="big money" style={{ fontSize: 28 }}>{eur(values[values.length - 1])}</span> : <p className="empty">Nessun saldo disponibile per questo periodo.</p>}
+      {values.length > 1 && <Line values={values} first={series[0].day} last={series[series.length - 1].day} />}
+      <span className="muted" style={{ fontSize: 14 }}>Include i conti archiviati e usa il cambio registrato su ciascun movimento.</span>
     </section>
   );
 }

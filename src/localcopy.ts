@@ -5,6 +5,7 @@
 import { LOCAL_TABLES, LocalDb, type LocalSnapshot, type Row, type SyncResponse } from '../shared/local';
 import { toMilli, roundMilli } from '../shared/money';
 import { pending } from './outbox';
+import type { HomeAppearance } from './api';
 
 const IDB = 'ledgy-copy';
 const STORE = 'copy';
@@ -18,6 +19,8 @@ let again = false;
 let lastSync = 0;
 let lastOk: string | null = null;
 let gen = 0;
+let appearanceVersion = 0;
+const confirmedAppearance = new Map<string, { value: unknown; version: number }>();
 let started = false;
 const listeners = new Set<() => void>();
 const statusListeners = new Set<(ok: boolean, since: string | null) => void>();
@@ -66,6 +69,7 @@ function save() {
 /** All'uscita o al cambio di account: la copia si cancella. */
 export async function clearLocal() {
   gen++;
+  confirmedAppearance.clear();
   db = null;
   lastSync = 0;
   const d = await open();
@@ -73,6 +77,20 @@ export async function clearLocal() {
 }
 
 export const localReady = () => !!db;
+export const localSession = () => gen;
+
+/** Protegge i PUT confermati anche se un download della copia, partito prima, arriva in ritardo. */
+export function rememberHomeAppearance(session: number, patch: HomeAppearance) {
+  if (session !== gen) return false;
+  const version = ++appearanceVersion;
+  for (const [key, value] of Object.entries(patch)) confirmedAppearance.set(key, { value, version });
+  if (db) {
+    db.extras.settings = { ...db.extras.settings, ...patch };
+    save();
+    emit();
+  }
+  return true;
+}
 
 // ---- Spese aggiunte senza rete: compaiono subito nella copia, finché il server non le registra ----
 function provisional(): Row[] {
@@ -149,6 +167,7 @@ async function downloadAll(first: SyncResponse): Promise<LocalDb> {
 async function runSync(): Promise<void> {
   lastSync = Date.now();
   const mine = gen;
+  const appearanceAtStart = appearanceVersion;
   try {
     const r = await getJson<SyncResponse>(`/sync?since=${db?.cursor ?? 0}`);
     if (mine !== gen) return; // nel frattempo si è usciti o cambiato account
@@ -159,6 +178,13 @@ async function runSync(): Promise<void> {
       db = fresh;
       changed = true;
     } else changed = db.apply(r);
+    for (const [key, saved] of confirmedAppearance) {
+      if (saved.version <= appearanceAtStart) confirmedAppearance.delete(key);
+      else {
+        db.extras.settings[key] = saved.value;
+        changed = true;
+      }
+    }
     lastOk = new Date().toISOString();
     status(true);
     if (changed) { save(); emit(); }

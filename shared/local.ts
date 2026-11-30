@@ -3,6 +3,7 @@
 // le due risposte sullo stesso archivio (tests/integration, "copia completa"). Se cambi una query del server,
 // cambia anche qui.
 import { appLabel } from './apps';
+import { balanceRange, balanceSeries } from './balance';
 import { civilToday } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { countryOf, staysOf, type DayRow } from './countries';
@@ -354,37 +355,24 @@ export class LocalDb {
 
   /** Saldo totale giorno per giorno (worker/stats.ts, /stats/balance). */
   balance(q: Record<string, string>, now: Date) {
-    const today = civilToday(q.today, now);
-    let days = Math.min(Number(q.days) || 30, 366);
-    let start = shift(today, 1 - days);
-    if (q.from && q.to && DAY.test(q.from) && DAY.test(q.to)) {
-      const end = q.to > today ? plusDay(today) : q.to;
-      start = q.from;
-      days = Math.max(1, Math.min(1100, Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${q.from}T00:00:00Z`)) / 86400_000)));
-    }
+    const range = balanceRange(q, civilToday(q.today, now));
+    if (!range) return { series: [] };
     let initial = 0;
     for (const a of this.rows('accounts')) {
-      if (a.archived || !a.initial_balance) continue;
+      if (!a.initial_balance) continue;
       const rate = a.currency === 'EUR' ? 1 : this.extras.rates[a.currency] ?? null;
       initial += rate ? Math.round(a.initial_balance * rate) : 0;
     }
     const all = sumBy(this.rows('transactions').filter(live), (t) => t.amount_eur);
     const deltas = new Map<string, number>();
     let after = 0;
-    for (const t of this.period(start, null)) {
+    for (const t of this.period(range.start, null)) {
       if (!live(t)) continue;
       const d = t.occurred_at.slice(0, 10);
       deltas.set(d, (deltas.get(d) ?? 0) + t.amount_eur);
       after += t.amount_eur;
     }
-    let running = initial + all - after;
-    const series: Array<{ day: string; balance: number }> = [];
-    for (let i = 0; i < days; i++) {
-      const day = new Date(Date.parse(`${start}T00:00:00Z`) + i * 86400_000).toISOString().slice(0, 10);
-      running += deltas.get(day) ?? 0;
-      series.push({ day, balance: running });
-    }
-    return { series };
+    return { series: balanceSeries(range, initial + all - after, [...deltas].map(([day, delta]) => ({ day, delta }))) };
   }
 
   /** Costi bancari per carta (worker/stats.ts, /stats/fees). */

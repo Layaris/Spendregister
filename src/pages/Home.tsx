@@ -469,11 +469,10 @@ function CustomizeHome({ layout, onClose }: { layout: string[]; onClose: () => v
     setSaving(true);
     setError(null);
     try {
-      await api('/settings', { method: 'PUT', json: { home_layout: nextOrder.filter((k) => nextOn.has(k)) } });
+      await store.saveAppearance({ home_layout: nextOrder.filter((k) => nextOn.has(k)) });
       try { localStorage.setItem('ledgy-home-v3', '1'); } catch { /* niente */ }
       setOrder(nextOrder);
       setEnabled(nextOn);
-      await store.refresh();
     } catch (err) {
       setError((err as Error).message);
     } finally {

@@ -90,6 +90,18 @@ export async function checkMovementsAndBudget(browser, base, storageState) {
     await calendar.reload();
     await calendar.locator('.hero-card .daypill').waitFor();
     assert.match(await calendar.locator('.hero-card').innerText(), /Giorno 1 di 31/);
+    // Nel periodo futuro il saldo storico rimane vuoto. Un solo giorno valido ha comunque un saldo.
+    const selectRange = async (from, to) => {
+      await calendar.evaluate(([from, to]) => sessionStorage.setItem('ledgy-period', JSON.stringify({ kind: 'custom', offset: 0, from, to })), [from, to]);
+      await calendar.goto(`${base}/#/statistiche/saldo`);
+      await calendar.reload();
+    };
+    await selectRange('2028-03-02', '2028-03-04');
+    await calendar.getByText('Nessun saldo disponibile per questo periodo.').waitFor();
+    assert.equal(await calendar.locator('.big.money').count(), 0);
+    await selectRange('2028-02-29', '2028-02-29');
+    await calendar.locator('.big.money').waitFor();
+    assert.equal(await calendar.getByText('Nessun saldo disponibile per questo periodo.').count(), 0);
   } finally {
     try {
       await api('put', '/settings', { display_currency: settings.display_currency });

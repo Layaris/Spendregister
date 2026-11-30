@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, type Theme } from './api';
+import type { Theme } from './api';
 import { Icon } from './icons';
 import { applyTheme, resolvedTheme, THEMES, useStore } from './store';
 
@@ -14,8 +14,7 @@ export function ThemePicker() {
     setError(null);
     applyTheme(theme);
     try {
-      await api('/settings', { method: 'PUT', json: { theme } });
-      await store.refresh();
+      await store.saveAppearance({ theme });
       store.toast('Tema salvato');
     } catch (err) {
       applyTheme(saved);

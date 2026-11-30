@@ -1,10 +1,10 @@
 import { Hono } from 'hono';
+import { balanceRange, balanceSeries } from '../shared/balance';
 import { getEurRate } from './fx';
 import { seedId } from './seed';
 import { cardFxAll, fxFeeEstimate } from './cards';
 import { bad, uid, type AppEnv } from './lib';
 import { countryOf, staysOf, type DayRow } from '../shared/countries';
-
 import { civilToday } from '../shared/time';
 
 export const statsApi = new Hono<AppEnv>();
@@ -102,24 +102,15 @@ statsApi.get('/', async (c) => {
   });
 });
 
-/** Saldo totale in euro giorno per giorno: ultimi N giorni, oppure da `from` a `to` (escluso, al massimo 3 anni). */
+/** Saldo storico di tutti i conti: il giorno finale è escluso e gli intervalli lunghi si campionano a 1.100 punti. */
 statsApi.get('/balance', async (c) => {
-  const qf = c.req.query('from');
-  const qt = c.req.query('to');
-  const today = civilToday(c.req.query('today'));
-  let days = Math.min(Number(c.req.query('days')) || 30, 366);
-  let start = new Date(Date.parse(`${today}T00:00:00Z`) - (days - 1) * 86400_000).toISOString().slice(0, 10);
-  if (qf && qt && /^\d{4}-\d{2}-\d{2}$/.test(qf) && /^\d{4}-\d{2}-\d{2}$/.test(qt)) {
-    const end = qt > today ? new Date(Date.parse(`${today}T00:00:00Z`) + 86400_000).toISOString().slice(0, 10) : qt;
-    start = qf;
-    days = Math.max(1, Math.min(1100, Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${qf}T00:00:00Z`)) / 86400_000)));
-  }
+  const range = balanceRange(c.req.query(), civilToday(c.req.query('today')));
+  if (!range) return c.json({ series: [] });
   const db = c.env.DB;
   const u = uid(c);
-  const { results: accounts } = await db.prepare('SELECT currency, initial_balance FROM accounts WHERE user_id = ? AND archived = 0').bind(u).all<{ currency: string; initial_balance: number }>();
+  const { results: accounts } = await db.prepare('SELECT currency, initial_balance FROM accounts WHERE user_id = ? AND initial_balance <> 0').bind(u).all<{ currency: string; initial_balance: number }>();
   let initial = 0;
   for (const a of accounts) {
-    if (!a.initial_balance) continue;
     const rate = await getEurRate(db, a.currency, new Date().toISOString().slice(0, 10));
     initial += rate ? Math.round(a.initial_balance * rate.eurPerUnit) : 0;
   }
@@ -127,17 +118,9 @@ statsApi.get('/balance', async (c) => {
   const all = await db.prepare('SELECT COALESCE(SUM(amount_eur), 0) AS v FROM account_totals WHERE user_id = ?').bind(u).first<{ v: number }>();
   const { results } = await db
     .prepare('SELECT substr(occurred_at, 1, 10) AS day, SUM(amount_eur) AS delta FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at >= ? GROUP BY day ORDER BY day')
-    .bind(u, start).all<{ day: string; delta: number }>();
-  const deltas = new Map(results.map((r) => [r.day, r.delta]));
-  const after = results.reduce((s, r) => s + r.delta, 0);
-  let running = initial + (all?.v ?? 0) - after;
-  const series: Array<{ day: string; balance: number }> = [];
-  for (let i = 0; i < days; i++) {
-    const day = new Date(Date.parse(`${start}T00:00:00Z`) + i * 86400_000).toISOString().slice(0, 10);
-    running += deltas.get(day) ?? 0;
-    series.push({ day, balance: running });
-  }
-  return c.json({ series });
+    .bind(u, range.start).all<{ day: string; delta: number }>();
+  const after = results.reduce((sum, row) => sum + row.delta, 0);
+  return c.json({ series: balanceSeries(range, initial + (all?.v ?? 0) - after, results) });
 });
 
 /**
