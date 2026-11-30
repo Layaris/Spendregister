@@ -37,7 +37,7 @@ Funzioni scelte, decisioni e note tecniche: [docs/funzioni.md](docs/funzioni.md)
 - **06 · Personalizza.** `src/ThemePicker.tsx` presenta le sei anteprime anche in Altro › Impostazioni. «Acqua 1 · Classico» conserva l’identificatore `aqua1`. Nel pannello nativo della Home, le schede si riordinano con le frecce e i nomi possono andare a capo. Lo stato e l’ordine passano da `home_layout`.
 - Le tre tavole riguardano queste schermate. I colori e i controlli dedicati sono in fondo a `src/styles.css`. Le proposte per Home, Budget, Statistiche e il marchio a quaderno sono in attesa della scelta del proprietario. Le 69 icone dell’interfaccia sono approvate.
 
-Le [tavole approvate e le proposte](docs/grafica/2026-11-30/README.md) distinguono il codice pubblicato dai disegni in attesa. Il [verbale di audit](docs/audit-2026-11-30.md) riporta i difetti riprodotti, i criteri contabili e le prove per riprendere il lavoro. Le segnalazioni aperte del [secondo audit](docs/audit-2026-11-30-seguito.md) hanno prove di accettazione e un comando per Claude Code.
+Le [tavole approvate e le proposte](docs/grafica/2026-11-30/README.md) distinguono il codice pubblicato dai disegni in attesa. Il [verbale di audit](docs/audit-2026-11-30.md) riporta i difetti riprodotti, i criteri contabili e le prove per riprendere il lavoro. Per le correzioni usa il [registro completo dell’audit](docs/audit-completo-2026-11-30.md). Riunisce i casi del secondo audit e le verifiche aggiuntive, con priorità, criteri di accettazione e il comando per Claude Code.
 
 ## Architettura decisa
 

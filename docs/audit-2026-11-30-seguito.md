@@ -1,5 +1,7 @@
 # Ledgy · Secondo audit del 30 novembre 2026
 
+Il [registro completo dell’audit](audit-completo-2026-11-30.md) conserva i numeri 01–39 di questo verbale e aggiunge i casi emersi nei successivi 70 minuti. Contiene il comando definitivo per Claude Code.
+
 Le verifiche funzionali sono partite da `4d771e5`. Il [merge delle icone](https://github.com/Layaris/Spendregister/pull/1) al commit `772c71d` include quel codice. Il rendering delle icone e le prove di modifica nel dettaglio sono stati verificati sulla build destinata al rilascio. Le prove funzionali hanno usato utenti sintetici, Chromium, Worker e D1 locali, cambi controllati e interruzioni di rete ripetibili. L’audit è proseguito per 40 minuti, dalle 15:27 alle 16:07 del 30 novembre a Guangzhou (07:27–08:07 UTC). Gli esiti del primo audit si trovano nel [verbale precedente](audit-2026-11-30.md).
 
 ## Problemi aperti e prove per la correzione
@@ -92,7 +94,7 @@ Sono aperti 39 casi riprodotti, con 15 priorità alte, 23 medie e una bassa. Il 
 
 Il centesimo documentato nel primo audit deriva dai diversi momenti di valorizzazione dei conti e della serie storica. La nuova prova di arrotondamento usa lo stesso importo e lo stesso cambio per la spesa e il rimborso. Le vecchie date già sostituite dal server con l’ora di ricezione richiedono una fonte esterna per ricostruire quella originale. [Esempi e metodo del primo audit](audit-2026-11-30.md)
 
-## Comando per Claude Code
+## Comando relativo ai primi 39 casi
 
 Eseguire dalla cartella del repository.
 
