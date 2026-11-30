@@ -40,13 +40,21 @@ merchantsApi.post('/merge', async (c) => {
   const now = nowIso();
   const txStmts: D1PreparedStatement[] = [];
   const stmts: D1PreparedStatement[] = [];
+  // Più spese ricorrenti tra i nomi uniti: ne resta una (quella del nome scelto, o la prima), prima di rinominare (caso 131).
+  const wanted = new Set([...others, into].map((n) => n.toLocaleLowerCase()));
+  const recs = (await db.prepare('SELECT id, merchant FROM recurring WHERE user_id = ?').bind(u).all<{ id: string; merchant: string }>()).results
+    .filter((r) => wanted.has(r.merchant.toLocaleLowerCase()));
+  const keepRec = recs.find((r) => r.merchant.toLocaleLowerCase() === into.toLocaleLowerCase()) ?? recs[0];
+  for (const r of recs) {
+    if (r.id === keepRec?.id) stmts.push(db.prepare('UPDATE recurring SET merchant = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(into, now, r.id, u));
+    else stmts.push(db.prepare('DELETE FROM recurring WHERE id = ? AND user_id = ?').bind(r.id, u));
+  }
   // Anche lo stesso nome scritto con maiuscole diverse prende la forma scelta.
   for (const n of [...others, into]) {
     txStmts.push(
       db.prepare(`UPDATE transactions INDEXED BY tx_user_merchant SET merchant = ?, updated_at = ? WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND merchant <> ? COLLATE BINARY RETURNING 1`)
         .bind(into, now, u, n, into),
     );
-    stmts.push(db.prepare('UPDATE recurring SET merchant = ?, updated_at = ? WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND merchant <> ? COLLATE BINARY').bind(into, now, u, n, into));
   }
   for (const n of others) {
     stmts.push(
@@ -58,15 +66,20 @@ merchantsApi.post('/merge', async (c) => {
   }
   // Il nome scelto non può essere a sua volta un alias.
   stmts.push(db.prepare('DELETE FROM merchant_aliases WHERE user_id = ? AND alias = ?').bind(u, into.toLowerCase()));
+  // Tutto in un'unica operazione: o si unisce tutto o niente (caso 131: prima lo storico restava rinominato a metà).
   let changed = 0;
-  for (const r of await db.batch(txStmts)) changed += r.results?.length ?? 0;
-  for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
+  const res = await db.batch([...stmts, ...txStmts]);
+  for (const r of res.slice(stmts.length)) changed += r.results?.length ?? 0;
   return c.json({ into, changed });
 });
 
 /** Toglie un nome unito: i movimenti vecchi restano col nome scelto, quelli nuovi tengono il proprio. */
 merchantsApi.delete('/alias/:alias', async (c) => {
-  const alias = decodeURIComponent(c.req.param('alias')).toLowerCase();
+  // Il parametro arriva già decodificato: "Emporio 50%" non va decodificato di nuovo (caso 132).
+  const raw = c.req.param('alias');
+  let alias = raw;
+  try { alias = /%[0-9A-Fa-f]{2}/.test(raw) ? decodeURIComponent(raw) : raw; } catch { alias = raw; }
+  alias = alias.toLowerCase();
   const r = await c.env.DB.prepare('DELETE FROM merchant_aliases WHERE user_id = ? AND alias = ? RETURNING 1').bind(uid(c), alias).all();
   return c.json({ deleted: r.results.length });
 });

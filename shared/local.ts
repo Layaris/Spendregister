@@ -65,6 +65,8 @@ const parseJson = <T>(s: unknown, fallback: T): T => {
   try { return JSON.parse(s) as T; } catch { return fallback; }
 };
 const live = (t: Row) => t.deleted_at == null && t.duplicate_of == null;
+/** Spesa in un'altra valuta senza cambio (il controvalore 0 non è uno zero vero). */
+const fxMissingRow = (t: Row) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0;
 const sumBy = <T>(xs: T[], f: (x: T) => number) => xs.reduce((a, x) => a + f(x), 0);
 
 export class LocalDb {
@@ -164,6 +166,9 @@ export class LocalDb {
         return { currency: cur, eurPerUnit: cur === 'EUR' ? 1 : this.extras.rates[cur] };
       }
       default: {
+        // Dettaglio di un viaggio anche senza rete, dalla stessa copia dell'elenco (caso 135).
+        const trip = p.match(/^\/trips\/([^/]+)$/);
+        if (trip && trip[1] !== 'of') return this.tripDetail(decodeURIComponent(trip[1]));
         const m = p.match(/^\/transactions\/([^/]+)$/);
         if (m && !['recategorize', 'confirm-ready'].includes(m[1])) return this.detail(decodeURIComponent(m[1]));
         return undefined;
@@ -639,13 +644,39 @@ export class LocalDb {
     return { items: [...map.values()].map((x) => ({ ...x, fx: fx.get(x.name) ?? null })).sort((a, b) => b.month_spent - a.month_spent || b.count - a.count || a.name.localeCompare(b.name)) };
   }
 
+  // ---- /trips/:id (worker/trips.ts) ----
+  tripDetail(id: string) {
+    const trip = this.tables.trips.get(id);
+    if (!trip) return undefined;
+    const inTrip = this.inTrip(id);
+    const rows = this.rows('transactions').filter((t) => live(t) && inTrip(t));
+    const exp = rows.filter((t) => t.type === 'expense');
+    const days = Math.round((Date.parse(`${trip.end_date}T00:00:00Z`) - Date.parse(`${trip.start_date}T00:00:00Z`)) / 86400_000) + 1;
+    const before = shift(trip.start_date, -90);
+    const spent = -sumBy(exp, (t) => t.amount_eur) || 0;
+    const normal = -sumBy(this.rows('transactions').filter((t) => live(t) && t.type === 'expense' && t.occurred_at >= before && t.occurred_at < trip.start_date && !inTrip(t)), (t) => t.amount_eur) || 0;
+    const byCat = new Map<string | null, { category_id: string | null; total: number; count: number }>();
+    for (const t of exp) { const x = byCat.get(t.category_id) ?? { category_id: t.category_id, total: 0, count: 0 }; x.total -= t.amount_eur; x.count++; byCat.set(t.category_id, x); }
+    const byCur = new Map<string, { currency: string; amount: number; eur: number; missing: number }>();
+    for (const t of exp) { const x = byCur.get(t.currency) ?? { currency: t.currency, amount: 0, eur: 0, missing: 0 }; x.amount -= t.amount; x.eur -= t.amount_eur; x.missing += fxMissingRow(t) ? 1 : 0; byCur.set(t.currency, x); }
+    const by_currency = [...byCur.values()].sort((a, b) => b.eur - a.eur || cmp(a.currency, b.currency));
+    return {
+      id: trip.id, name: trip.name, place: trip.place, start_date: trip.start_date, end_date: trip.end_date, days, count: rows.length, spent,
+      income: sumBy(rows.filter((t) => t.type === 'income'), (t) => t.amount_eur) || 0, per_day: Math.round(spent / days), normal_per_day: normal ? Math.round(normal / 90) : null,
+      by_category: [...byCat.values()].sort((a, b) => b.total - a.total || cmpNull(a.category_id, b.category_id)), by_currency,
+      duplicates: this.rows('transactions').filter((t) => t.deleted_at == null && t.duplicate_of != null && inTrip(t)).length,
+      missing: by_currency.reduce((a, r) => a + r.missing, 0),
+    };
+  }
+
   // ---- /trips (worker/trips.ts) ----
   trips() {
     return {
       items: this.rows('trips').sort((a, b) => cmp(b.start_date, a.start_date)).map((tr) => {
         const inTrip = this.inTrip(tr.id);
-        const spent = -sumBy(this.rows('transactions').filter((t) => live(t) && t.type === 'expense' && inTrip(t)), (t) => t.amount_eur) || 0;
-        return { id: tr.id, name: tr.name, place: tr.place, start_date: tr.start_date, end_date: tr.end_date, spent };
+        const exp = this.rows('transactions').filter((t) => live(t) && t.type === 'expense' && inTrip(t));
+        const spent = -sumBy(exp, (t) => t.amount_eur) || 0;
+        return { id: tr.id, name: tr.name, place: tr.place, start_date: tr.start_date, end_date: tr.end_date, spent, missing: exp.filter(fxMissingRow).length };
       }),
     };
   }

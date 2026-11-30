@@ -855,3 +855,68 @@ describe('audit 30 nov · carte', () => {
     expect((await c.get(`/api/transactions/${n3.json.transaction_id}`)).json.card).toBeNull();
   });
 });
+
+describe('audit 30 nov · negozi e viaggi', () => {
+  it('131 · un’unione con due ricorrenti va fino in fondo: storico, ricorrente e alias insieme', async () => {
+    const c = await guest();
+    for (const m of ['Libreria Uno', 'Libreria Due']) {
+      await c.post('/api/transactions', { amount: m.endsWith('Uno') ? 20 : 27, currency: 'EUR', merchant: m });
+      await c.post('/api/recurring', { merchant: m, period: 'month', every: 1, amount_eur: -20_000, status: 'confirmed', next_date: '2026-12-15' });
+    }
+    expect((await c.post('/api/merchants/merge', { into: 'Libreria', names: ['Libreria Uno', 'Libreria Due'] })).status).toBe(200);
+    expect((await items(c)).map((t) => t.merchant)).toEqual(['Libreria', 'Libreria']);
+    const rec = (await c.get('/api/recurring?today=2026-11-30')).json.confirmed;
+    expect(rec.map((r: any) => r.merchant)).toEqual(['Libreria']);
+    expect((await c.get('/api/merchants')).json.aliases).toHaveLength(2);
+    const next = (await c.post('/api/transactions', { amount: 5, currency: 'EUR', merchant: 'Libreria Uno' })).json.id;
+    expect((await c.get(`/api/transactions/${next}`)).json.merchant).toBe('Libreria');
+  });
+
+  it('132 · un nome con il segno di percentuale si separa', async () => {
+    const c = await guest();
+    await c.post('/api/transactions', { amount: 5, currency: 'EUR', merchant: 'Emporio 50%' });
+    await c.post('/api/transactions', { amount: 6, currency: 'EUR', merchant: 'Emporio' });
+    await c.post('/api/merchants/merge', { into: 'Emporio', names: ['Emporio', 'Emporio 50%'] });
+    expect((await c.del(`/api/merchants/alias/${encodeURIComponent('emporio 50%')}`)).json.deleted).toBe(1);
+    const next = (await c.post('/api/transactions', { amount: 7, currency: 'EUR', merchant: 'Emporio 50%' })).json.id;
+    expect((await c.get(`/api/transactions/${next}`)).json.merchant).toBe('Emporio 50%');
+  });
+
+  it('133, 136, 137 e 135 · viaggio: doppioni a parte, cambio mancante segnalato, viaggi sovrapposti, dettaglio uguale sul telefono', async () => {
+    const c = await guest();
+    const p1 = await phone(c);
+    const p2 = await phone(c);
+    const t1 = (await c.post('/api/trips', { name: 'Primo viaggio', start_date: '2026-11-27', end_date: '2026-11-29' })).json.id;
+    const t2 = (await c.post('/api/trips', { name: 'Secondo viaggio', start_date: '2026-11-27', end_date: '2026-11-29' })).json.id;
+    await c.post(p1, { title: 'Revolut', text: 'Hai pagato 30,00 EUR a Taxi Zurigo', posted_at: '2026-11-28T10:00:00+08:00' });
+    await c.post(p2, { title: 'Revolut', text: 'Hai pagato 30,00 EUR a Taxi Zurigo', posted_at: '2026-11-28T10:00:30+08:00' });
+    await c.post('/api/transactions', { amount: 50, currency: 'CHF', merchant: 'Biglietto', occurred_at: '2026-11-28T12:00:00+08:00' });
+    const v = (await c.get(`/api/trips/${t1}`)).json;
+    expect(v).toMatchObject({ count: 2, duplicates: 1, missing: 1, spent: 30_000 });
+    expect(v.by_currency.find((x: any) => x.currency === 'CHF')).toMatchObject({ amount: 50_000, missing: 1 });
+    expect((await c.get('/api/trips')).json.items.find((x: any) => x.id === t1).missing).toBe(1);
+    const taxi = (await items(c)).find((t) => t.merchant === 'Taxi Zurigo' && !t.duplicate_of);
+    expect((await c.get(`/api/trips/of/${taxi.id}`)).json.trips.map((t: any) => t.id).sort()).toEqual([t1, t2].sort());
+    // 135: dettaglio dalla copia sul telefono uguale a quello del server.
+    const { LocalDb, LOCAL_TABLES } = await import('../../shared/local');
+    const first = (await c.get('/api/sync?since=0')).json;
+    const tables: Record<string, any[]> = {};
+    for (const t of LOCAL_TABLES) {
+      tables[t] = [];
+      for (let after = 0; ;) { const r = (await c.get(`/api/sync/full?table=${t}&after=${after}&limit=1000`)).json; tables[t].push(...r.rows); if (r.next == null) break; after = r.next; }
+    }
+    const { cursor, reset, changes, removed, ...extras } = first;
+    void reset; void changes; void removed;
+    const db = new LocalDb({ cursor, extras, tables } as any);
+    expect(db.get(`/trips/${t1}`)).toEqual(v);
+  });
+
+  it('134 · due tocchi su Salva creano un solo viaggio; due viaggi voluti restano due', async () => {
+    const c = await guest();
+    const body = { name: 'Fiera di novembre', start_date: '2026-11-10', end_date: '2026-11-12' };
+    const [a, b] = await Promise.all([c.post('/api/trips', body), c.post('/api/trips', body)]);
+    expect(a.json.id).toBe(b.json.id);
+    await c.post('/api/trips', { ...body, name: 'Fiera di novembre (2)' });
+    expect((await c.get('/api/trips')).json.items).toHaveLength(2);
+  });
+});
