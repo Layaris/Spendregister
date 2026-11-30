@@ -144,6 +144,15 @@ describe('backup e ripristino', () => {
     expect(ok.tables.transactions).toEqual([]);
     expect(ok.tables.merchant_aliases).toEqual([]);
   });
+  it('163 · un vecchio backup con una spesa il cui conto non è nel file si rifiuta prima di scrivere', async () => {
+    const { parseBackup } = await import('../../src/backup');
+    const base = { format: 'ledgy-backup', version: 1, exported_at: 'x' };
+    const tables = { accounts: [{ id: 'acc_a', name: 'Banca' }], categories: [], transactions: [{ id: 'tx_1', amount: -75_000, account_id: 'acc_nuovo' }] };
+    expect(() => parseBackup(JSON.stringify({ ...base, tables }))).toThrow('Backup incompleto');
+    // Una spesa già eliminata che punta a un conto tolto non blocca il file.
+    const ok = parseBackup(JSON.stringify({ ...base, tables: { ...tables, transactions: [{ id: 'tx_1', amount: -75_000, account_id: 'acc_nuovo', deleted_at: 'x' }] } }));
+    expect(ok.tables.transactions).toHaveLength(1);
+  });
 });
 
 describe('CSV dei movimenti', () => {

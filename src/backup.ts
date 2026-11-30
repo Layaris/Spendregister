@@ -105,6 +105,13 @@ export function parseBackup(text: string): Backup {
   if (problem) throw new Error(problem);
   // Solo le tabelle arrivate con versioni successive possono mancare: valgono come vuote.
   for (const t of TABLE_ORDER) if (!Array.isArray(data.tables[t])) data.tables[t] = [];
+  // File fatto da un'app vecchia mentre un altro dispositivo scriveva: una spesa punta a un conto (o categoria) che nel
+  // file non c'è. Ripristinarlo toglierebbe quel conto e lascerebbe la spesa senza conto (caso 163): si rifiuta prima di
+  // scrivere qualunque cosa.
+  const gaps = missingRefs({ ...data.tables, transactions: data.tables.transactions.filter((t) => !t.deleted_at) });
+  if (gaps.length) {
+    throw new Error(`Backup incompleto: ${gaps.length === 1 ? 'un movimento punta' : 'alcuni movimenti puntano'} a ${gaps.slice(0, 3).join(', ')}, che nel file non c'è (copia fatta mentre un altro dispositivo scriveva). Non lo uso per non perdere dati: fai un backup nuovo.`);
+  }
   return data;
 }
 
