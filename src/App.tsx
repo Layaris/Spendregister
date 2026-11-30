@@ -37,8 +37,10 @@ export function App() {
     setState('checking');
     try {
       await api('/me').catch(async (e) => {
-        if (e instanceof ApiError && e.status === 401) await api('/guest', { method: 'POST' });
-        else throw e;
+        if (!(e instanceof ApiError) || e.status !== 401) throw e;
+        await api('/guest', { method: 'POST' });
+        // Anche al primo avvio da ospite serve una lettura riuscita per il prossimo ingresso offline.
+        await api('/me');
       });
       setGeneration((g) => g + 1);
       setState('ready');
@@ -151,9 +153,9 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
           <a href="#/movimenti" className="tab" aria-current={current('movimenti') ? 'page' : undefined}>
             <Icon name="list" size={24} />Movimenti{review_count > 0 && <span className="badge">{review_count}</span>}
           </a>
-          <a href="#/aggiungi" className="fab" aria-label="Aggiungi spesa"><Icon name="plus" size={26} stroke={2.2} /></a>
+          <a href="#/aggiungi" className="fab" aria-label="Aggiungi spesa"><Icon name="plus" size={26} /></a>
           <a href="#/statistiche" className="tab" aria-current={current('statistiche') ? 'page' : undefined}><Icon name="chart" size={24} />Statistiche</a>
-          <a href="#/altro" className="tab" aria-current={current('altro') ? 'page' : undefined}><Icon name="more" size={24} stroke={3} />Altro</a>
+          <a href="#/altro" className="tab" aria-current={current('altro') ? 'page' : undefined}><Icon name="more" size={24} />Altro</a>
         </nav>
       )}
     </>

@@ -3,6 +3,8 @@
 // le due risposte sullo stesso archivio (tests/integration, "copia completa"). Se cambi una query del server,
 // cambia anche qui.
 import { appLabel } from './apps';
+import { balanceRange, balanceSeries } from './balance';
+import { civilToday } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { countryOf, staysOf, type DayRow } from './countries';
 import { findDuplicates, type Alert } from './insights';
@@ -141,7 +143,7 @@ export class LocalDb {
     switch (p) {
       case '/bootstrap': return this.bootstrap();
       case '/transactions': return this.transactions(q);
-      case '/stats': return q.from && q.to ? this.stats(q.from, q.to, q.currency, utcToday) : undefined;
+      case '/stats': return q.from && q.to ? this.stats(q.from, q.to, q.currency, civilToday(q.today, now)) : undefined;
       case '/stats/balance': return this.balance(q, now);
       case '/stats/fees': return q.from && q.to ? this.fees(q.from, q.to) : undefined;
       case '/stats/countries': return q.from && q.to ? this.countries(q.from, q.to) : undefined;
@@ -240,8 +242,17 @@ export class LocalDb {
     rows.sort((a, b) => cmp(b.occurred_utc, a.occurred_utc) || cmp(b.created_at, a.created_at) || cmp(b.id, a.id));
     const limit = Math.min(Number(q.limit) || 100, 500);
     const offset = Number(q.offset) || 0;
-    const items = rows.slice(offset, offset + limit).map((t) => this.shape(t));
+    const page = rows.slice(offset, offset + limit);
+    const items = page.map((t) => this.shape(t));
     const out: Row = { items, limit, offset };
+    if (q.day_net === '1') {
+      const net = new Map<string, number>(page.map((t) => [t.occurred_at.slice(0, 10), 0]));
+      for (const t of rows) {
+        const day = t.occurred_at.slice(0, 10);
+        if (net.has(day) && t.type !== 'transfer' && t.duplicate_of == null) net.set(day, net.get(day)! + t.amount_eur);
+      }
+      out.day_net = Object.fromEntries(net);
+    }
     if (q.sum && !offset) {
       out.summary = {
         count: rows.length,
@@ -344,37 +355,24 @@ export class LocalDb {
 
   /** Saldo totale giorno per giorno (worker/stats.ts, /stats/balance). */
   balance(q: Record<string, string>, now: Date) {
-    const today = now.toISOString().slice(0, 10);
-    let days = Math.min(Number(q.days) || 30, 366);
-    let start = new Date(now.getTime() - (days - 1) * 86400_000).toISOString().slice(0, 10);
-    if (q.from && q.to && DAY.test(q.from) && DAY.test(q.to)) {
-      const end = q.to > today ? plusDay(today) : q.to;
-      start = q.from;
-      days = Math.max(1, Math.min(1100, Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${q.from}T00:00:00Z`)) / 86400_000)));
-    }
+    const range = balanceRange(q, civilToday(q.today, now));
+    if (!range) return { series: [] };
     let initial = 0;
     for (const a of this.rows('accounts')) {
-      if (a.archived || !a.initial_balance) continue;
+      if (!a.initial_balance) continue;
       const rate = a.currency === 'EUR' ? 1 : this.extras.rates[a.currency] ?? null;
       initial += rate ? Math.round(a.initial_balance * rate) : 0;
     }
     const all = sumBy(this.rows('transactions').filter(live), (t) => t.amount_eur);
     const deltas = new Map<string, number>();
     let after = 0;
-    for (const t of this.period(start, null)) {
+    for (const t of this.period(range.start, null)) {
       if (!live(t)) continue;
       const d = t.occurred_at.slice(0, 10);
       deltas.set(d, (deltas.get(d) ?? 0) + t.amount_eur);
       after += t.amount_eur;
     }
-    let running = initial + all - after;
-    const series: Array<{ day: string; balance: number }> = [];
-    for (let i = 0; i < days; i++) {
-      const day = new Date(Date.parse(`${start}T00:00:00Z`) + i * 86400_000).toISOString().slice(0, 10);
-      running += deltas.get(day) ?? 0;
-      series.push({ day, balance: running });
-    }
-    return { series };
+    return { series: balanceSeries(range, initial + all - after, [...deltas].map(([day, delta]) => ({ day, delta }))) };
   }
 
   /** Costi bancari per carta (worker/stats.ts, /stats/fees). */
@@ -474,9 +472,10 @@ export class LocalDb {
     const budgets = this.rows('budgets').sort((a, b) => cmp(a.category_id, b.category_id));
     const spent = Math.max(0, -sumBy(exp, (t) => t.amount_eur));
     const totalRow = budgets.find((r) => r.category_id === '*');
+    const funded = new Set(budgets.map((r) => r.category_id));
     const cats = budgets.filter((r) => r.category_id !== '*').map((r) => {
-      const set = this.withChildren(r.category_id);
-      const s = Math.max(0, -sumBy(exp.filter((t) => set.has(t.category_id)), (t) => t.amount_eur));
+      const children = this.withChildren(r.category_id);
+      const s = Math.max(0, -sumBy(exp.filter((t) => t.category_id === r.category_id || (children.has(t.category_id) && !funded.has(t.category_id))), (t) => t.amount_eur));
       return { category_id: r.category_id as string, amount: r.amount as number, spent: s, left: r.amount - s, pct: r.amount > 0 ? Math.round((s / r.amount) * 100) : 0 };
     }).sort((a, b) => b.pct - a.pct);
     const daysLeft = today < from ? totalDays : today >= to ? 1 : totalDays - elapsed + 1;

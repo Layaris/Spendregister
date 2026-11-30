@@ -1,6 +1,6 @@
-import { formatMoney } from '../shared/money';
+import { formatMoney, formatMovementAmount, missingExchangeRate, type MovementAmount } from '../shared/money';
 
-export { formatMoney };
+export { formatMoney, missingExchangeRate };
 
 // Valuta di visualizzazione (Impostazioni): i totali sono in euro sul server e si convertono qui, al tasso di oggi.
 let display = { currency: 'EUR', perEur: 1 };
@@ -8,8 +8,11 @@ export function setDisplayCurrency(currency: string, perEur: number) {
   display = { currency, perEur };
 }
 export const displayCurrency = () => display.currency;
+/** Dai millesimi di euro ai millesimi della valuta di visualizzazione. */
+export const toDisplay = (milli: number) => Math.round(milli * display.perEur);
 /** Un importo in millesimi di euro, mostrato nella valuta scelta nelle Impostazioni. */
-export const eur = (milli: number, sign = false) => formatMoney(Math.round(milli * display.perEur), display.currency, { sign });
+export const eur = (milli: number, sign = false) => formatMoney(toDisplay(milli), display.currency, { sign });
+export const movementAmount = (t: MovementAmount) => formatMovementAmount(t, display.currency, display.perEur);
 /** Da un importo nella valuta di visualizzazione ai millesimi di euro. */
 export const fromDisplay = (milli: number) => Math.round(milli / display.perEur);
 /** Carattere più piccolo per gli importi lunghi, così stanno su una riga: base fino a 9 caratteri, poi scende. */

@@ -7,7 +7,7 @@ import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
 import { CategoryIcon, CategorySelect, CategorySheet, ErrorBox, Loading, TopBar, type CardInfo } from '../ui';
 import { parseAmount } from '../../shared/money';
-import { eur, fitSize, formatMoney, formatWhen, NATURE_LABEL } from '../util';
+import { eur, fitSize, formatMoney, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL } from '../util';
 
 export function TxDetail({ id }: { id: string }) {
   const store = useStore();
@@ -79,6 +79,7 @@ export function TxDetail({ id }: { id: string }) {
 
   const hasNature = t.type === 'expense';
   const income = t.amount > 0;
+  const primaryAmount = movementAmount(t);
   const acc = store.accounts.find((x) => x.id === t.account_id);
   const cat = store.cat(t.category_id);
   const blurSave = (field: 'card', value: string, current: string | null) => {
@@ -92,14 +93,15 @@ export function TxDetail({ id }: { id: string }) {
       <section className="card" style={{ alignItems: 'center', textAlign: 'center', gap: 6, padding: '18px 16px' }}>
         <CategoryIcon id={t.category_id} size={52} />
         <span style={{ fontWeight: 600, fontSize: 18 }}>{t.merchant ?? (income ? 'Entrata' : 'Spesa')}</span>
-        <span className="hero-amount num money" style={{ fontSize: fitSize(eur(t.amount_eur, true), 40), color: income ? 'var(--pos)' : 'var(--neg)' }}>{eur(t.amount_eur, true)}</span>
+        <span className="hero-amount num money" style={{ fontSize: fitSize(primaryAmount, 40), color: income ? 'var(--pos)' : 'var(--neg)' }}>{primaryAmount}</span>
+        {missingExchangeRate(t) && <span className="muted">Cambio non disponibile. Importo nella valuta originale.</span>}
         {t.currency !== 'EUR' && t.fx_rate && (
           <span className="muted num" style={{ fontSize: 14 }}>
             {formatMoney(Math.abs(t.amount), t.currency)} · 1 € = {new Intl.NumberFormat('it-IT', { maximumFractionDigits: 2 }).format(1 / t.fx_rate)} {t.currency}
           </span>
         )}
         <div className="row wrap" style={{ gap: 6, justifyContent: 'center' }}>
-          {t.source === 'capture' && <span className="chip ok"><Icon name="bolt" size={12} stroke={2.2} />Automatica{t.card ? ` · ${t.card}` : ''}</span>}
+          {t.source === 'capture' && <span className="chip ok"><Icon name="bolt" size={12} />Automatica{t.card ? ` · ${t.card}` : ''}</span>}
           {t.status === 'review' && <span className="chip warn">{t.review_reason ?? 'Da rivedere'}</span>}
         </div>
       </section>

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { api, type Stats, type Theme, type Tx } from '../api';
+import { api, type Stats, type Tx } from '../api';
 import { Icon } from '../icons';
 import { BrandMark, BudgetWallet } from '../Brand';
 import { setPeriod, usePeriodSpec } from '../period';
 import { PeriodSheet, periodArrows } from '../PeriodSheet';
-import { applyTheme, THEMES, useApi, useStore } from '../store';
+import { useApi, useStore } from '../store';
+import { ThemePicker } from '../ThemePicker';
 import { CategoryIcon, TxRow } from '../ui';
 import { eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf } from '../util';
 import { BudgetBar, budgetTone, type BudgetView } from './Budget';
@@ -27,7 +28,7 @@ function alertText(a: Alert, catName: (id: string | null | undefined) => string)
 
 /** Schede della Home: si accendono, si spengono e si riordinano (Personalizza). */
 export const HOME_WIDGETS: Array<[string, string]> = [
-  ['balance', 'Saldo totale dei conti'], ['hero', 'Budget mensile (o spesa del mese senza budget)'], ['alerts', 'Avvisi'], ['week', 'La tua settimana'], ['budget', 'Budget del mese'], ['review', 'Da rivedere'], ['recurring', 'Spese ricorrenti in arrivo'], ['forecast', 'Come finirà il mese (previsione)'], ['accounts', 'Conti'],
+  ['balance', 'Saldo totale dei conti'], ['hero', 'Budget mensile'], ['alerts', 'Avvisi'], ['week', 'La tua settimana'], ['budget', 'Budget per categoria'], ['review', 'Da rivedere'], ['recurring', 'Spese ricorrenti in arrivo'], ['forecast', 'Previsione a fine mese'], ['accounts', 'Conti'],
   ['cashflow', 'Entrate e uscite'], ['top', 'Spese principali'], ['cards', 'Spesa per carta'], ['recent', 'Ultimi movimenti'],
 ];
 export const DEFAULT_HOME = ['balance', 'hero', 'accounts', 'cashflow', 'forecast', 'alerts', 'review', 'week', 'budget', 'recurring', 'top', 'cards', 'recent'];
@@ -68,13 +69,15 @@ export function Home() {
   const spec = usePeriodSpec();
   const [picker, setPicker] = useState(false);
   const [customize, setCustomize] = useState(false);
+  const customizeTrigger = useRef<HTMLButtonElement>(null);
   const [showAlerts, setShowAlerts] = useState(false);
   const known = new Set(HOME_WIDGETS.map(([k]) => k));
   const layout = (store.settings.home_layout ?? DEFAULT_HOME).filter((k) => known.has(k));
   const on = (k: string) => layout.includes(k);
   const period = periodOf(spec);
-  const stats = useApi<Stats>(`/stats?from=${period.from}&to=${period.to}`, [store.review_count]);
-  const balance = useApi<{ series: Array<{ day: string; balance: number }> }>(on('balance') ? '/stats/balance?days=30' : null, [store.review_count]);
+  const today = localDay();
+  const stats = useApi<Stats>(`/stats?from=${period.from}&to=${period.to}&today=${today}`, [store.review_count]);
+  const balance = useApi<{ series: Array<{ day: string; balance: number }> }>(on('balance') ? `/stats/balance?days=30&today=${today}` : null, [store.review_count]);
   // Una volta sola: chi aveva già una disposizione salvata riceve in cima le schede del mockup (saldo, budget, conti…).
   useEffect(() => {
     let done = false;
@@ -88,9 +91,9 @@ export function Home() {
   }, [store.loaded]);
   // Saldo di tutti i conti: la somma dei saldi mostrati in "Conti", ciascuno al cambio di oggi.
   const total = store.accounts.reduce((sum, a) => sum + (a.balance_eur ?? 0), 0);
-  const budget = useApi<BudgetView>(on('budget') || on('hero') ? `/budgets?today=${localDay()}` : null, [store.review_count]);
+  const budget = useApi<BudgetView>(on('budget') || on('hero') ? `/budgets?today=${today}` : null, [store.review_count]);
   const recurring = useRecurring(on('recurring'));
-  const insights = useApi<Insights>(`/insights?today=${localDay()}`, [store.review_count]);
+  const insights = useApi<Insights>(`/insights?today=${today}`, [store.review_count]);
   const [dismissed, setDismissed] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('ledgy-dismissed') ?? '[]') as string[]; } catch { return []; } });
   const dismiss = (id: string) => {
     const next = [...dismissed, id].slice(-200);
@@ -102,19 +105,20 @@ export function Home() {
   const recent = useApi<{ items: Tx[] }>('/transactions?limit=5', [store.review_count]);
   const review = useApi<{ items: Tx[] }>('/transactions?status=review&limit=1', [store.review_count]);
 
-  const s = stats.data;
+  const s = stats.data?.from === period.from && stats.data.to === period.to ? stats.data : null;
   const firstReview = review.data?.items[0];
   // Percentuale solo se il periodo prima non era quasi vuoto e la differenza non è assurda (+56279% non dice niente).
   const rawDiff = s && s.previous.spent >= 10_000 ? Math.round(((s.spent - s.previous.spent) / s.previous.spent) * 100) : null;
   const diff = rawDiff != null && Math.abs(rawDiff) <= 300 ? rawDiff : null;
-  const daysLeft = s ? Math.max(s.days.total - s.days.elapsed, 0) : 0;
-  const ongoing = daysLeft > 0 && s != null && s.days.elapsed > 0;
+  const ongoing = s != null && period.from <= today && today < period.to;
+  const daysLeft = ongoing ? s.days.total - s.days.elapsed + 1 : 0;
   const current = spec.offset === 0 && spec.kind !== 'custom';
   const spentLabel = current ? CURRENT_LABEL[spec.kind] : 'Speso nel periodo';
   const endWord = spec.kind === 'month' ? 'mese' : spec.kind === 'year' || spec.kind === 'ytd' ? 'anno' : spec.kind === 'week' ? 'settimana' : 'periodo';
   const [prevShort, prevWord] = spec.kind === 'month' ? ['sul mese prima', 'allo stesso periodo del mese prima']
     : spec.kind === 'year' ? ['sull’anno prima', 'all’anno prima'] : ['sul periodo prima', 'al periodo precedente della stessa durata'];
-  const sub = !s ? '' : ongoing ? (daysLeft === 1 ? 'Ultimo giorno' : `Mancano ${daysLeft} giorni`) : spec.kind === 'day' ? '' : `${s.days.total} giorni · concluso`;
+  const sub = !s || spec.kind === 'day' ? '' : today < period.from ? 'Deve ancora iniziare'
+    : spec.kind === 'ytd' ? `${s.days.elapsed} giorni` : ongoing ? (daysLeft === 1 ? 'Ultimo giorno' : `Mancano ${daysLeft} giorni`) : `${s.days.total} giorni · concluso`;
   // Nome concreto del periodo (la scheda sotto dice già "questo mese").
   const year = Number(period.from.slice(0, 4));
   const title = spec.kind === 'month' ? monthPeriod(spec.offset).label : spec.kind === 'year' ? String(year) : spec.kind === 'ytd' ? `Da inizio ${year}` : period.label;
@@ -183,7 +187,7 @@ export function Home() {
                 {stat(ongoing ? 'Speso finora' : 'Speso', s ? eur(spent) : '…')}
                 {stat('Al giorno', s ? eur(perDay) : '…')}
               </div>
-              {s && ongoing && <span className="muted" style={{ fontSize: 13 }}>Previsti <b className="num money" style={{ color: 'var(--ink)' }}>{eur(s.forecast)}</b> a fine {endWord}</span>}
+              {s && ongoing && daysLeft > 1 && <span className="muted" style={{ fontSize: 13 }}>Previsti <b className="num money" style={{ color: 'var(--ink)' }}>{eur(s.forecast)}</b> a fine {endWord}</span>}
               {monthNow && budget.data && <a href="#/budget" style={{ fontSize: 14, fontWeight: 600, textDecoration: 'none' }}>Imposta un budget mensile ›</a>}
             </div>
           </div>
@@ -405,7 +409,7 @@ export function Home() {
         </div>
         <button className="head-btn" aria-label={alertCount ? `Avvisi: ${alertCount}` : 'Avvisi'} onClick={() => setShowAlerts(true)}><Icon name="bell" size={20} />{alertCount > 0 && <span className="ping" />}</button>
         <a className="head-btn opt" href="#/altro" aria-label="Account e impostazioni"><Icon name="user" size={20} /></a>
-        <button className="head-btn" aria-label="Personalizza la Home" onClick={() => setCustomize(true)}><Icon name="rules" size={20} /></button>
+        <button ref={customizeTrigger} className="head-btn" aria-label="Personalizza la Home" onClick={() => setCustomize(true)}><Icon name="rules" size={20} /></button>
       </div>
 
       {!store.account.email && (
@@ -418,7 +422,7 @@ export function Home() {
       {layout.map((k) => widgets[k] ? <div key={k} className="widget stack" data-widget={k}>{widgets[k]}</div> : null)}
 
       {picker && <PeriodSheet onClose={() => setPicker(false)} />}
-      {customize && <CustomizeHome layout={layout} onClose={() => setCustomize(false)} />}
+      {customize && <CustomizeHome layout={layout} onClose={() => { setCustomize(false); customizeTrigger.current?.focus(); }} />}
       {showAlerts && (
         <div className="modal-backdrop" onClick={() => setShowAlerts(false)}>
           <div className="modal card sheet" role="dialog" aria-modal="true" aria-label="Avvisi" onClick={(e) => e.stopPropagation()}>
@@ -448,13 +452,32 @@ function CustomizeHome({ layout, onClose }: { layout: string[]; onClose: () => v
   const [order, setOrder] = useState<string[]>(() => [...layout, ...HOME_WIDGETS.map(([k]) => k).filter((k) => !layout.includes(k))]);
   const [enabled, setEnabled] = useState<Set<string>>(() => new Set(layout));
   const label = Object.fromEntries(HOME_WIDGETS);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const panel = dialog.current;
+    panel?.showModal();
+    return () => panel?.close();
+  }, []);
+  const dismiss = () => {
+    dialog.current?.close();
+    onClose();
+  };
   const save = async (nextOrder: string[], nextOn: Set<string>) => {
-    // Chi sceglie a mano la disposizione non riceve più lo spostamento automatico delle schede del mockup.
-    try { localStorage.setItem('ledgy-home-v3', '1'); } catch { /* niente */ }
-    setOrder(nextOrder);
-    setEnabled(new Set(nextOn));
-    await api('/settings', { method: 'PUT', json: { home_layout: nextOrder.filter((k) => nextOn.has(k)) } });
-    await store.refresh();
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await store.saveAppearance({ home_layout: nextOrder.filter((k) => nextOn.has(k)) });
+      try { localStorage.setItem('ledgy-home-v3', '1'); } catch { /* niente */ }
+      setOrder(nextOrder);
+      setEnabled(nextOn);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
   };
   const move = (i: number, d: -1 | 1) => {
     const j = i + d;
@@ -464,41 +487,43 @@ function CustomizeHome({ layout, onClose }: { layout: string[]; onClose: () => v
     save(next, enabled);
   };
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal card sheet" role="dialog" aria-modal="true" aria-label="Personalizza la Home" onClick={(e) => e.stopPropagation()}>
-        <div className="row between"><h2 className="h2">Personalizza la Home</h2><button className="btn ghost" onClick={onClose}>Fatto</button></div>
-        <span className="label">Tema</span>
-        <div className="seg" role="group" aria-label="Tema" style={{ gridAutoFlow: 'row', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
-          {THEMES.map(([t, l]) => (
-            <button key={t} aria-pressed={store.settings.theme === t}
-              onClick={async () => { applyTheme(t); await api('/settings', { method: 'PUT', json: { theme: t } }); await store.refresh(); }}>{l}</button>
-          ))}
+    <dialog ref={dialog} className="customize-dialog" aria-label="Personalizza la Home" onCancel={(e) => { e.preventDefault(); dismiss(); }}
+      onClick={(e) => { if (e.target === e.currentTarget) dismiss(); }}>
+      <div className="customize-panel">
+        <header className="row between"><h2>Personalizza la Home</h2><button className="btn ghost" onClick={dismiss}>Fatto</button></header>
+        <div className="customize-content">
+          <h3>Tema</h3>
+          <ThemePicker />
+          <div className="privacy-row">
+            <strong>Nascondi gli importi</strong>
+            <button className="customize-switch" role="switch" aria-checked={store.discreet} aria-label="Nascondi gli importi"
+              onClick={() => store.setDiscreet(!store.discreet)}><span /></button>
+          </div>
+          <h3>Schede della Home</h3>
+          {error && <p className="error" role="alert">{error}</p>}
+          <div className="widget-options">
+            {order.map((k, i) => (
+              <div key={k} className="widget-option">
+                <button className="customize-switch" role="switch" aria-checked={enabled.has(k)} disabled={saving}
+                  aria-label={`${enabled.has(k) ? 'Nascondi' : 'Mostra'} ${label[k]}`}
+                  onClick={() => { const next = new Set(enabled); if (next.has(k)) next.delete(k); else next.add(k); save(order, next); }}>
+                  <span />
+                </button>
+                <span className="widget-option-label">{label[k]}</span>
+                <button className="iconbtn" aria-label={`Sposta su ${label[k]}`} disabled={saving || i === 0}
+                  onClick={() => move(i, -1)}><Icon name="up-arrow" size={19} /></button>
+                <button className="iconbtn" aria-label={`Sposta giù ${label[k]}`} disabled={saving || i === order.length - 1}
+                  onClick={() => move(i, 1)}><Icon name="down-arrow" size={19} /></button>
+              </div>
+            ))}
+          </div>
         </div>
-        <div className="lrow" style={{ cursor: 'default', padding: '4px 0' }}>
-          <span className="grow" style={{ fontWeight: 600 }}>Nascondi gli importi</span>
-          <button role="switch" aria-checked={store.discreet} aria-label="Nascondi gli importi" onClick={() => store.setDiscreet(!store.discreet)}
-            style={{ width: 44, height: 27, borderRadius: 14, border: 0, position: 'relative', flexShrink: 0, cursor: 'pointer', background: store.discreet ? 'var(--accent)' : 'var(--line)' }}>
-            <span style={{ position: 'absolute', top: 2, left: store.discreet ? 19 : 2, width: 23, height: 23, borderRadius: '50%', background: 'var(--switch-thumb)', boxShadow: 'var(--shadow-card)' }} />
-          </button>
-        </div>
-        <span className="muted" style={{ fontSize: 14 }}>Accendi le schede che vuoi e mettile nell’ordine che preferisci.</span>
-        <div className="list" style={{ overflowY: 'auto' }}>
-          {order.map((k, i) => (
-            <div key={k} className="lrow" style={{ cursor: 'default', opacity: enabled.has(k) ? 1 : 0.55 }}>
-              <button role="switch" aria-checked={enabled.has(k)} aria-label={`${enabled.has(k) ? 'Nascondi' : 'Mostra'} ${label[k]}`}
-                onClick={() => { const n = new Set(enabled); if (n.has(k)) n.delete(k); else n.add(k); save(order, n); }}
-                style={{ width: 44, height: 27, borderRadius: 14, border: 0, position: 'relative', flexShrink: 0, cursor: 'pointer', background: enabled.has(k) ? 'var(--accent)' : 'var(--line)' }}>
-                <span style={{ position: 'absolute', top: 2, left: enabled.has(k) ? 19 : 2, width: 23, height: 23, borderRadius: '50%', background: 'var(--switch-thumb)', boxShadow: 'var(--shadow-card)' }} />
-              </button>
-              <span className="grow" style={{ fontWeight: 600 }}>{label[k]}</span>
-              <button className="iconbtn" style={{ width: 36, height: 36 }} aria-label={`Sposta su ${label[k]}`} disabled={i === 0} onClick={() => move(i, -1)}><Icon name="income" size={18} /></button>
-              <button className="iconbtn" style={{ width: 36, height: 36, transform: 'rotate(180deg)' }} aria-label={`Sposta giù ${label[k]}`} disabled={i === order.length - 1} onClick={() => move(i, 1)}><Icon name="income" size={18} /></button>
-            </div>
-          ))}
-        </div>
-        <button className="btn" onClick={() => save(DEFAULT_HOME.concat(HOME_WIDGETS.map(([k]) => k).filter((k) => !DEFAULT_HOME.includes(k))), new Set(DEFAULT_HOME))}>Torna alla disposizione iniziale</button>
+        <button className="btn customize-reset" disabled={saving}
+          onClick={() => save([...DEFAULT_HOME, ...HOME_WIDGETS.map(([k]) => k).filter((k) => !DEFAULT_HOME.includes(k))], new Set(DEFAULT_HOME))}>
+          Ripristina la disposizione iniziale
+        </button>
       </div>
-    </div>
+    </dialog>
   );
 }
 

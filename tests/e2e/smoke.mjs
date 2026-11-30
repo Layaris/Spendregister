@@ -9,6 +9,9 @@ import { createRequire } from 'node:module';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { checkMovementsAndBudget } from './movimenti-budget.mjs';
+import { checkManualEntry } from './manual-entry.mjs';
+import { checkOfflineStart } from './offline-start.mjs';
 
 // Playwright può essere installato globalmente: lo si cerca anche in NODE_PATH.
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -19,17 +22,28 @@ const PASSWORD = 'password-e2e-123';
 const failures = [];
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'ERRORE'} ${what}`); if (!ok) failures.push(what); };
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: process.env.E2E_CHROMIUM });
 // Telefono in modalità scura: l'app deve partire comunque con il tema chiaro del mockup.
-const page = await browser.newPage({ viewport: { width: 390, height: 844 }, acceptDownloads: true, colorScheme: 'dark' });
+const context = await browser.newContext({ viewport: { width: 390, height: 844 }, acceptDownloads: true, colorScheme: 'dark' });
+const page = await context.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
-page.on('console', (m) => { if (m.type() === 'error' && !/\b(401|409)\b/.test(m.text())) errors.push(`console: ${m.text()}`); });
+const recordConsole = (m) => { if (m.type() === 'error' && !/\b(401|409)\b/.test(m.text())) errors.push(`console: ${m.text()}`); };
+page.on('console', recordConsole);
 
 await page.goto(BASE);
 await page.waitForSelector('.tabbar');
 check(await page.isVisible('text=Stai usando Ledgy senza account'), "si usa subito, senza account, con l'invito a crearlo");
 check(await page.evaluate(() => getComputedStyle(document.body).backgroundColor) === 'rgb(224, 231, 218)', 'tema chiaro (Salvia) anche col telefono in modalità scura');
+
+// I messaggi di console da richieste senza rete sono previsti in questa prova.
+page.off('console', recordConsole);
+try {
+  await checkOfflineStart(page);
+  check(true, 'dalla prima visita ospite riapre senza rete, registra e sincronizza una volta sola');
+} finally {
+  page.on('console', recordConsole);
+}
 
 // Dati di prova inviati come farebbe un telefono.
 const api = (path, init) => page.evaluate(async ([p, i]) => { const r = await fetch(p, i); return r.json(); }, [path, init]);
@@ -95,13 +109,13 @@ await page.waitForSelector('button.lrow:has-text("Gelato E2E")');
 check(true, 'crea una sottocategoria dal pannello e la sceglie');
 await page.click('button[aria-label="Scrivi l\'importo"]');
 await page.click('.pad button:text-is("5")');
-await page.click('.pad button[aria-label="Cancella"]');
+await page.click('.pad button[aria-label="Cancella cifra"]');
 await page.click('button[aria-label="Salva anche nei preferiti"]');
 await page.click('.pad button.save');
 await page.waitForFunction(() => location.hash.startsWith('#/m/'));
 check((await api('/api/favorites')).items.some((f) => f.name === 'Gelateria E2E'), 'salva la spesa anche tra i preferiti');
 await page.goto(`${BASE}/#/aggiungi`);
-await page.click('button:has-text("Preferiti")');
+await page.getByRole('button', { name: 'Preferiti', exact: true }).click();
 await page.click('[aria-label="Preferiti"] .lrow:has-text("Gelateria E2E")');
 check((await page.textContent('.amount-card .amount')).trim() === '−25.000' && await page.inputValue('input[placeholder="Negozio o persona"]') === 'Gelateria E2E', 'un tap su un preferito compila importo e nome');
 
@@ -145,6 +159,13 @@ check((await api('/api/capture/parsers')).items.some((p) => p.name === 'Carta E2
 // Home: si spegne il saldo totale e "Entrate e uscite" sale sopra i conti, nell'ordine scelto.
 await page.goto(`${BASE}/#/`);
 await page.click('button[aria-label="Personalizza la Home"]');
+const themeSheet = page.getByRole('dialog', { name: 'Personalizza la Home' });
+check(await themeSheet.locator('.theme-swatch').count() === 6, 'mostra le sei anteprime dei temi');
+await themeSheet.getByRole('button', { name: 'Acqua 1 · Classico' }).click();
+await page.waitForFunction(() => document.documentElement.dataset.theme === 'aqua1' && !document.querySelector('[data-preview="aqua1"]').disabled);
+check((await api('/api/settings')).theme === 'aqua1', 'salva Acqua 1 con il suo identificatore originale');
+await themeSheet.getByRole('button', { name: 'Salvia', exact: true }).click();
+await page.waitForFunction(() => document.documentElement.dataset.theme === 'light' && !document.querySelector('[data-preview="light"]').disabled);
 await page.click('[aria-label="Personalizza la Home"] button[aria-label="Nascondi Saldo totale dei conti"]');
 await page.click('[aria-label="Personalizza la Home"] button[aria-label="Sposta su Entrate e uscite"]');
 await page.waitForTimeout(500);
@@ -212,12 +233,14 @@ await page.click("button:has-text(\"L'ho salvato\")");
 check(await page.isVisible('text=Attivo dal'), 'dopo il salvataggio il codice risulta attivo e non è più visibile');
 
 // Backup: esporta e reimporta in "aggiungi" (non deve duplicare nulla).
-const before = (await api('/api/transactions?limit=500')).items.length;
+const activeIds = (await api('/api/transactions?limit=500')).items.map((t) => t.id).sort();
+const before = activeIds.length;
 const [download] = await Promise.all([page.waitForEvent('download'), page.click('button:has-text("Esporta backup")')]);
 const file = join(mkdtempSync(join(tmpdir(), 'ledgy-e2e-')), 'backup.json');
 await download.saveAs(file);
 const backup = JSON.parse(readFileSync(file, 'utf8'));
-check(backup.format === 'ledgy-backup' && backup.tables.transactions.length === before, `esporta il backup (${before} movimenti)`);
+const exportedIds = backup.tables.transactions.filter((t) => t.deleted_at == null).map((t) => t.id).sort();
+check(backup.format === 'ledgy-backup' && JSON.stringify(exportedIds) === JSON.stringify(activeIds), `esporta il backup (${before} movimenti attivi)`);
 const [csv] = await Promise.all([page.waitForEvent('download'), page.click('button:has-text("Esporta CSV")')]);
 check(csv.suggestedFilename().endsWith('.csv'), 'esporta il CSV');
 await page.setInputFiles('input[type=file]', file);
@@ -260,8 +283,10 @@ check((await me()).email === EMAIL && (await api('/api/transactions?limit=500'))
 const barCat = (await api('/api/bootstrap')).categories.find((c) => c.name === 'Bar e caffè').id;
 const ruleTx = await api('/api/transactions', json({ amount: 4, currency: 'EUR', merchant: 'Caffetteria Regola E2E', category_id: barCat }));
 await page.goto(`${BASE}/#/m/${ruleTx.id}`);
+await page.waitForSelector('.category-icon use[href$="#ledgy-coffee"]', { state: 'attached' });
+check(true, 'Bar e caffè mostra la tazzina anche con la categoria storica del conto');
 await page.click('a:has-text("Crea una regola per Caffetteria Regola E2E")');
-await page.waitForSelector('input[aria-label="Valore"]');
+await page.waitForFunction(() => document.querySelector('input[aria-label="Valore"]')?.value);
 check(await page.inputValue('input[aria-label="Valore"]') === 'caffetteria regola e2e', "l'editor parte con il negozio del movimento");
 await page.click('button:has-text("Salva")');
 await page.waitForFunction((id) => location.hash === `#/m/${id}`, ruleTx.id);
@@ -294,6 +319,12 @@ await page.click('[aria-label="Seleziona periodo"] button:has-text("Questo mese"
 await page.waitForSelector('.hero-card >> text=Disponibili');
 await page.goto(`${BASE}/#/altro`);
 check(await page.waitForSelector('a[href="#/cattura"] >> text=/Attiva su|Nessun telefono|nessun segnale/', { timeout: 5000 }).then(() => true, () => false), 'lo stato della cattura è in Altro');
+
+await checkManualEntry(browser, BASE, await page.context().storageState());
+check(true, 'inserimento manuale: importi, fusi, preferito, spazio esaurito e reinvio della coda');
+
+await checkMovementsAndBudget(browser, BASE, await page.context().storageState());
+check(true, 'movimenti e budget: pagine, fusi, ricerche sovrapposte, tastiera, valuta e ultimo giorno');
 
 // Svuota il bilancio: chiede conferma, toglie solo i movimenti, tiene conti, categorie e impostazioni.
 const accountsBefore = (await api('/api/bootstrap')).accounts.length;

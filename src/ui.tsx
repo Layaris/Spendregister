@@ -1,9 +1,11 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { api, type Tx } from './api';
 import { Icon } from './icons';
 import { back } from './router';
 import { useApi, useStore } from './store';
-import { displayCurrency, eur, formatMoney } from './util';
+import { displayCurrency, eur, formatMoney, missingExchangeRate, movementAmount } from './util';
+
+const foodIcons = new Map([['cat_food_groceries', 'basket'], ['cat_food_bar', 'coffee']]);
 
 export function CategoryIcon({ id, size = 40 }: { id: string | null | undefined; size?: number }) {
   const { cat, parentOf } = useStore();
@@ -11,9 +13,10 @@ export function CategoryIcon({ id, size = 40 }: { id: string | null | undefined;
   const p = parentOf(id);
   const color = c?.color ?? p?.color ?? '#7D8790';
   const icon = c?.icon ?? p?.icon ?? (id ? 'dots' : 'question');
+  const name = icon === 'food' && id ? foodIcons.get(id.split('~')[0]) ?? icon : icon;
   return (
-    <div className="ic" style={{ width: size, height: size, background: `${color}22`, color }}>
-      <Icon name={icon} size={Math.round(size * 0.55)} />
+    <div className="ic category-icon" style={{ width: size, height: size, '--category-color': color, background: `${color}22` } as CSSProperties}>
+      <Icon name={name} size={Math.round(size * 0.55)} />
     </div>
   );
 }
@@ -22,28 +25,30 @@ export function Money({ milli, currency = 'EUR', sign, className }: { milli: num
   return <span className={`num money ${className ?? ''}`}>{formatMoney(milli, currency, { sign })}</span>;
 }
 
-export function TxRow({ t }: { t: Tx }) {
+export function TxRow({ t, inMovements = false }: { t: Tx; inMovements?: boolean }) {
   const { catName } = useStore();
   // Nella valuta di visualizzazione si mostra l'importo originale (niente cambio avanti e indietro); le altre valute sotto.
-  const same = t.currency === displayCurrency();
-  const foreign = !same;
+  const size = inMovements ? 38 : 40;
+  const foreign = t.currency !== displayCurrency();
+  const missingRate = missingExchangeRate(t);
   return (
-    <a href={`#/m/${t.id}`} className="txrow" data-expense={t.type === 'expense' && t.amount_eur < 0}>
+    <a href={`#/m/${t.id}`} className="txrow" data-expense={t.type === 'expense' && t.amount < 0}>
       {t.type === 'transfer'
-        ? <div className="ic" style={{ width: 40, height: 40, background: 'var(--blue-soft)', color: 'var(--blue-ink)' }}><Icon name={t.source === 'adjustment' ? 'wallet' : 'transfer'} size={22} /></div>
-        : <CategoryIcon id={t.category_id} />}
-      <div className="grow stack" style={{ gap: 3 }}>
+        ? <div className="ic" style={{ width: size, height: size, background: 'var(--blue-soft)', color: 'var(--blue-ink)' }}><Icon name={t.source === 'adjustment' ? 'wallet' : 'transfer'} size={22} /></div>
+        : <CategoryIcon id={t.category_id} size={size} />}
+      <div className="grow stack tx-description" style={{ gap: 3 }}>
         <span style={{ fontWeight: 600 }}>{t.merchant ?? t.note ?? (t.type === 'transfer' ? (t.amount > 0 ? 'Trasferimento in entrata' : 'Trasferimento in uscita') : catName(t.category_id))}</span>
         <span className="muted" style={{ fontSize: 13 }}>{t.source === 'adjustment' ? 'Non conta come spesa né come entrata' : t.type === 'transfer' ? 'Trasferimento tra conti' : catName(t.category_id)}</span>
         {t.status === 'review' ? (
           <span className="chip warn">Da rivedere</span>
         ) : t.source === 'capture' ? (
-          <span className="chip ok"><Icon name="bolt" size={12} stroke={2.2} />Auto{t.card ? ` · ${t.card}` : ''}</span>
+          <span className="chip ok"><Icon name="bolt" size={12} />Auto{t.card ? ` · ${t.card}` : ''}</span>
         ) : null}
       </div>
       <div className="amt">
-        <span className="num money" style={{ fontWeight: 600, color: t.amount_eur > 0 ? 'var(--pos)' : undefined }}>{same ? formatMoney(t.amount, t.currency, { sign: t.amount > 0 }) : eur(t.amount_eur, t.amount_eur > 0)}</span>
-        {foreign && <span className="muted num money" style={{ fontSize: 12 }}>{formatMoney(Math.abs(t.amount), t.currency)}</span>}
+        <span className="num money" style={{ fontWeight: 600, color: t.amount > 0 ? 'var(--pos)' : undefined }}>{movementAmount(t)}</span>
+        {missingRate && <span className="muted" style={{ fontSize: 12 }}>Cambio assente</span>}
+        {foreign && !missingRate && <span className="muted num money" style={{ fontSize: 12 }}>{formatMoney(Math.abs(t.amount), t.currency)}</span>}
       </div>
     </a>
   );
@@ -79,6 +84,27 @@ export function CategorySelect({ value, onChange, kind = 'expense', id }: { valu
   );
 }
 
+/** Il browser contiene il focus nel pannello in primo piano, anche se si apre una seconda scheda sopra la prima. */
+export function SheetDialog({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const panel = ref.current!;
+    const trigger = document.activeElement;
+    panel.showModal();
+    return () => {
+      panel.close();
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, []);
+  return (
+    <dialog ref={ref} className="modal-backdrop native-sheet" aria-label={label}
+      onCancel={(e) => { e.preventDefault(); e.stopPropagation(); onClose(); }}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      {children}
+    </dialog>
+  );
+}
+
 export function CategorySheet({ value, kind, onPick, onClose }: { value: string | null; kind: 'expense' | 'income' | 'all'; onPick: (v: string | null) => void; onClose: () => void }) {
   const store = useStore();
   const [q, setQ] = useState('');
@@ -110,8 +136,8 @@ export function CategorySheet({ value, kind, onPick, onClose }: { value: string 
     </div>
   );
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal card sheet" role="dialog" aria-modal="true" aria-label="Scegli la categoria" onClick={(e) => e.stopPropagation()}>
+    <SheetDialog label="Scegli la categoria" onClose={onClose}>
+      <div className="modal card sheet">
         <div className="row between"><h2 className="h2">Categoria</h2><button className="btn ghost" onClick={onClose}>Chiudi</button></div>
         <input className="input" type="search" placeholder="Cerca" value={q} onChange={(e) => setQ(e.target.value)} />
         <ErrorBox error={error} />
@@ -138,7 +164,7 @@ export function CategorySheet({ value, kind, onPick, onClose }: { value: string 
           <a href="#/categorie" className="muted" style={{ fontSize: 14, alignSelf: 'center' }} onClick={onClose}>Gestisci le categorie</a>
         </div>
       </div>
-    </div>
+    </SheetDialog>
   );
 }
 

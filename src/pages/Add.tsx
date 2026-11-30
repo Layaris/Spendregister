@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { parseAmount } from '../../shared/money';
+import { currencyDecimals, fromMilli, roundMilli, toMilli } from '../../shared/money';
 import { api, isUnreachable, type Tx } from '../api';
 import { enqueue, newClientId } from '../outbox';
 import { Icon } from '../icons';
 import { back, go } from '../router';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, CategorySheet, ErrorBox } from '../ui';
-import { CURRENCIES, eur, formatMoney, formatWhen, localIso } from '../util';
+import { CURRENCIES, displayCurrency, eur, formatMoney, formatWhen, localIso } from '../util';
 
 type Kind = 'expense' | 'income';
 interface Favorite { id: string; name: string; type: Kind; amount: number | null; currency: string; merchant: string | null; category_id: string | null; account_id: string | null; note: string | null }
@@ -32,12 +32,17 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
   const [rate, setRate] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [clientId] = useState(newClientId);
   const recent = useApi<{ items: Tx[] }>('/transactions?limit=80');
 
   useEffect(() => {
+    let active = true;
     setRate(null);
-    api<{ eurPerUnit: number | null }>(`/fx?currency=${currency}`).then((r) => setRate(r.eurPerUnit)).catch(() => setRate(null));
+    api<{ eurPerUnit: number | null }>(`/fx?currency=${currency}`)
+      .then((r) => { if (active) setRate(r.eurPerUnit); })
+      .catch(() => {});
     try { localStorage.setItem('ledgy-currency', currency); } catch { /* ignora */ }
+    return () => { active = false; };
   }, [currency]);
 
   useEffect(() => {
@@ -47,25 +52,38 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
   // Categorie usate di recente, in ordine di frequenza.
   const quickCats = useMemo(() => {
     const count = new Map<string, number>();
-    for (const t of recent.data?.items ?? []) if (t.category_id && (kind === 'income') === t.amount_eur > 0) count.set(t.category_id, (count.get(t.category_id) ?? 0) + 1);
+    for (const t of recent.data?.items ?? []) {
+      if (t.type === kind && t.category_id) count.set(t.category_id, (count.get(t.category_id) ?? 0) + 1);
+    }
     const ids = [...count.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id);
     // Categorie iniziali più comuni: ogni account le ha con il proprio suffisso (cat_food~usr_…).
     const bases = kind === 'expense' ? ['cat_food_restaurant', 'cat_food_groceries', 'cat_transport_taxi', 'cat_food_bar', 'cat_shop'] : ['cat_income_salary', 'cat_income_refund'];
     const fallback = bases.map((b) => store.categories.find((c) => c.id.split('~')[0] === b)?.id).filter((x): x is string => !!x);
-    return [...new Set([...ids, ...fallback])].filter((id) => store.cat(id)).slice(0, 6);
+    return [...new Set([...ids, ...fallback])].filter((id) => store.cat(id)?.kind === kind).slice(0, 6);
   }, [recent.data, kind, store]);
 
-  const amount = parseAmount(digits || '0', currency)?.value ?? 0;
+  // Sul tastierino la virgola è sempre decimale. I punti delle migliaia esistono solo a video.
+  const amount = Number(digits.replace(',', '.'));
+  const precision = currencyDecimals(currency);
+  const changeCurrency = (next: string) => {
+    const fraction = digits.split(',')[1];
+    const nextPrecision = currencyDecimals(next);
+    if (fraction !== undefined && (!nextPrecision || fraction.length > nextPrecision)) {
+      setDigits(String(fromMilli(roundMilli(toMilli(amount), next))).replace('.', ','));
+    }
+    setCurrency(next);
+  };
   const preview = rate && amount ? eur(Math.round(amount * rate * 1000)) : null;
 
   const press = (k: string) => {
     if (k === 'del') setDigits((d) => d.slice(0, -1));
-    else if (k === ',') setDigits((d) => (d.includes(',') ? d : `${d || '0'},`));
+    else if (k === ',') setDigits((d) => (!precision || d.includes(',') ? d : `${d || '0'},`));
     else setDigits((d) => {
-      if (!d && (k === '0' || k === '000')) return d;
+      if ((!d || d === '0') && (k === '0' || k === '000')) return d;
       const [, dec] = d.split(',');
-      if (dec !== undefined && dec.length + k.length > 3) return d;
-      return d.length > 12 ? d : d + k;
+      if (dec !== undefined && dec.length + k.length > precision) return d;
+      const next = d === '0' ? k : d + k;
+      return next.length <= 13 && Number.isSafeInteger(toMilli(Number(next.replace(',', '.')))) ? next : d;
     });
   };
   const [intPart, decPart] = digits.split(',');
@@ -79,7 +97,7 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
     setCategory(f.category_id);
     if (f.account_id) setAccount(f.account_id);
     setNote(f.note ?? '');
-    setDigits(f.amount ? String(f.amount).replace('.', ',') : '');
+    setDigits(f.amount ? String(fromMilli(roundMilli(toMilli(Math.abs(f.amount)), f.currency))).replace('.', ',') : '');
     setShowFavs(false);
     setPad(true);
   };
@@ -89,77 +107,90 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
   };
 
   const save = async () => {
-    if (!amount) return;
+    if (!amount || busy) return;
     setBusy(true);
     setError(null);
-    const offset = localIso().slice(16);
     const json = { type: kind, amount, currency, merchant: merchant.trim() || null, category_id: category, account_id: account || null, note: note.trim() || null };
-    const clientId = newClientId();
+    const movement = { ...json, occurred_at: localIso(new Date(when)) };
+    let result: { id: string; repeated?: boolean };
     try {
-      const r = await api<{ id: string }>('/transactions', { method: 'POST', json: { ...json, occurred_at: `${when}:00${offset}`, client_id: clientId } });
-      if (star) await api('/favorites', { method: 'POST', json: { ...json, name: merchant.trim() || note.trim() || store.catName(category) } });
-      await store.refresh();
-      store.toast(`${kind === 'expense' ? 'Spesa salvata' : 'Entrata salvata'}${star ? ' e aggiunta ai preferiti' : ''}`);
-      go(`/m/${r.id}`);
-    } catch (e) {
-      if (isUnreachable(e)) {
-        // Server irraggiungibile: la spesa resta sul telefono e parte da sola appena risponde.
-        enqueue({ client_id: clientId, json: { ...json, occurred_at: `${when}:00${offset}` }, at: new Date().toISOString() });
-        store.toast('Server non raggiungibile: la spesa è salvata sul telefono e parte da sola');
-        go('/');
-      } else setError((e as Error).message);
-    } finally {
+      result = await api('/transactions', { method: 'POST', json: { ...movement, client_id: clientId } });
+    } catch (error) {
+      if (isUnreachable(error)) {
+        if (await enqueue({ client_id: clientId, json: movement, at: new Date().toISOString() })) {
+          store.toast(`Movimento in attesa sul telefono. Verrà inviato al ritorno della connessione.${star ? ' Il preferito richiede la connessione.' : ''}`);
+          go('/');
+        } else {
+          setError('Salvataggio da verificare. Il telefono non riesce a conservare una copia. Lascia aperta questa schermata e riprova quando torna la connessione.');
+        }
+      } else setError((error as Error).message);
       setBusy(false);
+      return;
     }
+
+    let message = result.repeated ? 'Movimento già registrato. Puoi verificarlo nel dettaglio.' : (kind === 'expense' ? 'Spesa salvata' : 'Entrata salvata');
+    if (star) {
+      try {
+        await api('/favorites', { method: 'POST', json: { ...json, name: merchant.trim() || note.trim() || store.catName(category) } });
+        message = result.repeated ? 'Movimento già registrato e preferito salvato.' : `${message} e aggiunta ai preferiti.`;
+      } catch {
+        message = `${message.replace(/\.$/, '')}. Verifica il preferito nell’elenco.`;
+      }
+    }
+    await store.refresh().catch(() => {});
+    store.toast(message);
+    go(`/m/${result.id}`);
+    setBusy(false);
   };
 
   const acc = store.accounts.find((a) => a.id === account);
   const cat = store.cat(category);
   const hidePad = () => setPad(false);
+  const saveLabel = busy ? 'Salvataggio…' : kind === 'expense' ? 'Salva spesa' : 'Salva entrata';
 
   return (
-    <div className="add-page" style={pad ? undefined : { paddingBottom: 120 }}>
-      <div className="row between">
+    <div className={`add-page ${pad ? '' : 'pad-hidden'}`}>
+      <header className="row between add-header">
         <button className="iconbtn" aria-label="Chiudi" onClick={() => back('/')}><Icon name="close" /></button>
-        <span className="h2">{kind === 'expense' ? 'Nuova spesa' : 'Nuova entrata'}</span>
-        <button className="btn" style={{ background: 'var(--card)', minHeight: 44 }} onClick={() => setShowFavs(true)}><Icon name="star" size={18} />Preferiti</button>
-      </div>
+        <h1>{kind === 'expense' ? 'Nuova spesa' : 'Nuova entrata'}</h1>
+        <button className="iconbtn" aria-label="Preferiti" onClick={() => setShowFavs(true)}><Icon name="star" size={19} /></button>
+      </header>
 
-      <div className="seg" role="group" aria-label="Tipo di movimento">
+      <div className="seg movement-kind" role="group" aria-label="Tipo di movimento">
         <button aria-pressed={kind === 'expense'} onClick={() => { setKind('expense'); setCategory(null); }}>Spesa</button>
         <button aria-pressed={kind === 'income'} onClick={() => { setKind('income'); setCategory(null); }}>Entrata</button>
       </div>
 
       <div className="amount-card" role="group" aria-label="Importo">
+        <span className="amount-label">Importo</span>
         <label className="cur-chip">
-          {currency}<Icon name="down" size={14} stroke={2.4} />
-          <select aria-label="Valuta" value={currency} onChange={(e) => setCurrency(e.target.value)}>
+          {currency}<Icon name="down" size={14} />
+          <select aria-label="Valuta" value={currency} onChange={(e) => changeCurrency(e.target.value)}>
             {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
         </label>
-        <button className="grow stack" style={{ gap: 2, alignItems: 'flex-end', background: 'none', border: 0, padding: 0, cursor: 'pointer', minWidth: 0, color: 'inherit' }}
-          onClick={() => setPad(true)} aria-label="Scrivi l'importo">
+        <button className="amount-edit" onClick={() => setPad(true)} aria-label="Scrivi l'importo">
           <span className={`amount hero-amount ${amount ? (kind === 'expense' ? 'neg' : 'pos') : ''}`} aria-live="polite">{amount ? (kind === 'expense' ? '−' : '+') : ''}{display}</span>
-          <span className="muted num" style={{ fontSize: 14, minHeight: 20 }}>{currency !== 'EUR' && preview ? `≈ ${preview} al tasso di oggi` : ''}</span>
         </button>
+        {currency !== displayCurrency() && preview && <span className="amount-preview num">≈ {preview} al tasso di oggi</span>}
       </div>
 
-      <span className="section-title">Essenziale</span>
-      <div className="list">
-        <div className="lrow note">
+      <div className="list add-fields">
+        <label className="lrow note">
           <span className="lrow-ic"><Icon name="note" size={18} /></span>
-          <textarea className="lrow-input" rows={2} placeholder="Descrizione: cosa, con chi, perché…" aria-label="Descrizione" value={note}
+          <span className="lrow-label">Descrizione</span>
+          <textarea className="lrow-input" rows={1} placeholder="Aggiungi una nota" aria-label="Descrizione" value={note}
             onChange={(e) => setNote(e.target.value)} onFocus={hidePad} />
-        </div>
+        </label>
         <button className="lrow" onClick={() => setMore(true)}>
-          {cat ? <CategoryIcon id={category} size={32} /> : <span className="lrow-ic"><Icon name="question" size={18} /></span>}
+          {cat ? <CategoryIcon id={category} size={32} /> : <span className="lrow-ic"><Icon name="stats" size={18} /></span>}
           <span className="lrow-label">Categoria</span>
           <span className={`lrow-value ${cat ? 'set' : 'accent'}`}>{cat ? cat.name : 'Scegli'}</span>
           <Icon name="next" size={18} />
         </button>
         <label className="lrow">
           <span className="lrow-ic"><Icon name="store" size={18} /></span>
-          <span className="lrow-label">Dove</span>
+          <span className="lrow-label">Negozio</span>
           <input className="lrow-input" placeholder="Negozio o persona" value={merchant} onChange={(e) => setMerchant(e.target.value)} onFocus={hidePad} />
         </label>
       </div>
@@ -172,10 +203,9 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
       )}
       {more && <CategorySheet value={category} kind={kind} onPick={(v) => { setCategory(v); setMore(false); }} onClose={() => setMore(false)} />}
 
-      <span className="section-title">Dettagli</span>
-      <div className="list">
+      <div className="list add-fields">
         <label className="lrow">
-          <span className="lrow-ic"><Icon name="wallet" size={18} /></span>
+          <span className="lrow-ic"><Icon name="bank" size={18} /></span>
           <span className="lrow-label">Conto</span>
           <span className="lrow-value set">{acc ? `${acc.name} · ${acc.currency}` : 'Nessuno'}</span>
           <Icon name="next" size={18} />
@@ -200,14 +230,14 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
             <button className="grip" aria-label="Nascondi il tastierino" onClick={() => setPad(false)} />
             <div className="pad">
               {['1', '2', '3'].map((k) => <button key={k} onClick={() => press(k)}>{k}</button>)}
-              <button className="fn" aria-label="Cancella" onClick={() => press('del')}><Icon name="back" size={22} /></button>
+              <button className="fn" aria-label="Cancella cifra" onClick={() => press('del')}><Icon name="backspace" size={22} /></button>
               {['4', '5', '6'].map((k) => <button key={k} onClick={() => press(k)}>{k}</button>)}
-              <button onClick={() => press(',')} aria-label="Virgola dei decimali">,</button>
+              <button onClick={() => press(',')} aria-label="Virgola dei decimali" disabled={!precision}>,</button>
               {['7', '8', '9'].map((k) => <button key={k} onClick={() => press(k)}>{k}</button>)}
               <button className="fn" onClick={() => press('000')}>000</button>
               <button className="fn star" aria-pressed={star} aria-label="Salva anche nei preferiti" onClick={() => setStar(!star)}><Icon name="star" size={22} /></button>
               <button onClick={() => press('0')}>0</button>
-              <button className="save" disabled={!amount || busy} onClick={save}>{busy ? '…' : 'Salva'}</button>
+              <button className="save" disabled={!amount || busy} onClick={save}>{saveLabel}</button>
             </div>
           </div>
         </div>
@@ -215,7 +245,7 @@ export function Add({ initialKind = 'expense' }: { initialKind?: Kind }) {
         <div className="padsheet">
           <div className="padsheet-inner row" style={{ gap: 8 }}>
             <button className="btn" style={{ minHeight: 50 }} onClick={() => setPad(true)}>Importo</button>
-            <button className="btn primary grow" style={{ minHeight: 50, fontSize: 17 }} disabled={!amount || busy} onClick={save}>{busy ? '…' : kind === 'expense' ? 'Salva spesa' : 'Salva entrata'}</button>
+            <button className="btn primary grow" style={{ minHeight: 50, fontSize: 17 }} disabled={!amount || busy} onClick={save}>{saveLabel}</button>
           </div>
         </div>
       )}

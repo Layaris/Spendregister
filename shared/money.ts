@@ -135,3 +135,15 @@ export function formatMoney(milli: number, currency: string, opts: { sign?: bool
   const sign = milli < 0 ? '−' : opts.sign && milli > 0 ? '+' : '';
   return `${sign}${body}\u00a0${currencySymbol(currency)}`;
 }
+
+/** Un movimento può avere un importo originale anche se quel giorno mancava il cambio. */
+export interface MovementAmount { currency: string; amount: number; amount_eur: number; fx_rate?: number | null }
+
+export function missingExchangeRate(t: MovementAmount): boolean {
+  return t.currency !== 'EUR' && t.amount !== 0 && t.amount_eur === 0 && t.fx_rate == null;
+}
+
+export function formatMovementAmount(t: MovementAmount, display: string, perEur: number): string {
+  if (t.currency === display || missingExchangeRate(t)) return formatMoney(t.amount, t.currency, { sign: t.amount > 0 });
+  return formatMoney(Math.round(t.amount_eur * perEur), display, { sign: t.amount_eur > 0 });
+}

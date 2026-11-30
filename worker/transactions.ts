@@ -268,8 +268,10 @@ transactionsApi.get('/', async (c) => {
   if (q.merchant) { where.push('t.merchant = ?'); args.push(q.merchant); }
   if (q.currency && /^[A-Z]{3}$/.test(q.currency)) { where.push('t.currency = ?'); args.push(q.currency); }
   if (q.q) {
-    where.push('(t.merchant LIKE ? OR t.merchant_raw LIKE ? OR t.note LIKE ? OR t.card LIKE ? OR t.place LIKE ?)');
-    args.push(...Array(5).fill(`%${q.q}%`));
+    const fields = ['merchant', 'merchant_raw', 'note', 'card', 'place'];
+    // Ricerca letterale come nella copia sul telefono, anche per «10%» e nomi con trattino basso.
+    where.push(`(${fields.map((f) => `instr(lower(t.${f}), lower(?)) > 0`).join(' OR ')})`);
+    args.push(...fields.map(() => q.q));
   }
   if (q.type && ['expense', 'income', 'transfer'].includes(q.type)) { where.push('t.type = ?'); args.push(q.type); }
   if (q.card) { where.push(q.card === '-' ? 't.card IS NULL' : 't.card = ?'); if (q.card !== '-') args.push(q.card); }
@@ -290,7 +292,7 @@ transactionsApi.get('/', async (c) => {
   // Con una data d'inizio si legge solo quel periodo (senza, l'ordine per data porterebbe a scorrere dal più recente in giù).
   const by = q.from ? ' INDEXED BY tx_user_occurred' : '';
   const [{ results }, sum] = await Promise.all([
-    c.env.DB.prepare(`SELECT t.* FROM transactions t${by} WHERE ${sql} ORDER BY t.occurred_utc DESC, t.created_at DESC LIMIT ? OFFSET ?`).bind(...args, limit, offset).all<TxRow>(),
+    c.env.DB.prepare(`SELECT t.* FROM transactions t${by} WHERE ${sql} ORDER BY t.occurred_utc DESC, t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`).bind(...args, limit, offset).all<TxRow>(),
     // Totali di tutto il filtro (non solo della pagina), solo alla prima pagina se richiesti.
     q.sum && !offset
       ? c.env.DB.prepare(`SELECT COUNT(*) AS count,
@@ -299,7 +301,17 @@ transactionsApi.get('/', async (c) => {
         FROM transactions t${by} WHERE ${sql}`).bind(...args).first<{ count: number; spent: number; income: number }>()
       : Promise.resolve(null),
   ]);
-  return c.json({ items: await withLabels(c.env.DB, results), limit, offset, ...(sum ? { summary: sum } : {}) });
+  const days = q.day_net === '1' ? [...new Set(results.map((t) => t.occurred_at.slice(0, 10)))].sort() : [];
+  // Solo l'intervallo delle intestazioni visibili. Il netto comprende anche le righe del giorno nella pagina successiva.
+  const [items, net] = await Promise.all([
+    withLabels(c.env.DB, results),
+    days.length ? c.env.DB.prepare(`SELECT substr(t.occurred_at, 1, 10) AS day,
+      SUM(CASE WHEN t.type <> 'transfer' AND t.duplicate_of IS NULL THEN t.amount_eur ELSE 0 END) AS total
+      FROM transactions t INDEXED BY tx_user_occurred WHERE ${sql} AND t.occurred_at >= ? AND t.occurred_at < date(?, '+1 day')
+      GROUP BY substr(t.occurred_at, 1, 10)`).bind(...args, days[0], days[days.length - 1]).all<{ day: string; total: number }>() : null,
+  ]);
+  const dayNet = Object.fromEntries((net?.results ?? []).filter((r) => days.includes(r.day)).map((r) => [r.day, r.total]));
+  return c.json({ items, limit, offset, ...(sum ? { summary: sum } : {}), ...(q.day_net === '1' ? { day_net: dayNet } : {}) });
 });
 
 transactionsApi.get('/:id', async (c) => {

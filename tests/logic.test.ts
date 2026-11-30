@@ -1,10 +1,26 @@
 import { categoryFromKeywords, KEYWORD_COUNT } from '../shared/keywords';
 import { describe, expect, it } from 'vitest';
-import { amountAppearsInText, formatMoney, parseAmount, roundMilli, toMilli } from '../shared/money';
+import { amountAppearsInText, formatMoney, formatMovementAmount, missingExchangeRate, parseAmount, roundMilli, toMilli } from '../shared/money';
 import { cleanMerchantName, parseFromHint, parseGeneric, parseNotification, parseWithParser, suggestPattern } from '../shared/notification';
 import { evaluateRules, type Rule, type RuleInput } from '../shared/rules';
 import { isLikelyDuplicate } from '../shared/dedupe';
 import { restorePlan, rowKey, sameValue } from '../shared/restore';
+
+describe('importo del movimento', () => {
+  const spend = { currency: 'IDR', amount: -425000000, amount_eur: 0, fx_rate: null };
+  it('mantiene segno e valuta originale quando il cambio manca', () => {
+    expect(missingExchangeRate(spend)).toBe(true);
+    expect(formatMovementAmount(spend, 'EUR', 1)).toBe('−425.000\u00a0Rp');
+  });
+  it('con un cambio noto conserva lo zero che deriva da un arrotondamento reale', () => {
+    const tiny = { ...spend, amount: -1000, fx_rate: 0.000055 };
+    expect(missingExchangeRate(tiny)).toBe(false);
+    expect(formatMovementAmount(tiny, 'EUR', 1)).toBe('0,00\u00a0€');
+  });
+  it('nella valuta originale usa il valore registrato anche dopo una variazione del cambio', () => {
+    expect(formatMovementAmount({ ...spend, amount_eur: -24000, fx_rate: 0.000056 }, 'IDR', 18000)).toBe('−425.000\u00a0Rp');
+  });
+});
 
 describe('parseAmount', () => {
   it('legge le rupie con il punto delle migliaia', () => {

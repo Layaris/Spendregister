@@ -2,7 +2,7 @@
 
 Brainstorm concluso il 15 novembre 2026. Il proprietario ha scelto ogni funzione su una pagina di selezione; qui sotto c'è il risultato, con le decisioni e le note tecniche raccolte nella ricerca.
 
-## A che punto siamo (28 novembre 2026)
+## A che punto siamo (30 novembre 2026)
 
 Web app installabile (PWA) e server su Cloudflare, nel piano gratuito, pubblicati a https://ledgy.tyrigi.workers.dev. Le app Android e iPhone non ci sono ancora. I dettagli tecnici di ogni funzione sono in `CLAUDE.md`.
 
@@ -10,6 +10,7 @@ Web app installabile (PWA) e server su Cloudflare, nel piano gratuito, pubblicat
 
 - Cattura: un indirizzo privato per ogni telefono. Su iPhone il comando di Comandi (versione 4: senza rete la spesa resta in un file sul telefono e parte appena può); su Android il file pronto per MacroDroid (da provare su un telefono vero). Lettori per banca, regole, parole chiave e migliaia di negozi e marche, storico delle tue correzioni, poi l'AI (Gemini, NanoGPT di riserva); lista "Da rivedere"; doppioni; prelievi verso i contanti; WeChat e Alipay (negozio vero dopo l'asterisco, QR personali imparati per codice); avviso se un telefono smette di mandare spese.
 - Le basi: conti con valuta propria e correzione del saldo, categorie con gruppi facoltativi, etichette, preferiti, ricerca e filtri, Home a schede personalizzabile, temi (Salvia, Acqua 1, Acqua 2, Navy, Minimal, Sakura Pop), importi nascosti.
+- Interfaccia del 30 novembre: Movimenti raggruppa le righe per giorno con il netto e la doppia valuta. Aggiungi mostra i campi con etichette, i preferiti dalla stella e l’azione di salvataggio accanto al tastierino. In Personalizza e in Impostazioni si sceglie il tema dalla sua anteprima. Le frecce in Personalizza cambiano l’ordine delle schede.
 - Pianificazione: budget mensile totale e per categoria, spese ricorrenti (proposte, aggiunte a mano, registrate da sole se le paghi fuori dalle carte lette), promemoria degli abbonamenti (facoltativo), previsione di fine mese, avvisi.
 - Statistiche: come Wallet, mese per mese per categoria, spese per paese, costi bancari e del cambio per carta, negozi con nomi diversi uniti, spesa divisa in più categorie, viaggi.
 - Assistente AI: domande sulle spese, spese scritte o dettate, scontrini e screenshot.
@@ -24,6 +25,8 @@ Web app installabile (PWA) e server su Cloudflare, nel piano gratuito, pubblicat
 - Comando iPhone: l'indirizzo privato si chiede quando si importa il comando (non lo passa la web app); Apple Intelligence si usa solo se il server non trova la categoria.
 
 **Prossimi passi** (ordine deciso il 19 novembre): app Android, poi app iPhone, poi widget e aggiornamenti in background. Le altre voci dell'elenco qui sotto non ancora fatte restano in programma.
+
+I [confronti grafici del 30 novembre](grafica/2026-11-30/README.md) contengono le tre tavole approvate e il catalogo delle 69 icone Ledgy integrate. L’[audit tecnico](audit-2026-11-30.md) descrive anche il netto giornaliero filtrato, la gestione dei budget di madre e figlia, il saldo storico dei conti archiviati e la riapertura offline dopo il primo utilizzo.
 
 ## Decisioni
 

@@ -5,9 +5,9 @@ import { api, clearCache } from '../api';
 import { pending } from '../outbox';
 import { backupToCsv, downloadFile, exportBackup, importBackup, parseBackup, summarize, type Backup } from '../backup';
 import { Icon } from '../icons';
-import { applyTheme, THEMES, useApi, useStore } from '../store';
+import { useApi, useStore } from '../store';
 import { AiSettings } from './AiSettings';
-import type { Theme } from '../api';
+import { ThemePicker } from '../ThemePicker';
 import { ErrorBox, Loading } from '../ui';
 import { CURRENCIES, formatMoney, relativeTime } from '../util';
 
@@ -545,11 +545,7 @@ function SettingsSection() {
       <h2 className="h2">Impostazioni</h2>
       <div className="field">
         <span>Tema</span>
-        <div className="seg" role="group" aria-label="Tema" style={{ gridAutoFlow: 'row', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
-          {THEMES.map(([t, label]) => (
-            <button key={t} aria-pressed={store.settings.theme === t} onClick={() => { applyTheme(t); saveSetting({ theme: t }, 'Tema salvato'); }}>{label}</button>
-          ))}
-        </div>
+        <ThemePicker />
       </div>
       <label className="field"><span>Valuta in cui vedere totali e saldi</span>
         <select className="input" value={store.settings.display_currency} onChange={(e) => saveSetting({ display_currency: e.target.value }, `Ora vedi tutto in ${e.target.value}`)}>

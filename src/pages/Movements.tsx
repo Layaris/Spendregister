@@ -1,23 +1,41 @@
 import { countryOf } from '../../shared/countries';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { parseAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
 import { Icon } from '../icons';
+import { onLocalChange } from '../localcopy';
 import { useApi, useStore } from '../store';
-import { CategorySelect, ErrorBox, Loading, TxRow } from '../ui';
-import { displayCurrency, eur, formatDayShort, formatWhen, fromDisplay, localDay, monthPeriod } from '../util';
+import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow } from '../ui';
+import { displayCurrency, eur, formatDayShort, formatWhen, fromDisplay, localDay, missingExchangeRate, monthPeriod } from '../util';
 
 const PAGE = 60;
 
 /** Filtri dei movimenti: tutti facoltativi. Importi scritti nella valuta di visualizzazione. */
 export interface Filters { type?: string; from?: string; to?: string; category?: string; account?: string; card?: string; label?: string; min?: string; max?: string; trip?: string; currency?: string }
 interface Summary { count: number; spent: number; income: number }
+interface MovementPage { items: Tx[]; summary?: Summary; day_net: Record<string, number> }
 interface Trip { id: string; name: string; start_date: string; end_date: string }
 
 const TYPES: Array<[string, string]> = [['', 'Tutti'], ['expense', 'Spese'], ['income', 'Entrate'], ['transfer', 'Tra conti']];
 
 function readSaved(): Filters {
   try { return JSON.parse(sessionStorage.getItem('ledgy-filters') ?? '{}') as Filters; } catch { return {}; }
+}
+
+function movementQuery(search: string, filters: Filters) {
+  const params = new URLSearchParams({ day_net: '1' });
+  if (search) params.set('q', search);
+  for (const key of ['type', 'from', 'category', 'account', 'card', 'label', 'trip', 'currency'] as const) {
+    if (filters[key]) params.set(key, filters[key]!);
+  }
+  // «Fino al» include tutto il giorno locale, l’API usa un estremo escluso.
+  if (filters.to) params.set('to', localDay(new Date(new Date(`${filters.to}T12:00:00`).getTime() + 86400_000)));
+  for (const key of ['min', 'max'] as const) {
+    const amount = filters[key] ? parseAmount(filters[key]!, displayCurrency()) : null;
+    if (amount) params.set(key, String(fromDisplay(Math.round(amount.value * 1000))));
+  }
+  if (params.size > 1) params.set('sum', '1');
+  return params.toString();
 }
 
 export function Movements({ category }: { category?: string }) {
@@ -32,48 +50,67 @@ export function Movements({ category }: { category?: string }) {
   const cards = useApi<{ items: Array<{ name: string }> }>('/cards');
   const trips = useApi<{ items: Trip[] }>('/trips');
 
-  const f = { ...filters, ...(category ? { category } : {}) };
-  const toMilliEur = (s?: string) => {
-    const v = s ? parseAmount(s, displayCurrency()) : null;
-    return v ? String(fromDisplay(Math.round(v.value * 1000))) : null;
-  };
+  const [busy, setBusy] = useState(false);
+  const [net, setNet] = useState<Record<string, number>>({});
+  const generation = useRef(0);
+  const visibleCount = useRef(0);
+  const query = movementQuery(q.trim(), { ...filters, ...(category ? { category } : {}) });
 
-  const load = async (offset = 0) => {
-    const params = new URLSearchParams({ limit: String(PAGE), offset: String(offset), sum: '1' });
-    if (q.trim()) params.set('q', q.trim());
-    for (const k of ['type', 'from', 'to', 'category', 'account', 'card', 'label', 'trip', 'currency'] as const) if (f[k]) params.set(k, f[k]!);
-    // "Fino al" incluso: il server vuole il giorno dopo.
-    if (f.to) params.set('to', localDay(new Date(new Date(`${f.to}T12:00:00`).getTime() + 86400_000)));
-    const min = toMilliEur(f.min);
-    const max = toMilliEur(f.max);
-    if (min) params.set('min', min);
-    if (max) params.set('max', max);
+  const load = useCallback(async (offset = 0, count = PAGE) => {
+    const request = ++generation.current;
+    setBusy(true);
+    setError(null);
     try {
-      const r = await api<{ items: Tx[]; summary?: Summary }>(`/transactions?${params}`);
-      setItems((prev) => (offset ? [...(prev ?? []), ...r.items] : r.items));
-      if (!offset) setSummary(r.summary ?? null);
-      setMore(r.items.length === PAGE);
+      const rows: Tx[] = [];
+      const totals: Record<string, number> = {};
+      let summary: Summary | null = null;
+      let hasMore = true;
+      while (hasMore && rows.length < count) {
+        // D1 restituisce al massimo 500 righe. Quella in più indica se serve davvero «Carica altri».
+        const batch = Math.min(499, count - rows.length);
+        const r = await api<MovementPage>(`/transactions?${query}&limit=${batch + 1}&offset=${offset + rows.length}`);
+        if (request !== generation.current) return;
+        rows.push(...r.items.slice(0, batch));
+        Object.assign(totals, r.day_net);
+        if (r.summary) summary = r.summary;
+        hasMore = r.items.length > batch;
+      }
+      visibleCount.current = offset + rows.length;
+      setItems((prev) => offset ? [...(prev ?? []), ...rows] : rows);
+      setNet((prev) => offset ? { ...prev, ...totals } : totals);
+      if (!offset) setSummary(summary);
+      setMore(hasMore);
     } catch (e) {
-      setError((e as Error).message);
+      if (request === generation.current) setError((e as Error).message);
+    } finally {
+      if (request === generation.current) setBusy(false);
     }
-  };
+  }, [query]);
 
   useEffect(() => {
     if (!category) try { sessionStorage.setItem('ledgy-filters', JSON.stringify(filters)); } catch { /* ignora */ }
-    const t = setTimeout(() => load(0), q ? 250 : 0);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, category, store.review_count, JSON.stringify(filters)]);
+  }, [category, filters]);
+  const delay = q.trim() ? 250 : 0;
+  useEffect(() => {
+    setItems(null);
+    setMore(false);
+    setSummary(null);
+    setError(null);
+    visibleCount.current = 0;
+    const timer = setTimeout(() => { void load(); }, delay);
+    const unsubscribe = onLocalChange(() => { void load(0, Math.max(PAGE, visibleCount.current)); });
+    return () => { clearTimeout(timer); unsubscribe(); ++generation.current; };
+  }, [load, delay]);
 
-  // Raggruppa per giorno locale.
-  const groups: Array<{ day: string; items: Tx[]; total: number }> = [];
+  // Due fusi possono alternare i giorni locali nell’elenco ordinato per istante UTC.
+  const byDay = new Map<string, Tx[]>();
   for (const t of items ?? []) {
     const day = t.occurred_at.slice(0, 10);
-    let g = groups[groups.length - 1];
-    if (!g || g.day !== day) groups.push((g = { day, items: [], total: 0 }));
-    g.items.push(t);
-    if (t.type !== 'transfer') g.total += t.amount_eur;
+    const group = byDay.get(day);
+    if (group) group.push(t);
+    else byDay.set(day, [t]);
   }
+  const days = [...byDay.keys()].sort().reverse();
 
   // Filtri attivi, come chip che si tolgono con un tocco.
   const chips: Array<[keyof Filters | 'period' | 'amount', string]> = [];
@@ -94,15 +131,15 @@ export function Movements({ category }: { category?: string }) {
   const filtering = chips.length > 0 || !!q.trim();
 
   return (
-    <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
+    <div className={`stack movements-page ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
       <h1 className="page-title">{category ? store.catName(category) : 'Movimenti'}</h1>
-      <div className="row" style={{ gap: 8 }}>
-        <label className="grow" style={{ position: 'relative' }}>
-          <span style={{ position: 'absolute', left: -9999 }}>Cerca</span>
-          <input className="input" type="search" placeholder="Cerca negozio, nota, carta…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="row movement-search">
+        <label className="grow">
+          <Icon name="search" size={18} />
+          <input className="input" type="search" aria-label="Cerca movimenti" placeholder="Cerca negozio, nota, carta…" value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
-        <button className="btn" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-label="Filtri" style={{ position: 'relative' }}>
-          <Icon name="rules" size={18} />Filtri{chips.length ? <span className="chip ok" style={{ padding: '1px 7px', marginLeft: 2 }}>{chips.length}</span> : null}
+        <button className="btn" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-label="Filtri">
+          <Icon name="filters" size={18} />Filtri{chips.length ? <span className="chip ok" style={{ padding: '1px 7px', marginLeft: 2 }}>{chips.length}</span> : null}
         </button>
       </div>
       {chips.length > 0 && (
@@ -123,17 +160,20 @@ export function Movements({ category }: { category?: string }) {
         </span>
       )}
       {!filtering && store.review_count > 0 && <a className="btn" href="#/rivedere" style={{ alignSelf: 'flex-start' }}>Da rivedere · {store.review_count}</a>}
+      {items?.some(missingExchangeRate) && <p className="muted" style={{ margin: 0 }}>I totali includono i movimenti con un cambio disponibile.</p>}
       <ErrorBox error={error} />
-      {!items ? <Loading /> : !items.length ? <p className="empty">Nessun movimento trovato.</p> : groups.map((g) => (
-        <section key={g.day} className="card">
-          <div className="row between">
-            <span className="label">{formatWhen(g.day, false)}</span>
-            <span className="muted num money" style={{ fontSize: 13 }}>{eur(g.total)}</span>
+      {!items ? (error ? <button className="btn" onClick={() => load()}>Riprova</button> : <Loading />) : !items.length ? <p className="empty">Nessun movimento trovato.</p> : days.map((day) => (
+        <section key={day} className="movement-day">
+          <header className="row between">
+            <h2><time dateTime={day}>{formatWhen(day, false)}</time></h2>
+            <span>Netto <strong className="num money">{eur(net[day])}</strong></span>
+          </header>
+          <div className="movement-list">
+            {byDay.get(day)!.map((t) => <TxRow key={t.id} t={t} inMovements />)}
           </div>
-          {g.items.map((t) => <TxRow key={t.id} t={t} />)}
         </section>
       ))}
-      {more && <button className="btn" onClick={() => load(items?.length ?? 0)}>Carica altri</button>}
+      {more && <button className="btn" disabled={busy} onClick={() => load(visibleCount.current)}>{busy ? 'Caricamento…' : 'Carica altri'}</button>}
       {open && <FilterSheet value={filters} lockCategory={!!category} cards={cards.data?.items.map((c) => c.name) ?? []} trips={trips.data?.items ?? []}
         onClose={() => setOpen(false)} onApply={(v) => { setFilters(v); setOpen(false); }} />}
     </div>
@@ -150,8 +190,8 @@ function FilterSheet({ value, onApply, onClose, lockCategory, cards, trips }: { 
     ['Questo mese', month(0)], ['Mese scorso', month(-1)], ['Ultimi 3 mesi', { from: month(-2).from, to: localDay() }], ['Quest’anno', { from: `${year}-01-01`, to: localDay() }],
   ];
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal card sheet" role="dialog" aria-modal="true" aria-label="Filtri" onClick={(e) => e.stopPropagation()} style={{ maxHeight: '86vh', overflowY: 'auto' }}>
+    <SheetDialog label="Filtri" onClose={onClose}>
+      <div className="modal card sheet" style={{ maxHeight: '86vh', overflowY: 'auto' }}>
         <div className="row between"><h2 className="h2">Filtri</h2><button className="btn ghost" onClick={onClose}>Annulla</button></div>
         <div className="seg" role="group" aria-label="Tipo">
           {TYPES.map(([k, l]) => <button key={k} aria-pressed={(f.type ?? '') === k} onClick={() => set({ type: k || undefined })}>{l}</button>)}
@@ -203,6 +243,6 @@ function FilterSheet({ value, onApply, onClose, lockCategory, cards, trips }: { 
           <button className="btn primary grow" onClick={() => onApply(Object.fromEntries(Object.entries(f).filter(([, v]) => v)) as Filters)}>Mostra</button>
         </div>
       </div>
-    </div>
+    </SheetDialog>
   );
 }
