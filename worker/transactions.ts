@@ -825,6 +825,11 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   if (new Set(parts.map((p) => p.type)).size > 1 || new Set(parts.map((p) => p.currency)).size > 1) bad('Le parti hanno tipi o valute diverse: correggile prima di riunirle');
   // Parti in giorni diversi: riunirle sposterebbe una spesa in un altro mese (caso 171).
   if (new Set(parts.map((p) => p.occurred_at.slice(0, 10))).size > 1) bad('Le parti hanno date diverse: riportale allo stesso giorno prima di riunirle');
+  // Parti messe in viaggi diversi (o una sì e una no): riunirle cambierebbe la spesa del viaggio (caso 220).
+  const trips = (await db.prepare(`SELECT transaction_id, group_concat(trip_id || ':' || mode) AS t FROM (SELECT * FROM trip_items WHERE user_id = ? AND transaction_id IN (${parts.map(() => '?').join(',')}) ORDER BY trip_id) GROUP BY transaction_id`)
+    .bind(userId, ...parts.map((p) => p.id)).all<{ transaction_id: string; t: string }>()).results;
+  const tripOf = new Map(trips.map((r) => [r.transaction_id, r.t]));
+  if (new Set(parts.map((p) => tripOf.get(p.id) ?? '')).size > 1) bad('Le parti sono in viaggi diversi: mettile nello stesso viaggio (o toglile) prima di riunirle');
   const keep = parts.find((p) => p.id === row.split_group) ?? parts[0];
   const amount = parts.reduce((a, p) => a + p.amount, 0);
   // Una parte senza cambio: il totale in euro non si conosce, resta da rivedere (caso 171: −100 CHF confermati a −63 €).

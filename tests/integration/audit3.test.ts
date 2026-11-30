@@ -443,3 +443,21 @@ describe('verifica 1 dic · giroconti e modifiche', () => {
     expect(await sum()).toBe(before);
   });
 });
+
+describe('verifica 1 dic · viaggi', () => {
+  it('220 · riunire due quote con viaggi diversi si rifiuta e il viaggio tiene i suoi 40 €', async () => {
+    const c = await guest();
+    const trip = (await c.post('/api/trips', { name: 'Lisbona', place: 'Portogallo', start_date: '2026-10-01', end_date: '2026-10-05' })).json.id;
+    const id = (await c.post('/api/transactions', { amount: 100, currency: 'EUR', merchant: 'Libreria', occurred_at: '2026-11-20 10:00:00' })).json.id;
+    const ids = (await c.post(`/api/transactions/${id}/split`, { parts: [{ amount: 60 }, { amount: 40 }] })).json.ids;
+    await c.put(`/api/trips/of/${ids[1]}`, { trip_id: trip });
+    const spentOf = async () => (await c.get('/api/trips')).json.items.find((x: any) => x.id === trip).spent;
+    expect(await spentOf()).toBe(40_000);
+    expect((await c.post(`/api/transactions/${id}/unsplit`)).status).toBe(400);
+    expect(await spentOf()).toBe(40_000);
+    // Tutte e due nel viaggio: si riuniscono e il viaggio conta 100 €.
+    await c.put(`/api/trips/of/${ids[0]}`, { trip_id: trip });
+    expect((await c.post(`/api/transactions/${id}/unsplit`)).status).toBe(200);
+    expect(await spentOf()).toBe(100_000);
+  });
+});

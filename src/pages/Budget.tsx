@@ -1,7 +1,7 @@
 // Budget mensile: un totale (il tetto) e, se vuoi, budget per categoria ritagliati dal totale.
 // Quello che una categoria spende oltre il suo budget si toglie da "tutto il resto".
 import { useState } from 'react';
-import { currencyDecimals, parseAmount } from '../../shared/money';
+import { currencyDecimals, parseBudgetInput } from '../../shared/money';
 import { api } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
@@ -43,11 +43,11 @@ function AmountEditor({ label, initial, onSave, onRemove }: { label: string; ini
   const [text, setText] = useState(initialText);
   const [error, setError] = useState<string | null>(null);
   const save = async () => {
-    const v = parseAmount(text, displayCurrency());
-    if (!v || v.value <= 0) { setError('Scrivi un importo'); return; }
+    const v = parseBudgetInput(text, displayCurrency());
+    if (typeof v === 'string') { setError(v); return; }
     setError(null);
     // Il cambio e i decimali visibili possono arrotondare: salvare la stessa cifra conserva i millesimi originali.
-    await onSave(initial != null && text === initialText ? initial : fromDisplay(Math.round(v.value * 1000)));
+    await onSave(initial != null && text === initialText ? initial : fromDisplay(Math.round(v * 1000)));
   };
   return (
     <div className="stack" style={{ gap: 8 }}>
@@ -73,10 +73,10 @@ function TotalEditor({ total, onFixed, onPercent, onRemove }: { total: BudgetVie
   const [pct, setPct] = useState(total?.percent != null ? String(total.percent / 100).replace('.', ',') : '20');
   const [error, setError] = useState<string | null>(null);
   const savePct = async () => {
-    const v = parseAmount(pct.replace('%', ''), 'EUR');
-    if (!v || v.value <= 0 || v.value > 100) { setError('Scrivi una percentuale tra 0 e 100'); return; }
+    const v = parseBudgetInput(pct.replace('%', ''), 'EUR');
+    if (typeof v === 'string' || v > 100) { setError('Scrivi una percentuale tra 0 e 100'); return; }
     setError(null);
-    await onPercent(v.value);
+    await onPercent(v);
   };
   return (
     <div className="stack" style={{ gap: 10 }}>

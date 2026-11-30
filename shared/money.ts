@@ -239,3 +239,14 @@ export function parseTypedAmount(input: string, currency?: string): number | nul
   const v = Number(norm);
   return Number.isFinite(v) ? v : null;
 }
+
+/**
+ * Importo di un budget scritto a mano: positivo, nella lettura italiana di `parseTypedAmount`. Restituisce il valore o il
+ * messaggio d'errore (caso 222: «1,234» diventava 1.234 € e «-100» diventava +100 €).
+ */
+export function parseBudgetInput(text: string, currency: string): number | string {
+  if (/^\s*[-\u2212]/.test(text)) return 'Il budget è un importo positivo';
+  const v = parseTypedAmount(text, currency);
+  if (v == null || !(v > 0)) return text.trim() ? `«${text.trim()}» non è un importo in ${currency}` : 'Scrivi un importo';
+  return v;
+}

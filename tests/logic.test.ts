@@ -597,3 +597,15 @@ describe('terza verifica: segno e pagamenti non avvenuti (casi 216, 217, 218)', 
     expect(read('微信收款到账。金额 40.00 CNY。')).toEqual(['income', 40, 'CNY']);
   });
 });
+
+describe('importo del budget (caso 222)', () => {
+  it('niente decimali di troppo e niente importi negativi', async () => {
+    const { parseBudgetInput } = await import('../shared/money');
+    expect(typeof parseBudgetInput('1,234', 'EUR')).toBe('string');
+    expect(parseBudgetInput('-100', 'EUR')).toBe('Il budget è un importo positivo');
+    expect(parseBudgetInput('−100', 'EUR')).toBe('Il budget è un importo positivo');
+    expect(parseBudgetInput('1,23', 'EUR')).toBe(1.23);
+    expect(parseBudgetInput('1.234,56', 'EUR')).toBe(1234.56);
+    expect(parseBudgetInput('20.000.000', 'IDR')).toBe(20_000_000);
+  });
+});
