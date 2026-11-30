@@ -239,3 +239,81 @@ describe('verifica 1 dic · rate automatiche e spese vere', () => {
     expect((await balances(c)).Utenze).toBe(80_000);
   });
 });
+
+describe('verifica 1 dic · ricevute, copie e riferimenti della banca', () => {
+  const pay = (c: Client, url: string, merchant: string, eur: number, at: string, detail = '', title = 'Revolut') =>
+    c.post(url, { source: 'ios-shortcut', v: '6', can_hint: '1', title, text: `${title}\n\nHai pagato ${eur.toFixed(2).replace('.', ',')} EUR a ${merchant}${detail}`, posted_at: at });
+  const spent = async (c: Client) => (await c.get('/api/stats?from=2000-01-01&to=2100-01-01')).json.spent as number;
+
+  it('212 · la stessa ricevuta con lo stesso RRN reinviata dopo 12 minuti conta una volta', async () => {
+    const c = await guest();
+    const a = await phone(c);
+    const b = await phone(c);
+    const rrn = '\nRiferimento univoco esercente RRN 993471028542';
+    await pay(c, a, 'Libreria Calendula', 42, '2026-11-29T14:00:00+08:00', rrn);
+    expect((await pay(c, b, 'Libreria Calendula', 42, '2026-11-29T14:12:00+08:00', rrn)).json.status).toBe('duplicate');
+    expect(await spent(c)).toBe(42_000);
+  });
+  it('223 · due telefoni in parallelo con lo stesso RRN a un secondo: un solo addebito in ogni coppia', async () => {
+    const c = await guest();
+    const a = await phone(c);
+    const b = await phone(c);
+    for (let i = 0; i < 16; i++) {
+      const rrn = `\nRRN bancario 1223000${String(i).padStart(5, '0')}`;
+      await Promise.all([pay(c, a, 'Stazione Valsesia', 20 + i, `2026-11-29T15:${String(i).padStart(2, '0')}:00+08:00`, rrn),
+        pay(c, b, 'Stazione Valsesia', 20 + i, `2026-11-29T15:${String(i).padStart(2, '0')}:01+08:00`, rrn)]);
+    }
+    expect(await spent(c)).toBe(Array.from({ length: 16 }, (_, i) => (20 + i) * 1000).reduce((x, y) => x + y, 0));
+  });
+  it('232 · due biglietti a un minuto con carte e RRN diversi contano entrambi', async () => {
+    const c = await guest();
+    const a = await phone(c);
+    const b = await phone(c);
+    await pay(c, a, 'Metro Torino', 2.5, '2026-11-29T08:00:00+08:00', '\nRiferimento operazione RRN 550364190900', 'Visa 1111');
+    await pay(c, b, 'Metro Torino', 2.5, '2026-11-29T08:01:00+08:00', '\nRiferimento operazione RRN 550364190901', 'Mastercard 2222');
+    expect(await spent(c)).toBe(5_000);
+    expect((await items(c)).filter((t) => t.duplicate_of)).toHaveLength(0);
+    // Stessa ricevuta senza riferimento da un altro telefono: resta un possibile doppione (caso 51).
+    await pay(c, a, 'Bar Sestante', 3, '2026-11-29T09:00:00+08:00');
+    await pay(c, b, 'Bar Sestante', 3, '2026-11-29T09:01:00+08:00');
+    expect(await spent(c)).toBe(8_000);
+  });
+  it('206 · eliminare una quota non riattiva la copia esclusa dello scontrino', async () => {
+    const c = await guest();
+    const a = await phone(c);
+    const b = await phone(c);
+    const id = await acc(c, 'Conto 206', 'EUR', 500);
+    await c.put(`/api/accounts/${id}`, { name: 'Conto 206' });
+    const first = (await pay(c, a, 'Mercato Coperto', 100, '2026-11-29T10:00:00+08:00')).json.transaction_id;
+    await c.put(`/api/transactions/${first}`, { account_id: id });
+    const parts = (await c.post(`/api/transactions/${first}/split`, { parts: [{ amount: 60 }, { amount: 40 }] })).json.ids;
+    const copy = (await pay(c, b, 'Mercato Coperto', 100, '2026-11-29T10:01:00+08:00')).json.transaction_id;
+    await c.put(`/api/transactions/${copy}`, { account_id: id });
+    expect(await spent(c)).toBe(100_000);
+    await c.del(`/api/transactions/${parts[0]}`);
+    expect(await spent(c)).toBe(40_000);
+    expect((await balances(c))['Conto 206']).toBe(460_000);
+  });
+  it('207 · con una quota spostata di 10 minuti lo scontrino resta riconosciuto e un acquisto vero da 70 € conta', async () => {
+    const c = await guest();
+    const a = await phone(c);
+    const b = await phone(c);
+    const first = (await pay(c, a, 'Mercato Nord', 100, '2026-11-29T10:00:00+08:00')).json.transaction_id;
+    const ids = (await c.post(`/api/transactions/${first}/split`, { parts: [{ amount: 70 }, { amount: 30 }] })).json.ids;
+    await c.put(`/api/transactions/${ids[1]}`, { occurred_at: '2026-11-29T10:10:00+08:00' });
+    await pay(c, b, 'Mercato Nord', 100, '2026-11-29T10:01:00+08:00');
+    expect(await spent(c)).toBe(100_000);
+    await pay(c, b, 'Mercato Nord', 70, '2026-11-29T10:02:00+08:00');
+    expect(await spent(c)).toBe(170_000);
+  });
+  it('208 · tre copie: unire la seconda e poi la terza lascia una sola spesa da 80 €', async () => {
+    const c = await guest();
+    const urls = [await phone(c), await phone(c), await phone(c)];
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) ids.push((await pay(c, urls[i], 'Enoteca Tre', 80, `2026-11-29T18:0${i * 2}:00+08:00`)).json.transaction_id);
+    expect((await c.post(`/api/transactions/${ids[1]}/merge`)).status).toBe(200);
+    expect((await c.post(`/api/transactions/${ids[2]}/merge`)).status).toBe(200);
+    expect(await spent(c)).toBe(80_000);
+    expect(await items(c)).toHaveLength(1);
+  });
+});

@@ -576,3 +576,24 @@ describe('importo scritto a mano in italiano (casi 180, 181)', () => {
     expect(parseSignedAmount('−10,00', 'EUR')).toBe(-10);
   });
 });
+
+describe('terza verifica: segno e pagamenti non avvenuti (casi 216, 217, 218)', () => {
+  const read = (t: string) => { const p = parseNotification({ title: 'Carta personale', text: t }, []); return p && [p.direction, p.amount, p.currency]; };
+  it('216 · il cashback dentro un pagamento non lo trasforma in entrata', () => {
+    expect(read('Card payment: 40.00 EUR at Coop. You received 0.40 EUR cashback.')).toEqual(['expense', 40, 'EUR']);
+    expect(read('Pagamento con carta: 40,00 EUR presso Coop. Hai ricevuto 0,40 EUR di cashback.')).toEqual(['expense', 40, 'EUR']);
+    expect(read('Card payment: 40.00 EUR at Coop. Cashback: 0.40 EUR.')).toEqual(['expense', 40, 'EUR']);
+    expect(read('Cashback 2.50 USD credited')).toEqual(['income', 2.5, 'USD']);
+  });
+  it('217 · pagamenti rifiutati in francese, spagnolo e cinese non si registrano', () => {
+    expect(read('Paiement refusé : 40,00 EUR chez Librairie de la Gare. Aucun débit effectué.')).toBeNull();
+    expect(read('Pago rechazado: 40,00 EUR en Mercado Sur. No se ha realizado ningún cargo.')).toBeNull();
+    expect(read('微信支付失败，金额 40.00 CNY。未扣款。')).toBeNull();
+    expect(read('Card payment declined. No funds were withdrawn. Attempted 25.00 EUR at Kiosk.')).toBeNull();
+    expect(read('Paiement : 40,00 EUR chez Librairie de la Gare.')).toEqual(['expense', 40, 'EUR']);
+  });
+  it('218 · il beneficiario WeChat («收款方») non fa diventare entrata un pagamento', () => {
+    expect(read('微信支付成功。已支付 40.00 CNY。收款方：广州书店。')).toEqual(['expense', 40, 'CNY']);
+    expect(read('微信收款到账。金额 40.00 CNY。')).toEqual(['income', 40, 'CNY']);
+  });
+});

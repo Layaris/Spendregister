@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { appLabel, guessAppFromTitle, sourceKey, titleKey } from '../shared/apps';
-import { isLikelyDuplicate, sha256Hex } from '../shared/dedupe';
+import { bankReference, isLikelyDuplicate, sha256Hex } from '../shared/dedupe';
 import { formatMoney, roundMilli, toMilli } from '../shared/money';
 import { canonicalMerchant } from './merchants';
 import { parseMacroBody } from '../shared/macrodroid';
@@ -85,12 +85,15 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   // Con l'ora della notifica, due pagamenti uguali in momenti diversi sono due eventi (caso 104); il reinvio dello
   // stesso evento porta la stessa ora o lo stesso codice.
   const posted = p.posted_at != null && String(p.posted_at).trim() ? String(p.posted_at).trim().slice(0, 40) : null;
-  const hash = await sha256Hex(ref ? `ref|${ref}` : `${p.app ?? ''}|${p.title ?? ''}|${text}${posted ? `|${posted}` : ''}`);
+  // Con il riferimento della banca la stessa ricevuta è sempre lo stesso evento, a qualunque ora e da qualunque telefono
+  // arrivi (casi 212, 223: la v6 manda l'ora di esecuzione, diversa a ogni inoltro).
+  const bankRef = ref ? null : bankReference(text);
+  const hash = await sha256Hex(ref ? `ref|${ref}` : bankRef ? `rrn|${bankRef}` : `${p.app ?? ''}|${p.title ?? ''}|${text}${posted ? `|${posted}` : ''}`);
   const captureId = existingCaptureId ?? newId('cap');
   const received = nowIso();
   // Un evento riconoscibile (codice o ora) si "prenota" in modo atomico: due consegne simultanee non creano due
   // spese (caso 108). Se l'elaborazione fallisce la prenotazione si toglie, così il reinvio non va perso.
-  const claim = !existingCaptureId && (ref || posted);
+  const claim = !existingCaptureId && (ref || posted || bankRef);
   if (claim) {
     const got = await db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?) RETURNING 1').bind(userId, hash, received).all();
     if (!got.results.length) {
@@ -199,21 +202,40 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const windowEnd = new Date(Date.parse(occurred) + 3 * 60_000).toISOString();
   // Una spesa divisa vale per il suo totale: la stessa ricevuta da 100 € dopo la divisione 70+30 è un doppione, un
   // acquisto vero da 30 € no (caso 169).
+  const bankRef = bankReference(text);
+  type Near = { id: string; amount: number; currency: string; merchant_raw: string | null; occurred_at: string; split_group: string | null; card: string | null; capture_id: string | null };
   const { results: nearRows } = await db
-    .prepare(`SELECT id, amount, currency, merchant_raw, occurred_at, split_group FROM transactions
+    .prepare(`SELECT id, amount, currency, merchant_raw, occurred_at, split_group, card, capture_id FROM transactions
       WHERE user_id = ? AND source = 'capture' AND deleted_at IS NULL AND currency = ? AND occurred_utc BETWEEN ? AND ?
         AND (split_group IS NOT NULL OR amount = ?)`)
     .bind(userId, parsed.currency, windowStart, windowEnd, amount)
-    .all<{ id: string; amount: number; currency: string; merchant_raw: string | null; occurred_at: string; split_group: string | null }>();
-  const wholes = new Map<string, { id: string; amount: number; currency: string; merchant_raw: string | null; occurred_at: string }>();
+    .all<Near>();
+  // Il totale di ogni spesa divisa conta tutte le sue quote, anche quelle spostate a un'altra ora (caso 207).
+  const groups = [...new Set(nearRows.map((r) => r.split_group).filter((g): g is string => !!g))].slice(0, 90);
+  const groupTotal = new Map<string, { sum: number; head: string }>();
+  if (groups.length) {
+    for (const g of (await db.prepare(`SELECT split_group AS g, SUM(amount) AS sum, MIN(CASE WHEN id = split_group THEN id END) AS head, MIN(id) AS any_id FROM transactions
+        WHERE user_id = ? AND deleted_at IS NULL AND split_group IN (${groups.map(() => '?').join(',')}) GROUP BY split_group`)
+      .bind(userId, ...groups).all<{ g: string; sum: number; head: string | null; any_id: string }>()).results) groupTotal.set(g.g, { sum: g.sum, head: g.head ?? g.any_id });
+  }
+  const wholes = new Map<string, Near>();
   for (const r of nearRows) {
     const key = r.split_group ?? r.id;
-    const w = wholes.get(key);
-    if (w) w.amount += r.amount;
-    else wholes.set(key, { ...r, id: r.split_group && nearRows.some((x) => x.id === r.split_group) ? r.split_group : r.id });
+    if (wholes.has(key)) continue;
+    const g = r.split_group ? groupTotal.get(r.split_group) : undefined;
+    wholes.set(key, g ? { ...r, id: g.head, amount: g.sum } : r);
   }
+  // Riferimenti della banca diversi: due pagamenti, anche a un minuto (caso 232). Il nome della carta da solo no: due
+  // telefoni possono inoltrare la stessa ricevuta da app con titoli diversi.
+  const refs = new Map<string, string | null>();
+  const capIds = [...new Set([...wholes.values()].map((w) => w.capture_id).filter((x): x is string => !!x))].slice(0, 90);
+  if (bankRef && capIds.length) {
+    for (const r of (await db.prepare(`SELECT id, text FROM captures WHERE user_id = ? AND id IN (${capIds.map(() => '?').join(',')})`).bind(userId, ...capIds)
+      .all<{ id: string; text: string | null }>()).results) refs.set(r.id, r.text ? bankReference(r.text) : null);
+  }
+  const distinct = (n: Near) => !!bankRef && !!n.capture_id && !!refs.get(n.capture_id) && refs.get(n.capture_id) !== bankRef;
   const near = [...wholes.values()];
-  const twin = near.find((n) => isLikelyDuplicate(n, { amount, currency: parsed.currency, merchant_raw: merchantRaw, occurred_at: occurred }));
+  const twin = near.find((n) => !distinct(n) && isLikelyDuplicate(n, { amount, currency: parsed.currency, merchant_raw: merchantRaw, occurred_at: occurred }));
 
   const reasons: string[] = [];
   if (twin) reasons.push('Possibile doppione');

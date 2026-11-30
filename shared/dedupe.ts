@@ -35,3 +35,17 @@ export async function sha256Hex(input: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', data);
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+/**
+ * Riferimento della banca scritto nella notifica (RRN, numero di riferimento, ID della transazione): identifica il
+ * pagamento anche se la notifica arriva più tardi o da un altro telefono (casi 212, 223), e due riferimenti diversi
+ * sono due pagamenti (caso 232). Solo codici lunghi con almeno una cifra, per non prendere parole.
+ */
+export function bankReference(text: string): string | null {
+  const re = /(?:\bRRN|\bRef(?:erence)?\b|\bRef\.|\bRiferimento|\bRif\.|\bReferensi|\bID\s+transaksi|\bTransaction\s+ID|\bTrx\s*ID|交易单号|商户单号|流水号)[^\n\d]{0,40}?([A-Z0-9-]*\d[A-Z0-9-]{5,40})/gi;
+  for (const m of text.matchAll(re)) {
+    const v = m[1];
+    if (v.replace(/\D/g, '').length >= 6) return v.toUpperCase();
+  }
+  return null;
+}

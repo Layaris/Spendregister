@@ -677,7 +677,22 @@ transactionsApi.delete('/:id', async (c) => {
   const id = c.req.param('id');
   const u = uid(c);
   const now = nowIso();
-  const row = await db.prepare('SELECT transfer_group FROM transactions WHERE id = ? AND user_id = ?').bind(id, u).first<{ transfer_group: string | null }>();
+  const row = await db.prepare('SELECT transfer_group, split_group FROM transactions WHERE id = ? AND user_id = ?').bind(id, u).first<{ transfer_group: string | null; split_group: string | null }>();
+  // Una quota di una spesa divisa: le altre quote restano, quindi la copia esclusa della ricevuta resta una copia e passa
+  // a puntare a una quota rimasta (caso 206: la copia da 100 € tornava attiva accanto ai 40 €).
+  const survivor = row?.split_group
+    ? (await db.prepare('SELECT id FROM transactions WHERE user_id = ? AND split_group = ? AND id <> ? AND deleted_at IS NULL ORDER BY created_at, id LIMIT 1')
+      .bind(u, row.split_group, id).first<{ id: string }>())?.id ?? null
+    : null;
+  if (survivor) {
+    await db.batch([
+      db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(now, now, id, u),
+      db.prepare(`UPDATE transactions SET duplicate_of = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL
+                  AND duplicate_of IN (SELECT id FROM transactions WHERE user_id = ? AND split_group = ? AND deleted_at IS NOT NULL)`).bind(survivor, now, u, u, row!.split_group),
+      db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(u, id),
+    ]);
+    return c.json({ ok: true });
+  }
   await db.batch([
     // Un prelievo è una coppia: se ne togli un lato sparisce anche l'altro, il patrimonio non cambia (caso 42).
     row?.transfer_group
@@ -867,13 +882,25 @@ transactionsApi.post('/:id/merge', async (c) => {
   const row = await db.prepare('SELECT duplicate_of, transfer_group FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, u).first<{ duplicate_of: string | null; transfer_group: string | null }>();
   if (!row?.duplicate_of) bad('Questo movimento non è segnato come doppione');
   const now = nowIso();
+  // Copia di una copia già unita: l'originale è quello a cui era stata unita (caso 208: tre copie, la terza dava 409).
+  let original = row.duplicate_of;
+  for (let i = 0; i < 5; i++) {
+    const o = await db.prepare('SELECT deleted_at, duplicate_of FROM transactions WHERE id = ? AND user_id = ?').bind(original, u).first<{ deleted_at: string | null; duplicate_of: string | null }>();
+    if (!o?.deleted_at || !o.duplicate_of) break;
+    original = o.duplicate_of;
+  }
   // L'originale deve esserci ancora nell'istante della cancellazione: si controlla nella stessa istruzione.
-  const done = await db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL
+  const [done] = await db.batch([
+    db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL
       AND ${row.transfer_group ? 'transfer_group = ?' : 'id = ?'}
       AND EXISTS (SELECT 1 FROM transactions o WHERE o.id = ? AND o.user_id = ? AND o.deleted_at IS NULL) RETURNING 1`)
-    .bind(now, now, u, row.transfer_group ?? id, row.duplicate_of, u).all();
+      .bind(now, now, u, row.transfer_group ?? id, original, u),
+    // Le altre copie che puntavano a questa passano all'originale.
+    db.prepare(`UPDATE transactions SET duplicate_of = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of = ?
+      AND EXISTS (SELECT 1 FROM transactions o WHERE o.id = ? AND o.user_id = ? AND o.deleted_at IS NULL)`).bind(original, now, u, id, original, u),
+  ]);
   if (!done.results.length) throw new HttpError(409, "L'originale non c'è più: tieni questo movimento come spesa a sé");
-  return c.json({ ok: true, kept: row.duplicate_of });
+  return c.json({ ok: true, kept: original });
 });
 
 /** Non è un doppione: resta come movimento a sé, da rivedere solo se manca ancora qualcosa. */

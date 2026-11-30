@@ -59,12 +59,21 @@ const PAYMENT_WORDS =
 const INCOME_CJK = /(退款|到账|收款|已收|退回|入账)/;
 
 export function directionOf(text: string): Direction {
-  if (INCOME_WORDS.test(text) || INCOME_CJK.test(text)) return 'income';
+  // In un pagamento la frase del cashback («Hai ricevuto 0,40 EUR di cashback») non fa diventare entrata l'acquisto (caso 216).
+  const parts = text.split(/(?:[.!](?=\s|$)|[\n|。])+/);
+  const body = PAYMENT_WORDS.test(text) && parts.some((p) => !CASHBACK.test(p)) ? parts.filter((p) => !CASHBACK.test(p)).join('. ') : text;
+  // «收款方» è il beneficiario di un pagamento, non un accredito (caso 218).
+  const cjk = body.replace(/收款(方|人|商户|商家|单位)/g, '');
+  if (INCOME_WORDS.test(body) || INCOME_CJK.test(cjk)) return 'income';
   if (CASHBACK.test(text) && !PAYMENT_WORDS.test(text)) return 'income';
   return 'expense';
 }
 // Operazioni non avvenute (casi 110): anche le forme flesse italiane (rifiutato, respinta, non riuscito, negato).
 const SKIP_WORDS = /\b(otp|codice di verifica|verification code|kode verifikasi|password|declined|rejected|rifiutat[aeio]?|respint[aeio]|non riuscit[aeio]|negat[aeio]|ditolak|gagal|failed)\b/i;
+// Rifiuti e addebiti non fatti in altre lingue e in cinese (caso 217); le parole accentate non hanno confini \b.
+const SKIP_INTL = /(?:^|[^\p{L}])(refus[ée]e?s?|rejet[ée]e?s?|[ée]chou[ée]e?|rechazad[ao]s?|denegad[ao]s?|fallid[ao]s?|abgelehnt|fehlgeschlagen|recusad[ao]s?|aucun d[ée]bit|ning[uú]n cargo)(?![\p{L}])/iu;
+const SKIP_CJK = /(支付失败|交易失败|扣款失败|付款失败|未扣款|已拒绝|被拒绝|交易关闭)/;
+export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text);
 const MERCHANT_RE =
   /(?:\b(?:a|at|to|presso|da|di|ke|pada|from|merchant:?)\s+)([A-Za-z0-9*][^\n,;]*?)(?=\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|pada|alle|at\s+\d)\b|[.,;\n]|$)/i;
 
@@ -100,7 +109,7 @@ function cleanMerchant(m: string | null | undefined): string | null {
 
 /** Lettura generica: trova la prima coppia valuta + importo e un possibile esercente. */
 export function parseGeneric(text: string, defaultCurrency?: string | null): ParsedPayment | null {
-  if (SKIP_WORDS.test(text)) return null;
+  if (isNotPayment(text)) return null;
   const candidates: Array<{ index: number; end: number; cur: string; num: string; tok: string }> = [];
   for (const m of text.matchAll(PREFIX_RE)) {
     const cur = currencyFromToken(m[1]);
@@ -212,6 +221,8 @@ export function parseNotification(
   parsers: ParserDef[],
 ): ParsedPayment | null {
   const full = [input.title, input.text].filter(Boolean).join('\n');
+  // Un pagamento rifiutato non diventa spesa nemmeno con un lettore salvato o la lettura del telefono (casi 110, 217).
+  if (isNotPayment(full)) return null;
   // Su iPhone l'app non arriva: la si riconosce dal titolo. Se resta sconosciuta si provano tutti i lettori.
   const matching = parsers.filter((p) => appMatches(p.app, input.app) || appMatches(p.app, input.title));
   const candidates = matching.length || input.app ? matching : parsers;

@@ -188,7 +188,7 @@ const lowerKey = (m: string) => m.trim().toLocaleLowerCase();
 export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine: Occurrence[], today: string) {
   const lastOcc = new Map<string, string>();
   for (const r of rows) if (r.merchant) lastOcc.set(lowerKey(r.merchant), r.day > (lastOcc.get(lowerKey(r.merchant)) ?? '') ? r.day : lastOcc.get(lowerKey(r.merchant))!);
-  const known = new Set(saved.filter((r) => r.status === 'confirmed' || !r.updated_at || (lastOcc.get(lowerKey(r.merchant)) ?? '') <= r.updated_at.slice(0, 10))
+  const known = new Set(saved.filter((r) => r.status === 'confirmed' || !r.updated_at || (lastOcc.get(lowerKey(r.merchant)) ?? '') <= iso(dayMs(r.updated_at.slice(0, 10)) + 86400_000))
     .map((r) => lowerKey(r.merchant)));
   const seen = new Map<string, number>();
   for (const r of rows) seen.set(lowerKey(r.merchant), (seen.get(lowerKey(r.merchant)) ?? 0) + 1);

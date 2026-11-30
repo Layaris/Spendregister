@@ -269,6 +269,8 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
     ? (await db.prepare('SELECT amount, category_id FROM transactions WHERE user_id = ? AND split_group = ? AND deleted_at IS NULL ORDER BY created_at, id')
       .bind(userId, twin.split_group).all<{ amount: number; category_id: string | null }>()).results
       .filter((_, __, all) => !opts.chosenCategory || !t.category_id || all.some((p) => p.category_id === t.category_id))
+      // Una divisione senza categorie non dice niente da conservare: la spesa vera resta intera (caso 81).
+      .filter((_, __, all) => all.some((p) => p.category_id))
     : [];
   const stmts: D1PreparedStatement[] = [
     db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ?, note = 'Sostituita dalla spesa vera' WHERE user_id = ? AND deleted_at IS NULL AND ${twin.split_group ? 'split_group = ?' : 'id = ?'}`)

@@ -854,7 +854,9 @@ describe('audit 30 nov · carte', () => {
     await c.post(url, { title: 'Revolut', text: 'Hai pagato 10,00 EUR a Libreria', ref: 'c48a' });
     await c.post(url, { title: 'Revolut', text: 'Hai ricevuto 75,00 EUR da Cliente', ref: 'c48b' });
     await c.post(url, { title: 'Revolut', text: '💳 Cash withdrawal\n\n55.00 EUR | ATM CENTRO | Cash withdrawal', ref: 'c48c' });
-    const card = (await c.get(`/api/cards?month=${new Date().toISOString().slice(0, 7)}`)).json.items.find((x: any) => x.name === 'Revolut');
+    // Mese nel fuso del bilancio (+8): subito dopo la mezzanotte locale il mese UTC è ancora quello prima.
+    const month = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(new Date()).slice(0, 7);
+    const card = (await c.get(`/api/cards?month=${month}`)).json.items.find((x: any) => x.name === 'Revolut');
     expect(card).toMatchObject({ count: 1, month_spent: 10_000 });
   });
 
