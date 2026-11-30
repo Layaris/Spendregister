@@ -920,3 +920,63 @@ describe('audit 30 nov · negozi e viaggi', () => {
     expect((await c.get('/api/trips')).json.items).toHaveLength(2);
   });
 });
+
+describe('audit 30 nov · assistente', () => {
+  const eco = async (c: Client, today = '2026-11-30') => {
+    const r = await c.post('/api/assistant', { mode: 'ask', text: 'ECO_DATI', today });
+    expect(r.status).toBe(200);
+    return JSON.parse(r.json.answer);
+  };
+  it('156 · doppio tocco, risposta persa e successo parziale non registrano due volte una bozza', async () => {
+    const c = await guest();
+    const a = { type: 'expense', amount: 12, currency: 'EUR', merchant: 'Bozza 12', occurred_at: '2026-11-29 12:00:00', client_id: 'bozza-a-156' };
+    const b = { ...a, amount: 7, merchant: 'Bozza 7', client_id: 'bozza-b-156' };
+    // Doppio tocco: due invii insieme della stessa bozza.
+    const [x, y] = await Promise.all([c.post('/api/transactions', a), c.post('/api/transactions', a)]);
+    expect(x.json.id).toBe(y.json.id);
+    // Secondo invio interrotto (risposta persa), poi «Salva 2 movimenti» di nuovo: si rimandano tutte e due.
+    await c.post('/api/transactions', b);
+    await c.post('/api/transactions', a);
+    await c.post('/api/transactions', b);
+    const mine = (await items(c)).filter((t) => t.merchant?.startsWith('Bozza'));
+    expect(mine).toHaveLength(2);
+    expect(-mine.reduce((s, t) => s + t.amount_eur, 0)).toBe(19000);
+  });
+  it('157 · il saldo passato all’Assistente è quello della Home anche con spese in altre valute', async () => {
+    const c = await guest();
+    const acc = (await c.post('/api/accounts', { name: 'Carta EUR', currency: 'EUR', initial_balance: 100 })).json.id;
+    await c.post('/api/transactions', { amount: 10, currency: 'SGD', merchant: 'Hawker', occurred_at: '2026-11-28 12:00:00', account_id: acc });
+    await c.post('/api/transactions', { amount: 8, currency: 'EUR', merchant: 'Bar', occurred_at: '2026-11-29 12:00:00', account_id: acc });
+    await c.put('/api/ai', { gemini_key: 'gemini-ok' });
+    const home = (await c.get('/api/bootstrap')).json.accounts.find((a: any) => a.id === acc).balance;
+    expect(home).toBe(85000);
+    const d = await eco(c);
+    expect(d.conti.find((x: any) => x.conto === 'Carta EUR').saldo).toBe('85 EUR');
+  });
+  it('158 · senza cambio per la valuta scelta i dati restano in euro e lo dicono; col cambio si convertono', async () => {
+    const c = await guest();
+    await c.post('/api/transactions', { amount: 14.5, currency: 'EUR', merchant: 'Pranzo', occurred_at: '2026-11-29 12:00:00' });
+    await c.put('/api/ai', { gemini_key: 'gemini-ok' });
+    expect((await c.put('/api/settings', { display_currency: 'CNY' })).status).toBe(200);
+    const d = await eco(c);
+    expect(d.valuta).toBe('EUR');
+    expect(d.nota_valuta).toContain('CNY');
+    expect(d.mesi.find((m: any) => m.mese === '2026-11').spese).toBe(14.5);
+    await c.put('/api/settings', { display_currency: 'USD' });
+    const u = await eco(c);
+    expect(u.valuta).toBe('USD');
+    expect(u.nota_valuta).toBeUndefined();
+    expect(u.mesi.find((m: any) => m.mese === '2026-11').spese).toBe(16.11);
+  });
+  it('159 · le spese con data futura sono pianificate, non tra i negozi pagati né tra i mesi', async () => {
+    const c = await guest();
+    await c.post('/api/transactions', { amount: 10, currency: 'EUR', merchant: 'Caffè Pagato', occurred_at: '2026-11-29 12:00:00' });
+    await c.post('/api/transactions', { amount: 400, currency: 'EUR', merchant: 'Manutenzione', occurred_at: '2027-01-20 09:00:00' });
+    await c.put('/api/ai', { gemini_key: 'gemini-ok' });
+    const d = await eco(c);
+    expect(d.negozi_ultimi_90_giorni.map((m: any) => m.negozio)).toEqual(['Caffè Pagato']);
+    expect(d.mesi.map((m: any) => m.mese)).not.toContain('2027-01');
+    expect(d.ultimi_movimenti.map((m: any) => m.negozio)).not.toContain('Manutenzione');
+    expect(d.pianificati).toEqual([expect.objectContaining({ giorno: '2027-01-20', negozio: 'Manutenzione', importo: -400 })]);
+  });
+});

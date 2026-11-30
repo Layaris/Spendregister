@@ -2,12 +2,13 @@
 // Le risposte usano i dati veri calcolati dal server; i movimenti trovati si confermano prima di salvarli.
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { newClientId } from '../outbox';
 import { Icon } from '../icons';
 import { useStore } from '../store';
 import { CategorySelect } from '../ui';
 import { formatDayShort, formatMoney, localDay } from '../util';
 
-interface Draft { type: 'expense' | 'income'; amount: number; currency: string; merchant: string | null; date: string; time: string | null; note: string | null; category_id: string | null }
+interface Draft { type: 'expense' | 'income'; amount: number; currency: string; merchant: string | null; date: string; time: string | null; note: string | null; category_id: string | null; cid?: string; done?: boolean }
 interface Msg { role: 'user' | 'assistant'; text?: string; image?: boolean; drafts?: Draft[]; saved?: number; error?: string }
 
 const IDEAS = ['Quanto ho speso questo mese?', 'Dove posso risparmiare?', 'Ristoranti: più o meno del mese scorso?', 'Quali abbonamenti pago?'];
@@ -96,17 +97,33 @@ export function Assistant() {
     ...m, drafts: patch ? m.drafts!.map((d, j) => (j === di ? { ...d, ...patch } : d)) : m.drafts!.filter((_, j) => j !== di),
   })));
 
+  // Ogni bozza ha un codice stabile (client_id): un doppio tocco o un nuovo invio dopo una risposta persa non la
+  // registrano due volte, e dopo un errore a metà si rimandano solo quelle non ancora salvate (caso 156).
+  const saving = useRef(new Set<number>());
+  const [savingNow, setSavingNow] = useState<number | null>(null);
   const save = async (mi: number) => {
-    const drafts = msgs[mi].drafts ?? [];
+    if (saving.current.has(mi)) return;
+    saving.current.add(mi);
+    setSavingNow(mi);
+    const drafts = (msgs[mi].drafts ?? []).map((d) => (d.cid ? d : { ...d, cid: newClientId() }));
+    setMsgs((all) => all.map((m, i) => (i === mi ? { ...m, drafts } : m)));
+    let ok = 0;
     try {
-      for (const d of drafts) {
-        await api('/transactions', { method: 'POST', json: { type: d.type, amount: d.amount, currency: d.currency, merchant: d.merchant, note: d.note, category_id: d.category_id, occurred_at: `${d.date} ${d.time ?? '12:00'}:00` } });
+      for (const [j, d] of drafts.entries()) {
+        if (!d.done) {
+          await api('/transactions', { method: 'POST', json: { type: d.type, amount: d.amount, currency: d.currency, merchant: d.merchant, note: d.note, category_id: d.category_id, occurred_at: `${d.date} ${d.time ?? '12:00'}:00`, client_id: d.cid } });
+          updateDraft(mi, j, { done: true });
+        }
+        ok++;
       }
       setMsgs((all) => all.map((m, i) => (i === mi ? { ...m, saved: drafts.length } : m)));
       store.toast(drafts.length === 1 ? 'Movimento salvato' : `${drafts.length} movimenti salvati`);
       await store.refresh();
     } catch (e) {
-      store.toast((e as Error).message);
+      store.toast(ok ? `${ok} di ${drafts.length} salvati. ${(e as Error).message}: riprova per gli altri` : (e as Error).message);
+    } finally {
+      saving.current.delete(mi);
+      setSavingNow(null);
     }
   };
 
@@ -141,7 +158,10 @@ export function Assistant() {
                 </div>
               ))}
               {m.saved ? <span className="chip ok">Salvat{m.saved === 1 ? 'o' : 'i'} ✓</span>
-                : <button className="btn primary" onClick={() => save(i)}>Salva {m.drafts.length === 1 ? 'il movimento' : `${m.drafts.length} movimenti`}</button>}
+                : <button className="btn primary" disabled={savingNow === i} onClick={() => save(i)}>{(() => {
+                  const left = m.drafts.filter((d) => !d.done).length;
+                  return left === m.drafts.length ? `Salva ${left === 1 ? 'il movimento' : `${left} movimenti`}` : `Salva ${left === 1 ? 'l’ultimo' : `gli altri ${left}`}`;
+                })()}</button>}
             </div>
           )}
         </div>

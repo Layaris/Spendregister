@@ -12,6 +12,9 @@
     },
     {
       "path": "./tsconfig.worker-tests.json"
+    },
+    {
+      "path": "./tsconfig.web-tests.json"
     }
   ]
 }

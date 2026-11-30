@@ -43,6 +43,8 @@ export function clearCache() {
   try {
     for (const k of Object.keys(localStorage)) if (k.startsWith(CACHE)) localStorage.removeItem(k);
   } catch { /* niente */ }
+  // La conversazione con l'Assistente e le sue bozze sono del profilo che esce (caso 160).
+  try { sessionStorage.removeItem('ledgy-chat'); } catch { /* niente */ }
 }
 
 /** Stato della connessione col server: `since` è l'ora dei dati mostrati quando il server non risponde. */

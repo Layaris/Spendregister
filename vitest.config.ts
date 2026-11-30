@@ -15,7 +15,7 @@ export default defineConfig({
   test: {
     sequence: { sequencer: ByName },
     projects: [
-      { test: { name: 'unit', include: ['tests/*.test.ts', 'tests/worker/*.test.ts'] } },
+      { test: { name: 'unit', include: ['tests/*.test.ts', 'tests/worker/*.test.ts', 'tests/web/*.test.ts'] } },
       {
         test: {
           name: 'integration',

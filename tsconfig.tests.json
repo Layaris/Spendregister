@@ -6,5 +6,5 @@
     "tsBuildInfoFile": "node_modules/.tmp/tests.tsbuildinfo"
   },
   "include": ["tests", "shared", "vitest.config.ts"],
-  "exclude": ["tests/worker"]
+  "exclude": ["tests/worker", "tests/web"]
 }
