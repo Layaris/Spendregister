@@ -574,6 +574,10 @@ function SettingsSection() {
         </select>
         {displayCurrency() !== store.settings.display_currency && <span className="muted" style={{ fontSize: 13 }}>Cambio di oggi per {store.settings.display_currency} non disponibile: per ora gli importi sono in euro.</span>}
       </label>
+      {/* Il budget del mese si imposta fisso o in percentuale delle entrate del mese prima (caso 31). */}
+      <a className="row between" href="#/budget" style={{ textDecoration: 'none', color: 'inherit', minHeight: 44 }}>
+        <span>Budget mensile: importo fisso o % delle entrate</span><span className="muted">›</span>
+      </a>
       <a className="row" href="#/categorie" style={{ textDecoration: 'none', color: 'inherit', minHeight: 44 }}>
         <span className="grow"><b>Categorie</b><br /><span className="muted" style={{ fontSize: 14 }}>Crea, rinomina, sposta, elimina; accendi o spegni i gruppi</span></span>
         <Icon name="next" size={18} />

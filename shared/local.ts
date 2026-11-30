@@ -501,15 +501,21 @@ export class LocalDb {
       return { category_id: r.category_id as string, amount: r.amount as number, spent: s, left: r.amount - s, pct: r.amount > 0 ? Math.round((s / r.amount) * 100) : 0 };
     }).sort((a, b) => b.pct - a.pct);
     const daysLeft = today < from ? totalDays : today >= to ? 1 : totalDays - elapsed + 1;
-    let total: { amount: number; spent: number; left: number; per_day: number } | null = null;
+    let total: { amount: number; spent: number; left: number; per_day: number; percent: number | null; base_month: string | null; base_income: number | null; base_missing: number } | null = null;
     let rest: { amount: number; spent: number; left: number } | null = null;
     if (totalRow) {
-      const left = totalRow.amount - spent;
-      total = { amount: totalRow.amount, spent, left, per_day: Math.max(0, Math.floor(left / daysLeft / 10) * 10) };
+      // Budget in percentuale delle entrate del mese prima (worker/budgets.ts, caso 31).
+      const pct = (totalRow.percent ?? null) as number | null;
+      const baseMonth = mm === 1 ? `${yy - 1}-12` : `${yy}-${String(mm - 1).padStart(2, '0')}`;
+      const inc = pct != null ? this.period(`${baseMonth}-01`, from).filter((t) => live(t) && t.type === 'income') : [];
+      const income = pct != null ? Math.max(0, sumBy(inc, (t) => t.amount_eur)) : null;
+      const amount = pct != null ? Math.max(0, Math.round((income! * pct) / 10_000 / 10) * 10) : totalRow.amount;
+      const left = amount - spent;
+      total = { amount, spent, left, per_day: Math.max(0, Math.floor(left / daysLeft / 10) * 10), percent: pct, base_month: pct != null ? baseMonth : null, base_income: income, base_missing: pct != null ? inc.filter(fxMissingRow).length : 0 };
       const carved = sumBy(cats, (c) => c.amount);
       const inCats = sumBy(cats, (c) => c.spent);
       const over = sumBy(cats, (c) => Math.max(0, c.spent - c.amount));
-      const restAmount = totalRow.amount - carved;
+      const restAmount = amount - carved;
       const restSpent = spent - inCats;
       rest = { amount: restAmount, spent: restSpent, left: restAmount - restSpent - over };
     }

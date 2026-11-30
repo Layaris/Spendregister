@@ -20,7 +20,7 @@ export const SYNC_TABLES: Record<string, { select: string; key: string; from: st
       t.rule_ids, t.place, t.lat, t.lng, t.external_id, t.created_at, t.updated_at, t.deleted_at, t.ai_tries, t.split_group, ${LABELS}`,
     key: 't.id', from: 'transactions t',
   },
-  budgets: { select: 'category_id, amount, updated_at', key: 'category_id', from: 'budgets' },
+  budgets: { select: 'category_id, amount, percent, updated_at', key: 'category_id', from: 'budgets' },
   recurring: { select: 'id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, created_at, updated_at', key: 'id', from: 'recurring' },
   trips: { select: 'id, name, place, start_date, end_date, created_at', key: 'id', from: 'trips' },
   trip_items: { select: "trip_id, transaction_id, mode, trip_id || '|' || transaction_id AS k", key: "trip_id || '|' || transaction_id", from: 'trip_items' },
@@ -48,7 +48,7 @@ async function extras(db: D1Database, u: string) {
   }
   return {
     user_id: u, today, rates, devices, card_sources: sources, parsers,
-    settings: { timezone: info.timezone, recovery_created_at: info.recovery_created_at, display_currency: info.display_currency, theme: info.theme, home_layout: info.home_layout, features: info.features, hero_style: info.hero_style },
+    settings: { timezone: info.timezone, recovery_created_at: info.recovery_created_at, display_currency: info.display_currency, theme: info.theme, home_layout: info.home_layout, home_layout_v: info.home_layout_v, features: info.features, hero_style: info.hero_style },
     account: { email: info.email },
   };
 }

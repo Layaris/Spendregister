@@ -60,7 +60,7 @@ catalogApi.get('/bootstrap', async (c) => {
     archived_accounts: offAccs.results,
     labels: labels.results,
     review_count: review?.n ?? 0,
-    settings: { timezone: account.timezone, recovery_created_at: account.recovery_created_at, display_currency: account.display_currency, theme: account.theme, home_layout: account.home_layout, features: account.features, hero_style: account.hero_style },
+    settings: { timezone: account.timezone, recovery_created_at: account.recovery_created_at, display_currency: account.display_currency, theme: account.theme, home_layout: account.home_layout, home_layout_v: account.home_layout_v, features: account.features, hero_style: account.hero_style },
     account: { email: account.email },
   });
 });
@@ -494,7 +494,7 @@ catalogApi.post('/rules/:id/apply', async (c) => {
 
 catalogApi.get('/settings', async (c) => {
   const a = await accountInfo(c.env.DB, uid(c));
-  return c.json({ timezone: a.timezone, recovery_created_at: a.recovery_created_at, display_currency: a.display_currency, theme: a.theme, home_layout: a.home_layout, features: a.features, hero_style: a.hero_style });
+  return c.json({ timezone: a.timezone, recovery_created_at: a.recovery_created_at, display_currency: a.display_currency, theme: a.theme, home_layout: a.home_layout, home_layout_v: a.home_layout_v, features: a.features, hero_style: a.hero_style });
 });
 
 /** Valute in cui si possono vedere totali e saldi (Impostazioni). */
@@ -522,7 +522,8 @@ catalogApi.put('/settings', async (c) => {
     if (!ok) bad('Disposizione della Home non valida');
     // Schede tolte nel frattempo (es. "capture", passata nelle impostazioni) si scartano senza errore.
     const keep = b.home_layout ? [...new Set(b.home_layout)].filter((k) => HOME_WIDGETS.includes(k)) : null;
-    await db.prepare('UPDATE users SET home_layout = ? WHERE id = ?').bind(keep ? JSON.stringify(keep) : null, uid(c)).run();
+    // Una disposizione scritta da un'app aggiornata è già della versione 3: gli altri telefoni non la rimigrano (caso 145).
+    await db.prepare('UPDATE users SET home_layout = ?, home_layout_v = 3 WHERE id = ?').bind(keep ? JSON.stringify(keep) : null, uid(c)).run();
   }
   if (b.hero_style !== undefined) {
     if (!['compact', 'ring'].includes(b.hero_style)) bad('Stile non valido');

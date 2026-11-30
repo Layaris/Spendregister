@@ -79,18 +79,18 @@ export function Home() {
   const today = localDay();
   const stats = useApi<Stats>(`/stats?from=${period.from}&to=${period.to}&today=${today}`, [store.review_count]);
   const balance = useApi<{ series: Array<{ day: string; balance: number }> }>(on('balance') ? `/stats/balance?days=30&scope=active&today=${today}` : null, [store.review_count]);
-  // Una volta sola: chi aveva già una disposizione salvata riceve in cima le schede del mockup (saldo, budget, conti…).
+  // Una volta sola per account: chi aveva una disposizione salvata prima delle schede del mockup le riceve in cima.
+  // La versione è nell'account (`home_layout_v`, caso 145): un telefono nuovo non rimette il saldo a chi l'ha nascosto altrove.
   useEffect(() => {
     let done = false;
     try { done = localStorage.getItem('ledgy-home-v3') === '1'; } catch { /* niente */ }
     const saved = store.settings.home_layout;
-    if (done || !store.loaded || !saved) return;
+    if (done || !store.loaded || !saved || (store.settings.home_layout_v ?? 0) >= 3) return;
     try { localStorage.setItem('ledgy-home-v3', '1'); } catch { /* niente */ }
-    // Una disposizione già fatta su un altro telefono dopo questo cambio (le schede del mockup presenti sono in cima e
-    // nell'ordine del mockup, anche se qualcuna è stata nascosta) non si tocca (caso 145).
+    // Il server segna la versione 3 a ogni disposizione salvata, anche quando non cambia niente qui.
     const present = MOCKUP_TOP.filter((k) => saved.includes(k));
-    if (present.every((k, i) => saved[i] === k)) return;
-    api('/settings', { method: 'PUT', json: { home_layout: [...MOCKUP_TOP, ...saved.filter((k) => !MOCKUP_TOP.includes(k))] } }).then(() => store.refresh()).catch(() => {});
+    const next = present.every((k, i) => saved[i] === k) ? saved : [...MOCKUP_TOP, ...saved.filter((k) => !MOCKUP_TOP.includes(k))];
+    api('/settings', { method: 'PUT', json: { home_layout: next } }).then(() => store.refresh()).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.loaded]);
   // Saldo di tutti i conti: la somma dei saldi mostrati in "Conti", ciascuno al cambio di oggi.

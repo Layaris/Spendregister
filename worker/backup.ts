@@ -29,7 +29,7 @@ export const TABLES: Record<string, string[]> = {
   captures: ['id', 'device_id', 'received_at', 'posted_at', 'app', 'title', 'text', 'hint', 'hash', 'status', 'detail', 'transaction_id'],
   favorites: ['id', 'name', 'type', 'amount', 'currency', 'merchant', 'category_id', 'account_id', 'note', 'position', 'created_at'],
   capture_sources: ['key', 'card', 'account_id', 'updated_at'],
-  budgets: ['category_id', 'amount', 'updated_at'],
+  budgets: ['category_id', 'amount', 'percent', 'updated_at'],
   trips: ['id', 'name', 'place', 'start_date', 'end_date', 'created_at'],
   trip_items: ['trip_id', 'transaction_id', 'mode'],
   recurring: ['id', 'merchant', 'category_id', 'amount_eur', 'period', 'every', 'status', 'last_date', 'auto_add', 'account_id', 'amount', 'currency', 'created_at', 'updated_at'],
@@ -54,7 +54,7 @@ backupApi.get('/export', async (c) => {
   if (!cols) bad('Tabella sconosciuta');
   const u = uid(c);
   if (table === 'settings') {
-    const s = await c.env.DB.prepare('SELECT timezone, display_currency, theme, home_layout, features, hero_style FROM users WHERE id = ?').bind(u).first<{ timezone: string; display_currency: string; theme: string; home_layout: string | null; features: string | null; hero_style: string | null }>();
+    const s = await c.env.DB.prepare('SELECT timezone, display_currency, theme, home_layout, home_layout_v, features, hero_style FROM users WHERE id = ?').bind(u).first<{ timezone: string; display_currency: string; theme: string; home_layout: string | null; home_layout_v: number | null; features: string | null; hero_style: string | null }>();
     // Chiavi e scelte dell'AI: nel backup, così passano a un altro account o a un'installazione nuova (scelta del proprietario).
     const ai = await c.env.DB.prepare('SELECT enabled, gemini_key, nanogpt_key, gemini_model, nanogpt_model FROM ai_settings WHERE user_id = ?').bind(u).first();
     return c.json({ rows: [
@@ -62,6 +62,7 @@ backupApi.get('/export', async (c) => {
       { key: 'timezone', value: s?.timezone ?? 'Asia/Makassar' }, { key: 'display_currency', value: s?.display_currency ?? 'EUR' }, { key: 'theme', value: s?.theme ?? 'light' }, { key: 'home_layout', value: s?.home_layout ?? null },
       { key: 'features', value: s?.features ?? null },
       { key: 'hero_style', value: s?.hero_style ?? null },
+      { key: 'home_layout_v', value: s?.home_layout_v ?? null },
     ], next: null });
   }
   const after = Number(c.req.query('after')) || 0;
@@ -378,6 +379,9 @@ async function importChunk(c: AppContext): Promise<Response> {
       if (typeof home === 'string') {
         try { if (Array.isArray(JSON.parse(home))) await db.prepare('UPDATE users SET home_layout = ? WHERE id = ? AND home_layout IS NOT ?').bind(home, u, home).run(); } catch { /* ignora */ }
       }
+      // Versione della disposizione: quella del file; un file vecchio con una disposizione salvata è già della versione 3.
+      const lv = has('home_layout_v') ? get('home_layout_v') : typeof home === 'string' ? 3 : undefined;
+      if (lv === null || typeof lv === 'number') await db.prepare('UPDATE users SET home_layout_v = ? WHERE id = ? AND home_layout_v IS NOT ?').bind(lv, u, lv).run();
       const hero = get('hero_style');
       if (hero === 'compact' || hero === 'ring') await db.prepare('UPDATE users SET hero_style = ? WHERE id = ? AND hero_style IS NOT ?').bind(hero, u, hero).run();
       const features = get('features');

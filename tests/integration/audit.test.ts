@@ -1295,3 +1295,31 @@ describe('audit 30 nov · avvisi, impostazioni e paesi', () => {
     expect((await same(c, '/stats?from=2026-11-01&to=2026-12-01&today=2026-11-30')).missing_fx).toBe(1);
   });
 });
+
+describe('audit 30 nov · budget in percentuale e disposizione della Home', () => {
+  it('31 · budget del mese = percentuale delle entrate del mese prima (server e telefono); fisso torna fisso', async () => {
+    const c = await guest();
+    const o = await own(c);
+    await c.post('/api/transactions', { type: 'income', amount: 1500, currency: 'EUR', merchant: 'Stipendio', category_id: o.cat_income_salary, occurred_at: '2026-10-27 09:00:00' });
+    await c.post('/api/transactions', { type: 'income', amount: 500, currency: 'EUR', merchant: 'Lavoretto', category_id: o.cat_income_freelance, occurred_at: '2026-10-10 09:00:00' });
+    await c.post('/api/transactions', { type: 'income', amount: 9999, currency: 'EUR', merchant: 'Novembre', occurred_at: '2026-11-02 09:00:00' });
+    await c.post('/api/transactions', { amount: 100, currency: 'EUR', merchant: 'Spesa', occurred_at: '2026-11-05 09:00:00' });
+    expect((await c.put('/api/budgets', { category_id: '*', percent: 20 })).status).toBe(200);
+    const nov = await same(c, '/budgets?month=2026-11&today=2026-11-15');
+    expect(nov.total).toMatchObject({ amount: 400_000, spent: 100_000, left: 300_000, percent: 2000, base_month: '2026-10', base_income: 2_000_000 });
+    // Il mese dopo usa le entrate di novembre.
+    const dec = await same(c, '/budgets?month=2026-12&today=2026-12-01');
+    expect(dec.total.amount).toBe(1_999_800);
+    expect((await c.put('/api/budgets', { category_id: '*', percent: 150 })).status).toBe(400);
+    expect((await c.put('/api/budgets', { category_id: o.cat_shop, percent: 10 })).status).toBe(400);
+    await c.put('/api/budgets', { category_id: '*', amount: 300_000 });
+    expect((await same(c, '/budgets?month=2026-11&today=2026-11-15')).total).toMatchObject({ amount: 300_000, percent: null });
+  });
+  it('145 · una disposizione scelta su un telefono è segnata nell’account e non si rimigra altrove', async () => {
+    const c = await guest();
+    expect((await c.get('/api/bootstrap')).json.settings.home_layout_v).toBeNull();
+    await c.put('/api/settings', { home_layout: ['hero', 'accounts'] });
+    const s = (await same(c, '/bootstrap')).settings;
+    expect(s).toMatchObject({ home_layout: ['hero', 'accounts'], home_layout_v: 3 });
+  });
+});
