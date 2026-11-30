@@ -724,7 +724,7 @@ html { background: var(--chrome); }
   --form-muted: #50665b;
   --form-expense: #993f33;
 }
-body:has(.movements-page, .add-page) { background-color: var(--form-bg); background-image: none; }
+body:has(.movements-page, .add-page) { min-height: 100%; height: auto; background-color: var(--form-bg); background-image: none; }
 .app:has(.movements-page, .add-page) {
   padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
   padding-top: calc(18px + env(safe-area-inset-top));
@@ -742,6 +742,7 @@ body:has(.movements-page, .add-page) { background-color: var(--form-bg); backgro
 .movement-day h2::first-letter { text-transform: uppercase; }
 .movement-day > header span { text-align: end; }
 .movement-list { border: 1px solid var(--form-border); border-radius: 16px; background: var(--form-surface); }
+:root[data-theme='aqua1'] .movement-list { --pos: #14783f; }
 .movement-list .txrow {
   display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, max-content);
   gap: 10px; min-height: 67px; padding: 8px 11px; line-height: 1.3; font-size: 15px;
@@ -777,7 +778,8 @@ body:has(.movements-page, .add-page) { background-color: var(--form-bg); backgro
 .add-fields .lrow.note { align-items: center; }
 .add-fields textarea.lrow-input { text-align: right; }
 .add-fields textarea.lrow-input:focus { min-height: 65px; }
-.add-fields .lrow-value, .add-fields .lrow-input::placeholder { color: var(--form-muted); }
+.add-fields .lrow-value { color: var(--form-muted); }
+.add-page .add-fields .lrow-input::placeholder { color: var(--form-muted); opacity: 1; }
 .add-page > .pills { gap: 6px; }
 .add-page > .pills .pill { background: var(--accent-soft); color: var(--form-action); border-radius: 9px; padding: 5px 9px; min-height: 32px; font-size: 13px; }
 .add-page > .pills .pill[aria-pressed='true'] { background: var(--form-action); color: var(--accent-ink); }
