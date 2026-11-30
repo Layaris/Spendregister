@@ -168,6 +168,11 @@ async function foreignIds(db: D1Database, table: Owned, ids: unknown[], userId: 
       .bind(userId, ...part)
       .all<{ id: string }>();
     for (const r of results) out.add(r.id);
+    // Già tradotto in un'importazione precedente (id~account): si continua a usare quello, anche se l'account d'origine
+    // ha poi tolto la riga e l'id originale è libero (caso 199: la stessa rettifica entrava due volte).
+    const own = await db.prepare(`SELECT id FROM ${table} WHERE user_id = ? AND id IN (${part.map(() => '?').join(',')})`)
+      .bind(userId, ...part.map((x) => `${x}~${userId}`)).all<{ id: string }>();
+    for (const r of own.results) out.add(r.id.slice(0, -(`~${userId}`).length));
   }
   return out;
 }
@@ -425,16 +430,21 @@ async function importChunk(c: AppContext): Promise<Response> {
     // Un conto si riconosce per nome solo con la stessa valuta (caso 89: "Viaggio" in SGD non è "Viaggio" in EUR).
     const key = (name: unknown, parent: unknown) => `${String(name).trim().toLocaleLowerCase()}|${parent ?? ''}`;
     const byName = new Map(existing.map((e) => [key(e.name, e.parent_id ?? null), e.id]));
+    // Due conti diversi del file con lo stesso nome restano due conti: un conto dell'account si abbina a uno solo e un
+    // conto appena aggiunto dal file non si abbina più per nome (caso 202: 90 € e 180 € diventavano un conto da 70 €).
+    const claimed = new Set<string>();
     for (const r of rows) {
       const original = String(r.id);
       const id = tr(original)!;
       const parent = parentTr && r.parent_id ? (map[String(r.parent_id)] ?? parentTr(r.parent_id)) : table === 'accounts' ? String(r.currency ?? 'EUR').toUpperCase() : null;
-      const found = byId.has(id) ? id : merge ? byName.get(key(r.name, parent)) : undefined;
-      if (found) { map[original] = found; skipped++; continue; }
+      const named = merge ? byName.get(key(r.name, parent)) : undefined;
+      const found = byId.has(id) ? id : named && !(table === 'accounts' && claimed.has(named)) ? named : undefined;
+      if (found) { map[original] = found; claimed.add(found); skipped++; continue; }
       toInsert.push({ ...r, id, ...(table === 'categories' ? { parent_id: parent } : {}) });
       map[original] = id;
       byId.add(id);
-      byName.set(key(r.name, parent), id);
+      claimed.add(id);
+      if (table !== 'accounts') byName.set(key(r.name, parent), id);
     }
     const inserted = await insertAll(db, table, cols, toInsert, u);
     return c.json({ inserted, skipped: skipped + toInsert.length - inserted, map });
