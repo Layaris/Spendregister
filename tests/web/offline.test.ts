@@ -153,6 +153,18 @@ describe('backup e ripristino', () => {
     const ok = parseBackup(JSON.stringify({ ...base, tables: { ...tables, transactions: [{ id: 'tx_1', amount: -75_000, account_id: 'acc_nuovo', deleted_at: 'x' }] } }));
     expect(ok.tables.transactions).toHaveLength(1);
   });
+  it('196 · l’etichetta di una spesa eliminata non fa rifiutare il backup', async () => {
+    const { parseBackup } = await import('../../src/backup');
+    const base = { format: 'ledgy-backup', version: 1, exported_at: 'x' };
+    const tables = {
+      accounts: [{ id: 'acc_a', name: 'Banca', initial_balance: 100_000 }], categories: [], labels: [{ id: 'lab_1', name: 'Bar' }],
+      transactions: [{ id: 'tx_12', amount: -12_000, account_id: 'acc_a' }, { id: 'tx_8', amount: -8_000, account_id: 'acc_a', deleted_at: 'x' }],
+      transaction_labels: [{ transaction_id: 'tx_8', label_id: 'lab_1' }],
+    };
+    expect(parseBackup(JSON.stringify({ ...base, tables })).tables.transactions).toHaveLength(2);
+    // Un'etichetta che manca davvero per una spesa viva resta un errore.
+    expect(() => parseBackup(JSON.stringify({ ...base, tables: { ...tables, labels: [], transaction_labels: [{ transaction_id: 'tx_12', label_id: 'lab_x' }] } }))).toThrow('Backup incompleto');
+  });
 });
 
 describe('CSV dei movimenti', () => {

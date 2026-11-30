@@ -98,7 +98,22 @@ export function rollbackTarget(before: BackupLike, backup: BackupLike, now: Back
     if (table === 'settings') { tables[table] = rows; continue; }
     const known = new Set([...(rows ?? []).map((r) => keyText2(table, r)), ...(backup.tables[table] ?? []).map((r) => keyTr(table, r))]);
     const fresh = (now.tables[table] ?? []).filter((r) => !known.has(keyText2(table, r)));
-    tables[table] = [...(rows ?? []), ...fresh];
+    // Righe che c'erano prima: torna la versione di prima, salvo quelle che un altro dispositivo ha cambiato o tolto durante
+    // il ripristino (caso 197: la spesa portata da 7 a 19 € tornava a 7, e una tolta ricompariva). Cambiata da altri =
+    // diversa sia da prima sia dal backup; tolta da altri = il backup la conteneva, quindi il ripristino non l'ha tolta.
+    const nowBy = new Map((now.tables[table] ?? []).map((r) => [keyText2(table, r), r]));
+    const backupBy = new Map((backup.tables[table] ?? []).map((r) => [keyTr(table, r), r]));
+    const same = (a: Row, b: Row) => Object.keys(b).every((k) => k === 'updated_at' || k === 'user_id' || !(k in a) || sameValue(a[k], b[k])
+      || (typeof b[k] === 'string' && sameValue(a[k], tr(b[k] as string))));
+    const kept: Row[] = [];
+    for (const r of rows ?? []) {
+      const k = keyText2(table, r);
+      const n = nowBy.get(k);
+      const bk = backupBy.get(k);
+      if (!n) { if (!bk) kept.push(r); continue; }
+      kept.push(!same(n, r) && !(bk && same(n, bk)) ? n : r);
+    }
+    tables[table] = [...kept, ...fresh];
   }
   return { ...before, tables };
 }

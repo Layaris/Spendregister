@@ -108,7 +108,10 @@ export function parseBackup(text: string): Backup {
   // File fatto da un'app vecchia mentre un altro dispositivo scriveva: una spesa punta a un conto (o categoria) che nel
   // file non c'è. Ripristinarlo toglierebbe quel conto e lascerebbe la spesa senza conto (caso 163): si rifiuta prima di
   // scrivere qualunque cosa.
-  const gaps = missingRefs({ ...data.tables, transactions: data.tables.transactions.filter((t) => !t.deleted_at) });
+  // Solo i movimenti vivi e le loro etichette: l'etichetta di una spesa eliminata non rende il file incompleto (caso 196).
+  const live = data.tables.transactions.filter((t) => !t.deleted_at);
+  const liveIds = new Set(live.map((t) => String(t.id)));
+  const gaps = missingRefs({ ...data.tables, transactions: live, transaction_labels: (data.tables.transaction_labels ?? []).filter((l) => liveIds.has(String(l.transaction_id))) });
   if (gaps.length) {
     throw new Error(`Backup incompleto: ${gaps.length === 1 ? 'un movimento punta' : 'alcuni movimenti puntano'} a ${gaps.slice(0, 3).join(', ')}, che nel file non c'è (copia fatta mentre un altro dispositivo scriveva). Non lo uso per non perdere dati: fai un backup nuovo.`);
   }

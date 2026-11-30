@@ -4,6 +4,16 @@ import { describe, expect, it } from 'vitest';
 import { BASE, balances, Client, guest, items, phone } from './helpers';
 
 const acc = async (c: Client, name: string, currency: string, initial: number) => (await c.post('/api/accounts', { name, currency, initial_balance: initial })).json.id as string;
+let sessions = 0;
+/** Due telefoni con due sessioni indipendenti sullo stesso account. */
+const twoSessions = async (): Promise<[Client, Client]> => {
+  const a = await guest();
+  const email = `v3-${Date.now()}-${sessions++}@example.com`;
+  expect((await a.post('/api/register', { email, password: 'password-verifica-3', choice: 'keep' })).status).toBe(201);
+  const b = new Client(`10.233.${sessions}.9`);
+  expect((await b.post('/api/login', { email, password: 'password-verifica-3' })).status).toBe(200);
+  return [a, b];
+};
 const day = (n: number) => new Date(Date.now() + n * 86400_000).toISOString().slice(0, 10);
 void BASE; void phone;
 
@@ -95,5 +105,43 @@ describe('verifica 1 dic · backup', () => {
     await addFile(dst, file);
     expect((await items(dst)).filter((t) => t.source === 'adjustment')).toHaveLength(1);
     expect((await balances(dst)).Apertura).toBe(80_000);
+  });
+});
+
+describe('verifica 1 dic · ripristino interrotto', () => {
+  it('197 · annullando un ripristino fallito resta la modifica (o l’eliminazione) fatta da un altro telefono', async () => {
+    const { rollbackTarget, runRestore } = await import('../../shared/restore');
+    for (const what of ['modifica', 'elimina']) {
+      const [a, b] = await twoSessions();
+      const id = await acc(a, 'Conto 197', 'EUR', 100);
+      const x = (await a.post('/api/transactions', { amount: 7, currency: 'EUR', merchant: 'Altra spesa', account_id: id, occurred_at: '2026-11-20 10:00:00' })).json.id;
+      const y = (await a.post('/api/transactions', { amount: 12, currency: 'EUR', merchant: 'Ripristinata', account_id: id, occurred_at: '2026-11-21 10:00:00' })).json.id;
+      const file = await exportFile(a);
+      await a.put(`/api/transactions/${y}`, { amount: 24 });
+      const before = await exportFile(a);
+      let fired = false;
+      const post = (async (path: string, json: any) => {
+        if (path === '/backup/import/chunk' && json.table === 'transactions' && !fired) {
+          fired = true;
+          if (what === 'modifica') await b.put(`/api/transactions/${x}`, { amount: 19 }); else await b.del(`/api/transactions/${x}`);
+          throw new Error('HTTP 503');
+        }
+        const r = await a.post(`/api${path}`, json);
+        if (r.status !== 200) throw new Error(r.json?.error ?? `HTTP ${r.status}`);
+        return r.json;
+      }) as any;
+      await expect(runRestore(file as any, before as any, post, () => {}, () => exportFile(a) as any)).rejects.toThrow();
+      const now = await exportFile(a);
+      const plain = (async (path: string, json: any) => { const r = await a.post(`/api${path}`, json); if (r.status !== 200) throw new Error(`HTTP ${r.status}`); return r.json; }) as any;
+      await runRestore(rollbackTarget(before as any, file as any, now as any), now as any, plain);
+      const live = await items(a);
+      if (what === 'modifica') {
+        expect(live.find((t) => t.id === x)?.amount).toBe(-19_000);
+        expect((await balances(a))['Conto 197']).toBe(100_000 - 19_000 - 24_000);
+      } else {
+        expect(live.find((t) => t.id === x)).toBeUndefined();
+        expect((await balances(a))['Conto 197']).toBe(100_000 - 24_000);
+      }
+    }
   });
 });
