@@ -154,10 +154,14 @@ function Accounts() {
   const correct = (id: string, currency: string, balance: number) => {
     const target = parseSignedAmount(edit.target, currency);
     if (target == null) { setError('Importo non valido'); return; }
-    // Spese di questo conto ancora sul telefono: la correzione si farebbe su un saldo che non le conta (caso 45).
-    const held = outboxState().waiting.filter((p) => p.json.account_id === id);
-    if (held.length) { setError(`${held.length === 1 ? 'C’è 1 movimento' : `Ci sono ${held.length} movimenti`} di questo conto in attesa di invio: correggi il saldo quando sono partiti.`); return; }
-    if (Math.round(target * 1000) === balance) { setEdit({ ...edit, target: '' }); return; }
+    // Spese di questo conto ancora sul telefono, anche quelle rifiutate da correggere: la correzione si farebbe su un
+    // saldo che non le conta e, recuperate, conterebbero due volte (casi 45, 182).
+    const st = outboxState();
+    const held = [...st.waiting, ...st.rejected].filter((p) => p.json.account_id === id);
+    if (held.length) { setError(`${held.length === 1 ? 'C’è 1 movimento' : `Ci sono ${held.length} movimenti`} di questo conto ancora sul telefono (in attesa o da correggere): correggi il saldo quando sono partiti.`); return; }
+    // Il confronto col saldo lo fa il server, con il saldo di adesso: quello mostrato conta anche le spese future e
+    // uguale non vuol dire già giusto (caso 173: 70 € con una spesa di 30 € domani).
+    void balance;
     run(() => api('/accounts/' + id + '/adjust', { method: 'POST', json: { balance: target } }), 'Saldo corretto: non conta come spesa né come entrata')
       .then((ok) => ok && setEdit({ ...edit, target: '' }));
   };

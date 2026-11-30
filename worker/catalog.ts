@@ -121,6 +121,11 @@ catalogApi.post('/accounts/:id/adjust', async (c) => {
     .bind(u, accountId).first<{ a: number; e: number; n: number }>();
   const now = await accountBalance(db, accountId, u, nowUtc);
   if (!now) notFound('Conto non trovato');
+  // Un movimento del conto senza cambio non è nel saldo: la correzione lo conterebbe, e di nuovo quando arriva il cambio
+  // (caso 179). Prima si risolve il cambio.
+  const noFx = await db.prepare(`SELECT COUNT(*) AS n FROM transactions INDEXED BY tx_account WHERE account_id = ? AND user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL
+      AND currency <> ? AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0`).bind(accountId, u, now.currency).first<{ n: number }>();
+  if (noFx?.n) bad(`${noFx.n === 1 ? 'Un movimento' : `${noFx.n} movimenti`} di questo conto non ${noFx.n === 1 ? 'ha' : 'hanno'} il cambio: il saldo non è completo. Risolvi in Da rivedere, poi correggi il saldo.`);
   const target = Number(b.balance);
   if (!Number.isFinite(target) || Math.abs(target) > 1e13) bad('Saldo non valido');
   const diff = roundMilli(roundMilli(toMilli(target), now.currency) - now.balance, now.currency);
@@ -165,9 +170,14 @@ catalogApi.put('/accounts/:id', async (c) => {
     // Senza cambio della valuta nuova i movimenti nelle altre valute sparirebbero dal saldo (caso 47): si rifiuta.
     const others = await db.prepare('SELECT 1 FROM account_totals WHERE user_id = ? AND account_id = ? AND currency <> ? AND n > 0 LIMIT 1').bind(u, id, next).first();
     if (others && !to) bad('Cambio non disponibile per questa valuta: riprova più tardi');
+    // Movimenti che diventerebbero «in un'altra valuta» senza il loro controvalore in euro: sparirebbero dal saldo
+    // (caso 178: 500.000 VND diventavano 0 €). Prima serve il cambio.
+    const blind = await db.prepare(`SELECT COUNT(*) AS n FROM transactions INDEXED BY tx_account WHERE account_id = ? AND user_id = ? AND deleted_at IS NULL
+        AND currency <> ? AND fx_rate IS NULL AND amount_eur = 0 AND amount <> 0`).bind(id, u, next).first<{ n: number }>();
+    if (blind?.n) bad(`Cambio non disponibile per ${blind.n === 1 ? 'un movimento' : `${blind.n} movimenti`} di questo conto: il saldo in ${next} non sarebbe completo. Riprova più tardi.`);
     if (initial && b.initial_balance == null) {
       if (!from || !to) bad('Cambio non disponibile per questa valuta: riprova più tardi');
-      initial = roundMilli(Math.round((initial * from.eurPerUnit) / to.eurPerUnit), next);
+      initial = roundMilli((initial * from.eurPerUnit) / to.eurPerUnit, next);
     }
     currency = next;
   }

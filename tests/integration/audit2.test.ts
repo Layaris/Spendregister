@@ -342,3 +342,129 @@ describe('verifica 30 nov · unione di archivi', () => {
     expect(await chf(g)).toBe(-100_000);
   });
 });
+
+describe('verifica 30 nov · divisioni, prelievi, cambi e rettifiche', () => {
+  it('169 · dopo la divisione 70+30 la stessa ricevuta da 100 € è un doppione e un acquisto vero da 30 € no', async () => {
+    const c = await guest();
+    const a = await phone(c);
+    const b = await phone(c);
+    const first = (await c.post(a, { title: 'Revolut', text: 'Hai pagato 100,00 EUR a Mercato Centrale', posted_at: '2026-11-29T10:00:00+08:00' })).json.transaction_id;
+    await c.post(`/api/transactions/${first}/split`, { parts: [{ amount: 70 }, { amount: 30 }] });
+    await c.post(b, { title: 'Jago', text: 'Hai pagato 100,00 EUR a Mercato Centrale', posted_at: '2026-11-29T10:01:00+08:00' });
+    await c.post(b, { title: 'Jago', text: 'Hai pagato 30,00 EUR a Mercato Centrale', posted_at: '2026-11-29T10:02:00+08:00' });
+    const all = await items(c);
+    expect(all.filter((t) => t.duplicate_of).map((t) => t.amount)).toEqual([-100_000]);
+    expect((await c.get('/api/stats?from=2000-01-01&to=2100-01-01')).json.spent).toBe(130_000);
+  });
+  it('170 · un prelievo senza conto di origine non si conferma dai contanti o con le categorie, e i due lati non stanno sullo stesso conto', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    const banca = (await c.post('/api/accounts', { name: 'Banca', currency: 'EUR', initial_balance: 800 })).json.id;
+    // Nessun conto «principale» diverso dai contanti: l'origine resta da scegliere.
+    for (const a of (await c.get('/api/bootstrap')).json.accounts) if (a.id !== banca) await c.put(`/api/accounts/${a.id}`, { archived: true });
+    await c.put(`/api/accounts/${banca}`, { archived: true });
+    await c.post(url, { title: 'Nuova banca', text: 'Cash withdrawal 40.00 EUR ATM CENTRO', ref: 'atm-170' });
+    await c.put(`/api/accounts/${banca}`, { archived: false });
+    let legs = (await items(c)).filter((t) => t.type === 'transfer');
+    const out = legs.find((t) => t.amount < 0);
+    const inn = legs.find((t) => t.amount > 0);
+    expect(out.account_id).toBeNull();
+    const cats = (await c.get('/api/bootstrap')).json.categories.filter((x: any) => x.kind === 'expense' && x.parent_id);
+    await c.post(`/api/transactions/${inn.id}/confirm`, { category_id: cats[0].id });
+    await c.post(`/api/transactions/${out.id}/confirm`, { category_id: cats[0].id });
+    await c.put(`/api/transactions/${inn.id}`, { account_id: inn.account_id });
+    await c.post('/api/transactions/confirm-ready', {});
+    legs = (await items(c)).filter((t) => t.type === 'transfer');
+    expect(legs.every((t) => t.status === 'review')).toBe(true);
+    expect((await c.put(`/api/transactions/${out.id}`, { account_id: inn.account_id })).status).toBe(400);
+    await c.put(`/api/transactions/${out.id}`, { account_id: banca });
+    legs = (await items(c)).filter((t) => t.type === 'transfer');
+    expect(legs.every((t) => t.status === 'confirmed')).toBe(true);
+    expect((await balances(c)).Banca).toBe(760_000);
+  });
+  it('171 · riunire quote in giorni diversi si rifiuta; con una quota senza cambio il totale in euro resta sconosciuto', async () => {
+    const c = await guest();
+    const id = (await c.post('/api/transactions', { amount: 100, currency: 'EUR', merchant: 'Corso', occurred_at: '2026-10-20 10:00:00' })).json.id;
+    const ids = (await c.post(`/api/transactions/${id}/split`, { parts: [{ amount: 60 }, { amount: 40 }] })).json.ids;
+    await c.put(`/api/transactions/${ids[1]}`, { occurred_at: '2026-11-05 10:00:00' });
+    expect((await c.post(`/api/transactions/${id}/unsplit`)).status).toBe(400);
+    const oct = (await c.get('/api/stats?from=2026-10-01&to=2026-11-01')).json.spent;
+    expect(oct).toBe(60_000);
+    // CHF (senza cambio nei test): una quota con il controvalore, l'altra senza.
+    const d = await guest();
+    const x = (await d.post('/api/transactions', { amount: 100, currency: 'CHF', merchant: 'Zurigo', occurred_at: '2026-11-20 10:00:00' })).json.id;
+    const xs = (await d.post(`/api/transactions/${x}/split`, { parts: [{ amount: 60 }, { amount: 40 }] })).json.ids;
+    await d.put(`/api/transactions/${xs[0]}`, { amount: 60 }); // nessun cambio: resta sconosciuto
+    const r = await d.post(`/api/transactions/${x}/unsplit`);
+    expect(r.status).toBe(200);
+    const after = (await d.get(`/api/transactions/${x}`)).json;
+    expect(after).toMatchObject({ amount: -100_000, amount_eur: 0, fx_rate: null, status: 'review' });
+  });
+  it('172 · dividere una spesa senza cambio lascia le parti da rivedere', async () => {
+    const c = await guest();
+    const cats = (await c.get('/api/bootstrap')).json.categories.filter((x: any) => x.kind === 'expense' && x.parent_id);
+    const id = (await c.post('/api/transactions', { amount: 500_000, currency: 'VND', merchant: 'Pho', category_id: cats[0].id })).json.id;
+    await c.post(`/api/transactions/${id}/split`, { parts: [{ amount: 300_000, category_id: cats[0].id }, { amount: 200_000, category_id: cats[1].id }] });
+    const parts = await items(c);
+    expect(parts.map((t) => t.status)).toEqual(['review', 'review']);
+    expect(parts.every((t) => String(t.review_reason).includes('Cambio non disponibile'))).toBe(true);
+  });
+  it('175 · una spesa con il solo controvalore in euro (come da Wallet) conta nei filtri e nel totale, e cambiarla non azzera gli euro', async () => {
+    const c = await guest();
+    const rows = [{ id: 'tx_w175', type: 'expense', account_id: null, amount: -100_000, currency: 'CHF', amount_eur: -105_000, occurred_at: '2026-11-10T10:00:00+08:00', merchant: 'Coop', source: 'wallet', status: 'confirmed', external_id: 'wallet:175' }];
+    await c.post('/api/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 });
+    await c.post('/api/backup/import/chunk', { mode: 'merge', table: 'transactions', rows, maps: {} });
+    const list = (await c.get('/api/transactions?limit=10&min=100000&max=110000&sum=1')).json;
+    expect(list.items).toHaveLength(1);
+    expect((await c.get('/api/stats?from=2000-01-01&to=2100-01-01')).json.missing_fx ?? 0).toBe(0);
+    await c.put(`/api/transactions/${list.items[0].id}`, { amount: 200 });
+    expect((await c.get(`/api/transactions/${list.items[0].id}`)).json.amount_eur).toBe(-210_000);
+  });
+  it('176 · spesa e rimborso uguali allo stesso cambio si annullano al centesimo', async () => {
+    const c = await guest();
+    const acc = (await c.post('/api/accounts', { name: 'Conto 176', currency: 'EUR', initial_balance: 100 })).json.id;
+    // 90 IDR × 0,00005 = 0,0045 €: esattamente a metà, il caso in cui l'arrotondamento non era simmetrico.
+    for (const amount of [90, 10.13]) {
+      const cur = amount === 90 ? 'IDR' : 'SGD';
+      await c.post('/api/transactions', { amount, currency: cur, merchant: 'Kopi', account_id: acc, occurred_at: '2026-11-20 10:00:00' });
+      await c.post('/api/transactions', { amount, currency: cur, merchant: 'Kopi', type: 'income', account_id: acc, occurred_at: '2026-11-20 11:00:00' });
+    }
+    expect((await items(c)).reduce((s, t) => s + t.amount_eur, 0)).toBe(0);
+    expect((await balances(c))['Conto 176']).toBe(100_000);
+  });
+  it('177 · riunire mentre un altro dispositivo cambia una quota: o vale la quota nuova o la riunione è rifiutata', async () => {
+    const c = await guest();
+    for (let i = 0; i < 12; i++) {
+      const id = (await c.post('/api/transactions', { amount: 100, currency: 'EUR', merchant: `Riunisci ${i}`, occurred_at: '2026-11-20 10:00:00' })).json.id;
+      const ids = (await c.post(`/api/transactions/${id}/split`, { parts: [{ amount: 40 }, { amount: 60 }] })).json.ids;
+      const [u, e] = await Promise.all([c.post(`/api/transactions/${id}/unsplit`), c.put(`/api/transactions/${ids[1]}`, { amount: 70 })]);
+      const live = (await items(c, `&q=${encodeURIComponent(`Riunisci ${i}`)}`)).reduce((s, t) => s + t.amount, 0);
+      if (u.status === 200 && e.status === 200) expect(live).toBe(-110_000);
+      else expect([-100_000, -110_000]).toContain(live);
+    }
+  });
+  it('178 · cambiare in EUR un conto in VND con movimenti senza cambio si rifiuta', async () => {
+    const c = await guest();
+    const acc = (await c.post('/api/accounts', { name: 'Dong', currency: 'VND', initial_balance: 0 })).json.id;
+    await c.post('/api/transactions', { amount: 500_000, currency: 'VND', type: 'income', merchant: 'Stipendio', account_id: acc });
+    expect((await c.put(`/api/accounts/${acc}`, { currency: 'EUR' })).status).toBe(400);
+    expect((await c.get('/api/bootstrap')).json.accounts.find((a: any) => a.id === acc)).toMatchObject({ currency: 'VND', balance: 500_000_000 });
+  });
+  it('179 · la correzione del saldo si rifiuta finché un movimento del conto non ha il cambio', async () => {
+    const c = await guest();
+    const acc = (await c.post('/api/accounts', { name: 'Conto 179', currency: 'EUR', initial_balance: 500 })).json.id;
+    await c.post('/api/transactions', { amount: 100, currency: 'CHF', merchant: 'Zurigo', account_id: acc });
+    const r = await c.post(`/api/accounts/${acc}/adjust`, { balance: 400 });
+    expect(r.status).toBe(400);
+    expect((await items(c)).filter((t) => t.source === 'adjustment')).toHaveLength(0);
+  });
+  it('183 · scegliendo la categoria a mano restano nome ed etichette della regola', async () => {
+    const c = await guest();
+    const cats = (await c.get('/api/bootstrap')).json.categories.filter((x: any) => x.kind === 'expense' && x.parent_id);
+    await c.post('/api/rules', { name: 'Zoe', definition: { conditions: [{ field: 'merchant', op: 'contains', value: 'Zoe commerciale' }], actions: { merchant: 'Cartoleria centrale', category_id: cats[0].id, labels: ['Libri del corso'] } } });
+    const id = (await c.post('/api/transactions', { amount: 9, currency: 'EUR', merchant: 'Zoe commerciale', category_id: cats[1].id })).json.id;
+    const t = (await c.get(`/api/transactions/${id}`)).json;
+    expect(t).toMatchObject({ merchant: 'Cartoleria centrale', category_id: cats[1].id });
+    expect(t.labels).toEqual(['Libri del corso']);
+  });
+});

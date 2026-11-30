@@ -198,7 +198,44 @@ export function displayValue(t: { currency: string; amount: number; amount_eur: 
 
 /** Importo con segno scritto dall'utente («-10», «−10,00», «1.234,56»), o null se non è un importo (caso 46). */
 export function parseSignedAmount(input: string, currency?: string): number | null {
-  const v = parseAmount(input, currency);
-  if (!v) return null;
-  return /^\s*[-\u2212]/.test(input) ? -v.value : v.value;
+  const v = parseTypedAmount(input, currency);
+  if (v == null) return null;
+  return /^\s*[-\u2212]/.test(input) ? -v : v;
+}
+
+/**
+ * Importo scritto a mano in un campo dell'app, che è in italiano: la virgola è il decimale e il punto separa le migliaia
+ * (come l'app stessa scrive i numeri). «1,234» in euro non è 1.234 € ma un importo con un decimale di troppo: non vale
+ * (caso 180). «12.000» proposto dall'app per 12.000 KWD resta dodicimila (caso 181). Per le valute senza decimali
+ * «50,000» sono cinquantamila (abitudine inglese). Restituisce il valore senza segno, o null.
+ */
+export function parseTypedAmount(input: string, currency?: string): number | null {
+  const raw = input.trim().replace(/^[+\-\u2212]\s*/, '').replace(SPACES, '');
+  if (/[a-z]/i.test(raw)) return parseAmount(input, currency)?.value ?? null; // «45k», «1,2jt»
+  if (!/^\d[\d.,]*$/.test(raw)) return null;
+  const dec = currency ? currencyDecimals(currency) : 2;
+  const groups = (parts: string[]) => parts.slice(1).every((p) => p.length === 3);
+  const dots = raw.split('.').length - 1;
+  const commas = raw.split(',').length - 1;
+  let norm: string | null;
+  if (dots && commas) {
+    const decSep = raw.lastIndexOf('.') > raw.lastIndexOf(',') ? '.' : ',';
+    const [int, frac] = [raw.slice(0, raw.lastIndexOf(decSep)), raw.slice(raw.lastIndexOf(decSep) + 1)];
+    const gs = int.split(decSep === '.' ? ',' : '.');
+    norm = int.includes(decSep) || !groups(gs) ? null : `${gs.join('')}.${frac}`;
+  } else if (commas === 1) {
+    const [int, frac] = raw.split(',');
+    norm = dec === 0 && frac.length === 3 ? int + frac : `${int}.${frac}`;
+  } else if (commas > 1) {
+    norm = groups(raw.split(',')) ? raw.replace(/,/g, '') : null;
+  } else if (dots === 1) {
+    const [int, frac] = raw.split('.');
+    norm = frac.length === 3 ? int + frac : `${int}.${frac}`;
+  } else if (dots > 1) {
+    norm = groups(raw.split('.')) ? raw.replace(/\./g, '') : null;
+  } else norm = raw;
+  if (norm == null || norm.endsWith('.')) return null;
+  if ((norm.split('.')[1] ?? '').length > dec) return null;
+  const v = Number(norm);
+  return Number.isFinite(v) ? v : null;
 }

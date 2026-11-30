@@ -558,3 +558,21 @@ describe('valute in ogni forma (30 nov 2026: «12 usd coffee» non letto)', () =
     expect(cur('Pagato da lei 20 €')).toEqual([20, 'EUR']);
   });
 });
+
+describe('importo scritto a mano in italiano (casi 180, 181)', () => {
+  it('la virgola è il decimale, il punto le migliaia; un decimale di troppo non vale', async () => {
+    const { parseTypedAmount, parseSignedAmount } = await import('../shared/money');
+    expect(parseTypedAmount('1,234', 'EUR')).toBeNull(); // non 1.234 €
+    expect(parseTypedAmount('1,23', 'EUR')).toBe(1.23);
+    expect(parseTypedAmount('1.234,56', 'EUR')).toBe(1234.56);
+    expect(parseTypedAmount('1,234', 'KWD')).toBe(1.234);
+    expect(parseTypedAmount('12.000', 'KWD')).toBe(12000); // come lo scrive l'app
+    expect(parseTypedAmount('12000', 'KWD')).toBe(12000);
+    expect(parseTypedAmount('50,000', 'IDR')).toBe(50000);
+    expect(parseTypedAmount('50.000', 'IDR')).toBe(50000);
+    expect(parseTypedAmount('12.5', 'EUR')).toBe(12.5);
+    expect(parseTypedAmount('45k', 'IDR')).toBe(45000);
+    expect(parseTypedAmount('abc', 'EUR')).toBeNull();
+    expect(parseSignedAmount('−10,00', 'EUR')).toBe(-10);
+  });
+});

@@ -45,7 +45,7 @@ statsApi.get('/', async (c) => {
       .bind(...args(prevFrom, prevTo)).first<{ spent: number; income: number }>(),
     db.prepare('SELECT id, parent_id FROM categories WHERE user_id = ?').bind(u).all<{ id: string; parent_id: string | null }>(),
     // Movimenti senza cambio: valgono 0 € nei totali finché il cambio non arriva (caso 23, lo si dice).
-    db.prepare(`SELECT COUNT(*) AS n FROM transactions WHERE ${base} AND currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0`).bind(...args(from, to)).first<{ n: number }>(),
+    db.prepare(`SELECT COUNT(*) AS n FROM transactions WHERE ${base} AND currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0`).bind(...args(from, to)).first<{ n: number }>(),
   ]);
   const parentOf = new Map(cats.results.map((c) => [c.id, c.parent_id ?? c.id]));
   type Sum = { total: number; count: number };
@@ -175,7 +175,7 @@ statsApi.get('/countries', async (c) => {
   const start = homeFrom < from ? homeFrom : from;
   // Anche l'importo nella valuta del paese e quante spese non hanno il cambio: 300 CNY non diventano «0,00 €» (caso 155).
   const rows = (await c.env.DB.prepare(`SELECT currency, substr(occurred_at, 1, 10) AS day, SUM(-amount_eur) AS spent, COUNT(*) AS count,
-        SUM(-amount) AS amount, COUNT(CASE WHEN currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 THEN 1 END) AS missing
+        SUM(-amount) AS amount, COUNT(CASE WHEN currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0 THEN 1 END) AS missing
       FROM transactions INDEXED BY tx_user_occurred
       WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND type = 'expense' AND occurred_at >= ? AND occurred_at < ?
       GROUP BY currency, day`).bind(u, start, to).all<DayRow>()).results;

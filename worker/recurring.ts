@@ -13,7 +13,7 @@ const PERIODS: Period[] = ['week', 'month', 'year'];
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 const OCC = `merchant, substr(occurred_at, 1, 10) AS day, amount_eur, category_id, amount, currency, account_id, COALESCE(split_group, id) AS "group",
-  CASE WHEN fx_rate IS NULL AND currency <> 'EUR' AND amount <> 0 THEN 1 ELSE 0 END AS fx_missing`;
+  CASE WHEN fx_rate IS NULL AND currency <> 'EUR' AND amount <> 0 AND amount_eur = 0 THEN 1 ELSE 0 END AS fx_missing`;
 
 recurringApi.get('/', async (c) => {
   const db = c.env.DB;
@@ -269,7 +269,7 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
     const total = split.reduce((a, p) => a + Math.abs(p.amount), 0);
     if (row && !row.duplicate_of && total > 0) {
       const abs = Math.abs(row.amount);
-      const amounts = split.map((p) => roundMilli(Math.round((abs * Math.abs(p.amount)) / total), row.currency));
+      const amounts = split.map((p) => roundMilli((abs * Math.abs(p.amount)) / total, row.currency));
       amounts[amounts.length - 1] = abs - amounts.slice(0, -1).reduce((a, x) => a + x, 0);
       if (amounts.every((a) => a > 0)) {
         await splitTransaction(db, userId, row, split.map((p, i) => ({ amount: amounts[i], category_id: p.category_id }))).catch(() => {});

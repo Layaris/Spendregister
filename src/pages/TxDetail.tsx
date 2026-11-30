@@ -7,7 +7,8 @@ import { back } from '../router';
 import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
 import { CategoryIcon, CategorySelect, CategorySheet, ErrorBox, Loading, TopBar, type CardInfo } from '../ui';
-import { parseAmount } from '../../shared/money';
+import { parseTypedAmount } from '../../shared/money';
+import { detailForm } from '../txForm';
 import { movedOccurredAt } from '../../shared/time';
 import { eur, fitSize, formatMoney, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL } from '../util';
 
@@ -29,14 +30,8 @@ export function TxDetail({ id }: { id: string }) {
   const edit = (key: keyof typeof form, value: string) => { dirty.current.add(key); setForm((f) => ({ ...f, [key]: value })); };
   useEffect(() => {
     if (!t) return;
-    // Importo senza separatore delle migliaia: «12.345» in KWD non si rilegge come 12,345 (caso 12).
-    // Modifiche fatte senza rete e non ancora partite: si vedono riaprendo il movimento (caso 96).
-    const held = editFor(t.id) ?? {};
-    const pick = (k: string, v: string) => (k in held ? String(held[k] ?? '') : v);
-    const fresh = {
-      merchant: pick('merchant', t.merchant ?? ''), note: pick('note', t.note ?? ''), labels: t.labels.join(', '), when: t.occurred_at.slice(0, 16), card: t.card ?? '',
-      amount: new Intl.NumberFormat('it-IT', { maximumFractionDigits: 3, useGrouping: false }).format(Math.abs(t.amount) / 1000),
-    };
+    // Modifiche fatte senza rete e non ancora partite: si vedono riaprendo il movimento, etichette comprese (casi 96, 194).
+    const fresh = detailForm(t, editFor(t.id));
     setForm((prev) => {
       const next = { ...fresh };
       for (const k of dirty.current) next[k] = prev[k];
@@ -210,7 +205,8 @@ export function TxDetail({ id }: { id: string }) {
             onBlur={() => {
               // Solo se l'utente ha scritto qualcosa: entrare e uscire dal campo non salva (caso 12).
               if (!dirty.current.has('amount')) return;
-              const v = parseAmount(form.amount, t.currency)?.value;
+              const v = parseTypedAmount(form.amount, t.currency);
+              if (v == null) { store.toast(`«${form.amount}» non è un importo in ${t.currency}`); return; }
               if (v && Math.round(v * 1000) !== Math.abs(t.amount)) save({ amount: v }, 'Importo salvato');
             }} />
           <span className="muted" style={{ fontWeight: 600 }}>{t.currency}</span>
@@ -258,7 +254,7 @@ export function TxDetail({ id }: { id: string }) {
           <span className="lrow-ic"><Icon name="tag" size={18} /></span>
           <span className="lrow-label">Etichette</span>
           <input className="lrow-input" placeholder="Es. Viaggio Bangkok" value={form.labels} onChange={(e) => edit('labels', e.target.value)}
-            onBlur={() => { if (form.labels !== t.labels.join(', ')) save({ labels: form.labels.split(',').map((x) => x.trim()).filter(Boolean) }); }} />
+            onBlur={() => { if (form.labels !== detailForm(t, editFor(t.id)).labels) save({ labels: form.labels.split(',').map((x) => x.trim()).filter(Boolean) }); }} />
         </label>
         {t.type !== 'transfer' && <TripRowForTx txId={t.id} />}
         {t.type === 'expense' && <RecurringRowForTx t={{ ...t, merchant: t.merchant ?? '' }} />}
@@ -315,7 +311,7 @@ function FxCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   const pct = known ? (fx!.markup_bp! / 100).toLocaleString('it-IT', { maximumFractionDigits: 2 }) : '';
   const send = async () => {
     setErr(null);
-    const v = parseAmount(charged, currency)?.value;
+    const v = parseTypedAmount(charged, currency);
     if (!v) { setErr("Scrivi l'importo addebitato"); return; }
     try {
       const r = await api<{ markup_bp: number }>('/cards/calibrate', { method: 'POST', json: { tx_id: t.id, charged: v, currency } });
@@ -389,7 +385,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
     setErr(null);
     setOpen(true);
   };
-  const values = rows.map((r) => parseAmount(r.amount, t.currency)?.value ?? 0);
+  const values = rows.map((r) => parseTypedAmount(r.amount, t.currency) ?? 0);
   const total = Math.abs(t.amount) / 1000;
   const used = values.reduce((a, v) => a + v, 0);
   const rest = Math.round((total - used) * 1000) / 1000;
@@ -398,7 +394,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   const setAmount = (i: number, v: string) => {
     const next = rows.map((r, j) => (j === i ? { ...r, amount: v } : r));
     if (i > 0) {
-      const others = next.slice(1).reduce((a, r) => a + (parseAmount(r.amount, t.currency)?.value ?? 0), 0);
+      const others = next.slice(1).reduce((a, r) => a + (parseTypedAmount(r.amount, t.currency) ?? 0), 0);
       const first = Math.round((total - others) * 1000) / 1000;
       if (first > 0) next[0] = { ...next[0], amount: new Intl.NumberFormat('it-IT', { maximumFractionDigits: 3 }).format(first) };
     }

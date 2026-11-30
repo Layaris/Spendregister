@@ -84,7 +84,7 @@ export function backupToCsv(b: Backup): string {
     lines.push([
       t.occurred_at, t.type, accs.get(t.account_id as string) ?? '', (Number(t.amount) / 1000).toString(), t.currency,
       // Senza cambio il controvalore è sconosciuto, non zero: cella vuota (caso 18). Uno zero vero resta 0.00.
-      t.currency !== 'EUR' && t.fx_rate == null && Number(t.amount) !== 0 ? '' : (Number(t.amount_eur) / 1000).toFixed(2), t.fx_rate ?? '', t.merchant, t.merchant_raw, cat?.name ?? '', parent?.name ?? '',
+      t.currency !== 'EUR' && t.fx_rate == null && Number(t.amount) !== 0 && !Number(t.amount_eur) ? '' : (Number(t.amount_eur) / 1000).toFixed(2), t.fx_rate ?? '', t.merchant, t.merchant_raw, cat?.name ?? '', parent?.name ?? '',
       t.nature, t.note, t.card, t.source, t.status, (labelsOf.get(t.id as string) ?? []).join('|'),
       // Un possibile doppione non conta nei totali di Ledgy: lo si dice e si indica di quale movimento (caso 109).
       t.id, t.duplicate_of ?? '', t.duplicate_of || t.type === 'transfer' ? 'no' : 'sì',

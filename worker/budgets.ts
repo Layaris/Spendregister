@@ -58,11 +58,11 @@ export async function budgetView(db: D1Database, u: string, month: string, today
             ))), 0) END AS spent
       FROM budgets b WHERE b.user_id = ?`).bind(from, to, u).all<{ category_id: string; amount: number; percent: number | null; spent: number }>(),
     db.prepare(`SELECT COALESCE(-SUM(amount_eur), 0) AS spent,
-        COUNT(CASE WHEN currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 THEN 1 END) AS missing FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL
+        COUNT(CASE WHEN currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0 THEN 1 END) AS missing FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL
       AND type = 'expense' AND occurred_at >= ? AND occurred_at < ?`).bind(u, from, to).first<{ spent: number; missing: number }>(),
     // Entrate del mese prima: servono solo se il budget totale è in percentuale.
     db.prepare(`SELECT COALESCE(SUM(amount_eur), 0) AS income,
-        COUNT(CASE WHEN currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 THEN 1 END) AS missing FROM transactions
+        COUNT(CASE WHEN currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0 THEN 1 END) AS missing FROM transactions
       WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND type = 'income' AND occurred_at >= ? AND occurred_at < ?
         AND EXISTS (SELECT 1 FROM budgets WHERE user_id = ?1 AND category_id = '*' AND percent IS NOT NULL)`)
       .bind(u, `${base}-01`, from).first<{ income: number; missing: number }>(),

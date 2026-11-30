@@ -68,7 +68,8 @@ const parseJson = <T>(s: unknown, fallback: T): T => {
 };
 const live = (t: Row) => t.deleted_at == null && t.duplicate_of == null;
 /** Spesa in un'altra valuta senza cambio (il controvalore 0 non è uno zero vero). */
-const fxMissingRow = (t: Row) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0;
+// Senza cambio: né tasso né controvalore (un movimento importato da Wallet ha il controvalore senza tasso, caso 175).
+const fxMissingRow = (t: Row) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
 const sumBy = <T>(xs: T[], f: (x: T) => number) => xs.reduce((a, x) => a + f(x), 0);
 
 export class LocalDb {
@@ -631,7 +632,7 @@ export class LocalDb {
     }));
     const occ = (t: Row) => ({
       merchant: t.merchant, day: t.occurred_at.slice(0, 10), amount_eur: t.amount_eur, category_id: t.category_id, amount: t.amount, currency: t.currency,
-      account_id: t.account_id, group: t.split_group ?? t.id, fx_missing: t.fx_rate == null && t.currency !== 'EUR' && t.amount !== 0 ? 1 : 0,
+      account_id: t.account_id, group: t.split_group ?? t.id, fx_missing: t.fx_rate == null && t.currency !== 'EUR' && t.amount !== 0 && !t.amount_eur ? 1 : 0,
     });
     const rows = this.period(since, null).filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end).map(occ);
     const confirmedNames = saved.filter((r) => r.status === 'confirmed').map((r) => r.merchant);

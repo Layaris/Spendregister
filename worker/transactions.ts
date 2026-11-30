@@ -81,9 +81,9 @@ export const DUPLICATE = 'Possibile doppione';
 export const PICK_SOURCE = 'Scegli il conto da cui hai prelevato';
 export const reasonList = (r: string | null | undefined) => (r ?? '').split(' · ').map((x) => x.trim()).filter(Boolean);
 /** Motivi che la scelta della categoria (o la conferma dell'utente) risolve. */
-const SOLVED_BY_CATEGORY = (r: string) => !r.startsWith(FX_MISSING) && r !== DUPLICATE;
+const SOLVED_BY_CATEGORY = (r: string) => !r.startsWith(FX_MISSING) && r !== DUPLICATE && r !== PICK_SOURCE;
 /** Controvalore in euro mancante: valuta diversa dall'euro e nessun cambio usato. */
-export const fxMissing = (t: { currency: string; fx_rate: number | null; amount: number }) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0;
+export const fxMissing = (t: { currency: string; fx_rate: number | null; amount: number; amount_eur?: number | null }) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
 
 /** Parti di un importo in centesimi interi che sommano esattamente al totale (resti più grandi), mai di segno opposto. */
 export function shareCents(totalMilli: number, weights: number[]): number[] {
@@ -114,7 +114,7 @@ export async function loadRules(db: D1Database, userId: string): Promise<Rule[]>
 export async function convertToEur(db: D1Database, amountMilli: number, currency: string, occurredAt: string) {
   const rate = await getEurRate(db, currency, occurredAt.slice(0, 10));
   if (!rate) return null;
-  return { amount_eur: roundMilli(Math.round(amountMilli * rate.eurPerUnit), 'EUR'), fx_rate: rate.eurPerUnit, fx_date: rate.date };
+  return { amount_eur: roundMilli(amountMilli * rate.eurPerUnit, 'EUR'), fx_rate: rate.eurPerUnit, fx_date: rate.date };
 }
 
 /** Conto usato quando nessuna regola ne indica uno: il primo della lista. */
@@ -315,7 +315,7 @@ transactionsApi.get('/', async (c) => {
   const val = dcur && perEur ? '(CASE WHEN t.currency = ? THEN t.amount ELSE ROUND(t.amount_eur * ?) END)' : 't.amount_eur';
   const valArgs: unknown[] = dcur && perEur ? [dcur, perEur] : [];
   // Senza cambio un importo non è zero: è sconosciuto (casi 24 e 25).
-  const unknown = `(t.currency <> 'EUR' AND t.fx_rate IS NULL AND t.amount <> 0${dcur && perEur ? ' AND t.currency <> ?' : ''})`;
+  const unknown = `(t.currency <> 'EUR' AND t.fx_rate IS NULL AND t.amount <> 0 AND t.amount_eur = 0${dcur && perEur ? ' AND t.currency <> ?' : ''})`;
   const unknownArgs: unknown[] = dcur && perEur ? [dcur] : [];
   // from/to sono date locali (YYYY-MM-DD), to escluso.
   if (q.from) { where.push('t.occurred_at >= ?'); args.push(q.from); }
@@ -445,12 +445,15 @@ transactionsApi.post('/', async (c) => {
   const ruleIds: string[] = [];
   let renamed: string | null = null;
   let ruleAccount: string | null = null;
-  if (!category && merchant) {
+  // Anche con la categoria scelta a mano valgono le altre azioni delle regole (nome, etichette, conto): la scelta vince
+  // solo sulla categoria (caso 183).
+  if (merchant) {
+    const chosen = category;
     const conv = await convertToEur(c.env.DB, milli, currency, occurred);
     const r = await classify(c.env.DB, userId, { merchant, merchant_raw: merchantRaw, text: null, app: null, card: b.card ?? null, currency, account_id: b.account_id ?? null, amount_eur: (conv?.amount_eur ?? 0) / 1000, amount_known: currency === 'EUR' || !!conv, occurred_at: occurred, source: 'manual' }, type === 'income' ? 'income' : 'expense');
-    category = r.category_id;
-    nature = nature ?? (r.nature as typeof nature) ?? null;
-    labels = [...labels, ...r.labels];
+    category = chosen ?? r.category_id;
+    if (!chosen) nature = nature ?? (r.nature as typeof nature) ?? null;
+    labels = [...new Set([...labels, ...r.labels])];
     ruleIds.push(...r.matched);
     // Tutte le azioni delle regole dell'utente, come nella cattura: anche il nome del negozio e il conto (caso 115).
     // Il nome scritto a mano non si cambia con i nomi puliti predefiniti delle catene.
@@ -518,7 +521,7 @@ transactionsApi.put('/:id', async (c) => {
     // controvalore (Wallet) ha il suo cambio implicito: euro / importo (caso 175).
     const ownRate = row.fx_rate ?? (row.amount && row.amount_eur && row.currency !== 'EUR' ? row.amount_eur / row.amount : null);
     if (currency === row.currency && occurred.slice(0, 10) === row.occurred_at.slice(0, 10) && ownRate) {
-      fx = { amount_eur: currency === 'EUR' ? amount : roundMilli(Math.round(amount * ownRate), 'EUR'), fx_rate: currency === 'EUR' ? 1 : ownRate, fx_date: row.fx_date ?? row.occurred_at.slice(0, 10) };
+      fx = { amount_eur: currency === 'EUR' ? amount : roundMilli(amount * ownRate, 'EUR'), fx_rate: currency === 'EUR' ? 1 : ownRate, fx_date: row.fx_date ?? row.occurred_at.slice(0, 10) };
     } else fx = await convertToEur(db, amount, currency, occurred);
     if (fx) reasons = reasons.filter((r) => !r.startsWith(FX_MISSING));
     else if (!reasons.includes(FX_MISSING)) reasons.push(FX_MISSING);
@@ -531,10 +534,18 @@ transactionsApi.put('/:id', async (c) => {
     else if (row.status === 'review' && !reasons.length) status = 'confirmed';
   }
   if (b.account_id !== undefined) set('account_id', b.account_id);
-  // Prelievo da una fonte nuova: scelto il conto da cui si è prelevato, la coppia può essere confermata (caso 52).
-  if (b.account_id && reasons.includes(PICK_SOURCE)) {
-    reasons = reasons.filter((r) => r !== PICK_SOURCE);
-    if (row.status === 'review' && !reasons.length && !row.duplicate_of) status = 'confirmed';
+  if (row.type === 'transfer' && row.transfer_group && b.account_id !== undefined) {
+    // I due lati di uno spostamento stanno su conti diversi (caso 170: lo stesso conto sui due lati era accettato).
+    const other = await db.prepare('SELECT account_id FROM transactions WHERE user_id = ? AND transfer_group = ? AND id <> ? AND deleted_at IS NULL LIMIT 1')
+      .bind(userId, row.transfer_group, id).first<{ account_id: string | null }>();
+    if (b.account_id && other?.account_id === b.account_id) bad('I due lati dello spostamento devono stare su conti diversi');
+    // Prelievo da una fonte nuova: la coppia si conferma solo quando il lato che esce (negativo) ha il suo conto, non
+    // cambiando il conto dei contanti (caso 170; caso 52).
+    if (row.amount < 0 && b.account_id && reasons.includes(PICK_SOURCE)) {
+      reasons = reasons.filter((r) => r !== PICK_SOURCE);
+      if (row.status === 'review' && !reasons.length && !row.duplicate_of) status = 'confirmed';
+    }
+    if (row.amount < 0 && !b.account_id && !reasons.includes(PICK_SOURCE)) { reasons.push(PICK_SOURCE); status = 'review'; }
   }
   if (b.merchant !== undefined) set('merchant', b.merchant);
   if (b.note !== undefined) set('note', b.note);
@@ -636,8 +647,8 @@ transactionsApi.post('/recategorize', async (c) => {
   // Il cambio mancante resta da rivedere (caso 39).
   const r = await c.env.DB
     .prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(?, nature), updated_at = ?,
-                status = CASE WHEN status = 'review' AND duplicate_of IS NULL AND NOT (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0) THEN 'confirmed' ELSE status END,
-                review_reason = CASE WHEN status = 'review' AND duplicate_of IS NULL THEN (CASE WHEN (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0) THEN '${FX_MISSING}' ELSE NULL END) ELSE review_reason END,
+                status = CASE WHEN status = 'review' AND duplicate_of IS NULL AND NOT (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0) THEN 'confirmed' ELSE status END,
+                review_reason = CASE WHEN status = 'review' AND duplicate_of IS NULL THEN (CASE WHEN (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0) THEN '${FX_MISSING}' ELSE NULL END) ELSE review_reason END,
                 review_choices = CASE WHEN status = 'review' AND duplicate_of IS NULL THEN NULL ELSE review_choices END
               WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND deleted_at IS NULL AND (category_id IS NULL OR category_id <> ?)
                 AND type = (SELECT CASE WHEN kind = 'income' THEN 'income' ELSE 'expense' END FROM categories WHERE id = ? AND user_id = ?) RETURNING 1`)
@@ -704,12 +715,14 @@ export async function splitTransaction(db: D1Database, userId: string, row: TxRo
   const eurs = shareCents(row.amount_eur, amounts);
   const group = row.split_group ?? row.id;
   const now = nowIso();
+  // Senza cambio le parti restano da rivedere: scegliere le categorie non dà il controvalore in euro (caso 172).
+  const noFx = fxMissing(row) ? 1 : 0;
   const stmts: D1PreparedStatement[] = [
     db.prepare(`UPDATE transactions SET amount = ?, amount_eur = ?, category_id = ?, nature = ?, split_group = ?,
-                status = CASE WHEN ? IS NOT NULL AND duplicate_of IS NULL THEN 'confirmed' ELSE status END,
-                review_reason = CASE WHEN ? IS NOT NULL AND duplicate_of IS NULL THEN NULL ELSE review_reason END, updated_at = ?
+                status = CASE WHEN ? THEN 'review' WHEN ? IS NOT NULL AND duplicate_of IS NULL THEN 'confirmed' ELSE status END,
+                review_reason = CASE WHEN ? THEN '${FX_MISSING}' WHEN ? IS NOT NULL AND duplicate_of IS NULL THEN NULL ELSE review_reason END, updated_at = ?
                 WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND amount = ? AND split_group IS ? AND updated_at = ?`)
-      .bind(amounts[0] * sign, eurs[0], parts[0].category_id ?? null, natures[0], group, parts[0].category_id ?? null, parts[0].category_id ?? null, now, id, userId,
+      .bind(amounts[0] * sign, eurs[0], parts[0].category_id ?? null, natures[0], group, noFx, parts[0].category_id ?? null, noFx, parts[0].category_id ?? null, now, id, userId,
         row.amount, row.split_group, row.updated_at),
     // Due divisioni simultanee: se la riga è già cambiata, l'intero gruppo si annulla (caso 55).
     db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END'),
@@ -720,11 +733,11 @@ export async function splitTransaction(db: D1Database, userId: string, row: TxRo
     ids.push(nid);
     stmts.push(
       db.prepare(`INSERT INTO transactions (id, user_id, type, account_id, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc, merchant_raw, merchant,
-                  note, category_id, nature, card, source, status, place, lat, lng, split_group, capture_id, created_at, updated_at)
+                  note, category_id, nature, card, source, status, review_reason, place, lat, lng, split_group, capture_id, created_at, updated_at)
                   SELECT ?, user_id, type, account_id, ?, currency, ?, fx_rate, fx_date, occurred_at, occurred_utc, merchant_raw, merchant,
-                  note, ?, ?, card, source, CASE WHEN ? IS NULL THEN 'review' ELSE 'confirmed' END, place, lat, lng, ?, capture_id, ?, ?
+                  note, ?, ?, card, source, CASE WHEN ? OR ? IS NULL THEN 'review' ELSE 'confirmed' END, CASE WHEN ? THEN '${FX_MISSING}' END, place, lat, lng, ?, capture_id, ?, ?
                   FROM transactions WHERE id = ? AND user_id = ?`)
-        .bind(nid, amounts[i] * sign, eurs[i], parts[i].category_id ?? null, natures[i], parts[i].category_id ?? null, group, now, now, id, userId),
+        .bind(nid, amounts[i] * sign, eurs[i], parts[i].category_id ?? null, natures[i], noFx, parts[i].category_id ?? null, noFx, group, now, now, id, userId),
       db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ?, label_id FROM transaction_labels WHERE transaction_id = ?').bind(nid, id),
       db.prepare('INSERT OR IGNORE INTO trip_items (user_id, trip_id, transaction_id, mode) SELECT user_id, trip_id, ?, mode FROM trip_items WHERE transaction_id = ? AND user_id = ?').bind(nid, id, userId),
     );
@@ -745,19 +758,42 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   const userId = uid(c);
   const row = await db.prepare('SELECT split_group FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(c.req.param('id'), userId).first<{ split_group: string | null }>();
   if (!row?.split_group) bad('Questa spesa non è divisa');
-  const parts = (await db.prepare('SELECT id, amount, amount_eur, account_id, type, currency FROM transactions WHERE user_id = ? AND split_group = ? AND deleted_at IS NULL ORDER BY created_at, id')
-    .bind(userId, row.split_group).all<{ id: string; amount: number; amount_eur: number; account_id: string | null; type: string; currency: string }>()).results;
+  const parts = (await db.prepare(`SELECT id, amount, amount_eur, account_id, type, currency, fx_rate, fx_date, occurred_at, updated_at FROM transactions
+      WHERE user_id = ? AND split_group = ? AND deleted_at IS NULL ORDER BY created_at, id`)
+    .bind(userId, row.split_group).all<{ id: string; amount: number; amount_eur: number; account_id: string | null; type: string; currency: string; fx_rate: number | null;
+      fx_date: string | null; occurred_at: string; updated_at: string }>()).results;
   // Parti su conti o di tipi diversi: riunirle sposterebbe soldi tra i saldi o cambierebbe spese in entrate (caso 16).
   if (new Set(parts.map((p) => p.account_id ?? '')).size > 1) bad('Le parti sono su conti diversi: riportale sullo stesso conto prima di riunirle');
   if (new Set(parts.map((p) => p.type)).size > 1 || new Set(parts.map((p) => p.currency)).size > 1) bad('Le parti hanno tipi o valute diverse: correggile prima di riunirle');
+  // Parti in giorni diversi: riunirle sposterebbe una spesa in un altro mese (caso 171).
+  if (new Set(parts.map((p) => p.occurred_at.slice(0, 10))).size > 1) bad('Le parti hanno date diverse: riportale allo stesso giorno prima di riunirle');
   const keep = parts.find((p) => p.id === row.split_group) ?? parts[0];
+  const amount = parts.reduce((a, p) => a + p.amount, 0);
+  // Una parte senza cambio: il totale in euro non si conosce, resta da rivedere (caso 171: −100 CHF confermati a −63 €).
+  const unknown = parts.some((p) => fxMissing(p));
+  const eur = unknown ? 0 : parts.reduce((a, p) => a + p.amount_eur, 0);
+  const rate = unknown ? null : keep.currency === 'EUR' ? 1 : new Set(parts.map((p) => p.fx_rate)).size === 1 ? keep.fx_rate : amount ? eur / amount : keep.fx_rate;
   const now = nowIso();
+  // Una parte cambiata nel frattempo da un altro dispositivo: la riunione si annulla intera (caso 177: 110 diventava 100).
+  const abort = db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END');
   const stmts = [
-    db.prepare('UPDATE transactions SET amount = ?, amount_eur = ?, split_group = NULL, updated_at = ? WHERE id = ? AND user_id = ?')
-      .bind(parts.reduce((a, p) => a + p.amount, 0), parts.reduce((a, p) => a + p.amount_eur, 0), now, keep.id, userId),
-    ...parts.filter((p) => p.id !== keep.id).map((p) => db.prepare('UPDATE transactions SET deleted_at = ?, split_group = NULL, updated_at = ? WHERE id = ? AND user_id = ?').bind(now, now, p.id, userId)),
+    db.prepare(`UPDATE transactions SET amount = ?, amount_eur = ?, fx_rate = ?, split_group = NULL, updated_at = ?,
+        status = CASE WHEN ? THEN 'review' ELSE status END, review_reason = CASE WHEN ? THEN '${FX_MISSING}' ELSE review_reason END
+        WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND amount = ? AND updated_at = ?`)
+      .bind(amount, eur, rate, now, unknown ? 1 : 0, unknown ? 1 : 0, keep.id, userId, keep.amount, keep.updated_at),
+    abort,
+    ...parts.filter((p) => p.id !== keep.id).flatMap((p) => [
+      db.prepare('UPDATE transactions SET deleted_at = ?, split_group = NULL, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND amount = ? AND updated_at = ?')
+        .bind(now, now, p.id, userId, p.amount, p.updated_at),
+      abort,
+    ]),
   ];
-  await db.batch(stmts);
+  try {
+    await db.batch(stmts);
+  } catch (e) {
+    if (/overflow/i.test(String(e))) throw new HttpError(409, 'Una parte è cambiata nel frattempo: riaprila e riprova');
+    throw e;
+  }
   return c.json({ id: keep.id });
 });
 
@@ -781,6 +817,11 @@ transactionsApi.post('/:id/confirm', async (c) => {
   }
   const nature = row.nature ?? (await defaultNature(db, category));
   let reasons = reasonList(row.review_reason).filter((r) => !SOLVED_BY_CATEGORY(r));
+  // Un prelievo senza il conto da cui esce non si conferma scegliendo una categoria (caso 170).
+  if (row.type === 'transfer' && row.transfer_group && !reasons.includes(PICK_SOURCE)
+    && await db.prepare('SELECT 1 FROM transactions WHERE user_id = ? AND transfer_group = ? AND amount < 0 AND account_id IS NULL AND deleted_at IS NULL').bind(u, row.transfer_group).first()) {
+    reasons.push(PICK_SOURCE);
+  }
   let fx: { amount_eur: number; fx_rate: number | null; fx_date: string | null } | null = null;
   if (fxMissing(row)) {
     fx = await convertToEur(db, row.amount, row.currency, row.occurred_at);
@@ -841,7 +882,9 @@ transactionsApi.post('/confirm-ready', async (c) => {
   const b = await body<{ ids?: unknown[] }>(c).catch(() => ({} as { ids?: unknown[] }));
   const ids = Array.isArray(b.ids) ? b.ids.filter((x): x is string => typeof x === 'string').slice(0, 1000) : null;
   const base = `UPDATE transactions SET status = 'confirmed', review_reason = NULL, updated_at = ? WHERE user_id = ? AND status = 'review' AND category_id IS NOT NULL
-    AND duplicate_of IS NULL AND review_choices IS NULL AND deleted_at IS NULL AND NOT (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0)`;
+    AND duplicate_of IS NULL AND review_choices IS NULL AND deleted_at IS NULL AND NOT (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0)
+    AND NOT (transfer_group IS NOT NULL AND EXISTS (SELECT 1 FROM transactions o WHERE o.user_id = transactions.user_id AND o.transfer_group = transactions.transfer_group
+      AND o.amount < 0 AND o.account_id IS NULL AND o.deleted_at IS NULL))`;
   let confirmed = 0;
   if (ids) {
     for (let i = 0; i < ids.length; i += 90) {

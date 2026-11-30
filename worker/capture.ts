@@ -190,10 +190,22 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   // Doppioni: stessa spesa arrivata da un altro telefono pochi secondi prima.
   const windowStart = new Date(Date.parse(occurred) - 3 * 60_000).toISOString();
   const windowEnd = new Date(Date.parse(occurred) + 3 * 60_000).toISOString();
-  const { results: near } = await db
-    .prepare("SELECT id, amount, currency, merchant_raw, occurred_at FROM transactions WHERE user_id = ? AND source = 'capture' AND deleted_at IS NULL AND amount = ? AND currency = ? AND occurred_utc BETWEEN ? AND ?")
-    .bind(userId, amount, parsed.currency, windowStart, windowEnd)
-    .all<{ id: string; amount: number; currency: string; merchant_raw: string | null; occurred_at: string }>();
+  // Una spesa divisa vale per il suo totale: la stessa ricevuta da 100 € dopo la divisione 70+30 è un doppione, un
+  // acquisto vero da 30 € no (caso 169).
+  const { results: nearRows } = await db
+    .prepare(`SELECT id, amount, currency, merchant_raw, occurred_at, split_group FROM transactions
+      WHERE user_id = ? AND source = 'capture' AND deleted_at IS NULL AND currency = ? AND occurred_utc BETWEEN ? AND ?
+        AND (split_group IS NOT NULL OR amount = ?)`)
+    .bind(userId, parsed.currency, windowStart, windowEnd, amount)
+    .all<{ id: string; amount: number; currency: string; merchant_raw: string | null; occurred_at: string; split_group: string | null }>();
+  const wholes = new Map<string, { id: string; amount: number; currency: string; merchant_raw: string | null; occurred_at: string }>();
+  for (const r of nearRows) {
+    const key = r.split_group ?? r.id;
+    const w = wholes.get(key);
+    if (w) w.amount += r.amount;
+    else wholes.set(key, { ...r, id: r.split_group && nearRows.some((x) => x.id === r.split_group) ? r.split_group : r.id });
+  }
+  const near = [...wholes.values()];
   const twin = near.find((n) => isLikelyDuplicate(n, { amount, currency: parsed.currency, merchant_raw: merchantRaw, occurred_at: occurred }));
 
   const reasons: string[] = [];

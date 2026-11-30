@@ -208,7 +208,10 @@ walletApi.post('/page', async (c) => {
     if (b.before && occurred.slice(0, 10) >= b.before) { skipped++; continue; }
     if (seen.has(`wallet:${r.id}`)) { alreadyKnown++; continue; }
     const amt = walletAmounts(r);
-    const fx = amt.amount_eur != null ? { amount_eur: amt.amount_eur, fx_rate: null as number | null, fx_date: null as string | null } : await convertToEur(db, amt.amount, amt.currency, occurred);
+    // Il controvalore dato da Wallet porta il suo cambio (euro / importo): niente tasso vuoto (caso 175).
+    const fx = amt.amount_eur != null
+      ? { amount_eur: amt.amount_eur, fx_rate: amt.currency === 'EUR' ? 1 : amt.amount ? amt.amount_eur / amt.amount : null, fx_date: occurred.slice(0, 10) as string | null }
+      : await convertToEur(db, amt.amount, amt.currency, occurred);
     const cat = amt.type !== 'transfer' && r.category?.id ? categories[r.category.id] : undefined;
     const id = newId('tx');
     const merchant = r.counterParty?.trim().slice(0, 200) || null;
