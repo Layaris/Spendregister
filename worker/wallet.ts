@@ -56,7 +56,12 @@ async function all<T>(env: Env, token: string, path: string, key: string): Promi
   return out;
 }
 
-const range = (before?: string | null) => (before && /^\d{4}-\d{2}-\d{2}$/.test(before) ? [`gte.${SINCE}`, `lt.${before}`] : [`gte.${SINCE}`]);
+const nextDay = (d: string) => new Date(Date.parse(`${d}T12:00:00Z`) + 86400_000).toISOString().slice(0, 10);
+// Wallet confronta le date in UTC: si chiede fino al giorno dopo e la pagina scarta nel fuso del bilancio (caso 100).
+const range = (before?: string | null) => (before && /^\d{4}-\d{2}-\d{2}$/.test(before) ? [`gte.${SINCE}`, `lt.${nextDay(before)}`] : [`gte.${SINCE}`]);
+
+/** Chiave di un'etichetta: maiuscole e accenti di ogni lingua (caso 101 e 128). */
+export const labelKey = (s: string) => s.trim().toLocaleLowerCase('it');
 
 async function records(env: Env, token: string, extra: Record<string, string | number>, before?: string | null) {
   const url = new URL(`${env.WALLET_API ?? DEFAULT_API}/records`);
@@ -126,7 +131,8 @@ walletApi.post('/start', async (c) => {
   const stmts: D1PreparedStatement[] = [];
   const pos = (await db.prepare('SELECT COALESCE(MAX(position), 0) AS p FROM accounts WHERE user_id = ?').bind(u).first<{ p: number }>())?.p ?? 0;
   let i = 0;
-  for (const a of (b.accounts ?? []).slice(0, 200)) {
+  // Tutti i conti scelti (caso 102: dal 201° le spese restavano senza conto).
+  for (const a of (b.accounts ?? []).slice(0, 2000)) {
     if (!a?.id || a.target === 'skip') continue;
     if (a.target === 'new') {
       const existing = await db.prepare('SELECT id FROM accounts WHERE user_id = ? AND external_id = ?').bind(u, `wallet:${a.id}`).first<{ id: string }>();
@@ -142,10 +148,11 @@ walletApi.post('/start', async (c) => {
       map[a.id] = own.id;
     }
   }
-  const have = new Set((await db.prepare('SELECT lower(name) AS n FROM labels WHERE user_id = ?').bind(u).all<{ n: string }>()).results.map((r) => r.n));
+  // Nomi confrontati con le regole di JavaScript anche per le lettere accentate (caso 101: "CAFFÈ").
+  const have = new Set((await db.prepare('SELECT name FROM labels WHERE user_id = ?').bind(u).all<{ name: string }>()).results.map((r) => labelKey(r.name)));
   for (const name of [...new Set((b.labels ?? []).map((l) => String(l).trim().slice(0, 60)).filter(Boolean))].slice(0, 500)) {
-    if (have.has(name.toLowerCase())) continue;
-    have.add(name.toLowerCase());
+    if (have.has(labelKey(name))) continue;
+    have.add(labelKey(name));
     stmts.push(db.prepare('INSERT INTO labels (id, user_id, name) VALUES (?, ?, ?)').bind(newId('lab'), u, name));
   }
   if (stmts.length) await db.batch(stmts);
@@ -172,20 +179,35 @@ walletApi.post('/page', async (c) => {
   const [ownAcc, ownCat, labs] = await Promise.all([
     db.prepare('SELECT id FROM accounts WHERE user_id = ?').bind(u).all<{ id: string }>(),
     db.prepare('SELECT id FROM categories WHERE user_id = ?').bind(u).all<{ id: string }>(),
-    db.prepare('SELECT id, lower(name) AS name FROM labels WHERE user_id = ?').bind(u).all<{ id: string; name: string }>(),
+    db.prepare('SELECT id, name FROM labels WHERE user_id = ?').bind(u).all<{ id: string; name: string }>(),
   ]);
   const accOk = new Set(ownAcc.results.map((r) => r.id));
   const catOk = new Set(ownCat.results.map((r) => r.id));
-  const labelId = new Map(labs.results.map((l) => [l.name, l.id]));
+  const labelId = new Map(labs.results.map((l) => [labelKey(l.name), l.id]));
+  // Già importati (stesso id di Wallet): si riconoscono prima di stimare le scritture (caso 103).
+  const ext = (page.records ?? []).map((r) => `wallet:${r.id}`);
+  const seen = new Set<string>();
+  for (let i = 0; i < ext.length; i += 90) {
+    const part = ext.slice(i, i + 90);
+    for (const r of (await db.prepare(`SELECT external_id FROM transactions WHERE user_id = ? AND external_id IN (${part.map(() => '?').join(',')})`).bind(u, ...part)
+      .all<{ external_id: string }>()).results) seen.add(r.external_id);
+  }
   const now = nowIso();
   const stmts: D1PreparedStatement[] = [];
   const isTx: boolean[] = [];
   let skipped = 0;
+  let unmapped = 0;
+  let alreadyKnown = 0;
   for (const r of page.records ?? []) {
     const acc = r.accountId ? accounts[r.accountId] : undefined;
     if (skipWalletRecord(r) || acc === 'skip' || !r.amount || !r.recordDate) { skipped++; continue; }
-    const amt = walletAmounts(r);
+    // Un conto di Wallet senza corrispondenza: la spesa non diventa "senza conto" in silenzio, si salta e si dice.
+    if (r.accountId && !acc) { unmapped++; continue; }
     const occurred = zonedIso(new Date(r.recordDate), tz);
+    // "Fino al giorno X" nel fuso del bilancio: il giorno X è escluso per intero (caso 100).
+    if (b.before && occurred.slice(0, 10) >= b.before) { skipped++; continue; }
+    if (seen.has(`wallet:${r.id}`)) { alreadyKnown++; continue; }
+    const amt = walletAmounts(r);
     const fx = amt.amount_eur != null ? { amount_eur: amt.amount_eur, fx_rate: null as number | null, fx_date: null as string | null } : await convertToEur(db, amt.amount, amt.currency, occurred);
     const cat = amt.type !== 'transfer' && r.category?.id ? categories[r.category.id] : undefined;
     const id = newId('tx');
@@ -214,7 +236,7 @@ walletApi.post('/page', async (c) => {
   let already = 0;
   results.forEach((res, i) => { if (isTx[i]) { if (res.meta.changes) imported++; else already++; } });
   await addWrites(c.env, imported * ROWS_PER_TX + (stmts.length - txCount) * 3);
-  return c.json({ imported, already, skipped, next: page.nextOffset ?? null });
+  return c.json({ imported, already: already + alreadyKnown, skipped, unmapped, next: page.nextOffset ?? null });
 });
 
 /** 4. Saldi come in Wallet: il saldo iniziale dei conti scelti si corregge perché il totale torni uguale. */
@@ -233,7 +255,9 @@ walletApi.post('/finish', async (c) => {
   // Più conti di Wallet nello stesso conto di Ledgy: si sommano. Valute diverse: si converte al cambio di oggi
   // (un conto Wallet in rupie dentro un conto Ledgy in dollari non deve diventare 693.454 $).
   const targets = new Map<string, number>();
-  for (const [wid, ourId] of Object.entries(b.align ?? {}).slice(0, 200)) {
+  // Un conto con un contributo senza cambio non si tocca: si dice quale valuta manca (caso 98).
+  const blocked = new Map<string, string[]>();
+  for (const [wid, ourId] of Object.entries(b.align ?? {}).slice(0, 2000)) {
     const w = accounts.find((a) => a.id === wid);
     const value = w?.balance?.currentBalance;
     if (typeof value !== 'number' || !ourId) continue;
@@ -243,17 +267,18 @@ walletApi.post('/finish', async (c) => {
     let milli = Math.round(value * 1000);
     if (from !== ours.currency) {
       const [a, z] = await Promise.all([from === 'EUR' ? 1 : getEurRate(db, from, today).then((r) => r?.eurPerUnit), ours.currency === 'EUR' ? 1 : getEurRate(db, ours.currency, today).then((r) => r?.eurPerUnit)]);
-      if (!a || !z) continue; // senza cambio non si tocca il saldo
+      if (!a || !z) { blocked.set(ourId, [...(blocked.get(ourId) ?? []), !a ? from : ours.currency]); continue; }
       milli = Math.round((milli * a) / z);
     }
     targets.set(ourId, (targets.get(ourId) ?? 0) + milli);
   }
   let aligned = 0;
   for (const [ourId, target] of targets) {
+    if (blocked.has(ourId)) continue;
     const ours = await accountBalance(db, ourId, u);
     if (!ours) continue;
     await db.prepare('UPDATE accounts SET initial_balance = ? WHERE id = ? AND user_id = ?').bind(ours.initial + target - ours.balance, ourId, u).run();
     aligned++;
   }
-  return c.json({ aligned });
+  return c.json({ aligned, pending: [...blocked].map(([account_id, currencies]) => ({ account_id, currencies: [...new Set(currencies)] })) });
 });

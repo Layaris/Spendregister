@@ -717,3 +717,69 @@ describe('audit 30 nov · backup, ripristino e passaggio fra profili', () => {
     expect(bt.spent).toBe(1000);
   });
 });
+
+describe('audit 30 nov · importazione da Wallet', () => {
+  const all = { 'aa-eur': 'new', 'aa-chf': 'new', ...Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`aa-${i}`, 'new'])) };
+  const start = async (c: Client, token: string, targets: Record<string, string>) => {
+    const prep = (await c.post('/api/import/wallet/prepare', { token })).json;
+    const accounts = prep.accounts.map((a: any) => ({ id: a.id, name: a.name, currency: a.currency, type: a.type, target: targets[a.id] ?? 'skip' }));
+    return (await c.post('/api/import/wallet/start', { accounts, labels: ['CAFFÈ'] })).json.accounts as Record<string, string>;
+  };
+  const pages = async (c: Client, token: string, accounts: Record<string, string>, before: string | null = null) => {
+    const out = { imported: 0, already: 0, skipped: 0, unmapped: 0 };
+    for (let offset: number | null = 0; offset != null;) {
+      const r = (await c.post('/api/import/wallet/page', { token, offset, accounts, categories: {}, before })).json;
+      for (const k of Object.keys(out) as Array<keyof typeof out>) out[k] += r[k] ?? 0;
+      offset = r.next;
+    }
+    return out;
+  };
+
+  it('101 e 102 · etichette accentate collegate e conti oltre il duecentesimo importati con il loro conto', async () => {
+    const c = await guest();
+    const map = await start(c, 'wallet-audit', all);
+    expect(Object.keys(map)).toHaveLength(202);
+    await pages(c, 'wallet-audit', map);
+    const list = await items(c);
+    expect(list.find((t) => t.merchant === 'Bar').labels).toEqual(['CAFFÈ']);
+    expect(list.find((t) => t.merchant === 'Conto lontano').account_id).toBe(map['aa-199']);
+    expect(list.every((t) => t.account_id)).toBe(true);
+  });
+
+  it('100 · «fino al 4 nov» esclude tutto il 4 nel fuso del bilancio, anche la sera UTC del 3', async () => {
+    const c = await guest();
+    const map = await start(c, 'wallet-audit', all);
+    await pages(c, 'wallet-audit', map, '2026-11-04');
+    expect((await items(c)).map((t) => t.merchant).sort()).toEqual(['Bar', 'Conto lontano']);
+  });
+
+  it('103 · un blocco già importato si attraversa senza stimare scritture', async () => {
+    const c = await guest();
+    const map = await start(c, 'wallet-audit', all);
+    await pages(c, 'wallet-audit', map);
+    const again = await pages(c, 'wallet-audit', map);
+    expect(again).toMatchObject({ imported: 0, already: 4 });
+  });
+
+  it('98 · senza il cambio di una valuta il saldo del conto non si sovrascrive e si dice quale manca', async () => {
+    const c = await guest();
+    const target = (await c.post('/api/accounts', { name: 'Destinazione', currency: 'EUR', initial_balance: 250 })).json.id;
+    const map = await start(c, 'wallet-audit', { 'aa-eur': target, 'aa-chf': target });
+    const f = (await c.post('/api/import/wallet/finish', { token: 'wallet-audit', align: map })).json;
+    expect(f.aligned).toBe(0);
+    expect(f.pending).toEqual([{ account_id: target, currencies: ['CHF'] }]);
+    expect((await balances(c)).Destinazione).toBe(250_000);
+  });
+
+  it('99 · una pausa di Wallet alla fine non è un «fatto»: si riprova e i saldi si allineano', async () => {
+    const c = await guest();
+    const map = await start(c, 'wallet-pausa', { 'aa-eur': 'new' });
+    await pages(c, 'wallet-pausa', map);
+    const first = (await c.post('/api/import/wallet/finish', { token: 'wallet-pausa', align: map })).json;
+    expect(first.retry_after).toBeGreaterThan(0);
+    const second = (await c.post('/api/import/wallet/finish', { token: 'wallet-pausa', align: map })).json;
+    expect(second.aligned).toBe(1);
+    expect((await balances(c))['Audit EUR']).toBe(80_000);
+    expect(await items(c)).toHaveLength(3);
+  });
+});
