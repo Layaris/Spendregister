@@ -133,7 +133,8 @@ export function Home() {
     hero: (() => {
       const monthNow = spec.kind === 'month' && spec.offset === 0;
       const bud = monthNow ? budget.data?.total ?? null : null;
-      const spent = s?.spent ?? 0;
+      // Nel periodo in corso «speso finora» è fino a oggi: le spese con data futura non sono ancora fatte (caso 28).
+      const spent = (ongoing ? s?.spent_to_date : s?.spent) ?? 0;
       const perDay = s && s.days.elapsed ? Math.round(spent / s.days.elapsed) : 0;
       const dayPct = s && ongoing ? (s.days.elapsed / s.days.total) * 100 : undefined;
       const C = 2 * Math.PI * 42;

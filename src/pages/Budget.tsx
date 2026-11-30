@@ -14,6 +14,7 @@ export interface BudgetView {
   total: { amount: number; spent: number; left: number; per_day: number } | null;
   categories: Array<{ category_id: string; amount: number; spent: number; left: number; pct: number }>;
   rest: { amount: number; spent: number; left: number } | null;
+  missing_fx: number;
   spent: number;
 }
 
@@ -107,6 +108,8 @@ export function Budget() {
         {!v.total || editing === '*' ? (
           <>
             <h2 className="h2">Budget totale del mese</h2>
+            {/* Il budget è uno solo e vale per ogni mese: lo si dice prima di salvare (caso 31). */}
+            <p className="muted" style={{ margin: 0, fontSize: 14 }}>Vale per tutti i mesi, passati e futuri: cambiandolo qui cambia anche negli altri mesi.</p>
             <AmountEditor label="Budget totale del mese" initial={v.total?.amount ?? null} onSave={(a) => put('*', a)} onRemove={v.total ? () => put('*', null) : undefined} />
           </>
         ) : (
@@ -121,8 +124,13 @@ export function Budget() {
             <BudgetBar spent={v.total.spent} amount={v.total.amount} dayPct={current ? dayPct : undefined} />
             <span className="muted" style={{ fontSize: 14 }}>
               Spesi <b className="num money" style={{ color: 'var(--ink)' }}>{eur(v.total.spent)}</b> di {eur(v.total.amount)}
-              {current && v.total.left > 0 && <> · <b className="num money" style={{ color: 'var(--ink)' }}>{eur(v.total.per_day)}</b> al giorno per {daysLeft} {daysLeft === 1 ? 'giorno' : 'giorni'}</>}
+              {current && v.total.left > 0 && <> · al massimo <b className="num money" style={{ color: 'var(--ink)' }}>{eur(v.total.per_day)}</b> al giorno per {daysLeft} {daysLeft === 1 ? 'giorno' : 'giorni'}</>}
             </span>
+            {v.missing_fx > 0 && (
+              <a className="chip warn" href={`#/rivedere`} style={{ alignSelf: 'flex-start', textDecoration: 'none' }}>
+                Residuo parziale: {v.missing_fx === 1 ? '1 spesa' : `${v.missing_fx} spese`} senza cambio non {v.missing_fx === 1 ? 'è contata' : 'sono contate'} ›
+              </a>
+            )}
           </>
         )}
       </section>
@@ -149,9 +157,14 @@ export function Budget() {
                 <div className="row" style={{ gap: 10 }}>
                   <span className="lrow-ic"><Icon name="dots" size={18} /></span>
                   <span className="grow" style={{ fontWeight: 600 }}>Tutto il resto</span>
-                  <span className="num money" style={{ fontSize: 14 }}><b style={{ color: v.rest.left < 0 ? 'var(--neg)' : 'var(--accent)' }}>{eur(v.rest.left)}</b> <span className="muted">liberi di {eur(v.rest.amount)}</span></span>
+                  {v.rest.amount < 0
+                    ? <span className="chip warn">Sovra-allocato di <span className="num money">{eur(-v.rest.amount)}</span></span>
+                    : <span className="num money" style={{ fontSize: 14 }}><b style={{ color: v.rest.left < 0 ? 'var(--neg)' : 'var(--accent)' }}>{eur(v.rest.left)}</b> <span className="muted">liberi di {eur(v.rest.amount)}</span></span>}
                 </div>
-                <BudgetBar spent={v.rest.amount - v.rest.left} amount={v.rest.amount} dayPct={current ? dayPct : undefined} height={8} />
+                {/* Le categorie insieme superano il tetto (caso 30): niente «−30 € liberi di −30 €», si dice cosa riequilibrare. */}
+                {v.rest.amount < 0
+                  ? <p className="muted" style={{ margin: 0, fontSize: 14 }}>I budget delle categorie sommano {eur(v.total!.amount - v.rest.amount)}, più del tetto di {eur(v.total!.amount)}: abbassa una categoria o alza il tetto.</p>
+                  : <BudgetBar spent={v.rest.amount - v.rest.left} amount={v.rest.amount} dayPct={current ? dayPct : undefined} height={8} />}
               </div>
             )}
           </div>

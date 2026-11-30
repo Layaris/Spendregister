@@ -13,6 +13,8 @@ export interface BudgetView {
   categories: Array<{ category_id: string; amount: number; spent: number; left: number; pct: number }>;
   rest: { amount: number; spent: number; left: number } | null;
   spent: number;
+  /** Spese del mese senza cambio: contano 0 € finché il cambio non arriva, quindi il residuo è parziale (caso 23). */
+  missing_fx: number;
 }
 
 const monthOf = (q: string | undefined) => (q && /^\d{4}-\d{2}$/.test(q) ? q : null);
@@ -20,6 +22,12 @@ const nextMonth = (m: string) => {
   const [y, mo] = m.split('-').map(Number);
   return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`;
 };
+
+/**
+ * Quanto si può spendere al giorno: in centesimi interi per difetto, così «al giorno × giorni rimasti» non supera mai il
+ * residuo (caso 36: 0,16 € per 30 giorni davano «0,01 € al giorno»).
+ */
+export const perDay = (left: number, daysLeft: number) => Math.max(0, Math.floor(left / daysLeft / 10) * 10);
 
 /** Situazione dei budget in un mese (YYYY-MM), con oggi nel fuso del browser (`today`). */
 export async function budgetView(db: D1Database, u: string, month: string, today: string): Promise<BudgetView> {
@@ -38,8 +46,9 @@ export async function budgetView(db: D1Database, u: string, month: string, today
                 AND NOT EXISTS (SELECT 1 FROM budgets own WHERE own.user_id = child.user_id AND own.category_id = child.id)
             ))), 0) END AS spent
       FROM budgets b WHERE b.user_id = ?`).bind(from, to, u).all<{ category_id: string; amount: number; spent: number }>(),
-    db.prepare(`SELECT COALESCE(-SUM(amount_eur), 0) AS spent FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL
-      AND type = 'expense' AND occurred_at >= ? AND occurred_at < ?`).bind(u, from, to).first<{ spent: number }>(),
+    db.prepare(`SELECT COALESCE(-SUM(amount_eur), 0) AS spent,
+        COUNT(CASE WHEN currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 THEN 1 END) AS missing FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL
+      AND type = 'expense' AND occurred_at >= ? AND occurred_at < ?`).bind(u, from, to).first<{ spent: number; missing: number }>(),
   ]);
   const spent = Math.max(0, spentRow?.spent ?? 0);
   const totalRow = rows.results.find((r) => r.category_id === '*');
@@ -53,7 +62,7 @@ export async function budgetView(db: D1Database, u: string, month: string, today
   let rest: BudgetView['rest'] = null;
   if (totalRow) {
     const left = totalRow.amount - spent;
-    total = { amount: totalRow.amount, spent, left, per_day: Math.max(0, Math.floor(left / daysLeft)) };
+    total = { amount: totalRow.amount, spent, left, per_day: perDay(left, daysLeft) };
     const carved = cats.reduce((s, c) => s + c.amount, 0);
     const inCats = cats.reduce((s, c) => s + c.spent, 0);
     const over = cats.reduce((s, c) => s + Math.max(0, c.spent - c.amount), 0);
@@ -61,7 +70,7 @@ export async function budgetView(db: D1Database, u: string, month: string, today
     const restSpent = spent - inCats;
     rest = { amount: restAmount, spent: restSpent, left: restAmount - restSpent - over };
   }
-  return { month, days: { total: totalDays, elapsed }, total, categories: cats, rest, spent };
+  return { month, days: { total: totalDays, elapsed }, total, categories: cats, rest, spent, missing_fx: spentRow?.missing ?? 0 };
 }
 
 budgetsApi.get('/', async (c) => {

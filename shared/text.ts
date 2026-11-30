@@ -1,0 +1,17 @@
+// Ricerca senza maiuscole uguale sul server (SQLite) e sulla copia del telefono.
+// lower() di SQLite cambia solo le lettere ASCII: «CAFFÈ» non trovava «Caffè» (caso 37). Qui si aggiungono le lettere
+// accentate delle lingue latine, con la stessa regola nei due posti.
+const UPPER = 'ÀÁÂÃÄÅÈÉÊËÌÍÎÏÒÓÔÕÖÙÚÛÜÇÑÝ';
+const LOWER = 'àáâãäåèéêëìíîïòóôõöùúûüçñý';
+
+/** Minuscole per la ricerca: ASCII e lettere accentate maiuscole. */
+export function foldSearch(s: string): string {
+  return s.replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(new RegExp(`[${UPPER}]`, 'g'), (c) => LOWER[UPPER.indexOf(c)]);
+}
+
+/** La stessa trasformazione in SQL per una colonna. */
+export function foldSql(column: string): string {
+  let e = column;
+  for (let i = 0; i < UPPER.length; i++) e = `replace(${e}, '${UPPER[i]}', '${LOWER[i]}')`;
+  return `lower(${e})`;
+}

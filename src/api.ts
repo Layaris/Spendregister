@@ -189,6 +189,11 @@ export interface Stats {
   count: number;
   previous: { from: string; to: string; spent: number; income: number };
   forecast: number;
+  /** Spesa con data fino a oggi e spese con data futura del periodo (caso 28). */
+  spent_to_date: number;
+  planned: number;
+  /** Movimenti del periodo senza cambio: valgono 0 € nei totali (caso 23). */
+  missing_fx: number;
   days: { total: number; elapsed: number };
   by_category: Array<{ category_id: string | null; total: number; count: number }>;
   by_subcategory: Array<{ category_id: string | null; parent_id: string | null; total: number; count: number }>;

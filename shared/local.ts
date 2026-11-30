@@ -2,10 +2,11 @@
 // Ogni funzione rifà la query del server che ha lo stesso percorso (worker/*.ts); i test d'integrazione confrontano
 // le due risposte sullo stesso archivio (tests/integration, "copia completa"). Se cambi una query del server,
 // cambia anche qui.
-import { roundMilli } from './money';
+import { displayValue, roundMilli } from './money';
+import { foldSearch } from './text';
 import { appLabel } from './apps';
 import { balanceRange, balanceSeries } from './balance';
-import { civilToday, zonedIso } from './time';
+import { civilToday, periodForecast, previousPeriod, zonedIso } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { countryOf, staysOf, type DayRow } from './countries';
 import { findDuplicates, type Alert } from './insights';
@@ -51,7 +52,8 @@ export interface LocalSnapshot { cursor: number; extras: SyncExtras; tables: Rec
 // ---- piccoli aiuti uguali a SQLite ----
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 /** COLLATE NOCASE di SQLite: solo le lettere A-Z diventano minuscole. */
-const fold = (s: string) => s.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+// Stessa ricerca senza maiuscole del server (shared/text.ts), lettere accentate comprese (caso 37).
+const fold = foldSearch;
 const nocaseEq = (a: string | null | undefined, b: string | null | undefined) => a != null && b != null && fold(a) === fold(b);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
@@ -225,7 +227,13 @@ export class LocalDb {
 
   transactions(q: Record<string, string>) {
     const like = q.q ? fold(q.q) : null;
-    const cats = q.category ? this.withChildren(q.category) : null;
+    const cats = q.category && q.category !== '-' ? this.withChildren(q.category) : null;
+    const dcur = /^[A-Z]{3}$/.test(q.dcur ?? '') && q.dcur !== 'EUR' ? q.dcur : null;
+    const dRate = dcur ? this.extras.rates[dcur] ?? null : null;
+    const perEur = dRate ? 1 / dRate : null;
+    const base = dcur && perEur ? dcur : null;
+    const val = (t: Row) => displayValue(t as { currency: string; amount: number; amount_eur: number }, base, perEur);
+    const unknown = (t: Row) => fxMissingRow(t) && t.currency !== base;
     const trip = q.trip ? this.inTrip(q.trip) : null;
     const min = q.min && Number.isFinite(Number(q.min)) ? Number(q.min) : null;
     const max = q.max && Number.isFinite(Number(q.max)) ? Number(q.max) : null;
@@ -234,6 +242,7 @@ export class LocalDb {
       if (q.to && !(t.occurred_at < q.to)) return false;
       if (q.status && t.status !== q.status) return false;
       if (q.account && t.account_id !== q.account) return false;
+      if (q.category === '-' && t.category_id != null) return false;
       if (cats && !cats.has(t.category_id)) return false;
       if (q.merchant && t.merchant !== q.merchant) return false;
       if (q.currency && /^[A-Z]{3}$/.test(q.currency) && t.currency !== q.currency) return false;
@@ -241,8 +250,9 @@ export class LocalDb {
       if (q.type && ['expense', 'income', 'transfer'].includes(q.type) && t.type !== q.type) return false;
       if (q.card) { if (q.card === '-' ? t.card != null : t.card !== q.card) return false; }
       if (q.label && !String(t.label_ids ?? '').split(',').includes(q.label)) return false;
-      if (min != null && !(Math.abs(t.amount_eur) >= min)) return false;
-      if (max != null && !(Math.abs(t.amount_eur) <= max)) return false;
+      if ((min != null || max != null) && unknown(t)) return false;
+      if (min != null && !(Math.abs(val(t)) >= min)) return false;
+      if (max != null && !(Math.abs(val(t)) <= max)) return false;
       if (trip && !trip(t)) return false;
       return true;
     });
@@ -251,20 +261,21 @@ export class LocalDb {
     const offset = Number(q.offset) || 0;
     const page = rows.slice(offset, offset + limit);
     const items = page.map((t) => this.shape(t));
-    const out: Row = { items, limit, offset };
+    const out: Row = { items, limit, offset, currency: base ?? 'EUR' };
     if (q.day_net === '1') {
       const net = new Map<string, number>(page.map((t) => [t.occurred_at.slice(0, 10), 0]));
       for (const t of rows) {
         const day = t.occurred_at.slice(0, 10);
-        if (net.has(day) && t.type !== 'transfer' && t.duplicate_of == null) net.set(day, net.get(day)! + t.amount_eur);
+        if (net.has(day) && t.type !== 'transfer' && t.duplicate_of == null) net.set(day, net.get(day)! + val(t));
       }
       out.day_net = Object.fromEntries(net);
     }
     if (q.sum && !offset) {
       out.summary = {
         count: rows.length,
-        spent: -sumBy(rows.filter((t) => t.type === 'expense' && t.duplicate_of == null), (t) => t.amount_eur) || 0,
-        income: sumBy(rows.filter((t) => t.type === 'income' && t.duplicate_of == null), (t) => t.amount_eur),
+        spent: -sumBy(rows.filter((t) => t.type === 'expense' && t.duplicate_of == null), val) || 0,
+        income: sumBy(rows.filter((t) => t.type === 'income' && t.duplicate_of == null), val),
+        missing_fx: rows.filter((t) => t.type !== 'transfer' && t.duplicate_of == null && unknown(t)).length,
       };
     }
     return out;
@@ -287,10 +298,7 @@ export class LocalDb {
   stats(from: string, to: string, currency: string | undefined, today: string) {
     const cur = /^[A-Z]{3}$/.test(currency ?? '') ? currency! : null;
     const inBase = (t: Row) => live(t) && t.type !== 'transfer' && (!cur || t.currency === cur);
-    const f = Date.parse(`${from}T00:00:00Z`);
-    const len = Date.parse(`${to}T00:00:00Z`) - f;
-    const prevFrom = new Date(f - len).toISOString().slice(0, 10);
-    const prevTo = from;
+    const [prevFrom, prevTo] = previousPeriod(from, to);
     const rows = this.period(from, to).filter(inBase);
     const parentOf = this.parentOf();
     type Sum = { total: number; count: number };
@@ -343,20 +351,19 @@ export class LocalDb {
     const merch = new Map<string, Sum>();
     for (const t of rows) if (t.amount_eur < 0 && t.merchant != null) add(merch, t.merchant as string, -t.amount_eur, 1);
     const prev = this.period(prevFrom, prevTo).filter(inBase);
-    const totalDays = Math.round(len / 86400_000);
-    const elapsed = today < from ? 0 : today >= to ? totalDays : Math.round((Date.parse(`${today}T00:00:00Z`) - f) / 86400_000) + 1;
-    const forecast = elapsed > 0 ? Math.round((totals.spent / elapsed) * totalDays) : totals.spent;
+    const dailyRows = [...daily.values()].sort((a, b) => cmp(a.day, b.day));
+    const { totalDays, elapsed, spent_to_date, planned, forecast } = periodForecast(dailyRows, from, to, today);
     return {
       from, to, spent: totals.spent, income: totals.income, count: totals.count,
       previous: { from: prevFrom, to: prevTo, spent: sumBy(prev.filter((t) => t.amount_eur < 0), (t) => -t.amount_eur), income: sumBy(prev.filter((t) => t.amount_eur > 0), (t) => t.amount_eur) },
-      forecast, days: { total: totalDays, elapsed },
+      forecast, spent_to_date, planned, missing_fx: rows.filter(fxMissingRow).length, days: { total: totalDays, elapsed },
       by_category: [...catSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc),
       by_subcategory: [...subSum].map(([category_id, v]) => ({ category_id, parent_id: category_id ? parentOf.get(category_id) ?? null : null, ...v })).sort(byDesc),
       income_by_category: [...incomeSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc),
       by_nature: [...natureSum].map(([nature, v]) => ({ nature, total: v.total })),
       by_merchant: [...merch].map(([merchant, v]) => ({ merchant, ...v })).sort((a, b) => b.total - a.total || cmp(a.merchant, b.merchant)).slice(0, 10),
       by_card: [...cardSum].map(([card, v]) => ({ card, ...v })).sort(byDesc),
-      daily: [...daily.values()].sort((a, b) => cmp(a.day, b.day)),
+      daily: dailyRows,
     };
   }
 
@@ -490,7 +497,7 @@ export class LocalDb {
     let rest: { amount: number; spent: number; left: number } | null = null;
     if (totalRow) {
       const left = totalRow.amount - spent;
-      total = { amount: totalRow.amount, spent, left, per_day: Math.max(0, Math.floor(left / daysLeft)) };
+      total = { amount: totalRow.amount, spent, left, per_day: Math.max(0, Math.floor(left / daysLeft / 10) * 10) };
       const carved = sumBy(cats, (c) => c.amount);
       const inCats = sumBy(cats, (c) => c.spent);
       const over = sumBy(cats, (c) => Math.max(0, c.spent - c.amount));
@@ -498,7 +505,7 @@ export class LocalDb {
       const restSpent = spent - inCats;
       rest = { amount: restAmount, spent: restSpent, left: restAmount - restSpent - over };
     }
-    return { month, days: { total: totalDays, elapsed }, total, categories: cats, rest, spent };
+    return { month, days: { total: totalDays, elapsed }, total, categories: cats, rest, spent, missing_fx: exp.filter(fxMissingRow).length };
   }
 
   // ---- /insights (worker/insights.ts) ----

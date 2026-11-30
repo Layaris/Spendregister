@@ -8,7 +8,7 @@ import { PeriodSheet, periodArrows } from '../PeriodSheet';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar, TxRow } from '../ui';
-import { bucketize, eur, localDay, NATURE_LABEL, PERIOD_KINDS, periodOf, type PeriodKind } from '../util';
+import { bucketize, displayCurrency, eur, localDay, NATURE_LABEL, PERIOD_KINDS, periodOf, type PeriodKind } from '../util';
 
 const NATURE_COLOR: Record<string, string> = { must: '#D9483B', need: '#F09A2E', want: '#2BB673', none: '#A9B6C7' };
 const GREY = '#A9B6C7';
@@ -53,6 +53,7 @@ function Overview() {
   return (
     <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
       <h1 className="page-title">Statistiche</h1>
+      {displayCurrency() !== store.settings.display_currency && <p className="muted" style={{ margin: 0 }}>Cambio di oggi per {store.settings.display_currency} non disponibile: importi in euro.</p>}
       <ErrorBox error={error} />
       {!s ? <Loading /> : (
         <>
@@ -60,7 +61,8 @@ function Overview() {
           <Tile to="spese" label="Spesa" value={eur(s.spent)} chart={<Donut parts={s.by_category.map((c) => ({ value: c.total, color: store.cat(c.category_id)?.color ?? GREY }))} />} />
           <Tile to="flusso" label="Flusso di cassa" value={eur(flow, true)} tone={flow >= 0 ? 'pos' : 'neg'}
             chart={<MiniBars income={s.income} spent={s.spent} />} extra={<Delta now={flow} before={prevFlow} up="good" />} />
-          {ongoing && <Tile to="spese" label="Previsione a fine periodo" value={eur(s.forecast)} note={`Spesa finora ${eur(s.spent)} in ${s.days.elapsed} di ${s.days.total} giorni`} />}
+          {ongoing && <Tile to="spese" label="Previsione a fine periodo" value={eur(s.forecast)} note={`Spesa finora ${eur(s.spent_to_date)} in ${s.days.elapsed} di ${s.days.total} giorni${s.planned ? ` · già fissati ${eur(s.planned)} nei prossimi giorni` : ''}`} />}
+          {s.missing_fx > 0 && <p className="muted" style={{ margin: 0 }}>Totali parziali: {s.missing_fx === 1 ? '1 movimento' : `${s.missing_fx} movimenti`} senza cambio {s.missing_fx === 1 ? 'vale' : 'valgono'} 0 € finché il cambio non arriva (Da rivedere).</p>}
           {s.by_card.some((x) => x.card) && (
             <a href="#/statistiche/spese" onClick={() => setTimeout(() => document.getElementById('per-carta')?.scrollIntoView({ behavior: 'smooth' }), 400)} className="card" style={{ textDecoration: 'none', color: 'inherit', padding: '16px 18px', gap: 8 }}>
               <span className="label">Per carta</span>
@@ -102,6 +104,11 @@ function Tile({ to, label, value, chart, extra, note, tone }: { to: View; label:
     </a>
   );
 }
+
+/** Giorno prima (date civili, senza fuso del telefono: caso 27, in Nuova Zelanda diventava il giorno dopo). */
+const dayBefore = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) - 86400_000).toISOString().slice(0, 10);
+/** Movimenti di una categoria nello stesso periodo delle statistiche (caso 26); `to` delle statistiche è escluso. */
+export const catLink = (id: string | null, from: string, to: string) => `/movimenti/${id ? encodeURIComponent(id) : '-'}?from=${from}&to=${dayBefore(to)}`;
 
 function Detail({ view }: { view: View }) {
   const { store, period, s, error, series } = useStatsData();
@@ -146,7 +153,7 @@ function Spending({ s }: { s: StatsData }) {
           const subs = s.by_subcategory.filter((x) => (x.parent_id ?? 'none') === id && x.category_id !== c.category_id);
           return (
             <div key={id} className="stack" style={{ gap: 8 }}>
-              <button onClick={() => (subs.length ? setOpen(open === id ? null : id) : go(c.category_id ? `/movimenti/${c.category_id}` : '/movimenti'))}
+              <button onClick={() => (subs.length ? setOpen(open === id ? null : id) : go(catLink(c.category_id, s.from, s.to)))}
                 className="stack" style={{ gap: 6, background: 'none', border: 0, padding: 0, textAlign: 'left', cursor: 'pointer', color: 'inherit' }}>
                 <span className="row between" style={{ fontSize: 16, fontWeight: 600 }}>
                   <span>{store.catName(c.category_id)}{subs.length > 0 && <span className="muted" style={{ fontWeight: 400 }}> {open === id ? '▴' : '▾'}</span>}</span>
@@ -155,7 +162,7 @@ function Spending({ s }: { s: StatsData }) {
                 <span className="bar" style={{ height: 12, borderRadius: 6 }}><span style={{ display: 'block', height: '100%', borderRadius: 6, width: `${(c.total / s.by_category[0].total) * 100}%`, background: store.cat(c.category_id)?.color ?? GREY }} /></span>
               </button>
               {open === id && subs.map((x) => (
-                <a key={x.category_id ?? 'n'} href={x.category_id ? `#/movimenti/${x.category_id}` : '#/movimenti'} className="row between" style={{ fontSize: 15, paddingLeft: 12, textDecoration: 'none', color: 'inherit' }}>
+                <a key={x.category_id ?? 'n'} href={`#${catLink(x.category_id, s.from, s.to)}`} className="row between" style={{ fontSize: 15, paddingLeft: 12, textDecoration: 'none', color: 'inherit' }}>
                   <span>{store.catName(x.category_id)} <span className="muted">· {x.count}</span></span>
                   <span className="num money">{eur(x.total)}</span>
                 </a>
@@ -243,7 +250,7 @@ function FlowDetail({ s }: { s: StatsData }) {
         <span className="label">{kind === 'income' ? 'Entrate' : 'Spese'} per categoria</span>
         {!rows.length && <p className="empty" style={{ padding: 8 }}>{kind === 'income' ? 'Nessuna entrata' : 'Nessuna spesa'} in questo periodo.</p>}
         {rows.map((c) => (
-          <a key={c.category_id ?? 'none'} href={c.category_id ? `#/movimenti/${c.category_id}` : '#/movimenti'} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
+          <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, s.from, s.to)}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
             <span className="row between" style={{ fontSize: 15 }}>
               <span>{store.catName(c.category_id)} <span className="muted" style={{ fontSize: 13 }}>· {c.count}</span></span>
               <span className="num money" style={{ fontWeight: 600 }}>{eur(c.total)} <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{total ? Math.round((c.total / total) * 100) : 0}%</span></span>
@@ -277,7 +284,7 @@ function Income({ s }: { s: StatsData }) {
         <span className="label">Per categoria</span>
         {s.income_by_category.length === 0 && <p className="empty" style={{ padding: 8 }}>Nessuna entrata in questo periodo.</p>}
         {s.income_by_category.map((c) => (
-          <a key={c.category_id ?? 'none'} href={c.category_id ? `#/movimenti/${c.category_id}` : '#/movimenti'} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
+          <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, s.from, s.to)}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
             <span className="row between" style={{ fontSize: 16, fontWeight: 600 }}><span>{store.catName(c.category_id)}</span><span className="num money">{eur(c.total)}</span></span>
             <span className="bar" style={{ height: 12, borderRadius: 6 }}><span style={{ display: 'block', height: '100%', borderRadius: 6, width: `${(c.total / top) * 100}%`, background: 'var(--pos)' }} /></span>
           </a>
@@ -544,7 +551,7 @@ function Countries() {
   const r = useApi<CountriesData>(`/stats/countries?from=${period.from}&to=${period.to}`, [store.review_count]);
   const [open, setOpen] = useState<string | null>(null);
   const showMovements = (currency: string, from?: string, to?: string) => {
-    try { sessionStorage.setItem('ledgy-filters', JSON.stringify({ currency, type: 'expense', ...(from ? { from, to } : { from: period.from, to: localDay(new Date(Date.parse(`${period.to}T12:00:00Z`) - 86400_000)) }) })); } catch { /* ignora */ }
+    try { sessionStorage.setItem('ledgy-filters', JSON.stringify({ currency, type: 'expense', ...(from ? { from, to } : { from: period.from, to: dayBefore(period.to) }) })); } catch { /* ignora */ }
     go('/movimenti');
   };
   return (

@@ -13,6 +13,7 @@ import { checkMovementsAndBudget } from './movimenti-budget.mjs';
 import { checkManualEntry } from './manual-entry.mjs';
 import { checkOfflineStart } from './offline-start.mjs';
 import { checkAuditOffline } from './audit-offline.mjs';
+import { checkAuditDetail } from './audit-detail.mjs';
 
 // Playwright può essere installato globalmente: lo si cerca anche in NODE_PATH.
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -327,6 +328,9 @@ check(true, 'inserimento manuale: importi, fusi, preferito, spazio esaurito e re
 
 await checkAuditOffline(browser, BASE, await page.context().storageState());
 check(true, 'spese in attesa: sessione scaduta, entrata in coda, dettaglio provvisorio, rifiuto corretto (casi 02, 03, 10, 11)');
+
+await checkAuditDetail(browser, BASE, await page.context().storageState());
+check(true, 'dettaglio e filtri: importo KWD invariato, nota in scrittura conservata, filtro generale tenuto (casi 12, 14, 21)');
 
 await checkMovementsAndBudget(browser, BASE, await page.context().storageState());
 check(true, 'movimenti e budget: pagine, fusi, ricerche sovrapposte, tastiera, valuta e ultimo giorno');

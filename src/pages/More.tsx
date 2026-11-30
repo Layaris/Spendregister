@@ -9,7 +9,7 @@ import { useApi, useStore } from '../store';
 import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
 import { ErrorBox, Loading } from '../ui';
-import { CURRENCIES, formatMoney, relativeTime } from '../util';
+import { CURRENCIES, displayCurrency, formatMoney, relativeTime } from '../util';
 
 const DISPLAY_CURRENCIES: Array<[string, string]> = [
   ['EUR', 'Euro'], ['USD', 'Dollaro USA'], ['AED', 'Dirham emiratino'], ['PHP', 'Peso filippino'], ['IDR', 'Rupia indonesiana'],
@@ -545,11 +545,13 @@ function SettingsSection() {
   };
 
   const zones = TIMEZONES.some(([z]) => z === tz) ? TIMEZONES : [[tz, tz] as [string, string], ...TIMEZONES];
-  const saveSetting = async (patch: Record<string, string>, msg: string) => {
+  const saveSetting = async (patch: Record<string, string>, msg: string | (() => string)) => {
     await api('/settings', { method: 'PUT', json: patch });
     await store.refresh();
-    store.toast(msg);
+    store.toast(typeof msg === 'function' ? msg() : msg);
   };
+  // Si annuncia la valuta davvero usata: senza il cambio di oggi l'app resta in euro e lo dice (caso 32).
+  const currencyMessage = (cur: string) => () => (displayCurrency() === cur ? `Ora vedi tutto in ${cur}` : `Il cambio EUR→${cur} di oggi non è disponibile: per ora vedi tutto in euro`);
   return (
     <section className="card">
       <h2 className="h2">Impostazioni</h2>
@@ -558,9 +560,10 @@ function SettingsSection() {
         <ThemePicker />
       </div>
       <label className="field"><span>Valuta in cui vedere totali e saldi</span>
-        <select className="input" value={store.settings.display_currency} onChange={(e) => saveSetting({ display_currency: e.target.value }, `Ora vedi tutto in ${e.target.value}`)}>
+        <select className="input" value={store.settings.display_currency} onChange={(e) => saveSetting({ display_currency: e.target.value }, currencyMessage(e.target.value))}>
           {DISPLAY_CURRENCIES.map(([c, label]) => <option key={c} value={c}>{c} · {label}</option>)}
         </select>
+        {displayCurrency() !== store.settings.display_currency && <span className="muted" style={{ fontSize: 13 }}>Cambio di oggi per {store.settings.display_currency} non disponibile: per ora gli importi sono in euro.</span>}
       </label>
       <a className="row" href="#/categorie" style={{ textDecoration: 'none', color: 'inherit', minHeight: 44 }}>
         <span className="grow"><b>Categorie</b><br /><span className="muted" style={{ fontSize: 14 }}>Crea, rinomina, sposta, elimina; accendi o spegni i gruppi</span></span>

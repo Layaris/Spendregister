@@ -149,3 +149,15 @@ export function formatMovementAmount(t: MovementAmount, display: string, perEur:
   if (t.currency === display || missingExchangeRate(t)) return formatMoney(t.amount, t.currency, { sign: t.amount > 0 });
   return formatMoney(Math.round(t.amount_eur * perEur), display, { sign: t.amount_eur > 0 });
 }
+
+/**
+ * Valore di un movimento nella valuta di visualizzazione, come lo mostra la riga dei Movimenti: l'importo originale se
+ * è già in quella valuta, altrimenti gli euro al cambio di oggi (`perEur` unità per euro). Riga, netto del giorno, totali
+ * e filtro per importo usano tutti questa base (caso 35). Arrotondamento lontano dallo zero, come ROUND di SQLite.
+ */
+export function displayValue(t: { currency: string; amount: number; amount_eur: number }, cur: string | null, perEur: number | null): number {
+  if (!cur || !perEur || cur === 'EUR') return t.amount_eur;
+  if (t.currency === cur) return t.amount;
+  const x = t.amount_eur * perEur;
+  return Math.sign(x) * Math.round(Math.abs(x));
+}

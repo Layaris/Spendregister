@@ -1434,7 +1434,7 @@ describe('budget', () => {
     await add(100, own.cat_transport_taxi);
     await add(999, own.cat_transport_taxi, '2026-10-10T12:00:00+08:00'); // mese prima: non conta
     const v = (await c.get('/api/budgets?month=2026-11&today=2026-11-17')).json;
-    expect(v.total).toMatchObject({ amount: 1_000_000, spent: 450_000, left: 550_000, per_day: Math.floor(550_000 / 14) });
+    expect(v.total).toMatchObject({ amount: 1_000_000, spent: 450_000, left: 550_000, per_day: Math.floor(550_000 / 14 / 10) * 10 });
     expect(v.categories).toEqual([{ category_id: own.cat_food, amount: 300_000, spent: 350_000, left: -50_000, pct: 117 }]);
     // Resto: 700 di budget, 100 spesi fuori dal cibo, 50 di sforamento del cibo → 550.
     expect(v.rest).toEqual({ amount: 700_000, spent: 100_000, left: 550_000 });
@@ -1467,7 +1467,7 @@ describe('filtri dei movimenti e viaggi', () => {
   it('cerca e filtra, con i totali di tutto il filtro', async () => {
     const get = async (qs: string) => (await c.get(`/api/transactions?sum=1&${qs}`)).json;
     expect((await get('q=revolut')).items.map((t: any) => t.merchant).sort()).toEqual(['Lub d Siam', 'Som Tam Nua']);
-    expect((await get('card=Revolut')).summary).toEqual({ count: 2, spent: 205_000, income: 0 });
+    expect((await get('card=Revolut')).summary).toEqual({ count: 2, spent: 205_000, income: 0, missing_fx: 0 });
     expect((await get('type=income')).summary).toMatchObject({ count: 1, income: 1_000_000 });
     expect((await get('min=100000&max=400000')).items.map((t: any) => t.merchant).sort()).toEqual(['AirAsia', 'Lub d Siam']);
     const label = (await c.get('/api/bootstrap')).json.labels.find((l: any) => l.name === 'Thailandia').id;
@@ -1490,7 +1490,7 @@ describe('filtri dei movimenti e viaggi', () => {
     const path = `/api/transactions?day_net=1&sum=1&limit=1&merchant=${encodeURIComponent(merchant)}`;
     const first = (await c.get(path)).json;
     expect(first.items).toHaveLength(1);
-    expect(first.summary).toEqual({ count: 3, spent: 8000, income: 8000 });
+    expect(first.summary).toEqual({ count: 3, spent: 8000, income: 8000, missing_fx: 0 });
     expect(first.day_net).toEqual({ '2026-08-02': 5000 });
     expect((await c.get(`${path}&offset=1`)).json.day_net).toEqual({ '2026-08-01': -5000 });
     expect((await c.get(`${path}&offset=2`)).json.day_net).toEqual(first.day_net);

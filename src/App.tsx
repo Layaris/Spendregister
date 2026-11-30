@@ -142,7 +142,8 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
   let content;
   switch (page ?? '') {
     case '': content = <Home />; break;
-    case 'movimenti': content = <Movements category={a} />; break;
+    // La chiave separa la pagina di una categoria dalla scheda generale: i filtri di quest'ultima restano (caso 21).
+    case 'movimenti': content = <Movements key={a ?? ''} category={a} />; break;
     case 'rivedere': content = <Review />; break;
     case 'm': content = a ? <TxDetail id={a} /> : <Movements />; break;
     case 'aggiungi': content = <Add key={a ?? ''} initialKind={a === 'entrata' ? 'income' : 'expense'} draft={a?.startsWith('attesa-') ? a.slice(7) : undefined} />; break;

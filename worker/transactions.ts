@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { foldSearch, foldSql } from '../shared/text';
 import { roundMilli, toMilli } from '../shared/money';
 import { cleanMerchantName } from '../shared/notification';
 import { canonicalMerchant } from './merchants';
@@ -6,7 +7,7 @@ import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
 import { evaluateRules, type Rule, type RuleDefinition, type RuleInput } from '../shared/rules';
 import { getEurRate } from './fx';
-import { normalizePostedAt } from '../shared/time';
+import { civilToday, normalizePostedAt } from '../shared/time';
 import { fxFeeEstimate, type CardFx } from './cards';
 import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, parseJson, runBatch, uid, type AppEnv } from './lib';
 import { seedId } from './seed';
@@ -289,26 +290,41 @@ transactionsApi.get('/', async (c) => {
   const q = c.req.query();
   const where = ['t.user_id = ?', 't.deleted_at IS NULL'];
   const args: unknown[] = [uid(c)];
+  // Valuta di visualizzazione (`dcur`): riga, netto, totali e filtro per importo nella stessa base (caso 35).
+  const dcur = /^[A-Z]{3}$/.test(q.dcur ?? '') && q.dcur !== 'EUR' ? q.dcur : null;
+  const dRate = dcur ? (await getEurRate(c.env.DB, dcur, civilToday(q.today)))?.eurPerUnit ?? null : null;
+  const perEur = dRate ? 1 / dRate : null;
+  const val = dcur && perEur ? '(CASE WHEN t.currency = ? THEN t.amount ELSE ROUND(t.amount_eur * ?) END)' : 't.amount_eur';
+  const valArgs: unknown[] = dcur && perEur ? [dcur, perEur] : [];
+  // Senza cambio un importo non è zero: è sconosciuto (casi 24 e 25).
+  const unknown = `(t.currency <> 'EUR' AND t.fx_rate IS NULL AND t.amount <> 0${dcur && perEur ? ' AND t.currency <> ?' : ''})`;
+  const unknownArgs: unknown[] = dcur && perEur ? [dcur] : [];
   // from/to sono date locali (YYYY-MM-DD), to escluso.
   if (q.from) { where.push('t.occurred_at >= ?'); args.push(q.from); }
   if (q.to) { where.push('t.occurred_at < ?'); args.push(q.to); }
   if (q.status) { where.push('t.status = ?'); args.push(q.status); }
   if (q.account) { where.push('t.account_id = ?'); args.push(q.account); }
-  if (q.category) { where.push('(t.category_id = ? OR t.category_id IN (SELECT id FROM categories WHERE parent_id = ? AND user_id = ?))'); args.push(q.category, q.category, uid(c)); }
+  // «-» = senza categoria (caso 19: prima la scelta toglieva il filtro).
+  if (q.category === '-') where.push('t.category_id IS NULL');
+  else if (q.category) { where.push('(t.category_id = ? OR t.category_id IN (SELECT id FROM categories WHERE parent_id = ? AND user_id = ?))'); args.push(q.category, q.category, uid(c)); }
   if (q.merchant) { where.push('t.merchant = ?'); args.push(q.merchant); }
   if (q.currency && /^[A-Z]{3}$/.test(q.currency)) { where.push('t.currency = ?'); args.push(q.currency); }
   if (q.q) {
     const fields = ['merchant', 'merchant_raw', 'note', 'card', 'place'];
     // Ricerca letterale come nella copia sul telefono, anche per «10%» e nomi con trattino basso.
-    where.push(`(${fields.map((f) => `instr(lower(t.${f}), lower(?)) > 0`).join(' OR ')})`);
-    args.push(...fields.map(() => q.q));
+    where.push(`(${fields.map((f) => `instr(${foldSql(`t.${f}`)}, ?) > 0`).join(' OR ')})`);
+    args.push(...fields.map(() => foldSearch(q.q)));
   }
   if (q.type && ['expense', 'income', 'transfer'].includes(q.type)) { where.push('t.type = ?'); args.push(q.type); }
   if (q.card) { where.push(q.card === '-' ? 't.card IS NULL' : 't.card = ?'); if (q.card !== '-') args.push(q.card); }
   if (q.label) { where.push('t.id IN (SELECT transaction_id FROM transaction_labels WHERE label_id = ?)'); args.push(q.label); }
-  // Importo in millesimi di euro, senza segno.
-  if (q.min && Number.isFinite(Number(q.min))) { where.push('abs(t.amount_eur) >= ?'); args.push(Number(q.min)); }
-  if (q.max && Number.isFinite(Number(q.max))) { where.push('abs(t.amount_eur) <= ?'); args.push(Number(q.max)); }
+  // Importo in millesimi della valuta di visualizzazione (euro senza `dcur`), senza segno. Un importo senza cambio
+  // non rientra in nessun intervallo (caso 24: valeva zero).
+  const min = q.min && Number.isFinite(Number(q.min)) ? Number(q.min) : null;
+  const max = q.max && Number.isFinite(Number(q.max)) ? Number(q.max) : null;
+  if (min != null || max != null) { where.push(`NOT ${unknown}`); args.push(...unknownArgs); }
+  if (min != null) { where.push(`abs(${val}) >= ?`); args.push(...valArgs, min); }
+  if (max != null) { where.push(`abs(${val}) <= ?`); args.push(...valArgs, max); }
   if (q.trip) {
     // Viaggio: movimenti nelle sue date, più quelli aggiunti a mano, meno quelli tolti.
     where.push(`((t.occurred_at >= (SELECT start_date FROM trips WHERE id = ? AND user_id = t.user_id) AND t.occurred_at < (SELECT date(end_date, '+1 day') FROM trips WHERE id = ? AND user_id = t.user_id)
@@ -326,9 +342,10 @@ transactionsApi.get('/', async (c) => {
     // Totali di tutto il filtro (non solo della pagina), solo alla prima pagina se richiesti.
     q.sum && !offset
       ? c.env.DB.prepare(`SELECT COUNT(*) AS count,
-          COALESCE(-SUM(CASE WHEN t.type = 'expense' AND t.duplicate_of IS NULL THEN t.amount_eur END), 0) AS spent,
-          COALESCE(SUM(CASE WHEN t.type = 'income' AND t.duplicate_of IS NULL THEN t.amount_eur END), 0) AS income
-        FROM transactions t${by} WHERE ${sql}`).bind(...args).first<{ count: number; spent: number; income: number }>()
+          COALESCE(-SUM(CASE WHEN t.type = 'expense' AND t.duplicate_of IS NULL THEN ${val} END), 0) AS spent,
+          COALESCE(SUM(CASE WHEN t.type = 'income' AND t.duplicate_of IS NULL THEN ${val} END), 0) AS income,
+          COUNT(CASE WHEN t.type <> 'transfer' AND t.duplicate_of IS NULL AND ${unknown} THEN 1 END) AS missing_fx
+        FROM transactions t${by} WHERE ${sql}`).bind(...valArgs, ...valArgs, ...unknownArgs, ...args).first<{ count: number; spent: number; income: number; missing_fx: number }>()
       : Promise.resolve(null),
   ]);
   const days = q.day_net === '1' ? [...new Set(results.map((t) => t.occurred_at.slice(0, 10)))].sort() : [];
@@ -336,12 +353,13 @@ transactionsApi.get('/', async (c) => {
   const [items, net] = await Promise.all([
     withLabels(c.env.DB, results),
     days.length ? c.env.DB.prepare(`SELECT substr(t.occurred_at, 1, 10) AS day,
-      SUM(CASE WHEN t.type <> 'transfer' AND t.duplicate_of IS NULL THEN t.amount_eur ELSE 0 END) AS total
+      SUM(CASE WHEN t.type <> 'transfer' AND t.duplicate_of IS NULL THEN ${val} ELSE 0 END) AS total
       FROM transactions t INDEXED BY tx_user_occurred WHERE ${sql} AND t.occurred_at >= ? AND t.occurred_at < date(?, '+1 day')
-      GROUP BY substr(t.occurred_at, 1, 10)`).bind(...args, days[0], days[days.length - 1]).all<{ day: string; total: number }>() : null,
+      GROUP BY substr(t.occurred_at, 1, 10)`).bind(...valArgs, ...args, days[0], days[days.length - 1]).all<{ day: string; total: number }>() : null,
   ]);
   const dayNet = Object.fromEntries((net?.results ?? []).filter((r) => days.includes(r.day)).map((r) => [r.day, r.total]));
-  return c.json({ items, limit, offset, ...(sum ? { summary: sum } : {}), ...(q.day_net === '1' ? { day_net: dayNet } : {}) });
+  // `currency`: valuta di totali e netti (quella di visualizzazione se ha il cambio, altrimenti euro).
+  return c.json({ items, limit, offset, currency: dcur && perEur ? dcur : 'EUR', ...(sum ? { summary: sum } : {}), ...(q.day_net === '1' ? { day_net: dayNet } : {}) });
 });
 
 transactionsApi.get('/:id', async (c) => {

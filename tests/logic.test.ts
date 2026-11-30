@@ -485,3 +485,14 @@ describe('ricorrenti: giorno del mese (audit 75)', () => {
     expect(nextDue('month', 1, '2027-02-15', '2027-01-15', '2027-03-01').next).toBe('2027-03-15');
   });
 });
+
+describe('audit 30 nov · ora spostando una spesa (caso 15)', async () => {
+  const { movedOccurredAt } = await import('../shared/time');
+  it('da gennaio a luglio a Roma prende l’ora legale; e viceversa', () => {
+    expect(movedOccurredAt('2026-01-12T09:30:00+01:00', '2026-07-12T09:30', 'Europe/Rome')).toBe('2026-07-12T09:30:00+02:00');
+    expect(movedOccurredAt('2026-07-12T09:30:00+02:00', '2026-01-12T09:30', 'Europe/Rome')).toBe('2026-01-12T09:30:00+01:00');
+  });
+  it('una spesa registrata in un altro fuso tiene il suo scostamento', () => {
+    expect(movedOccurredAt('2026-01-12T09:30:00+08:00', '2026-07-12T09:30', 'Europe/Rome')).toBe('2026-07-12T09:30:00+08:00');
+  });
+});

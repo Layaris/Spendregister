@@ -119,19 +119,29 @@ export const PERIOD_KINDS: Array<[PeriodKind, string]> = [
   ['day', 'Oggi'], ['week', 'Questa settimana'], ['month', 'Questo mese'], ['year', 'Quest’anno'], ['ytd', 'Da inizio anno'], ['custom', 'Scegli le date'],
 ];
 
-/** Giorni → gruppi per il grafico: giorni fino a un mese, settimane fino a tre mesi, poi mesi. */
+/**
+ * Giorni → gruppi per il grafico: giorni fino a un mese, settimane fino a tre mesi, mesi fino a tre anni, poi anni.
+ * Al massimo una quarantina di barre, così sul telefono restano visibili (caso 33), e tutto il periodo è coperto, fine
+ * compresa (caso 34: prima si tenevano solo i primi 400 gruppi e la pagina usciva dallo schermo).
+ */
 export function bucketize<T extends { day: string }, K extends keyof T & string>(from: string, to: string, rows: T[], keys: K[]) {
   const days = Math.round((new Date(`${to}T12:00:00`).getTime() - new Date(`${from}T12:00:00`).getTime()) / 86400_000);
-  const unit: 'day' | 'week' | 'month' = days <= 31 ? 'day' : days <= 92 ? 'week' : 'month';
+  const unit: 'day' | 'week' | 'month' | 'year' = days <= 31 ? 'day' : days <= 92 ? 'week' : days <= 1096 ? 'month' : 'year';
   const keyOf = (day: string) => {
     if (unit === 'day') return day;
     if (unit === 'month') return day.slice(0, 7);
+    if (unit === 'year') return day.slice(0, 4);
     const dow = (new Date(`${day}T12:00:00`).getDay() + 6) % 7;
     return addDays(day, -dow);
   };
-  const labelOf = (k: string) => (unit === 'month' ? MONTHS_SHORT[Number(k.slice(5, 7)) - 1] : formatDayShort(k));
+  const labelOf = (k: string) => (unit === 'year' ? k : unit === 'month' ? MONTHS_SHORT[Number(k.slice(5, 7)) - 1] : formatDayShort(k));
   const out = new Map<string, Record<string, number>>();
-  for (let d = from; d < to && out.size < 400; d = addDays(d, 1)) if (!out.has(keyOf(d))) out.set(keyOf(d), Object.fromEntries(keys.map((k) => [k, 0])));
+  const add = (d: string) => { if (!out.has(keyOf(d))) out.set(keyOf(d), Object.fromEntries(keys.map((k) => [k, 0]))); };
+  // Per mesi e anni si salta al gruppo dopo invece di scorrere ogni giorno.
+  for (let d = from; d < to;) {
+    add(d);
+    d = unit === 'year' ? `${Number(d.slice(0, 4)) + 1}-01-01` : unit === 'month' ? addDays(`${d.slice(0, 7)}-01`, 32).slice(0, 7) + '-01' : addDays(d, 1);
+  }
   for (const r of rows) {
     const b = out.get(keyOf(r.day));
     if (b) for (const k of keys) b[k] += Number(r[k]) || 0;

@@ -145,3 +145,14 @@ describe('backup e ripristino', () => {
     expect(ok.tables.merchant_aliases).toEqual([]);
   });
 });
+
+describe('CSV dei movimenti', () => {
+  it('18 · senza cambio la colonna importo_eur è vuota; uno zero arrotondato resta 0.00', async () => {
+    const { backupToCsv } = await import('../../src/backup');
+    const tx = (id: string, amount: number, currency: string, amount_eur: number, fx_rate: number | null) => ({ id, occurred_at: `2026-11-2${id}`, occurred_utc: `2026-11-2${id}`, type: 'expense', amount, currency, amount_eur, fx_rate });
+    const csv = backupToCsv({ format: 'ledgy-backup', version: 1, exported_at: 'x', tables: { categories: [], accounts: [], labels: [], transaction_labels: [], transactions: [tx('1', -500_000_000, 'VND', 0, null), tx('2', -10_000, 'IDR', 0, 0.00005)] } } as any);
+    const rows = csv.split('\n').slice(1).map((l) => l.split(';'));
+    expect(rows[0][5]).toBe('');
+    expect(rows[1][5]).toBe('0.00');
+  });
+});

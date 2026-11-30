@@ -2,7 +2,7 @@
 // Ogni prova porta il numero del caso; dati sintetici, Worker e D1 locali, cambi fissi (IDR, SGD, USD, AED).
 import { describe, expect, it } from 'vitest';
 import { RESTORE_ORDER, runRestore } from '../../shared/restore';
-import { balances, BASE, Client, guest, items, own, phone, spent } from './helpers';
+import { balances, BASE, Client, guest, items, own, phone, same, spent } from './helpers';
 import { TEST_DB_DOWN } from './server';
 
 const send = (c: Client, url: string, b: unknown) => c.post(url, b);
@@ -1007,5 +1007,90 @@ describe('audit 30 nov · assistente', () => {
     expect(d.mesi.map((m: any) => m.mese)).not.toContain('2027-01');
     expect(d.ultimi_movimenti.map((m: any) => m.negozio)).not.toContain('Manutenzione');
     expect(d.pianificati).toEqual([expect.objectContaining({ giorno: '2027-01-20', negozio: 'Manutenzione', importo: -400 })]);
+  });
+});
+
+describe('audit 30 nov · filtri, statistiche e budget', () => {
+  it('19 · «Senza categoria» restituisce solo i movimenti senza categoria (server e telefono)', async () => {
+    const c = await guest();
+    const o = await own(c);
+    await c.post('/api/transactions', { amount: 5, currency: 'EUR', merchant: 'Con categoria', category_id: o.cat_food_restaurant, occurred_at: '2026-11-20 10:00:00' });
+    await c.post('/api/transactions', { amount: 6, currency: 'EUR', merchant: 'Xyzzy senza', occurred_at: '2026-11-20 11:00:00' });
+    const r = await same(c, '/transactions?category=-&sum=1');
+    expect(r.items.map((t: any) => t.merchant)).toEqual(['Xyzzy senza']);
+    expect(r.summary.count).toBe(1);
+  });
+  it('22 · novembre si confronta con tutto ottobre (e marzo di un anno bisestile con febbraio intero)', async () => {
+    const c = await guest();
+    await c.post('/api/transactions', { amount: 300, currency: 'EUR', merchant: 'Ottobre 1', occurred_at: '2026-10-01 10:00:00' });
+    await c.post('/api/transactions', { amount: 300, currency: 'EUR', merchant: 'Novembre', occurred_at: '2026-11-10 10:00:00' });
+    const r = await same(c, '/stats?from=2026-11-01&to=2026-12-01&today=2026-11-30');
+    expect(r.previous).toMatchObject({ from: '2026-10-01', to: '2026-11-01', spent: 300_000 });
+    const leap = await same(c, '/stats?from=2028-03-01&to=2028-04-01&today=2028-03-15');
+    expect(leap.previous).toMatchObject({ from: '2028-02-01', to: '2028-03-01' });
+    const q = await same(c, '/stats?from=2026-10-01&to=2027-01-01&today=2026-11-30');
+    expect(q.previous).toMatchObject({ from: '2026-07-01', to: '2026-10-01' });
+  });
+  it('23 e 24 · con un cambio mancante budget e statistiche lo dicono, e il filtro per importo non lo prende per zero', async () => {
+    const c = await guest();
+    await c.put('/api/budgets', { category_id: '*', amount: 100_000 });
+    await c.post('/api/transactions', { amount: 20, currency: 'EUR', merchant: 'Nota', occurred_at: '2026-11-10 10:00:00' });
+    await c.post('/api/transactions', { amount: 300, currency: 'CHF', merchant: 'Senza cambio', occurred_at: '2026-11-11 10:00:00' });
+    const b = await same(c, '/budgets?month=2026-11&today=2026-11-15');
+    expect(b.total.left).toBe(80_000);
+    expect(b.missing_fx).toBe(1);
+    expect((await same(c, '/stats?from=2026-11-01&to=2026-12-01&today=2026-11-15')).missing_fx).toBe(1);
+    const f = await same(c, '/transactions?max=1000&sum=1');
+    expect(f.items).toEqual([]);
+    const all = await same(c, '/transactions?from=2026-11-01&sum=1');
+    expect(all.summary.missing_fx).toBe(1);
+  });
+  it('25 · l’avviso dei totali parziali c’è dalla prima pagina, anche se il movimento senza cambio è in terza', async () => {
+    const c = await guest();
+    await c.post('/api/transactions', { amount: 9, currency: 'CHF', merchant: 'Vecchio senza cambio', occurred_at: '2026-01-02 10:00:00' });
+    for (let i = 0; i < 12; i++) await c.post('/api/transactions', { amount: 1 + i, currency: 'EUR', merchant: `Spesa ${i}`, occurred_at: `2026-11-${String(10 + i).padStart(2, '0')} 10:00:00` });
+    const p1 = await same(c, '/transactions?from=2026-01-01&sum=1&limit=5');
+    expect(p1.items.some((t: any) => t.currency === 'CHF')).toBe(false);
+    expect(p1.summary.missing_fx).toBe(1);
+  });
+  it('28 · «spesa finora» è fino a oggi; la previsione non scende sotto le spese già fissate', async () => {
+    const c = await guest();
+    await c.post('/api/transactions', { amount: 10, currency: 'EUR', merchant: 'Oggi', occurred_at: '2026-11-15 10:00:00' });
+    await c.post('/api/transactions', { amount: 90, currency: 'EUR', merchant: 'Il 29', occurred_at: '2026-11-29 10:00:00' });
+    const s = await same(c, '/stats?from=2026-11-01&to=2026-12-01&today=2026-11-15');
+    expect(s).toMatchObject({ spent: 100_000, spent_to_date: 10_000, planned: 90_000, forecast: 100_000 });
+  });
+  it('35 · in SGD riga, netto, totale e filtro usano la stessa base (server e telefono)', async () => {
+    const c = await guest();
+    await c.put('/api/settings', { display_currency: 'SGD' });
+    await c.post('/api/transactions', { amount: 100, currency: 'SGD', merchant: 'Hawker', occurred_at: '2026-11-20 10:00:00' });
+    await c.post('/api/transactions', { amount: 7, currency: 'EUR', merchant: 'Caffè', occurred_at: '2026-11-20 11:00:00' });
+    const r = await same(c, '/transactions?from=2026-11-01&sum=1&day_net=1&dcur=SGD&today=2026-11-30');
+    expect(r.currency).toBe('SGD');
+    // 100 SGD restano 100 SGD; 7 € al cambio di oggi (0,7 €/SGD) sono 10 SGD.
+    expect(r.summary.spent).toBe(110_000);
+    expect(r.day_net['2026-11-20']).toBe(-110_000);
+    const max = await same(c, '/transactions?max=100000&dcur=SGD&today=2026-11-30');
+    expect(max.items.map((t: any) => t.merchant).sort()).toEqual(['Caffè', 'Hawker']);
+    const min = await same(c, '/transactions?min=100001&dcur=SGD&today=2026-11-30');
+    expect(min.items).toEqual([]);
+  });
+  it('36 · la quota al giorno per i giorni rimasti non supera il residuo', async () => {
+    const c = await guest();
+    await c.put('/api/budgets', { category_id: '*', amount: 160 });
+    const b = await same(c, '/budgets?month=2026-11&today=2026-11-01');
+    expect(b.total.per_day * 30).toBeLessThanOrEqual(b.total.left);
+    expect(b.total.per_day).toBe(0);
+    await c.put('/api/budgets', { category_id: '*', amount: 100_000 });
+    const d = await same(c, '/budgets?month=2026-11&today=2026-11-01');
+    expect(d.total.per_day).toBe(3_330);
+  });
+  it('37 · «CAFFÈ» trova «Caffè Flora» sul server e sul telefono', async () => {
+    const c = await guest();
+    await c.post('/api/transactions', { amount: 4, currency: 'EUR', merchant: 'Caffè Flora', occurred_at: '2026-11-20 10:00:00' });
+    for (const q of ['CAFFÈ', 'caffè', 'CaFfÈ fl']) {
+      const r = await same(c, `/transactions?q=${encodeURIComponent(q)}`);
+      expect(r.items.map((t: any) => t.merchant)).toEqual(['Caffè Flora']);
+    }
   });
 });
