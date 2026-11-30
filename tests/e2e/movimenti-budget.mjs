@@ -102,9 +102,28 @@ export async function checkMovementsAndBudget(browser, base, storageState) {
     await selectRange('2028-02-29', '2028-02-29');
     await calendar.locator('.big.money').waitFor();
     assert.equal(await calendar.getByText('Nessun saldo disponibile per questo periodo.').count(), 0);
+    // Una copia già in memoria e una /sync in ritardo non devono annullare un PUT confermato.
+    await context.unrouteAll({ behavior: 'wait' });
+    const prefs = await context.newPage();
+    await prefs.goto(`${base}/#/`);
+    await prefs.waitForFunction(async () => {
+      const db = await new Promise((resolve) => { const r = indexedDB.open('ledgy-copy'); r.onsuccess = () => resolve(r.result); });
+      try {
+        const snapshot = await new Promise((resolve) => { const r = db.transaction('copy').objectStore('copy').get('v1'); r.onsuccess = () => resolve(r.result); });
+        return !!snapshot?.tables?.accounts?.length;
+      } finally { db.close(); }
+    });
+    await prefs.route((url) => url.pathname === '/api/sync', (route) => route.fulfill({ status: 503, json: {} }));
+    await prefs.getByRole('button', { name: 'Personalizza la Home' }).click();
+    const theme = settings.theme === 'navy' ? 'blue' : 'navy';
+    await prefs.locator(`button[data-preview="${theme}"]`).click();
+    await prefs.getByText('Tema salvato', { exact: true }).waitFor();
+    assert.equal((await api('get', '/settings')).theme, theme);
+    assert.equal(await prefs.locator('.theme-picker [aria-pressed=true]').getAttribute('data-preview'), theme);
+    assert.equal(await prefs.locator('html').getAttribute('data-theme'), theme);
   } finally {
     try {
-      await api('put', '/settings', { display_currency: settings.display_currency });
+      await api('put', '/settings', { display_currency: settings.display_currency, theme: settings.theme });
       await api('put', '/budgets', { category_id: '*', amount: budget });
     } finally {
       await context.close();

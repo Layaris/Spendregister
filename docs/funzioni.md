@@ -26,6 +26,8 @@ Web app installabile (PWA) e server su Cloudflare, nel piano gratuito, pubblicat
 
 **Prossimi passi** (ordine deciso il 19 novembre): app Android, poi app iPhone, poi widget e aggiornamenti in background. Le altre voci dell'elenco qui sotto non ancora fatte restano in programma.
 
+I [confronti grafici del 30 novembre](grafica/2026-11-30/README.md) contengono le tre tavole approvate e il catalogo delle icone da valutare. L’[audit tecnico](audit-2026-11-30.md) descrive anche il netto giornaliero filtrato, la gestione dei budget di madre e figlia, il saldo storico dei conti archiviati e la riapertura offline dopo il primo utilizzo.
+
 ## Decisioni
 
 - **Nome**: Ledgy, provvisorio. Nome e logo possono cambiare.

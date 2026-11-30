@@ -284,7 +284,7 @@ const barCat = (await api('/api/bootstrap')).categories.find((c) => c.name === '
 const ruleTx = await api('/api/transactions', json({ amount: 4, currency: 'EUR', merchant: 'Caffetteria Regola E2E', category_id: barCat }));
 await page.goto(`${BASE}/#/m/${ruleTx.id}`);
 await page.click('a:has-text("Crea una regola per Caffetteria Regola E2E")');
-await page.waitForSelector('input[aria-label="Valore"]');
+await page.waitForFunction(() => document.querySelector('input[aria-label="Valore"]')?.value);
 check(await page.inputValue('input[aria-label="Valore"]') === 'caffetteria regola e2e', "l'editor parte con il negozio del movimento");
 await page.click('button:has-text("Salva")');
 await page.waitForFunction((id) => location.hash === `#/m/${id}`, ruleTx.id);
