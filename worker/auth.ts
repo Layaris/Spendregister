@@ -313,11 +313,13 @@ export const FEATURE_DEFAULTS: Record<string, boolean> = {
 
 export async function accountInfo(db: D1Database, userId: string) {
   const u = await userById(db, userId);
-  const x = u as (typeof u & { display_currency?: string; theme?: string; home_layout?: string | null; home_layout_v?: number | null; features?: string | null; hero_style?: string | null }) | null;
+  const x = u as (typeof u & { display_currency?: string; theme?: string; home_layout?: string | null; home_layout_v?: number | null; features?: string | null; hero_style?: string | null; dismissed_alerts?: string | null }) | null;
   let home: string[] | null = null;
   try { home = x?.home_layout ? (JSON.parse(x.home_layout) as string[]) : null; } catch { home = null; }
   let features: Record<string, boolean> = {};
   try { features = x?.features ? (JSON.parse(x.features) as Record<string, boolean>) : {}; } catch { features = {}; }
+  let dismissed: string[] = [];
+  try { const v = x?.dismissed_alerts ? JSON.parse(x.dismissed_alerts) : []; dismissed = Array.isArray(v) ? v.filter((k) => typeof k === 'string') : []; } catch { dismissed = []; }
   return {
     email: u?.email ?? null, timezone: u?.timezone ?? 'Asia/Makassar', recovery_created_at: u?.recovery_created_at ?? null,
     display_currency: x?.display_currency ?? 'EUR', theme: x?.theme ?? 'light', home_layout: home,
@@ -325,6 +327,8 @@ export async function accountInfo(db: D1Database, userId: string) {
     home_layout_v: x?.home_layout_v ?? null,
     hero_style: x?.hero_style === 'ring' ? 'ring' : 'compact',
     features: { ...FEATURE_DEFAULTS, ...Object.fromEntries(Object.entries(features).filter(([k]) => k in FEATURE_DEFAULTS)) },
+    // Avvisi chiusi con la X (migrazione 0024): /insights non li restituisce più, su nessun telefono.
+    dismissed_alerts: dismissed,
   };
 }
 

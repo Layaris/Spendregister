@@ -6,7 +6,7 @@ import { budgetView } from './budgets';
 import { getTimeZone, uid, type AppEnv } from './lib';
 import { zonedIso } from '../shared/time';
 import { seedId } from './seed';
-import { budgetAlert, findDuplicates, silentDevices, type Alert } from '../shared/insights';
+import { budgetAlert, findDuplicates, hideDismissed, silentDevices, type Alert } from '../shared/insights';
 export { findDuplicates, type Alert };
 
 export const insightsApi = new Hono<AppEnv>();
@@ -24,7 +24,7 @@ insightsApi.get('/', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
   const today = DAY.test(c.req.query('today') ?? '') ? c.req.query('today')! : zonedIso(new Date(), await getTimeZone(c.env.DB, uid(c))).slice(0, 10);
-  const features = (await accountInfo(db, u)).features;
+  const { features, dismissed_alerts } = await accountInfo(db, u);
   const out: { alerts: Alert[]; forecast: unknown; week: unknown } = { alerts: [], forecast: null, week: null };
 
   if (features.alerts) {
@@ -69,6 +69,8 @@ insightsApi.get('/', async (c) => {
       const a = budgetAlert('*', budget.total.spent, budget.total.amount, budget.total.left, today.slice(0, 7));
       if (a) out.alerts.push(a);
     }
+    // Chiusi con la X su qualunque telefono: non tornano (1 dic 2026, prima restavano solo nel browser).
+    out.alerts = hideDismissed(out.alerts, dismissed_alerts);
   }
 
   if (features.forecast) {
