@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { appLabel, guessAppFromTitle, sourceKey, titleKey } from '../shared/apps';
+import { appLabel, cardEnding, guessAppFromTitle, sourceKey, titleKey } from '../shared/apps';
 import { bankReference, isLikelyDuplicate, sha256Hex } from '../shared/dedupe';
 import { formatMoney, roundMilli, toMilli } from '../shared/money';
 import { canonicalMerchant } from './merchants';
@@ -87,19 +87,30 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   const posted = p.posted_at != null && String(p.posted_at).trim() ? String(p.posted_at).trim().slice(0, 40) : null;
   // Con il riferimento della banca la stessa ricevuta è sempre lo stesso evento, a qualunque ora e da qualunque telefono
   // arrivi (casi 212, 223: la v6 manda l'ora di esecuzione, diversa a ogni inoltro).
-  const bankRef = ref ? null : bankReference(text);
-  const hash = await sha256Hex(ref ? `ref|${ref}` : bankRef ? `rrn|${bankRef}` : `${p.app ?? ''}|${p.title ?? ''}|${text}${posted ? `|${posted}` : ''}`);
+  // Il riferimento della banca vale più del codice del file della coda: la stessa ricevuta arrivata diretta da un telefono
+  // e dalla coda di un altro (codici diversi) è un solo pagamento (caso 304). Senza riferimento vale il codice.
+  const bankRef = bankReference(text);
+  const hash = await sha256Hex(bankRef ? `rrn|${bankRef}` : ref ? `ref|${ref}` : `${p.app ?? ''}|${p.title ?? ''}|${text}${posted ? `|${posted}` : ''}`);
   const captureId = existingCaptureId ?? newId('cap');
   const received = nowIso();
   // Un evento riconoscibile (codice o ora) si "prenota" in modo atomico: due consegne simultanee non creano due
   // spese (caso 108). Se l'elaborazione fallisce la prenotazione si toglie, così il reinvio non va perso.
   const claim = !existingCaptureId && (ref || posted || bankRef);
   if (claim) {
-    const got = await db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?) RETURNING 1').bind(userId, hash, received).all();
+    const take = () => db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?) RETURNING 1').bind(userId, hash, received).all();
+    let got = await take();
     if (!got.results.length) {
       const seen = await db.prepare('SELECT id, transaction_id FROM captures WHERE user_id = ? AND hash = ? ORDER BY received_at LIMIT 1').bind(userId, hash)
         .first<{ id: string; transaction_id: string | null }>();
-      return { status: 'duplicate', capture_id: seen?.id ?? captureId, transaction_id: seen?.transaction_id ?? undefined };
+      // Prenotazione rimasta senza la sua notifica (es. dopo «Sostituisci» col backup di prima): non è un doppione, la
+      // ricevuta si registra (caso 305). Solo se la prenotazione ha più di un minuto: una consegna contemporanea ancora
+      // in corso non ha ancora scritto la notifica.
+      if (!seen) {
+        const old = new Date(Date.now() - 60_000).toISOString();
+        const freed = await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ? AND created_at < ? RETURNING 1').bind(userId, hash, old).all();
+        if (freed.results.length) got = await take();
+      }
+      if (!got.results.length) return { status: 'duplicate', capture_id: seen?.id ?? captureId, transaction_id: seen?.transaction_id ?? undefined };
     }
   }
   try {
@@ -179,9 +190,14 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const precise = titleKey(p.app, p.title);
   // Prima quello imparato per questo telefono: due iPhone con la stessa banca (stesso titolo) ma carte diverse vanno ognuno
   // sul suo conto (caso 253: entrambi finivano su Lavoro).
-  const byDevice = deviceId && (precise || key)
-    ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, `dev:${deviceId}|${precise ?? key}`).first<{ card: string | null; account_id: string | null }>()
+  // Ancora prima la carta scritta nella notifica: due carte della stessa banca sullo stesso telefono (caso 300).
+  const ending = cardEnding(text);
+  const byCard = ending && (precise || key)
+    ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, `card:${precise ?? key}|${ending}`).first<{ card: string | null; account_id: string | null }>()
     : null;
+  const byDevice = byCard ?? (deviceId && (precise || key)
+    ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, `dev:${deviceId}|${precise ?? key}`).first<{ card: string | null; account_id: string | null }>()
+    : null);
   const general = (precise
     ? (await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, precise).first<{ card: string | null; account_id: string | null }>())
       ?? (key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null)

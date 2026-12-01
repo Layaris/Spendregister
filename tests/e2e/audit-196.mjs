@@ -14,9 +14,14 @@ export async function checkAudit196(browser, base, storageState) {
     await page.goto(`${base}/#/altro`);
     await page.getByRole('button', { name: /Conto 225/ }).click();
     await page.getByLabel(/Saldo vero oggi, in EUR/).fill('90');
+    // La pagina non deve ancora sapere del cambio (su un computer lento la sincronizzazione arrivava prima del tocco):
+    // si fermano le letture finché non si è premuto Correggi.
+    const hold = (r) => r.abort();
+    await page.route(/\/api\/(sync|bootstrap)/, hold);
     await put(`/api/accounts/${acc}`, { currency: 'IDR' }); // l'altro telefono
     await page.getByRole('button', { name: 'Correggi' }).click();
     await page.waitForTimeout(1500);
+    await page.unroute(/\/api\/(sync|bootstrap)/, hold);
     const adj = (await get('/api/transactions?limit=200')).items.filter((t) => t.source === 'adjustment' && t.account_id === acc);
     assert.equal(adj.length, 0, '225: nessuna correzione nella valuta vecchia');
     assert.ok(await page.getByText(/Il conto ora è in IDR/).isVisible(), '225: messaggio con la valuta nuova');

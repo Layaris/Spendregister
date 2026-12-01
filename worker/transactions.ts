@@ -12,7 +12,7 @@ import { fxFeeEstimate, type CardFx } from './cards';
 import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, parseJson, runBatch, uid, type AppEnv } from './lib';
 import { seedId } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
-import { sourceKey, titleKey } from '../shared/apps';
+import { cardEnding, sourceKey, titleKey } from '../shared/apps';
 import { learnSource } from './cards';
 import { aiCategory, aiMessage } from './ai';
 
@@ -490,9 +490,13 @@ transactionsApi.post('/', async (c) => {
     ruleAccount = r.account_id ?? null;
   }
   nature = nature ?? (await defaultNature(c.env.DB, category));
+  // Conto scelto da una regola ma archiviato (es. bozza dell'Assistente): va sul conto principale, da rivedere (caso 296).
+  const ruleArchived = !b.account_id && !!ruleAccount && !(await activeAccount(c.env.DB, userId, ruleAccount));
+  if (ruleArchived) ruleAccount = null;
   let id: string;
   try {
     id = await insertTransaction(c.env.DB, userId, {
+      ...(ruleArchived ? { status: 'review' as const, review_reason: ARCHIVED_TARGET } : {}),
       type, account_id: b.account_id ?? ruleAccount ?? (await defaultAccountId(c.env.DB, userId)), amount: milli, currency, occurred_at: occurred, merchant_raw: merchantRaw,
       merchant: renamed ?? merchant ?? merchantRaw, note: b.note ?? null, category_id: category, nature, source: 'manual', labels, rule_ids: ruleIds, place: b.place ?? null,
       external_id: externalId, ...(ask && !category ? { status: 'review' as const, review_reason: 'Scegli la categoria', review_choices: ask } : {}),
@@ -639,14 +643,18 @@ transactionsApi.put('/:id', async (c) => {
   for (const o of legs) {
     const opposite = o.currency === row.currency && o.currency === currency && o.amount === -row.amount;
     const sameDate = o.occurred_at.slice(0, 10) === row.occurred_at.slice(0, 10);
-    const when = sameDate ? occurred : o.occurred_at;
+    // Data e ora dell'altro lato cambiano solo se è cambiata quella di questo lato: cambiare l'importo non sposta
+    // l'accredito delle 22:00 alle 06:00 dell'uscita (caso 295). Stesso istante: segue; stesso giorno: cambia il giorno,
+    // l'ora resta la sua.
+    const moved = occurred !== row.occurred_at;
+    const when = !moved || !sameDate ? o.occurred_at : o.occurred_at === row.occurred_at ? occurred : `${occurred.slice(0, 10)}${o.occurred_at.slice(10)}`;
     if (opposite && (amount !== row.amount || currency !== row.currency || when !== o.occurred_at)) {
       legUpdates.push(db.prepare(`UPDATE transactions SET amount = ?, currency = ?, amount_eur = ?, fx_rate = ?, fx_date = ?, occurred_at = ?, occurred_utc = ?, status = ?, review_reason = ?, updated_at = ?
                   WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
         .bind(-amount, currency, -(fx?.amount_eur ?? 0), fx?.fx_rate ?? null, fx?.fx_date ?? null, when, toUtc(when), status, reasons.join(' · ') || null, nowIso(), o.id, userId));
-    } else if (!opposite && sameDate && occurred !== row.occurred_at) {
+    } else if (!opposite && when !== o.occurred_at) {
       legUpdates.push(db.prepare('UPDATE transactions SET occurred_at = ?, occurred_utc = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL')
-        .bind(occurred, toUtc(occurred), nowIso(), o.id, userId));
+        .bind(when, toUtc(when), nowIso(), o.id, userId));
     }
   }
   try {
@@ -676,7 +684,7 @@ transactionsApi.put('/:id', async (c) => {
   const learnAccount = b.account_id !== undefined && b.account_id !== row.account_id && !receiving;
   let source: { card: string | null; applied: number } | null = null;
   if (row.capture_id && (b.card !== undefined || learnAccount)) {
-    const cap = await db.prepare('SELECT app, title, device_id FROM captures WHERE id = ? AND user_id = ?').bind(row.capture_id, userId).first<{ app: string | null; title: string | null; device_id: string | null }>();
+    const cap = await db.prepare('SELECT app, title, device_id, text FROM captures WHERE id = ? AND user_id = ?').bind(row.capture_id, userId).first<{ app: string | null; title: string | null; device_id: string | null; text: string | null }>();
     const key = cap ? sourceKey(cap.app, cap.title) : null;
     if (key) source = await learnSource(db, userId, key, b.card, learnAccount ? b.account_id : undefined, row.card);
     // Anche per il solo telefono da cui è arrivata: vince sulla scelta generale della stessa banca (caso 253).
@@ -684,6 +692,13 @@ transactionsApi.put('/:id', async (c) => {
       const dk = `dev:${cap.device_id}|${titleKey(cap.app, cap.title) ?? key}`;
       await db.prepare(`INSERT INTO capture_sources (user_id, key, card, account_id, updated_at) VALUES (?, ?, NULL, ?, ?)
           ON CONFLICT (user_id, key) DO UPDATE SET account_id = excluded.account_id, updated_at = excluded.updated_at`).bind(userId, dk, b.account_id ?? null, nowIso()).run();
+    }
+    // E per la carta scritta nella notifica (caso 300: 1111 → Personale, 2222 → Lavoro sullo stesso iPhone).
+    const ending = cardEnding(cap?.text);
+    if (ending && learnAccount && cap) {
+      const ck = `card:${titleKey(cap.app, cap.title) ?? key}|${ending}`;
+      await db.prepare(`INSERT INTO capture_sources (user_id, key, card, account_id, updated_at) VALUES (?, ?, NULL, ?, ?)
+          ON CONFLICT (user_id, key) DO UPDATE SET account_id = excluded.account_id, updated_at = excluded.updated_at`).bind(userId, ck, b.account_id ?? null, nowIso()).run();
     }
   } else if (b.card !== undefined) {
     await db.prepare('UPDATE transactions SET card = ? WHERE id = ? AND user_id = ?').bind(b.card?.trim().slice(0, 60) || null, id, userId).run();

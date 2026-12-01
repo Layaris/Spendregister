@@ -38,3 +38,12 @@ export function sourceKey(app: string | null | undefined, title: string | null |
   const k = (app || title || '').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 120);
   return k || null;
 }
+
+/**
+ * Ultime 4 cifre della carta scritte nella notifica («card ending 1111», «carta che termina con 1111», «**1111»):
+ * due carte della stessa banca sullo stesso telefono vanno ognuna sul suo conto (caso 300).
+ */
+export function cardEnding(text: string | null | undefined): string | null {
+  const m = /(?:ending(?:\s+in)?|ends\s+(?:in|with)|termina(?:nte)?\s+(?:con|in)|finale|berakhiran|akhiran|[*•xX]{2,})\s*:?\s*(\d{4})\b/i.exec(text ?? '');
+  return m ? m[1] : null;
+}

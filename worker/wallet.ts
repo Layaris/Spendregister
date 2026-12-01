@@ -105,7 +105,8 @@ walletApi.post('/prepare', async (c) => {
         id: a.id, name: a.name, currency: (a.currencyCode ?? a.balance?.currencyCode ?? 'EUR').toUpperCase(), type: a.accountType ?? 'General',
         archived: !!a.archived, balance: a.balance?.currentBalance ?? null,
         // Un conto con lo stesso nome si propone solo se ha anche la stessa valuta.
-        suggest: ours.results.find((o) => o.external_id === `wallet:${a.id}`)?.id
+        // Un conto può raccogliere più conti di Wallet: i codici stanno uno dopo l'altro, separati da spazi (caso 294).
+        suggest: ours.results.find((o) => (o.external_id ?? '').split(' ').includes(`wallet:${a.id}`))?.id
           ?? ours.results.find((o) => lower(o.name) === lower(a.name) && o.currency === (a.currencyCode ?? a.balance?.currencyCode ?? 'EUR').toUpperCase())?.id ?? 'new',
       })),
       categories: categories.map((w) => ({
@@ -137,17 +138,17 @@ walletApi.post('/start', async (c) => {
   for (const a of (b.accounts ?? []).slice(0, 2000)) {
     if (!a?.id || a.target === 'skip') continue;
     if (a.target === 'new') {
-      const existing = await db.prepare('SELECT id, archived FROM accounts WHERE user_id = ? AND external_id = ?').bind(u, `wallet:${a.id}`).first<{ id: string; archived: number }>();
+      const existing = await db.prepare("SELECT id, archived FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ?").bind(u, `% wallet:${a.id} %`).first<{ id: string; archived: number }>();
       if (existing && !existing.archived) { map[a.id] = existing.id; continue; }
       // «Conto nuovo» scelto esplicitamente e il conto di prima è archiviato: si crea davvero un conto attivo e il
       // collegamento con Wallet passa a lui (caso 228: le spese finivano nel conto archiviato).
-      if (existing) stmts.push(db.prepare('UPDATE accounts SET external_id = NULL WHERE id = ? AND user_id = ?').bind(existing.id, u));
+      if (existing) stmts.push(db.prepare("UPDATE accounts SET external_id = NULLIF(TRIM(REPLACE(' ' || external_id || ' ', ?, ' ')), '') WHERE id = ? AND user_id = ?").bind(` wallet:${a.id} `, existing.id, u));
       const id = newId('acc');
       const cur = /^[A-Z]{3}$/.test(a.currency ?? '') ? a.currency : 'EUR';
       // Due schede che importano insieme: un conto solo per lo stesso conto Wallet, controllato nella scrittura (caso 246).
       stmts.push(db.prepare(`INSERT INTO accounts (id, user_id, name, type, currency, initial_balance, position, external_id, created_at) SELECT ?, ?, ?, ?, ?, 0, ?, ?, ?
-          WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE user_id = ? AND external_id = ? AND archived = 0)`)
-        .bind(id, u, String(a.name || 'Conto Wallet').slice(0, 80), TYPES[a.type ?? ''] ?? 'general', cur, pos + ++i, `wallet:${a.id}`, nowIso(), u, `wallet:${a.id}`));
+          WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ? AND archived = 0)`)
+        .bind(id, u, String(a.name || 'Conto Wallet').slice(0, 80), TYPES[a.type ?? ''] ?? 'general', cur, pos + ++i, `wallet:${a.id}`, nowIso(), u, `% wallet:${a.id} %`));
       map[a.id] = id;
       created.push(a.id);
     } else {
@@ -155,8 +156,9 @@ walletApi.post('/start', async (c) => {
       if (!own) bad('Conto non trovato');
       map[a.id] = own.id;
       // Si ricorda l'abbinamento: la prossima importazione propone lo stesso conto invece di crearne uno nuovo (caso 200).
-      if (!own.external_id && !(await db.prepare('SELECT 1 FROM accounts WHERE user_id = ? AND external_id = ?').bind(u, `wallet:${a.id}`).first())) {
-        stmts.push(db.prepare('UPDATE accounts SET external_id = ? WHERE id = ? AND user_id = ? AND external_id IS NULL').bind(`wallet:${a.id}`, own.id, u));
+      // Anche se il conto ne ha già uno: due conti di Wallet nello stesso conto si ricordano entrambi (caso 294).
+      if (!(await db.prepare("SELECT 1 FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ?").bind(u, `% wallet:${a.id} %`).first())) {
+        stmts.push(db.prepare("UPDATE accounts SET external_id = TRIM(COALESCE(external_id, '') || ' ' || ?) WHERE id = ? AND user_id = ?").bind(`wallet:${a.id}`, own.id, u));
       }
     }
   }
@@ -169,7 +171,7 @@ walletApi.post('/start', async (c) => {
   }
   if (stmts.length) await db.batch(stmts);
   for (const wid of created) {
-    const row = await db.prepare('SELECT id FROM accounts WHERE user_id = ? AND external_id = ? AND archived = 0 ORDER BY created_at LIMIT 1').bind(u, `wallet:${wid}`).first<{ id: string }>();
+    const row = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ? AND archived = 0 ORDER BY created_at LIMIT 1").bind(u, `% wallet:${wid} %`).first<{ id: string }>();
     if (row) map[wid] = row.id;
   }
   return c.json({ accounts: map });
@@ -214,10 +216,12 @@ walletApi.post('/page', async (c) => {
   let skipped = 0;
   let unmapped = 0;
   let alreadyKnown = 0;
+  let firstNew = false;
   for (const [i, r] of (page.records ?? []).entries()) {
     // I primi della pagina sono il ripasso di quella prima (OVERLAP): se già importati non si contano di nuovo.
     const reread = offset > 0 && i < OVERLAP;
     const acc = r.accountId ? accounts[r.accountId] : undefined;
+
     if (skipWalletRecord(r) || acc === 'skip' || !r.amount || !r.recordDate) { skipped++; continue; }
     // Un conto di Wallet senza corrispondenza: la spesa non diventa "senza conto" in silenzio, si salta e si dice.
     if (r.accountId && !acc) { unmapped++; continue; }
@@ -225,6 +229,9 @@ walletApi.post('/page', async (c) => {
     // "Fino al giorno X" nel fuso del bilancio: il giorno X è escluso per intero (caso 100).
     if (b.before && occurred.slice(0, 10) >= b.before) { skipped++; continue; }
     if (seen.has(`wallet:${r.id}`)) { if (!reread) alreadyKnown++; continue; }
+    // Il primo della pagina dovrebbe essere uno già letto (sovrapposizione): se è da importare, in Wallet sono spariti
+    // più movimenti della sovrapposizione e qualcuno prima di lui può essere stato saltato (caso 293).
+    if (i === 0 && offset > 0) firstNew = true;
     const amt = walletAmounts(r);
     // Il controvalore dato da Wallet porta il suo cambio (euro / importo): niente tasso vuoto (caso 175).
     const fx = amt.amount_eur != null
@@ -259,7 +266,9 @@ walletApi.post('/page', async (c) => {
   await addWrites(c.env, imported * ROWS_PER_TX + (stmts.length - txCount) * 3);
   // Le pagine si sovrappongono un po': se in Wallet sparisce un movimento già letto, quelli dopo scalano indietro e senza
   // sovrapposizione il primo della pagina dopo si saltava (caso 252). I già importati si riconoscono dal codice di Wallet.
-  const next = page.nextOffset == null ? null : Math.max(offset + 1, page.nextOffset - OVERLAP);
+  // Se la sovrapposizione non è bastata si torna indietro di una pagina: i già importati si saltano dal codice, e alla
+  // seconda passata il primo di questa pagina è già importato, quindi si va avanti.
+  const next = firstNew ? Math.max(0, offset - PAGE) : page.nextOffset == null ? null : Math.max(offset + 1, page.nextOffset - OVERLAP);
   return c.json({ imported, already: already + alreadyKnown, skipped, unmapped, next });
 });
 

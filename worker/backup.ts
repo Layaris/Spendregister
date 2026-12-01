@@ -129,6 +129,7 @@ backupApi.post('/import/begin', async (c) => {
     await db.batch([
       db.prepare('DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ?)').bind(u),
       ...ACCOUNT_DATA.map((t) => db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(u)),
+      db.prepare('DELETE FROM capture_claims WHERE user_id = ?').bind(u), // caso 305
     ]);
   }
   return c.json({ ok: true });
@@ -325,6 +326,10 @@ backupApi.post('/import/remove', async (c) => {
   if (!keys.length) return c.json({ removed: 0 });
   await checkWrites(c.env, keys.length * removeCost(table), 'Ripristino del backup');
   const removed = await removeRows(c.env.DB, table, keys, uid(c));
+  // Ricevute tolte dal ripristino: anche la loro prenotazione, così la stessa ricevuta reinviata si registra (caso 305).
+  if (table === 'captures' && removed) {
+    await c.env.DB.prepare('DELETE FROM capture_claims WHERE user_id = ?1 AND NOT EXISTS (SELECT 1 FROM captures k WHERE k.user_id = ?1 AND k.hash = capture_claims.hash)').bind(uid(c)).run();
+  }
   await addWrites(c.env, removed * removeCost(table));
   return c.json({ removed });
 });
@@ -423,7 +428,8 @@ async function importChunk(c: AppContext): Promise<Response> {
     const tr = await translator(db, table, rows.map((r) => r.id), u);
     const parentTr = table === 'categories' ? await translator(db, 'categories', rows.map((r) => r.parent_id), u, maps.categories) : null;
     // Abbinamento con ciò che l'account ha già: per id e, in "aggiungi", per nome (e categoria madre).
-    const existing = (await db.prepare(table === 'categories' ? 'SELECT id, name, parent_id FROM categories WHERE user_id = ?'
+    // Categorie: anche il tipo fa parte del nome (caso 302: «Consulenza» di entrata e «Consulenza» di spesa restano due).
+    const existing = (await db.prepare(table === 'categories' ? "SELECT id, name, COALESCE(parent_id, '') || '|' || kind AS parent_id FROM categories WHERE user_id = ?"
       : table === 'accounts' ? 'SELECT id, name, currency AS parent_id FROM accounts WHERE user_id = ?' : `SELECT id, name FROM ${table} WHERE user_id = ?`)
       .bind(u).all<{ id: string; name: string; parent_id?: string | null }>()).results;
     const byId = new Set(existing.map((e) => e.id));
@@ -432,19 +438,22 @@ async function importChunk(c: AppContext): Promise<Response> {
     const byName = new Map(existing.map((e) => [key(e.name, e.parent_id ?? null), e.id]));
     // Due conti diversi del file con lo stesso nome restano due conti: un conto dell'account si abbina a uno solo e un
     // conto appena aggiunto dal file non si abbina più per nome (caso 202: 90 € e 180 € diventavano un conto da 70 €).
-    const claimed = new Set<string>();
+    // Anche quelli presi nei blocchi precedenti dello stesso file (caso 291: i due omonimi in blocchi diversi diventavano
+    // un conto solo).
+    const claimed = new Set<string>(Object.values(maps[table] ?? {}));
     for (const r of rows) {
       const original = String(r.id);
       const id = tr(original)!;
       const parent = parentTr && r.parent_id ? (map[String(r.parent_id)] ?? parentTr(r.parent_id)) : table === 'accounts' ? String(r.currency ?? 'EUR').toUpperCase() : null;
-      const named = merge ? byName.get(key(r.name, parent)) : undefined;
+      const nameParent = table === 'categories' ? `${parent ?? ''}|${r.kind ?? 'expense'}` : parent;
+      const named = merge ? byName.get(key(r.name, nameParent)) : undefined;
       const found = byId.has(id) ? id : named && !(table === 'accounts' && claimed.has(named)) ? named : undefined;
       if (found) { map[original] = found; claimed.add(found); skipped++; continue; }
       toInsert.push({ ...r, id, ...(table === 'categories' ? { parent_id: parent } : {}) });
       map[original] = id;
       byId.add(id);
       claimed.add(id);
-      if (table !== 'accounts') byName.set(key(r.name, parent), id);
+      if (table !== 'accounts') byName.set(key(r.name, nameParent), id);
     }
     const inserted = await insertAll(db, table, cols, toInsert, u);
     return c.json({ inserted, skipped: skipped + toInsert.length - inserted, map });
@@ -489,9 +498,14 @@ async function importChunk(c: AppContext): Promise<Response> {
     const cat = await catTr([...rows.map((r) => r.category_id), ...choices.flat()]);
     const acc = await accTr(rows.map((r) => r.account_id));
     const rul = await translator(db, 'rules', ruleIdsIn.flat(), u);
+    // Rata registrata da sola (`rec:<ricorrente>:<data>`): l'id della ricorrente cambia come quello della riga di
+    // `recurring`, se no la spesa vera non la riconosce e il pagamento si conta due volte (caso 287).
+    const recOf = (x: unknown) => (typeof x === 'string' ? /^rec:([^:]+):(.+)$/.exec(x) : null);
+    const rec = await translator(db, 'recurring', rows.map((r) => recOf(r.external_id)?.[1]), u);
     out = rows.map((r, i) => ({
       ...r,
       id: id(r.id),
+      external_id: recOf(r.external_id) ? `rec:${rec(recOf(r.external_id)![1])}:${recOf(r.external_id)![2]}` : r.external_id ?? null,
       duplicate_of: id(r.duplicate_of),
       split_group: r.split_group == null ? null : id(r.split_group),
       capture_id: cap(r.capture_id),

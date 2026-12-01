@@ -146,13 +146,15 @@ function AddRecurring({ onDone }: { onDone: () => void }) {
       setError((e as Error).message);
     }
   };
-  if (!open) return <button className="btn" onClick={() => setOpen(true)}><Icon name="plus" size={18} />Aggiungi una spesa ricorrente</button>;
+  // La valuta del campo è quella mostrata quando si apre il modulo e non cambia mentre si scrive (casi 286, 306: il cambio
+  // arrivato prima del primo carattere faceva diventare SGD i 100 scritti accanto a «EUR»).
+  if (!open) return <button className="btn" onClick={() => { setUnit(draftUnit()); setOpen(true); }}><Icon name="plus" size={18} />Aggiungi una spesa ricorrente</button>;
   return (
     <section className="card">
       <h2 className="h2">Nuova spesa ricorrente</h2>
       <label className="field"><span>Nome (come appare nelle spese)</span><input className="input" value={f.merchant} onChange={(e) => setF({ ...f, merchant: e.target.value })} placeholder="Es. Netflix, Affitto villa, Assicurazione" /></label>
       <div className="row" style={{ gap: 8 }}>
-        <label className="field grow"><span>Importo ({unit.currency})</span><input className="input num" inputMode="decimal" value={f.amount} onChange={(e) => { if (!f.amount) setUnit(draftUnit()); setF({ ...f, amount: e.target.value }); }} /></label>
+        <label className="field grow"><span>Importo ({unit.currency})</span><input className="input num" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></label>
         <label className="field grow"><span>Ogni quanto</span>
           <select className="input" value={f.freq} onChange={(e) => setF({ ...f, freq: e.target.value })}>{FREQUENCIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
         </label>

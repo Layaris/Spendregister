@@ -44,6 +44,8 @@ export async function sha256Hex(input: string): Promise<string> {
 export function bankReference(text: string): string | null {
   const re = /(?:\bRRN|\bRef(?:erence)?\b|\bRef\.|\bRiferimento|\bRif\.|\bReferensi|\bID\s+transaksi|\bTransaction\s+ID|\bTrx\s*ID|交易单号|商户单号|流水号)[^\n\d]{0,40}?([A-Z0-9-]*\d[A-Z0-9-]{5,40})/gi;
   for (const m of text.matchAll(re)) {
+    // «Original transaction ID …» in un rimborso cita il pagamento di prima: non è la ricevuta di questo (caso 289).
+    if (/\b(?:original[e]?|originario|orig\.?|asli|awal|原)\s*$/i.test(text.slice(Math.max(0, (m.index ?? 0) - 14), m.index))) continue;
     const v = m[1];
     if (v.replace(/\D/g, '').length >= 6) return v.toUpperCase();
   }

@@ -610,7 +610,7 @@ describe('importo del budget (caso 222)', () => {
   });
 });
 
-describe('quarta verifica: lettura delle ricevute (casi 240-243)', () => {
+describe('lettura delle ricevute (casi 240-243, 297-299)', () => {
   const read = (t: string, parsers: any[] = []) => { const p = parseNotification({ title: 'Banco Aurora', text: t }, parsers); return p && [p.direction, p.amount]; };
   it.each([
     ['240 accredito «credited with»', 'Your account was credited with 120.00 EUR from Aurora Services.', ['income', 120]],
@@ -620,6 +620,13 @@ describe('quarta verifica: lettura delle ricevute (casi 240-243)', () => {
     ['242 lordo, sconto, totale', 'Pagamento con carta presso Carrefour. Importo lordo: 120,00 EUR. Sconto: 20,00 EUR. Totale addebitato sulla tua carta: 100,00 EUR.', ['expense', 100]],
     ['242 totale per primo', 'Pagamento con carta presso Carrefour. Totale addebitato sulla tua carta: 100,00 EUR. Importo lordo: 120,00 EUR. Sconto: 20,00 EUR.', ['expense', 100]],
     ['243 rifiutato, anche con un lettore salvato', 'Card payment declined: 40.00 EUR at Carrefour. No funds were withdrawn.', null],
+    ['297 annullato', 'Card payment of 80.00 EUR at Tech Store was cancelled. Your card was not charged.', null],
+    ['297 da approvare', 'Card payment of 80.00 EUR at Tech Store requires your approval. No money has been taken.', null],
+    ['297 rimborso in attesa', 'Your refund of 30.00 EUR from Tech Store is pending.', null],
+    ['298 «Salary» nel nome del negozio', 'Hai pagato 24,00 EUR presso Salary Man Ramen', ['expense', 24]],
+    ['298 controllo: stipendio vero', 'Salary received 1,500.00 EUR from ACME', ['income', 1500]],
+    ['299 promemoria OTP in fondo', 'Hai pagato 40,00 EUR presso Libreria Aurora. Non condividere mai il tuo OTP.', ['expense', 40]],
+    ['299 controllo: solo codice OTP', 'Il tuo codice OTP è 123456 per autorizzare un pagamento di 40,00 EUR presso Libreria Aurora.', null],
   ] as Array<[string, string, unknown]>)('%s', (_n, text, want) => {
     const parser = { id: 'p', name: 'Banco Aurora', app: 'Banco Aurora', pattern: '(?<amount>\\d+\\.\\d{2}) (?<currency>EUR) at (?<merchant>\\w+)', flags: 'i', direction: 'expense', default_currency: null };
     expect(read(text)).toEqual(want);
@@ -654,5 +661,15 @@ describe('quarta verifica: ricorrenza scartata a cavallo della mezzanotte (caso 
     const v = recurringView(saved, rows, rows, '2026-12-01');
     expect(v.suggestions.map((s: any) => s.merchant)).not.toContain('Palestra');
     expect(v.dismissed).toBe(1);
+  });
+});
+
+describe('riferimento della banca nella notifica (caso 289)', () => {
+  it.each([
+    ['289 rimborso che cita il pagamento', 'Refund of 30.00 EUR from Elettronica Sud. Original transaction ID 805300192745', null],
+    ['289 controllo: ricevuta col suo riferimento', 'Payment of 80.00 EUR to Elettronica Sud. Transaction ID 805300192745', '805300192745'],
+  ])('%s', async (_n, text, want) => {
+    const { bankReference } = await import('../shared/dedupe');
+    expect(bankReference(text)).toBe(want);
   });
 });

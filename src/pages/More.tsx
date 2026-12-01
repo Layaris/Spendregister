@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { parseAmount, parseSignedAmount } from '../../shared/money';
 import { TIMEZONES } from '../../shared/time';
 import { api, clearCache } from '../api';
-import { dropPending, outboxState, pending } from '../outbox';
+import { dropPending, newClientId, outboxState, pending } from '../outbox';
 import { backupToCsv, downloadFile, exportBackup, importBackup, parseBackup, summarize, type Backup } from '../backup';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
@@ -165,12 +165,14 @@ function Accounts() {
     run(() => api('/accounts/' + id + '/adjust', { method: 'POST', json: { balance: target, currency } }), 'Saldo corretto: non conta come spesa né come entrata')
       .then((ok) => ok && setEdit({ ...edit, target: '' }));
   };
+  const accKey = useRef(newClientId());
   const add = async () => {
     // Stessa lettura degli importi del resto dell'app: «1.234,56» non diventa 0 e «abc» non passa (caso 46).
     const initial = acc.initial_balance.trim() ? parseSignedAmount(acc.initial_balance, acc.currency) : 0;
     if (initial == null) { setError(`«${acc.initial_balance}» non è un importo`); return; }
-    const ok = await run(() => api('/accounts', { method: 'POST', json: { name: acc.name, currency: acc.currency, initial_balance: initial } }), 'Conto aggiunto');
-    if (ok) { setAdding(false); setAcc({ name: '', currency: 'EUR', initial_balance: '' }); }
+    // Lo stesso codice per ogni nuovo tocco dello stesso modulo: il server non crea un secondo conto (caso 290).
+    const ok = await run(() => api('/accounts', { method: 'POST', json: { name: acc.name, currency: acc.currency, initial_balance: initial, client_id: accKey.current } }), 'Conto aggiunto');
+    if (ok) { setAdding(false); setAcc({ name: '', currency: 'EUR', initial_balance: '' }); accKey.current = newClientId(); }
   };
 
   return (

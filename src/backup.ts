@@ -1,7 +1,7 @@
 // Backup locali: il file si compone e si legge qui nel browser, il server lavora a pagine.
 import { backupProblem, missingRefs, rollbackTarget, runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
 import { api, ApiError } from './api';
-import { pending, pendingEdits } from './outbox';
+import { outboxOwner, pending, pendingEdits } from './outbox';
 
 export const TABLE_ORDER = ['settings', 'accounts', 'categories', 'labels', 'rules', 'parsers', 'devices', 'transactions', 'transaction_labels', 'captures', 'favorites', 'capture_sources', 'budgets', 'trips', 'trip_items', 'recurring', 'card_settings', 'merchant_aliases'] as const;
 type Row = Record<string, unknown>;
@@ -158,7 +158,10 @@ export async function importBackup(b: Backup, mode: 'merge' | 'replace', onProgr
   if (mode === 'merge') return sendAll(b, onProgress);
   // Modifiche o spese ancora sul telefono partirebbero dopo e riscriverebbero quello che il backup ha appena rimesso
   // (caso 245): prima devono arrivare al server.
-  const waiting = pending().length + pendingEdits().length;
+  // Solo quelle di questo profilo: le modifiche di un altro account restano sue e non riscrivono questo (caso 303).
+  const me = outboxOwner();
+  const mine = (o?: string) => !o || o === me;
+  const waiting = pending().filter((p) => mine(p.owner)).length + pendingEdits().filter((e) => mine(e.owner)).length;
   if (waiting) throw new Error(`Import non iniziato, i tuoi dati non sono stati toccati. Ci ${waiting === 1 ? 'è una modifica' : `sono ${waiting} modifiche`} fatte senza rete ancora da inviare: aspetta che il server le riceva, poi riprova.`);
   onProgress('Copia di sicurezza dei dati attuali…');
   const before = await exportBackup(onProgress);

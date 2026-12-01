@@ -64,18 +64,28 @@ export function directionOf(text: string): Direction {
   const body = PAYMENT_WORDS.test(text) && parts.some((p) => !CASHBACK.test(p)) ? parts.filter((p) => !CASHBACK.test(p)).join('. ') : text;
   // «收款方» è il beneficiario di un pagamento, non un accredito (caso 218).
   const cjk = body.replace(/收款(方|人|商户|商家|单位)/g, '');
-  if (INCOME_WORDS.test(body) || INCOME_CJK.test(cjk)) return 'income';
+  // Il nome del negozio non decide il verso: «Hai pagato 24,00 EUR presso Salary Man Ramen» è una spesa (caso 298).
+  const shop = MERCHANT_RE.exec(body)?.[1];
+  const words = shop && PAYMENT_WORDS.test(body) ? body.replace(shop, ' ') : body;
+  if (INCOME_WORDS.test(words) || INCOME_CJK.test(cjk)) return 'income';
   if (CASHBACK.test(text) && !PAYMENT_WORDS.test(text)) return 'income';
   return 'expense';
 }
 // Operazioni non avvenute (casi 110): anche le forme flesse italiane (rifiutato, respinta, non riuscito, negato).
-const SKIP_WORDS = /\b(otp|codice di verifica|verification code|kode verifikasi|declined|rejected|rifiutat[aeio]?|respint[aeio]|non riuscit[aeio]|negat[aeio]|ditolak|gagal|failed)\b/i;
+const SKIP_WORDS = /\b(declined|rejected|rifiutat[aeio]?|respint[aeio]|non riuscit[aeio]|negat[aeio]|ditolak|gagal|failed)\b/i;
+// Annullati, da approvare o in attesa: non sono ancora soldi usciti o entrati (caso 297).
+const NOT_YET = /\b(cancell?ed|annullat[aeio]|not (?:been )?charged|non (?:è stat[ao] )?addebitat[aeio]|requires? your approval|awaiting (?:your )?approval|no money (?:has been|was) taken|(?:is|are|still) pending|in attesa di (?:approvazione|conferma|autorizzazione)|dibatalkan|menunggu (?:persetujuan|konfirmasi))\b/i;
+// Codici di verifica: un messaggio a sé. Il promemoria in fondo a una ricevuta («Non condividere mai il tuo OTP») non
+// toglie l'acquisto (caso 299): vale solo se il testo non dice anche che il pagamento è fatto.
+const SECURITY_CODE = /\b(otp|codice di verifica|verification code|kode verifikasi|kode otp)\b/i;
+const PAID = /\b(hai pagato|you paid|paid|pagato|spent|charged|addebitat[aoie]|berhasil|sukses|completed|riuscit[aoie]|eseguit[aoie]|effettuat[aoie])\b/i;
 // Rifiuti e addebiti non fatti in altre lingue e in cinese (caso 217); le parole accentate non hanno confini \b.
 const SKIP_INTL = /(?:^|[^\p{L}])(refus[ée]e?s?|rejet[ée]e?s?|[ée]chou[ée]e?|rechazad[ao]s?|denegad[ao]s?|fallid[ao]s?|abgelehnt|fehlgeschlagen|recusad[ao]s?|aucun d[ée]bit|ning[uú]n cargo)(?![\p{L}])/iu;
 const SKIP_CJK = /(支付失败|交易失败|扣款失败|付款失败|未扣款|已拒绝|被拒绝|交易关闭)/;
 // «password» da sola: un messaggio di sicurezza. In fondo a una ricevuta («Never share your password») non toglie il pagamento (caso 241).
 const PASSWORD_ONLY = (text: string) => /\bpassword\b/i.test(text) && !PAYMENT_WORDS.test(text) && !/\b(completed|riuscit|eseguit|completat|berhasil|sukses)/i.test(text);
-export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text) || PASSWORD_ONLY(text);
+export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text) || PASSWORD_ONLY(text)
+  || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text));
 const MERCHANT_RE =
   /(?:\b(?:a|at|to|presso|da|di|ke|pada|from|merchant:?)\s+)([A-Za-z0-9*][^\n,;]*?)(?=\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|pada|alle|at\s+\d)\b|[.,;\n]|$)/i;
 

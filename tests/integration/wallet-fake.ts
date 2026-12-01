@@ -84,6 +84,8 @@ export const V3_PAGES = Array.from({ length: 102 }, (_, i) => ({
   recordDate: new Date(Date.now() - (60 - i * 0.5) * 86400_000).toISOString(), recordType: 'expense', counterParty: i === 100 ? 'Sanitaria' : `Spesa ${i}`,
 })) as Array<Record<string, unknown>>;
 let pagesServed = 0;
+// I pagamenti tolti da Wallet restano tolti anche se si rilegge dall'inizio.
+const removedFor = new Set<string>();
 let pauseHits = 0;
 
 let slowHits = 0;
@@ -95,7 +97,9 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   const auth = String(req.headers.authorization ?? '');
   if (auth === 'Bearer wallet-sync') return send(409, { error: 'initial sync in progress' });
   const audit = auth === 'Bearer wallet-audit' || auth === 'Bearer wallet-pausa';
-  const v3pages = auth === 'Bearer wallet-v3-pagine';
+  const v3pages = auth === 'Bearer wallet-v3-pagine' || auth === 'Bearer wallet-v3-pagine11';
+  // «…pagine11»: fra le due pagine Wallet toglie 11 vecchi pagamenti già letti, più della sovrapposizione (caso 293).
+  const gone = (id: unknown) => auth === 'Bearer wallet-v3-pagine11' ? Number(String(id).slice(2)) >= 40 && Number(String(id).slice(2)) <= 50 : id === 'p-050';
   const v3 = auth === 'Bearer wallet-v3' || v3pages;
   if (auth !== 'Bearer wallet-ok' && auth !== 'Bearer wallet-lento' && !audit && !v3) return send(401, { error: 'unauthorized' });
   const url = new URL(req.url ?? '/', 'http://x');
@@ -118,8 +122,8 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
     const filters = url.searchParams.getAll('recordDate');
     // Come l'API vera: senza filtro sulla data solo gli ultimi 3 mesi.
     const conds = filters.length ? filters : [`gte.${new Date(Date.now() - 92 * 86400_000).toISOString()}`];
-    if (v3pages && offset > 0) pagesServed++;
-    let items = (v3pages ? V3_PAGES.filter((r) => !(r.id === 'p-050' && offset > 0)) : v3 ? V3.records : audit ? AUDIT.records as Array<Record<string, unknown>> : WALLET.records).filter((r) => conds.every((f) => {
+    if (v3pages && offset > 0) { pagesServed++; removedFor.add(auth); }
+    let items = (v3pages ? V3_PAGES.filter((r) => !(gone(r.id) && (offset > 0 || removedFor.has(auth)))) : v3 ? V3.records : audit ? AUDIT.records as Array<Record<string, unknown>> : WALLET.records).filter((r) => conds.every((f) => {
       const [op, v] = [f.slice(0, f.indexOf('.')), f.slice(f.indexOf('.') + 1)];
       const d = String(r.recordDate);
       return op === 'gte' ? d >= v : op === 'lt' ? d < v : op === 'lte' ? d <= v : op === 'gt' ? d > v : true;

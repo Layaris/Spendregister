@@ -2,6 +2,7 @@
 // Dati sintetici su Worker e D1 locali, cambi fissi (IDR 0,00005, SGD 0,7, USD 0,9, AED 0,25; CHF, VND e CNY senza cambio).
 import { describe, expect, it } from 'vitest';
 import { BASE, balances, Client, guest, items, phone, same } from './helpers';
+import { addFile, exportFile } from './helpers';
 
 const acc = async (c: Client, name: string, currency: string, initial: number) => (await c.post('/api/accounts', { name, currency, initial_balance: initial })).json.id as string;
 let sessions = 0;
@@ -50,35 +51,6 @@ describe('verifica 1 dic · correzioni del saldo', () => {
     expect((await c.post(`/api/accounts/${d}/adjust`, { balance: 450, currency: 'CHF' })).status).toBe(200);
   });
 });
-
-// Backup come lo fa l'app: tutte le tabelle a pagine; «Aggiungi» manda le righe a blocchi con le mappe degli id.
-const exportFile = async (c: Client) => {
-  const { RESTORE_ORDER } = await import('../../shared/restore');
-  const tables: Record<string, any[]> = {};
-  for (const t of RESTORE_ORDER) {
-    tables[t] = [];
-    for (let after = 0; ;) {
-      const r = (await c.get(`/api/backup/export?table=${t}&after=${after}&limit=1000`)).json;
-      tables[t].push(...r.rows);
-      if (r.next == null) break;
-      after = r.next;
-    }
-  }
-  return { format: 'ledgy-backup', version: 1, exported_at: new Date().toISOString(), tables };
-};
-const addFile = async (c: Client, b: { tables: Record<string, any[]> }) => {
-  const { RESTORE_ORDER } = await import('../../shared/restore');
-  expect((await c.post('/api/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 })).status).toBe(200);
-  const maps: Record<string, Record<string, string>> = {};
-  for (const table of RESTORE_ORDER) {
-    const rows = b.tables[table] ?? [];
-    for (let i = 0; i < rows.length; i += 200) {
-      const r = await c.post('/api/backup/import/chunk', { mode: 'merge', table, rows: rows.slice(i, i + 200), maps });
-      expect(r.status).toBe(200);
-      if (r.json.map) maps[table] = { ...(maps[table] ?? {}), ...r.json.map };
-    }
-  }
-};
 
 describe('verifica 1 dic · backup', () => {
   it('202 · due conti diversi con lo stesso nome nel file restano due conti (90 € e 180 €)', async () => {

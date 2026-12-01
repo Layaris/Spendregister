@@ -39,7 +39,16 @@ export function TxDetail({ id }: { id: string }) {
     });
   }, [t]);
 
-  if (!t) return <div className="stack"><TopBar /><ErrorBox error={error} />{!error && <Loading />}</div>;
+  // Passando a un altro movimento (es. la seconda quota) i dati mostrati sono ancora quelli di prima finché il nuovo non
+  // arriva: niente campi né salvataggi su quelli, e le modifiche non salvate non passano all'altro (caso 307: 35 € finivano
+  // sulla prima quota). La spesa in attesa che diventa vera è lo stesso movimento.
+  const lastId = useRef(id);
+  if (lastId.current !== id) {
+    if (!lastId.current.startsWith('attesa-')) dirty.current.clear();
+    lastId.current = id;
+  }
+  const stale = !!t && t.id !== id && !id.startsWith('attesa-');
+  if (!t || stale) return <div className="stack"><TopBar /><ErrorBox error={error} />{!error && <Loading />}</div>;
 
   const save = async (patch: Record<string, unknown>, msg = 'Salvato') => {
     setErr(null);

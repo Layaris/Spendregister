@@ -81,3 +81,32 @@ export async function same(c: Client, path: string) {
   expect(local).toEqual(server);
   return server;
 }
+
+// Backup come lo fa l'app: tutte le tabelle a pagine; «Aggiungi» manda le righe a blocchi con le mappe degli id.
+export const exportFile = async (c: Client) => {
+  const { RESTORE_ORDER } = await import('../../shared/restore');
+  const tables: Record<string, any[]> = {};
+  for (const t of RESTORE_ORDER) {
+    tables[t] = [];
+    for (let after = 0; ;) {
+      const r = (await c.get(`/api/backup/export?table=${t}&after=${after}&limit=1000`)).json;
+      tables[t].push(...r.rows);
+      if (r.next == null) break;
+      after = r.next;
+    }
+  }
+  return { format: 'ledgy-backup', version: 1, exported_at: new Date().toISOString(), tables };
+};
+export const addFile = async (c: Client, b: { tables: Record<string, any[]> }) => {
+  const { RESTORE_ORDER } = await import('../../shared/restore');
+  expect((await c.post('/api/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 })).status).toBe(200);
+  const maps: Record<string, Record<string, string>> = {};
+  for (const table of RESTORE_ORDER) {
+    const rows = b.tables[table] ?? [];
+    for (let i = 0; i < rows.length; i += 200) {
+      const r = await c.post('/api/backup/import/chunk', { mode: 'merge', table, rows: rows.slice(i, i + 200), maps });
+      expect(r.status).toBe(200);
+      if (r.json.map) maps[table] = { ...(maps[table] ?? {}), ...r.json.map };
+    }
+  }
+};

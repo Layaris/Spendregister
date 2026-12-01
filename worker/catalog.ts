@@ -87,15 +87,29 @@ catalogApi.get('/bootstrap', async (c) => {
 });
 
 catalogApi.post('/accounts', async (c) => {
-  const b = await body<{ name?: string; type?: string; currency?: string; initial_balance?: number; color?: string }>(c);
+  const b = await body<{ name?: string; type?: string; currency?: string; initial_balance?: number; color?: string; client_id?: string }>(c);
   if (!b.name?.trim()) bad('Nome del conto mancante');
   const currency = (b.currency ?? 'EUR').toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
-  // Doppio tocco o risposta persa: lo stesso conto creato da meno di un minuto è quello (caso 233: due conti da €1.000).
-  const pos = (await c.env.DB.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM accounts WHERE user_id = ?').bind(uid(c)).first<{ p: number }>())?.p ?? 1;
-  const r = await createOnce(c.env.DB, 'accounts', newId('acc'), uid(c),
-    { name: b.name.trim().slice(0, 80), currency, initial_balance: roundMilli(toMilli(b.initial_balance ?? 0), currency), type: b.type ?? 'general' },
-    { color: b.color ?? null, position: pos });
+  const db = c.env.DB;
+  const u = uid(c);
+  const pos = (await db.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM accounts WHERE user_id = ?').bind(u).first<{ p: number }>())?.p ?? 1;
+  const fields = { name: b.name.trim().slice(0, 80), currency, initial_balance: roundMilli(toMilli(b.initial_balance ?? 0), currency), type: b.type ?? 'general' };
+  // Codice del modulo (`client_id`): lo stesso modulo rimandato, anche dopo minuti, è lo stesso conto (caso 290: risposta
+  // persa e nuovo tocco dopo 65 secondi, due conti da 1.000 €). Una sola istruzione, vale anche per due invii insieme.
+  if (b.client_id && /^[A-Za-z0-9-]{8,64}$/.test(b.client_id)) {
+    const ext = `app:${b.client_id}`;
+    const id = newId('acc');
+    const done = await db.prepare(`INSERT INTO accounts (id, user_id, name, currency, initial_balance, type, color, position, external_id, created_at)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ?) RETURNING id`)
+      .bind(id, u, fields.name, fields.currency, fields.initial_balance, fields.type, b.color ?? null, pos, ext, nowIso(), u, `% ${ext} %`).all<{ id: string }>();
+    if (done.results.length) return c.json({ id }, 201);
+    const prev = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ?").bind(u, `% ${ext} %`).first<{ id: string }>();
+    return c.json({ id: prev?.id ?? id, repeated: true }, 200);
+  }
+  // Senza codice (app vecchie): lo stesso conto creato da meno di un minuto è quello (caso 233). Mai uno archiviato:
+  // archiviato e ricreato subito deve dare un conto attivo (caso 290).
+  const r = await createOnce(db, 'accounts', newId('acc'), u, { ...fields, archived: 0 }, { color: b.color ?? null, position: pos });
   return c.json({ id: r.id, ...(r.repeated ? { repeated: true } : {}) }, r.repeated ? 200 : 201);
 });
 

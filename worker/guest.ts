@@ -112,6 +112,9 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     const nameKey = (r: Named) => `${norm(r.name)}|${r.currency ?? ''}`;
     const names = new Map(aRows.map((r) => [nameKey(r), r.id]));
     const map = new Map<string, string>();
+    // Un conto dell'account riceve al massimo un conto dell'ospite: due «Banca» dell'ospite non finiscono nello stesso
+    // conto (caso 292: tre spese e un saldo iniziale solo). Le etichette invece si uniscono tutte per nome.
+    const taken = new Set<string>();
     for (const r of gRows) {
       const same = swap(r.id, g, a);
       const twin = aRows.find((x) => x.id === same);
@@ -119,8 +122,9 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
       // Il conto iniziale si unisce solo se ha ancora lo stesso nome: rinominati in «Cassa famiglia» e «Cassa personale»
       // sono due conti (caso 244: il saldo iniziale dell'ospite, €500, spariva).
       const sameName = !r.currency || (twin && nameKey(twin) === nameKey(r));
-      const target = (same !== r.id && ids.has(same) && sameCur && sameName ? same : null) ?? names.get(nameKey(r));
-      if (target) map.set(r.id, target);
+      const found = (same !== r.id && ids.has(same) && sameCur && sameName ? same : null) ?? names.get(nameKey(r));
+      const target = found && !(table === 'accounts' && taken.has(found)) ? found : undefined;
+      if (target) { map.set(r.id, target); taken.add(target); }
       else stmts.push(db.prepare(`UPDATE ${table} SET user_id = ? WHERE id = ?`).bind(a, r.id));
     }
     return map;

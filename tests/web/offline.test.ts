@@ -302,4 +302,15 @@ describe('ripristino con modifiche in attesa', () => {
     await expect(importBackup({ format: 'ledgy-backup', version: 1, exported_at: 'x', tables: {} } as any, 'replace')).rejects.toThrow('fatte senza rete ancora da inviare');
     expect(calls.filter((c) => c.path.startsWith('/backup/import'))).toEqual([]);
   });
+  it('303 · la modifica in coda di un altro profilo non ferma il ripristino di questo', async () => {
+    const ob = await import('../../src/outbox');
+    const { importBackup } = await import('../../src/backup');
+    ob.setOutboxOwner('usr_a');
+    ob.queueEdit('tx_a', { note: 'di A' });
+    ob.setOutboxOwner('usr_b');
+    handler = () => ({ status: 200, body: { rows: [], next: null } });
+    const err = await importBackup({ format: 'ledgy-backup', version: 1, exported_at: 'x', tables: {} } as any, 'replace').catch((e: Error) => e);
+    expect(String((err as Error | undefined)?.message ?? '')).not.toContain('fatte senza rete');
+    expect(ob.pendingEdits()).toHaveLength(1); // resta per A
+  });
 });

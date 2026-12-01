@@ -87,9 +87,10 @@ describe('verifica 1 dic (4) · Wallet', () => {
       expect((await items(c)).filter((t) => t.currency === 'CHF')).toHaveLength(1);
     }
   });
-  it('252 · un pagamento annullato in Wallet fra due pagine non fa saltare la spesa successiva', async () => {
+  // 293: undici pagamenti tolti fra le due pagine, più della sovrapposizione.
+  it.each([['252 · un pagamento', 'wallet-v3-pagine'], ['293 · undici pagamenti', 'wallet-v3-pagine11']])('%s annullati in Wallet fra due pagine non fanno saltare la spesa successiva', async (_n, token) => {
     const c = await guest();
-    await run(c, 'wallet-v3-pagine', { 'v3-chf': 'new' });
+    await run(c, token, { 'v3-chf': 'new' });
     const list = await items(c);
     expect(list.some((t) => t.merchant === 'Sanitaria')).toBe(true);
   });

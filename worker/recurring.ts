@@ -161,8 +161,9 @@ const shiftDay = (d: string, n: number) => new Date(Date.parse(`${d}T12:00:00Z`)
 async function paymentsNear(db: D1Database, userId: string, from: string, to: string, recId: string) {
   const { results } = await db.prepare(`SELECT ${OCC}, source, external_id FROM transactions INDEXED BY tx_user_occurred
       WHERE user_id = ? AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at >= ? AND occurred_at < ?
-        AND (external_id IS NULL OR external_id NOT LIKE 'rec:%' OR external_id LIKE ?)`)
-    .bind(userId, from, to, `rec:${recId}:%`).all<Occurrence & { group: string; source: string; external_id: string | null }>();
+        AND (external_id IS NULL OR external_id NOT LIKE 'rec:%' OR external_id LIKE ?
+          OR NOT EXISTS (SELECT 1 FROM recurring o WHERE o.user_id = ?1 AND o.id <> ?5 AND external_id LIKE 'rec:' || o.id || ':%'))`)
+    .bind(userId, from, to, `rec:${recId}:%`, recId).all<Occurrence & { group: string; source: string; external_id: string | null }>();
   return groupOccurrences(results);
 }
 
@@ -187,14 +188,15 @@ export async function runRecurring(env: Env): Promise<number> {
       const { results: mine } = await db.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
           WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
         .bind(r.user_id, r.merchant, today).all<Occurrence & { group: string }>();
-      const own = groupOccurrences(mine).filter((o) => similarAmount(o, r, SAME_PAYMENT));
+      const own = groupOccurrences(mine).filter((o) => similarAmount(o, r, SAME_PAYMENT) && (!r.account_id || !o.account_id || o.account_id === r.account_id));
       const lastDay = own.length ? own[own.length - 1].day : null;
       let due = firstDue(r.period, every, lastDay, r.last_date, r.day);
       // Al massimo 3 giri arretrati (es. server fermo): non si riempie lo storico di colpo.
       for (let i = 0; i < 3 && due && due <= today; i++) {
         const near = await paymentsNear(db, r.user_id, shiftDay(due, -w), shiftDay(due, w + 1), r.id);
         const following = nextDate(due, r.period, every, domFor(r.last_date, due, r.period, r.day));
-        if (near.some((t) => sameMerchant(t.merchant, r.merchant) && similarAmount(t, r, SAME_PAYMENT))) {
+        // Un pagamento dallo stesso negozio ma da un altro conto è un altro pagamento: la rata del suo conto resta (caso 288).
+        if (near.some((t) => sameMerchant(t.merchant, r.merchant) && similarAmount(t, r, SAME_PAYMENT) && (!r.account_id || !t.account_id || t.account_id === r.account_id))) {
           // Già pagata (con un nome un po' diverso): questo giro è fatto, la prossima si conta da qui.
           await db.prepare('UPDATE recurring SET last_date = ?, updated_at = ? WHERE id = ?').bind(following, nowIso(), r.id).run();
         } else {
@@ -254,14 +256,17 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
   const { results } = await db.prepare(`SELECT ${OCC}, id, external_id, split_group, account_id FROM transactions INDEXED BY tx_user_occurred
       WHERE user_id = ? AND source = 'recurring' AND deleted_at IS NULL AND occurred_at >= ? AND occurred_at < ? ORDER BY occurred_at`)
     .bind(userId, shiftDay(day, -5), shiftDay(day, 6)).all<Occurrence & { group: string; id: string; external_id: string | null; split_group: string | null; account_id: string | null }>();
-  const recs = new Map((await db.prepare('SELECT id, merchant, amount_eur, amount, currency, period, every, category_id, account_id FROM recurring WHERE user_id = ?').bind(userId)
-    .all<{ id: string; merchant: string; amount_eur: number; amount: number | null; currency: string | null; period: Period; every: number; category_id: string | null; account_id: string | null }>()).results.map((r) => [r.id, r]));
+  const recs = new Map((await db.prepare('SELECT id, merchant, amount_eur, amount, currency, period, every, category_id, account_id, auto_add FROM recurring WHERE user_id = ?').bind(userId)
+    .all<{ id: string; merchant: string; amount_eur: number; amount: number | null; currency: string | null; period: Period; every: number; category_id: string | null; account_id: string | null; auto_add: number }>()).results.map((r) => [r.id, r]));
   let twin: (typeof results)[number] | undefined;
   for (const key of new Set(results.map((x) => x.group))) {
     const parts = results.filter((x) => x.group === key);
     const whole = groupOccurrences(parts)[0];
     const first = parts[0];
-    const rec = first.external_id?.startsWith('rec:') ? recs.get(first.external_id.split(':')[1]) : undefined;
+    // Rate vecchie portate da un backup prima del caso 287 hanno l'id della ricorrente dell'altro profilo: si riconosce
+    // dal negozio, se una sola ricorrente automatica corrisponde.
+    const byName = [...recs.values()].filter((r) => r.auto_add && sameMerchant(r.merchant, first.merchant ?? ''));
+    const rec = first.external_id?.startsWith('rec:') ? recs.get(first.external_id.split(':')[1]) ?? (byName.length === 1 ? byName[0] : undefined) : undefined;
     if (!rec) continue;
     if (rec.account_id && t.account_id && rec.account_id !== t.account_id) continue;
     if (opts.chosenCategory && t.category_id && rec.category_id && t.category_id !== rec.category_id) continue;
@@ -279,7 +284,16 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
       // Una divisione senza categorie non dice niente da conservare: la spesa vera resta intera (caso 81).
       .filter((_, __, all) => all.some((p) => p.category_id))
     : [];
+  // Nota ed etichette scritte sulla rata passano alla spesa vera, prima che la rata si tolga (caso 301: «Pratica rimborso
+  // n. 25» ed «Rimborsabile» sparivano). La nota della spesa vera, se c'è, resta.
+  const twinRows = twin.split_group ? `SELECT id FROM transactions WHERE user_id = ?1 AND split_group = ?2 AND deleted_at IS NULL` : `SELECT ?2`;
   const stmts: D1PreparedStatement[] = [
+    db.prepare(`UPDATE transactions SET note = (SELECT r.note FROM transactions r WHERE r.id IN (${twinRows}) AND r.note IS NOT NULL AND r.note <> '' AND r.note <> 'Registrata da sola (spesa ricorrente)' ORDER BY r.created_at LIMIT 1), updated_at = ?4
+        WHERE id = ?3 AND user_id = ?1 AND (note IS NULL OR note = '')
+          AND EXISTS (SELECT 1 FROM transactions r WHERE r.id IN (${twinRows}) AND r.note IS NOT NULL AND r.note <> '' AND r.note <> 'Registrata da sola (spesa ricorrente)')`)
+      .bind(userId, twin.split_group ?? twin.id, t.id, now),
+    db.prepare(`INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ?3, label_id FROM transaction_labels WHERE transaction_id IN (${twinRows})`)
+      .bind(userId, twin.split_group ?? twin.id, t.id),
     db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ?, note = 'Sostituita dalla spesa vera' WHERE user_id = ? AND deleted_at IS NULL AND ${twin.split_group ? 'split_group = ?' : 'id = ?'}`)
       .bind(now, now, userId, twin.split_group ?? twin.id),
   ];
