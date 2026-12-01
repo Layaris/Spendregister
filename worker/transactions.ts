@@ -870,6 +870,12 @@ transactionsApi.post('/:id/unsplit', async (c) => {
     .bind(userId, ...parts.map((p) => p.id)).all<{ transaction_id: string; t: string }>()).results;
   const tripOf = new Map(trips.map((r) => [r.transaction_id, r.t]));
   if (new Set(parts.map((p) => tripOf.get(p.id) ?? '')).size > 1) bad('Le parti sono in viaggi diversi: mettile nello stesso viaggio (o toglile) prima di riunirle');
+  // Note o etichette diverse fra le parti: riunendo si perderebbero quelle delle altre (caso 249: «Rimborsabile» su €40).
+  const extra = (await db.prepare(`SELECT t.id, COALESCE(t.note, '') AS note, (SELECT group_concat(label_id) FROM (SELECT label_id FROM transaction_labels WHERE transaction_id = t.id ORDER BY label_id)) AS labels
+      FROM transactions t WHERE t.user_id = ? AND t.split_group = ? AND t.deleted_at IS NULL`).bind(userId, row.split_group).all<{ id: string; note: string; labels: string | null }>()).results;
+  if (new Set(extra.map((p) => p.note)).size > 1 || new Set(extra.map((p) => p.labels ?? '')).size > 1) {
+    bad('Le parti hanno note o etichette diverse: rendile uguali (o toglile) prima di riunirle');
+  }
   const keep = parts.find((p) => p.id === row.split_group) ?? parts[0];
   const amount = parts.reduce((a, p) => a + p.amount, 0);
   // Una parte senza cambio: il totale in euro non si conosce, resta da rivedere (caso 171: −100 CHF confermati a −63 €).

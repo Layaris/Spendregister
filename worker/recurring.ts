@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { domFor, firstDue, groupOccurrences, matchWindowDays, nextDate, recurringView, SAME_PAYMENT, similarAmount, type Occurrence, type Period, type SavedRecurring } from '../shared/recurring';
 import { sameMerchant } from '../shared/merchants';
 import { normalizePostedAt, zonedIso } from '../shared/time';
-import { bad, body, newId, notFound, nowIso, uid, type AppEnv, type Env } from './lib';
+import { bad, body, HttpError, newId, notFound, nowIso, uid, type AppEnv, type Env } from './lib';
 import { activeAccount, defaultAccountId, FX_MISSING, insertTransaction, splitStatements, type TxRow } from './transactions';
 import { roundMilli } from '../shared/money';
 
@@ -43,7 +43,7 @@ const everyOf = (v: unknown) => { const n = Math.round(Number(v ?? 1)); return n
  * Una sola per negozio, senza distinguere maiuscole (caso 69).
  */
 recurringApi.post('/', async (c) => {
-  const b = await body<{ merchant?: string; period?: Period; every?: number; amount_eur?: number; category_id?: string | null; status?: 'confirmed' | 'dismissed'; next_date?: string;
+  const b = await body<{ new?: boolean; merchant?: string; period?: Period; every?: number; amount_eur?: number; category_id?: string | null; status?: 'confirmed' | 'dismissed'; next_date?: string;
     auto_add?: boolean; account_id?: string | null; amount?: number | null; currency?: string | null }>(c);
   const db = c.env.DB;
   const u = uid(c);
@@ -55,6 +55,11 @@ recurringApi.post('/', async (c) => {
   const existing = (await db.prepare('SELECT merchant FROM recurring WHERE user_id = ?').bind(u).all<{ merchant: string }>()).results
     .find((r) => r.merchant.trim().toLocaleLowerCase() === merchant.toLocaleLowerCase());
   if (existing) merchant = existing.merchant;
+  // «Aggiungi» di una ricorrente nuova con il nome di una già confermata: non si sovrascrive il primo contratto
+  // (caso 251: due utenze dello stesso fornitore, restava solo la seconda).
+  if (b.new && existing && (await db.prepare("SELECT 1 FROM recurring WHERE user_id = ? AND merchant = ? AND status = 'confirmed'").bind(u, existing.merchant).first())) {
+    throw new HttpError(409, `C'è già una spesa ricorrente «${existing.merchant}»: per un secondo contratto dai un nome diverso (es. «${existing.merchant} Studio»), oppure modifica quella che c'è`);
+  }
   const anchor = typeof b.next_date === 'string' && DAY.test(b.next_date) ? b.next_date : null;
   const status = b.status === 'dismissed' ? 'dismissed' : 'confirmed';
   const amount = Math.round(Number(b.amount_eur));

@@ -136,7 +136,7 @@ describe('verifica 1 dic (4) · regole', () => {
     c.post('/api/rules', { name, definition: { conditions: [{ field: 'merchant', op: 'equals', value: merchant }], actions, ...extra } });
   const apply = async (c: Client, id: string, version?: string) => {
     let changed = 0;
-    for (let after: number | null = 0; after != null;) { const r = (await c.post(`/api/rules/${id}/apply`, { after, version })).json; changed += r.changed ?? 0; after = r.next; }
+    for (let after: number | null = 0; after != null;) { const r: any = (await c.post(`/api/rules/${id}/apply`, { after, version })).json; changed += r.changed ?? 0; after = r.next; }
     return changed;
   };
   it('270 · «CAFFÈ LARGO»: la regola su «caffè largo» vale anche sullo storico', async () => {

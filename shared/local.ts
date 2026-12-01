@@ -9,7 +9,7 @@ import { balanceRange, balanceSeries } from './balance';
 import { civilToday, periodForecast, previousPeriod, zonedIso } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { countryOf, staysOf, type DayRow } from './countries';
-import { findDuplicates, silentDevices, type Alert } from './insights';
+import { budgetAlert, findDuplicates, silentDevices, type Alert } from './insights';
 import { groupOccurrences, recurringView, type Period } from './recurring';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -578,11 +578,12 @@ export class LocalDb {
       if (feeTotal >= 1000) out.alerts.push({ id: `fees:${today.slice(0, 7)}`, kind: 'fees', amount: feeTotal, cards: fees.filter((f) => f.card) });
       const budget = this.budgetView(today.slice(0, 7), today);
       for (const b of budget.categories) {
-        if (b.pct >= 80) out.alerts.push({ id: `budget:${b.category_id}:${today.slice(0, 7)}:${b.pct >= 100 ? 100 : 80}`, kind: 'budget', amount: b.left, category_id: b.category_id, pct: b.pct });
+        const a = budgetAlert(b.category_id, b.spent, b.amount, b.left, today.slice(0, 7));
+        if (a) out.alerts.push(a);
       }
       if (budget.total && budget.total.amount > 0) {
-        const p = Math.round((budget.total.spent / budget.total.amount) * 100);
-        if (p >= 80) out.alerts.push({ id: `budget:*:${today.slice(0, 7)}:${p >= 100 ? 100 : 80}`, kind: 'budget', amount: budget.total.left, category_id: '*', pct: p });
+        const a = budgetAlert('*', budget.total.spent, budget.total.amount, budget.total.left, today.slice(0, 7));
+        if (a) out.alerts.push(a);
       }
     }
     if (features.forecast) {

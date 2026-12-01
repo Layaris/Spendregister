@@ -355,7 +355,13 @@ catalogApi.delete('/categories/:id', async (c) => {
   const now = nowIso();
   stmts.push(db.prepare(`UPDATE favorites SET category_id = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, u, ...gone));
   stmts.push(db.prepare(`UPDATE recurring SET category_id = ?, updated_at = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, now, u, ...gone));
-  if (into) stmts.push(db.prepare(`UPDATE OR IGNORE budgets SET category_id = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, u, ...gone));
+  // Gli stanziamenti delle categorie eliminate si sommano a quello della destinazione: nessuno si perde (caso 254:
+  // gruppo €150, figlia €250 e destinazione €100 diventavano €100 invece di €500).
+  if (into) {
+    const moved = (await db.prepare(`SELECT COALESCE(SUM(amount), 0) AS s, COUNT(*) AS n FROM budgets WHERE user_id = ? AND category_id IN (${marks})`).bind(u, ...gone).first<{ s: number; n: number }>());
+    if (moved?.n) stmts.push(db.prepare(`INSERT INTO budgets (user_id, category_id, amount, updated_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT (user_id, category_id) DO UPDATE SET amount = budgets.amount + excluded.amount, updated_at = excluded.updated_at`).bind(u, into, moved.s, now));
+  }
   stmts.push(db.prepare(`DELETE FROM budgets WHERE user_id = ? AND category_id IN (${marks})`).bind(u, ...gone));
   const choices = (await db.prepare(`SELECT id, review_choices FROM transactions WHERE user_id = ? AND review_choices IS NOT NULL AND deleted_at IS NULL`).bind(u).all<{ id: string; review_choices: string }>()).results;
   for (const t of choices) {

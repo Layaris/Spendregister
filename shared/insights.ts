@@ -37,3 +37,14 @@ export function silentDevices(devs: Array<{ name: string; last_capture_at: strin
   }
   return out;
 }
+
+/**
+ * Avviso di un budget: le soglie sugli importi veri, non sulla percentuale arrotondata (caso 259: €9.951 su €10.000
+ * diceva «superato» con €49 ancora disponibili, e l'80% scattava a 79,51%). «Superato» solo oltre l'importo.
+ */
+export function budgetAlert(categoryId: string, spent: number, amount: number, left: number, month: string): Alert | null {
+  if (!(amount > 0) || spent * 100 < amount * 80) return null;
+  const over = spent > amount;
+  const pct = over ? Math.round((spent / amount) * 100) : Math.min(99, Math.floor((spent / amount) * 100));
+  return { id: `budget:${categoryId}:${month}:${over ? 100 : 80}`, kind: 'budget', amount: left, category_id: categoryId, pct };
+}

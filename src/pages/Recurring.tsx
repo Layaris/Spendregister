@@ -133,7 +133,7 @@ function AddRecurring({ onDone }: { onDone: () => void }) {
     const [period, every] = f.freq.split(':');
     try {
       await api('/recurring', { method: 'POST', json: {
-        merchant: f.merchant.trim(), period, every: Number(every), amount_eur: fromDisplay(Math.round(v.value * 1000)), amount: Math.round(v.value * 1000), currency: displayCurrency(),
+        new: true, merchant: f.merchant.trim(), period, every: Number(every), amount_eur: fromDisplay(Math.round(v.value * 1000)), amount: Math.round(v.value * 1000), currency: displayCurrency(),
         category_id: f.category, next_date: f.next, status: 'confirmed', auto_add: f.auto, account_id: f.auto ? f.account : null,
       } });
       store.toast(`${f.merchant.trim()}: aggiunta`);

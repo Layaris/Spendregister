@@ -6,7 +6,7 @@ import { budgetView } from './budgets';
 import { getTimeZone, uid, type AppEnv } from './lib';
 import { zonedIso } from '../shared/time';
 import { seedId } from './seed';
-import { findDuplicates, silentDevices, type Alert } from '../shared/insights';
+import { budgetAlert, findDuplicates, silentDevices, type Alert } from '../shared/insights';
 export { findDuplicates, type Alert };
 
 export const insightsApi = new Hono<AppEnv>();
@@ -62,11 +62,12 @@ insightsApi.get('/', async (c) => {
       out.alerts.push({ id: `fees:${today.slice(0, 7)}`, kind: 'fees', amount: feeTotal, cards: fees.results.filter((f) => f.card) });
     }
     for (const b of budget.categories) {
-      if (b.pct >= 80) out.alerts.push({ id: `budget:${b.category_id}:${today.slice(0, 7)}:${b.pct >= 100 ? 100 : 80}`, kind: 'budget', amount: b.left, category_id: b.category_id, pct: b.pct });
+      const a = budgetAlert(b.category_id, b.spent, b.amount, b.left, today.slice(0, 7));
+      if (a) out.alerts.push(a);
     }
     if (budget.total && budget.total.amount > 0) {
-      const p = Math.round((budget.total.spent / budget.total.amount) * 100);
-      if (p >= 80) out.alerts.push({ id: `budget:*:${today.slice(0, 7)}:${p >= 100 ? 100 : 80}`, kind: 'budget', amount: budget.total.left, category_id: '*', pct: p });
+      const a = budgetAlert('*', budget.total.spent, budget.total.amount, budget.total.left, today.slice(0, 7));
+      if (a) out.alerts.push(a);
     }
   }
 

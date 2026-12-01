@@ -126,14 +126,16 @@ function RemoveDialog({ item, items, onClose, onConfirm }: { item: Item; items: 
         <p style={{ margin: 0 }}>
           {kids.length > 0 && <>Spariscono anche le sue {kids.length} sottocategorie. </>}
           {total > 0 ? <>I suoi {total} movimenti non si cancellano: scegli dove spostarli.</> : 'Non ha movimenti.'}
+          {' '}Budget, preferiti e spese ricorrenti di questa categoria passano a quella che scegli (i budget si sommano); senza scelta restano senza categoria e i budget si tolgono.
         </p>
-        {total > 0 && <CategorySelect value={into} onChange={setInto} kind={item.kind} />}
+        {/* Anche senza movimenti: budget, preferiti e ricorrenti hanno bisogno di una destinazione (caso 260). */}
+        <CategorySelect value={into} onChange={setInto} kind={item.kind} />
         {into && (into === item.id || kids.some((k) => k.id === into)) && <p className="error" style={{ margin: 0 }}>Scegli una categoria diversa da quella che elimini.</p>}
         <div className="row" style={{ gap: 8 }}>
           <button className="btn grow" onClick={onClose}>Annulla</button>
           <button className="btn grow" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
             disabled={!!into && (into === item.id || kids.some((k) => k.id === into))} onClick={() => onConfirm(into)}>
-            {total > 0 && !into ? 'Elimina, movimenti senza categoria' : 'Elimina'}
+            {!into ? (total > 0 ? 'Elimina, movimenti senza categoria' : 'Elimina senza spostare') : 'Elimina e sposta'}
           </button>
         </div>
       </div>
