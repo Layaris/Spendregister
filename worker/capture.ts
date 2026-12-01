@@ -14,7 +14,7 @@ import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource } from './cards';
 import { accountInfo } from './auth';
 import { seedId } from './seed';
-import { categoryFromWords, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, type NewTx } from './transactions';
+import { activeAccount, ARCHIVED_TARGET, categoryFromWords, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, type NewTx } from './transactions';
 
 interface CapturePayload {
   text?: string;
@@ -177,10 +177,15 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   // Carta e conto imparati per questa fonte (titolo o app), altrimenti il nome dell'app se si conosce.
   const key = sourceKey(p.app, p.title);
   const precise = titleKey(p.app, p.title);
-  const source = precise
+  // Prima quello imparato per questo telefono: due iPhone con la stessa banca (stesso titolo) ma carte diverse vanno ognuno
+  // sul suo conto (caso 253: entrambi finivano su Lavoro).
+  const byDevice = deviceId && (precise || key)
+    ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, `dev:${deviceId}|${precise ?? key}`).first<{ card: string | null; account_id: string | null }>()
+    : null;
+  const source = byDevice ?? (precise
     ? (await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, precise).first<{ card: string | null; account_id: string | null }>())
       ?? (key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null)
-    : key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null;
+    : key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null);
   // Ordine: carta scritta dall'utente per questa fonte ('' = nessuna carta, scelta), poi il lettore per banca, poi l'app.
   const card = source && source.card != null ? source.card || null : parsed.bank ?? appLabel(p.app);
 
@@ -237,7 +242,11 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const near = [...wholes.values()];
   const twin = near.find((n) => !distinct(n) && isLikelyDuplicate(n, { amount, currency: parsed.currency, merchant_raw: merchantRaw, occurred_at: occurred }));
 
+  // Conto imparato (fonte o regola) ma archiviato: la spesa va sul conto principale e si chiede di controllare (caso 236).
+  const wantedAccount = rules.account_id ?? source?.account_id ?? null;
+  const chosenAccount = await activeAccount(db, userId, wantedAccount);
   const reasons: string[] = [];
+  if (wantedAccount && !chosenAccount) reasons.push(ARCHIVED_TARGET);
   if (twin) reasons.push('Possibile doppione');
   if (rules.ask) reasons.push('Scegli la categoria');
   if (parsed.ambiguous) reasons.push('Separatore ambiguo');
@@ -251,7 +260,8 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   // Non è una spesa: la spesa vera arriva quando si pagano i contanti. Si spegne in Funzioni (atm_transfer).
   if (parsed.direction !== 'income' && category === seedId('cat_fin_atm', userId) && (await accountInfo(db, userId)).features.atm_transfer) {
     const cash = await cashAccountFor(db, userId, parsed.currency);
-    const learned = rules.account_id ?? source?.account_id ?? null;
+    const wanted = rules.account_id ?? source?.account_id ?? null;
+    const learned = await activeAccount(db, userId, wanted);
     // Conto da cui si preleva: mai lo stesso contante in cui entrano i soldi (caso 52). Se non si sa, si chiede.
     const fallback = await defaultAccountId(db, userId);
     const from = learned && learned !== cash ? learned : fallback && fallback !== cash && !learned ? fallback : null;
@@ -277,7 +287,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
 
   const txId = await insertTransaction(db, userId, {
     type: parsed.direction === 'income' ? 'income' : 'expense',
-    account_id: rules.account_id ?? source?.account_id ?? (await defaultAccountId(db, userId)),
+    account_id: chosenAccount ?? (await defaultAccountId(db, userId)),
     amount, currency: parsed.currency, occurred_at: occurred,
     merchant_raw: merchantRaw, merchant: finalMerchant, category_id: category,
     nature: rules.nature ?? null, card, source: 'capture', status,
@@ -310,10 +320,14 @@ async function cashAccountFor(db: D1Database, userId: string, currency: string):
   const row = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND type = 'cash' AND currency = ? AND archived = 0 ORDER BY position, created_at LIMIT 1")
     .bind(userId, currency).first<{ id: string }>();
   if (row) return row.id;
-  const id = newId('acc');
-  await db.prepare("INSERT INTO accounts (id, user_id, name, type, currency, initial_balance, position, created_at) VALUES (?, ?, ?, 'cash', ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM accounts WHERE user_id = ?), ?)")
-    .bind(id, userId, `Contanti ${currency}`, currency, userId, nowIso()).run();
-  return id;
+  // Creato solo se manca ancora, in un'unica istruzione: due primi prelievi in parallelo non creano due portafogli (caso 237).
+  await db.prepare(`INSERT INTO accounts (id, user_id, name, type, currency, initial_balance, position, created_at)
+      SELECT ?, ?, ?, 'cash', ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM accounts WHERE user_id = ?), ?
+      WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE user_id = ? AND type = 'cash' AND currency = ? AND archived = 0)`)
+    .bind(newId('acc'), userId, `Contanti ${currency}`, currency, userId, nowIso(), userId, currency).run();
+  const made = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND type = 'cash' AND currency = ? AND archived = 0 ORDER BY position, created_at LIMIT 1")
+    .bind(userId, currency).first<{ id: string }>();
+  return made!.id;
 }
 
 /** Ingresso pubblico per i telefoni: /api/in/<token>. Accetta JSON o testo semplice. */

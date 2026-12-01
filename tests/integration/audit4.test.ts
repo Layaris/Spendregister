@@ -130,3 +130,150 @@ describe('verifica 1 dic (4) · modifiche contemporanee', () => {
     }
   });
 });
+
+describe('verifica 1 dic (4) · regole', () => {
+  const rule = (c: Client, name: string, merchant: string, actions: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    c.post('/api/rules', { name, definition: { conditions: [{ field: 'merchant', op: 'equals', value: merchant }], actions, ...extra } });
+  const apply = async (c: Client, id: string, version?: string) => {
+    let changed = 0;
+    for (let after: number | null = 0; after != null;) { const r = (await c.post(`/api/rules/${id}/apply`, { after, version })).json; changed += r.changed ?? 0; after = r.next; }
+    return changed;
+  };
+  it('270 · «CAFFÈ LARGO»: la regola su «caffè largo» vale anche sullo storico', async () => {
+    const c = await guest();
+    const [k] = await cats(c);
+    const old = (await c.post('/api/transactions', { amount: 8, currency: 'EUR', merchant: 'CAFFÈ LARGO', occurred_at: '2026-11-10 08:00:00' })).json.id;
+    const r = (await rule(c, 'Caffè', 'caffè largo', { category_id: k.id })).json;
+    await apply(c, r.id);
+    expect((await c.get(`/api/transactions/${old}`)).json.category_id).toBe(k.id);
+  });
+  it('276 e 277 · una regola non mette un accredito in una categoria di spesa né movimenti in una categoria spenta', async () => {
+    const c = await guest();
+    const [k] = await cats(c);
+    const inc = (await c.post('/api/transactions', { amount: 90, currency: 'EUR', type: 'income', merchant: 'Ambra Studio', occurred_at: '2026-11-10 08:00:00' })).json.id;
+    const before = (await c.get(`/api/transactions/${inc}`)).json.category_id;
+    const r = (await rule(c, 'Ambra', 'Ambra Studio', { category_id: k.id })).json;
+    await apply(c, r.id);
+    expect((await c.get(`/api/transactions/${inc}`)).json.category_id).toBe(before);
+    const inc2 = (await c.post('/api/transactions', { amount: 120, currency: 'EUR', type: 'income', merchant: 'Ambra Studio' })).json.id;
+    expect((await c.get(`/api/transactions/${inc2}`)).json.category_id).not.toBe(k.id);
+    // Gruppo spento: la spesa nuova non finisce nella categoria spenta.
+    await c.post(`/api/categories/${k.parent_id}/enabled`, { enabled: false });
+    const exp = (await c.post('/api/transactions', { amount: 30, currency: 'EUR', merchant: 'Ambra Studio' })).json.id;
+    expect((await c.get(`/api/transactions/${exp}`)).json.category_id).not.toBe(k.id);
+  });
+  it('282 · applicata allo storico la regola cambia la natura anche dove la categoria è già quella', async () => {
+    const c = await guest();
+    const [k, k2] = await cats(c);
+    const a = (await c.post('/api/transactions', { amount: 40, currency: 'EUR', merchant: 'Spaccio Amaranto', category_id: k.id, nature: 'need', occurred_at: '2026-11-10 08:00:00' })).json.id;
+    const b = (await c.post('/api/transactions', { amount: 60, currency: 'EUR', merchant: 'Spaccio Amaranto', category_id: k2.id, nature: 'need', occurred_at: '2026-11-11 08:00:00' })).json.id;
+    const r = (await rule(c, 'Spaccio', 'Spaccio Amaranto', { category_id: k.id, nature: 'want' })).json;
+    await apply(c, r.id);
+    for (const id of [a, b]) expect((await c.get(`/api/transactions/${id}`)).json).toMatchObject({ category_id: k.id, nature: 'want' });
+  });
+  it('274 e 275 · inserimento a mano: la natura della regola resta con la categoria scelta; la fascia «Chiedimi» chiede', async () => {
+    const c = await guest();
+    const [k, k2] = await cats(c);
+    await rule(c, 'Natura', 'Spaccio Rosa', { category_id: k.id, nature: 'want', labels: ['Casa'] });
+    const t = (await c.post('/api/transactions', { amount: 60, currency: 'EUR', merchant: 'Spaccio Rosa', category_id: k.id })).json.id;
+    expect((await c.get(`/api/transactions/${t}`)).json).toMatchObject({ category_id: k.id, nature: 'want' });
+    await rule(c, 'Chiedimi', 'Bottega Blu', {}, { bands: [{ min: 0, max: 200, actions: { ask: [k.id, k2.id] } }] });
+    const q = (await c.post('/api/transactions', { amount: 60, currency: 'EUR', merchant: 'Bottega Blu' })).json.id;
+    expect((await c.get(`/api/transactions/${q}`)).json).toMatchObject({ status: 'review', category_id: null, review_choices: [k.id, k2.id] });
+  });
+  it('272 · «Applica al passato» si ferma se un’altra scheda cambia la regola dopo il salvataggio', async () => {
+    const [a, b] = await twoSessions();
+    const [k] = await cats(a);
+    const beta = (await a.post('/api/transactions', { amount: 900, currency: 'EUR', merchant: 'Officina Beta', occurred_at: '2026-11-10 08:00:00' })).json.id;
+    const before = (await a.get(`/api/transactions/${beta}`)).json.category_id;
+    const r = (await rule(a, 'Alfa', 'Rilegatoria Alfa', { category_id: k.id })).json;
+    await b.put(`/api/rules/${r.id}`, { definition: { conditions: [{ field: 'merchant', op: 'equals', value: 'Officina Beta' }], actions: { category_id: k.id } } });
+    expect((await a.post(`/api/rules/${r.id}/apply`, { after: 0, version: r.updated_at })).status).toBe(409);
+    expect((await a.get(`/api/transactions/${beta}`)).json.category_id).toBe(before);
+  });
+  it('285 · rinominare in una scheda non riaccende la regola spenta nell’altra', async () => {
+    const [a, b] = await twoSessions();
+    const r = (await rule(a, 'Studio', 'Studio Verde', { note: 'x' })).json;
+    await a.put(`/api/rules/${r.id}`, { enabled: false });
+    await b.put(`/api/rules/${r.id}`, { name: 'Studio Verde srl', priority: 100, definition: { conditions: [{ field: 'merchant', op: 'equals', value: 'Studio Verde' }], actions: { note: 'x' } } });
+    expect((await a.get('/api/rules')).json.items.find((x: any) => x.id === r.id)).toMatchObject({ name: 'Studio Verde srl', enabled: false });
+  });
+});
+
+describe('verifica 1 dic (4) · scritture contemporanee e stato', () => {
+  it('266 · rinominare e spostare la stessa categoria da due finestre tiene entrambe le scelte', async () => {
+    const [a, b] = await twoSessions();
+    const all = (await a.get('/api/bootstrap')).json.categories.filter((x: any) => x.kind === 'expense');
+    const child = all.find((x: any) => x.parent_id);
+    const other = all.find((x: any) => !x.parent_id && x.id !== child.parent_id);
+    await Promise.all([a.put(`/api/categories/${child.id}`, { name: 'Nome nuovo' }), b.put(`/api/categories/${child.id}`, { parent_id: other.id })]);
+    expect((await a.get('/api/categories')).json.items.find((x: any) => x.id === child.id)).toMatchObject({ name: 'Nome nuovo', parent_id: other.id });
+  });
+  it('281 · due sostituzioni delle etichette insieme: resta una delle due scelte, mai l’unione', async () => {
+    const [a, b] = await twoSessions();
+    for (let i = 0; i < TRIES; i++) {
+      const id = (await a.post('/api/transactions', { amount: 120, currency: 'EUR', merchant: `Cena ${i}`, labels: ['Da verificare'] })).json.id;
+      await Promise.all([a.put(`/api/transactions/${id}`, { labels: ['Rimborsabile'] }), b.put(`/api/transactions/${id}`, { labels: ['Personale'] })]);
+      const l = (await a.get(`/api/transactions/${id}`)).json.labels;
+      expect(l.length).toBe(1);
+    }
+  });
+  it('284 · «Sono due» e «Unisci» sulla stessa coppia: una sola decisione riesce', async () => {
+    const [a, b] = await twoSessions();
+    const p1 = await phone(a);
+    const p2 = await phone(a);
+    for (let i = 0; i < TRIES; i++) {
+      await a.post(p1, { title: 'Revolut', text: `Hai pagato 40,00 EUR a Cartoleria ${i}`, posted_at: `2026-11-2${i % 9}T10:00:00+08:00` });
+      const copy = (await a.post(p2, { title: 'Jago', text: `Hai pagato 40,00 EUR a Cartoleria ${i}`, posted_at: `2026-11-2${i % 9}T10:01:00+08:00` })).json.transaction_id;
+      const [keep, merge] = await Promise.all([a.post(`/api/transactions/${copy}/not-duplicate`), b.post(`/api/transactions/${copy}/merge`)]);
+      expect([keep.status, merge.status].filter((s) => s === 200)).toHaveLength(1);
+    }
+  });
+  it('273 · cambiare la categoria a tutte le spese del negozio non toglie il dubbio sull’importo', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    const [k] = await cats(c);
+    const amb = (await c.post(url, { title: 'Revolut', text: 'Hai pagato 1.234 EUR a Libreria Dubbia', ref: 'r273' })).json.transaction_id;
+    expect((await c.get(`/api/transactions/${amb}`)).json.review_reason).toContain('Separatore ambiguo');
+    await c.post('/api/transactions/recategorize', { merchant: 'Libreria Dubbia', category_id: k.id });
+    await c.post('/api/transactions/confirm-ready', {});
+    await c.post(`/api/transactions/${amb}/confirm`, { category_id: k.id });
+    expect((await c.get(`/api/transactions/${amb}`)).json).toMatchObject({ status: 'review', review_reason: expect.stringContaining('Separatore ambiguo') });
+  });
+  it('236 · conto archiviato: notifica e rata vanno sul conto principale da rivedere; il dettaglio non ci sposta spese', async () => {
+    const c = await guest();
+    const url = await phone(c);
+    const old = await acc(c, 'Conto chiuso', 'EUR', 500);
+    const first = (await c.post(url, { title: 'Banca Chiusa', text: 'Hai pagato 10,00 EUR a Primo', ref: 'r236a' })).json.transaction_id;
+    await c.put(`/api/transactions/${first}`, { account_id: old }); // la fonte impara il conto
+    await c.put(`/api/accounts/${old}`, { archived: true });
+    const t = (await c.post(url, { title: 'Banca Chiusa', text: 'Hai pagato 40,00 EUR a Secondo', ref: 'r236b' })).json.transaction_id;
+    expect((await c.get(`/api/transactions/${t}`)).json).toMatchObject({ status: 'review' });
+    expect((await c.get(`/api/transactions/${t}`)).json.account_id).not.toBe(old);
+    const m = (await c.post('/api/transactions', { amount: 5, currency: 'EUR', merchant: 'Edicola' })).json.id;
+    expect((await c.put(`/api/transactions/${m}`, { account_id: old })).status).toBe(400);
+  });
+  it('237 · due primi prelievi in dollari in parallelo: un solo portafoglio contanti USD', async () => {
+    for (let i = 0; i < TRIES; i++) {
+      const c = await guest();
+      const [p1, p2] = [await phone(c), await phone(c)];
+      await Promise.all([c.post(p1, { title: 'Banca', text: 'Cash withdrawal 40.00 USD ATM NORD', ref: `u1-${i}` }), c.post(p2, { title: 'Banca', text: 'Cash withdrawal 60.00 USD ATM SUD', ref: `u2-${i}` })]);
+      const usd = (await c.get('/api/bootstrap')).json.accounts.filter((a: any) => a.type === 'cash' && a.currency === 'USD');
+      expect(usd.map((a: any) => a.balance)).toEqual([100_000]);
+    }
+  });
+  it('253 · due iPhone con la stessa banca: ognuno sul conto imparato per lui', async () => {
+    const c = await guest();
+    const pers = await acc(c, 'Personale', 'EUR', 500);
+    const lav = await acc(c, 'Lavoro', 'EUR', 500);
+    const [p1, p2] = [await phone(c), await phone(c)];
+    const a = (await c.post(p1, { title: 'Banco Aurora', text: 'Hai pagato 5,00 EUR a Bar con carta ****1111', ref: 'b1' })).json.transaction_id;
+    const b = (await c.post(p2, { title: 'Banco Aurora', text: 'Hai pagato 6,00 EUR a Bar con carta ****2222', ref: 'b2' })).json.transaction_id;
+    await c.put(`/api/transactions/${a}`, { account_id: pers });
+    await c.put(`/api/transactions/${b}`, { account_id: lav });
+    await c.post(p1, { title: 'Banco Aurora', text: 'Hai pagato 40,00 EUR a Libreria con carta ****1111', ref: 'b3' });
+    await c.post(p2, { title: 'Banco Aurora', text: 'Hai pagato 60,00 EUR a Ferramenta con carta ****2222', ref: 'b4' });
+    const bal = await balances(c);
+    expect([bal.Personale, bal.Lavoro]).toEqual([455_000, 434_000]);
+  });
+});

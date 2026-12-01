@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Band, Condition, ConditionField, ConditionOp, Rule, RuleActions, RuleDefinition } from '../../shared/rules';
 import { parseAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
@@ -104,9 +104,15 @@ export function RuleEditor({ id }: { id: string }) {
     setApplyHistory(true);
   }, [source.data]);
 
+  // Si carica una volta sola: un aggiornamento dei dati (sincronizzazione) non cancella la bozza in scrittura (caso 279).
+  const loaded = useRef(false);
   useEffect(() => {
     const r = existing.data?.items.find((x) => x.id === id);
-    if (r) { setName(r.name); setPriority(r.priority); setDef(r.definition); setUseBands(!!r.definition.bands?.length); }
+    if (r && !loaded.current) {
+      loaded.current = true;
+      setName(r.name); setPriority(r.priority); setDef(r.definition); setUseBands(!!r.definition.bands?.length);
+      setLabelsText(null);
+    }
   }, [existing.data, id]);
 
   const [labelsText, setLabelsText] = useState<string | null>(null);
@@ -125,7 +131,8 @@ export function RuleEditor({ id }: { id: string }) {
     conditions: def.conditions.filter((c) => String(c.value).trim() !== '').map((c) => (['lt', 'lte', 'gt', 'gte', 'between'].includes(c.op)
       ? { ...c, value: num(c.value), ...(c.op === 'between' ? { value2: num(c.value2) } : {}) } : c)),
     actions: Object.fromEntries(Object.entries(def.actions).filter(([, v]) => v !== '' && v != null && !(Array.isArray(v) && !v.length))) as RuleActions,
-    bands: useBands ? bands : undefined,
+    // Le soglie restano testo mentre si scrive («2,» non diventa 2 e poi 25) e si convertono qui (caso 271).
+    bands: useBands ? bands.map((b) => ({ ...b, ...(b.min != null ? { min: num(b.min) } : {}), ...(b.max != null ? { max: num(b.max) } : {}) })) : undefined,
     ...(def.soft ? { soft: true } : {}),
   });
 
@@ -154,12 +161,15 @@ export function RuleEditor({ id }: { id: string }) {
     setError(null);
     try {
       const payload = { name, priority, definition: clean() };
-      const ruleId = isNew ? (await api<{ id: string }>('/rules', { method: 'POST', json: payload })).id : (await api(`/rules/${id}`, { method: 'PUT', json: payload }), id);
+      const saved = isNew ? await api<{ id: string; updated_at?: string }>('/rules', { method: 'POST', json: payload })
+        : { id, ...(await api<{ updated_at?: string }>(`/rules/${id}`, { method: 'PUT', json: payload })) };
+      const ruleId = saved.id;
       if (applyHistory) {
         let after = 0;
         let changed = 0;
         for (;;) {
-          const r = await api<{ changed: number; next: number | null }>(`/rules/${ruleId}/apply`, { method: 'POST', json: { after } });
+          // Tutte le pagine con la regola appena salvata: se un'altra scheda la cambia, il server si ferma (caso 272).
+          const r = await api<{ changed: number; next: number | null }>(`/rules/${ruleId}/apply`, { method: 'POST', json: { after, version: saved.updated_at } });
           changed += r.changed;
           if (r.next == null) break;
           after = r.next;
@@ -211,9 +221,9 @@ export function RuleEditor({ id }: { id: string }) {
               <div key={i} className="stack" style={{ gap: 6, padding: 10, background: 'var(--sunken)', borderRadius: 12 }}>
                 <div className="row" style={{ gap: 6, fontSize: 14 }}>
                   <span>Da</span>
-                  <input className="input num" style={{ width: 80 }} inputMode="decimal" aria-label="Da euro" value={b.min ?? ''} onChange={(e) => setBand(i, { min: e.target.value === '' ? undefined : Number(e.target.value.replace(',', '.')) })} />
+                  <input className="input num" style={{ width: 80 }} inputMode="decimal" aria-label="Da euro" value={b.min ?? ''} onChange={(e) => setBand(i, { min: e.target.value === '' ? undefined : e.target.value as unknown as number })} />
                   <span>a</span>
-                  <input className="input num" style={{ width: 80 }} inputMode="decimal" aria-label="A euro" placeholder="oltre" value={b.max ?? ''} onChange={(e) => setBand(i, { max: e.target.value === '' ? undefined : Number(e.target.value.replace(',', '.')) })} />
+                  <input className="input num" style={{ width: 80 }} inputMode="decimal" aria-label="A euro" placeholder="oltre" value={b.max ?? ''} onChange={(e) => setBand(i, { max: e.target.value === '' ? undefined : e.target.value as unknown as number })} />
                   <span>€</span>
                   <button className="iconbtn" aria-label="Togli fascia" onClick={() => setDef({ ...def, bands: bands.filter((_, j) => j !== i) })}><Icon name="close" size={18} /></button>
                 </div>

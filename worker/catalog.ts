@@ -8,7 +8,8 @@ import { getEurRate } from './fx';
 import { upgradeCatalog } from './seed';
 import { addWrites, checkWrites } from './quota';
 import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, parseJson, runBatch, uid, type AppEnv } from './lib';
-import { checkOwned, convertToEur, insertTransaction, loadRules, ruleInputFromTx, type TxRow } from './transactions';
+import { checkOwned, convertToEur, insertTransaction, loadRules, ruleInputFromTx, usableCategory, type TxRow } from './transactions';
+import { foldSearch, foldSql } from '../shared/text';
 import { zonedIso } from '../shared/time';
 
 /**
@@ -272,11 +273,16 @@ catalogApi.put('/categories/:id', async (c) => {
   if (b.parent_id) await checkOwned(c.env.DB, 'categories', b.parent_id, uid(c));
   // Una sottocategoria attiva non va sotto un gruppo spento: sparirebbe dalla scelta (caso 129).
   if (b.parent_id && b.parent_id !== cat.parent_id && !(b.archived ?? cat.archived)) await checkActiveParent(c.env.DB, uid(c), b.parent_id);
-  await c.env.DB
-    .prepare('UPDATE categories SET name = ?, parent_id = ?, nature = ?, color = ?, icon = ?, archived = ? WHERE id = ? AND user_id = ?')
-    .bind(b.name ?? cat.name, b.parent_id !== undefined ? b.parent_id : cat.parent_id, b.nature !== undefined ? b.nature : cat.nature,
-      b.color ?? cat.color, b.icon ?? cat.icon, b.archived == null ? cat.archived : b.archived ? 1 : 0, c.req.param('id'), uid(c))
-    .run();
+  // Solo i campi mandati: rinominare in una finestra e spostare nell'altra tiene entrambe le scelte (caso 266).
+  const sets: string[] = [];
+  const vals: unknown[] = [];
+  if (b.name !== undefined) { sets.push('name = ?'); vals.push(b.name); }
+  if (b.parent_id !== undefined) { sets.push('parent_id = ?'); vals.push(b.parent_id); }
+  if (b.nature !== undefined) { sets.push('nature = ?'); vals.push(b.nature); }
+  if (b.color !== undefined) { sets.push('color = ?'); vals.push(b.color); }
+  if (b.icon !== undefined) { sets.push('icon = ?'); vals.push(b.icon); }
+  if (b.archived != null) { sets.push('archived = ?'); vals.push(b.archived ? 1 : 0); }
+  if (sets.length) await c.env.DB.prepare(`UPDATE categories SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`).bind(...vals, c.req.param('id'), uid(c)).run();
   return c.json({ ok: true });
 });
 
@@ -453,19 +459,24 @@ catalogApi.post('/rules', async (c) => {
   // Doppio tocco o risposta persa: la stessa regola salvata da meno di un minuto è quella (caso 278).
   const r = await createOnce(c.env.DB, 'rules', newId('rule'), uid(c), { name: b.name.trim().slice(0, 80), definition: JSON.stringify(def) },
     { enabled: b.enabled === false ? 0 : 1, priority: b.priority ?? 100, updated_at: nowIso() });
-  return c.json({ id: r.id, ...(r.repeated ? { repeated: true } : {}) }, r.repeated ? 200 : 201);
+  const updatedAt = (await c.env.DB.prepare('SELECT updated_at FROM rules WHERE id = ? AND user_id = ?').bind(r.id, uid(c)).first<{ updated_at: string }>())?.updated_at;
+  return c.json({ id: r.id, updated_at: updatedAt, ...(r.repeated ? { repeated: true } : {}) }, r.repeated ? 200 : 201);
 });
 
 catalogApi.put('/rules/:id', async (c) => {
   const b = await body<{ name?: string; priority?: number; enabled?: boolean; definition?: RuleDefinition }>(c);
   const r = await c.env.DB.prepare('SELECT * FROM rules WHERE id = ? AND user_id = ?').bind(c.req.param('id'), uid(c)).first<Record<string, unknown>>();
   if (!r) notFound();
-  await c.env.DB
-    .prepare('UPDATE rules SET name = ?, priority = ?, enabled = ?, definition = ?, updated_at = ? WHERE id = ? AND user_id = ?')
-    .bind(b.name ?? r.name, b.priority ?? r.priority, b.enabled == null ? r.enabled : b.enabled ? 1 : 0,
-      b.definition ? JSON.stringify(await validateDefinition(c.env.DB, uid(c), b.definition)) : r.definition, nowIso(), c.req.param('id'), uid(c))
-    .run();
-  return c.json({ ok: true });
+  // Solo i campi mandati: rinominare in una scheda non riaccende la regola spenta nell'altra (caso 285).
+  const sets: string[] = [];
+  const vals: unknown[] = [];
+  if (b.name !== undefined) { if (!b.name.trim()) bad('Dai un nome alla regola'); sets.push('name = ?'); vals.push(b.name.trim().slice(0, 80)); }
+  if (b.priority !== undefined) { sets.push('priority = ?'); vals.push(b.priority); }
+  if (b.enabled !== undefined) { sets.push('enabled = ?'); vals.push(b.enabled ? 1 : 0); }
+  if (b.definition !== undefined) { sets.push('definition = ?'); vals.push(JSON.stringify(await validateDefinition(c.env.DB, uid(c), b.definition))); }
+  const now = nowIso();
+  await c.env.DB.prepare(`UPDATE rules SET ${[...sets, 'updated_at = ?'].join(', ')} WHERE id = ? AND user_id = ?`).bind(...vals, now, c.req.param('id'), uid(c)).run();
+  return c.json({ ok: true, updated_at: now });
 });
 
 catalogApi.delete('/rules/:id', async (c) => {
@@ -482,10 +493,11 @@ function sqlPrefilter(def: RuleDefinition): { where: string[]; args: unknown[] }
   const where: string[] = [];
   const args: unknown[] = [];
   for (const c of def.conditions) {
-    const v = String(c.value).toLowerCase();
+    // Stesso confronto senza maiuscole del motore delle regole, anche per le lettere accentate (caso 270: «CAFFÈ LARGO»).
+    const v = foldSearch(String(c.value));
     if (c.field === 'merchant' && ['contains', 'equals', 'starts'].includes(c.op)) {
       const pattern = c.op === 'contains' ? `%${v}%` : c.op === 'starts' ? `${v}%` : v;
-      where.push('(LOWER(COALESCE(t.merchant, \'\')) LIKE ? OR LOWER(COALESCE(t.merchant_raw, \'\')) LIKE ?)');
+      where.push(`(${foldSql("COALESCE(t.merchant, '')")} LIKE ? OR ${foldSql("COALESCE(t.merchant_raw, '')")} LIKE ?)`);
       args.push(pattern, pattern);
     } else if (c.field === 'currency' && c.op === 'equals') {
       where.push('t.currency = ?');
@@ -500,7 +512,7 @@ async function historyPage(db: D1Database, userId: string, def: RuleDefinition, 
   const { results } = await db
     // Testo e app della notifica come nella cattura dal vivo: la stessa regola dà lo stesso esito sullo storico (caso 114).
     .prepare(`SELECT t.rowid AS _rowid, t.id, t.type, t.merchant, t.merchant_raw, t.card, t.currency, t.account_id, t.amount, t.amount_eur, t.fx_rate,
-                     t.occurred_at, t.source, t.category_id, cp.text AS cap_text, cp.app AS cap_app
+                     t.occurred_at, t.source, t.category_id, t.nature, cp.text AS cap_text, cp.app AS cap_app
               FROM transactions t LEFT JOIN captures cp ON cp.id = t.capture_id AND cp.user_id = t.user_id
               WHERE t.user_id = ? AND t.rowid > ? AND t.deleted_at IS NULL AND t.type <> 'transfer' ${pre.where.map((w) => `AND ${w}`).join(' ')}
               ORDER BY t.rowid LIMIT ?`)
@@ -509,11 +521,19 @@ async function historyPage(db: D1Database, userId: string, def: RuleDefinition, 
   const rule = { id: ruleId, name: 'anteprima', enabled: true, priority: 0, definition: def };
   const changes: Array<{ id: string; from: string | null; to: string; nature?: string }> = [];
   let matched = 0;
+  const usable = new Map<string, boolean>();
   for (const t of results) {
     const r = evaluateRules([rule], ruleInputFromTx(t, t.cap_text, t.cap_app));
     if (!r.matched.length) continue;
     matched++;
-    if (r.category_id && r.category_id !== t.category_id) changes.push({ id: t.id, from: t.category_id, to: r.category_id, nature: r.nature });
+    if (!r.category_id) continue;
+    // Solo categorie del tipo del movimento e accese (casi 276, 277).
+    const kind = t.type === 'income' ? 'income' : 'expense';
+    const k = `${r.category_id}|${kind}`;
+    if (!usable.has(k)) usable.set(k, await usableCategory(db, userId, r.category_id, kind));
+    if (!usable.get(k)) continue;
+    // Anche la natura conta come cambiamento, non solo la categoria (caso 282).
+    if (r.category_id !== t.category_id || (r.nature && r.nature !== t.nature)) changes.push({ id: t.id, from: t.category_id, to: r.category_id, nature: r.nature });
   }
   const next = results.length === PAGE ? results[results.length - 1]._rowid : null;
   return { matched, changes, next };
@@ -527,9 +547,11 @@ catalogApi.post('/rules/preview', async (c) => {
 });
 
 catalogApi.post('/rules/:id/apply', async (c) => {
-  const b = await body<{ after?: number }>(c).catch(() => ({} as { after?: number }));
-  const r = await c.env.DB.prepare('SELECT * FROM rules WHERE id = ? AND user_id = ?').bind(c.req.param('id'), uid(c)).first<{ id: string; definition: string }>();
+  const b = await body<{ after?: number; version?: string }>(c).catch(() => ({} as { after?: number; version?: string }));
+  const r = await c.env.DB.prepare('SELECT * FROM rules WHERE id = ? AND user_id = ?').bind(c.req.param('id'), uid(c)).first<{ id: string; definition: string; updated_at: string }>();
   if (!r) notFound();
+  // La regola salvata è cambiata (un'altra scheda) dopo la conferma: lo storico non si riscrive con una regola mai vista (caso 272).
+  if (b.version && b.version !== r.updated_at) throw new HttpError(409, 'La regola è stata cambiata da un altro dispositivo: ricontrolla l’anteprima e riprova');
   const { changes, next } = await historyPage(c.env.DB, uid(c), JSON.parse(r.definition), r.id, Number(b.after) || 0);
   const now = nowIso();
   await checkWrites(c.env, changes.length * 6, 'Regola sullo storico');

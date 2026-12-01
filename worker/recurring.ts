@@ -4,7 +4,7 @@ import { domFor, firstDue, groupOccurrences, matchWindowDays, nextDate, recurrin
 import { sameMerchant } from '../shared/merchants';
 import { normalizePostedAt, zonedIso } from '../shared/time';
 import { bad, body, newId, notFound, nowIso, uid, type AppEnv, type Env } from './lib';
-import { defaultAccountId, FX_MISSING, insertTransaction, splitStatements, type TxRow } from './transactions';
+import { activeAccount, defaultAccountId, FX_MISSING, insertTransaction, splitStatements, type TxRow } from './transactions';
 import { roundMilli } from '../shared/money';
 
 export const recurringApi = new Hono<AppEnv>();
@@ -199,9 +199,11 @@ export async function runRecurring(env: Env): Promise<number> {
             if (env.TEST_DB_DOWN && r.merchant.includes(env.TEST_DB_DOWN) && !r.account_id) throw new Error('D1_ERROR: scrittura finta fallita');
             // Senza cambio la rata resta da rivedere (insertTransaction, caso 76).
             await insertTransaction(db, r.user_id, {
-              type: 'expense', account_id: r.account_id ?? (await defaultAccountId(db, r.user_id)), amount: original ? r.amount! : r.amount_eur, currency: original ? r.currency! : 'EUR',
+              // Conto della rata archiviato: va sul conto principale, da rivedere (caso 236).
+              type: 'expense', account_id: (await activeAccount(db, r.user_id, r.account_id)) ?? (await defaultAccountId(db, r.user_id)), amount: original ? r.amount! : r.amount_eur, currency: original ? r.currency! : 'EUR',
               occurred_at: normalizePostedAt(`${due} 09:00`, tz), merchant: r.merchant, merchant_raw: r.merchant, category_id: r.category_id,
               note: 'Registrata da sola (spesa ricorrente)', source: 'recurring', external_id: `rec:${r.id}:${due}`, status: 'confirmed',
+              ...(r.account_id && !(await activeAccount(db, r.user_id, r.account_id)) ? { status: 'review' as const, review_reason: 'Il conto della spesa ricorrente è archiviato: controlla il conto' } : {}),
             });
             created++;
           } catch (e) {

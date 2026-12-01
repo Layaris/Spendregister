@@ -12,7 +12,7 @@ import { fxFeeEstimate, type CardFx } from './cards';
 import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, parseJson, runBatch, uid, type AppEnv } from './lib';
 import { seedId } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
-import { sourceKey } from '../shared/apps';
+import { sourceKey, titleKey } from '../shared/apps';
 import { learnSource } from './cards';
 import { aiCategory, aiMessage } from './ai';
 
@@ -81,7 +81,9 @@ export const DUPLICATE = 'Possibile doppione';
 export const PICK_SOURCE = 'Scegli il conto da cui hai prelevato';
 export const reasonList = (r: string | null | undefined) => (r ?? '').split(' · ').map((x) => x.trim()).filter(Boolean);
 /** Motivi che la scelta della categoria (o la conferma dell'utente) risolve. */
-const SOLVED_BY_CATEGORY = (r: string) => !r.startsWith(FX_MISSING) && r !== DUPLICATE && r !== PICK_SOURCE;
+export const AMBIGUOUS = 'Separatore ambiguo';
+// Il dubbio sull'importo («1.234» mille o uno virgola due?) non lo risolve la categoria (caso 273).
+const SOLVED_BY_CATEGORY = (r: string) => !r.startsWith(FX_MISSING) && r !== DUPLICATE && r !== PICK_SOURCE && r !== AMBIGUOUS;
 /** Controvalore in euro mancante: valuta diversa dall'euro e nessun cambio usato. */
 export const fxMissing = (t: { currency: string; fx_rate: number | null; amount: number; amount_eur?: number | null }) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
 
@@ -115,6 +117,20 @@ export async function convertToEur(db: D1Database, amountMilli: number, currency
   const rate = await getEurRate(db, currency, occurredAt.slice(0, 10));
   if (!rate) return null;
   return { amount_eur: roundMilli(amountMilli * rate.eurPerUnit, 'EUR'), fx_rate: rate.eurPerUnit, fx_date: rate.date };
+}
+
+/** Il conto, se esiste ancora ed è attivo; altrimenti null. Un conto archiviato non riceve movimenti nuovi (casi 119, 236). */
+export async function activeAccount(db: D1Database, userId: string, id: string | null | undefined): Promise<string | null> {
+  if (!id) return null;
+  return (await db.prepare('SELECT id FROM accounts WHERE id = ? AND user_id = ? AND archived = 0').bind(id, userId).first<{ id: string }>())?.id ?? null;
+}
+export const ARCHIVED_TARGET = 'Il conto scelto per questa fonte è archiviato: controlla il conto';
+
+/** Categoria utilizzabile per un movimento di quel tipo: esiste, è del tipo giusto ed è accesa (lei e il suo gruppo). */
+export async function usableCategory(db: D1Database, userId: string, id: string, kind: 'expense' | 'income'): Promise<boolean> {
+  const c = await db.prepare(`SELECT c.kind, c.archived, COALESCE(p.archived, 0) AS parent_off FROM categories c LEFT JOIN categories p ON p.id = c.parent_id AND p.user_id = c.user_id
+      WHERE c.id = ? AND c.user_id = ?`).bind(id, userId).first<{ kind: string; archived: number; parent_off: number }>();
+  return !!c && c.kind === kind && !c.archived && !c.parent_off;
 }
 
 /** Conto usato quando nessuna regola ne indica uno: il primo della lista. */
@@ -178,7 +194,9 @@ export async function classify(db: D1Database, userId: string, input: RuleInput,
     account_id: hard.account_id ?? null, ignore: hard.ignore, review: hard.review, matched: [...hard.matched],
   };
   if (soft.merchant && !hard.merchant) out.matched.push(...soft.matched.filter((id) => !out.matched.includes(id)));
-  if (hard.category_id) { out.category_id = hard.category_id; out.via = 'regola'; return out; }
+  // La categoria di una regola vale solo se è del tipo giusto (una spesa non va in una categoria di entrata, caso 276) e
+  // accesa (una categoria spenta non si vede e non si sceglie, caso 277); se no si cerca come senza regola.
+  if (hard.category_id && await usableCategory(db, userId, hard.category_id, kind)) { out.category_id = hard.category_id; out.via = 'regola'; return out; }
   if (hard.ask) return out;
   const fromHistory = await categoryFromHistory(db, userId, finalMerchant ?? null, kind);
   if (fromHistory) { out.category_id = fromHistory; out.via = 'storico'; return out; }
@@ -450,6 +468,7 @@ transactionsApi.post('/', async (c) => {
   let labels = b.labels ?? [];
   const ruleIds: string[] = [];
   let renamed: string | null = null;
+  let ask: string[] | null = null;
   let ruleAccount: string | null = null;
   // Anche con la categoria scelta a mano valgono le altre azioni delle regole (nome, etichette, conto): la scelta vince
   // solo sulla categoria (caso 183).
@@ -458,7 +477,10 @@ transactionsApi.post('/', async (c) => {
     const conv = await convertToEur(c.env.DB, milli, currency, occurred);
     const r = await classify(c.env.DB, userId, { merchant, merchant_raw: merchantRaw, text: null, app: null, card: b.card ?? null, currency, account_id: b.account_id ?? null, amount_eur: (conv?.amount_eur ?? 0) / 1000, amount_known: currency === 'EUR' || !!conv, occurred_at: occurred, source: 'manual' }, type === 'income' ? 'income' : 'expense');
     category = chosen ?? r.category_id;
-    if (!chosen) nature = nature ?? (r.nature as typeof nature) ?? null;
+    // La natura di una regola vale anche con la categoria scelta a mano: la scelta vince solo sulla categoria (caso 274).
+    nature = nature ?? (r.nature as typeof nature) ?? null;
+    // Fascia «Chiedimi» senza categoria scelta: la spesa resta da rivedere con le scelte (caso 275).
+    if (!chosen && r.ask?.length) ask = r.ask;
     labels = [...new Set([...labels, ...r.labels])];
     ruleIds.push(...r.matched);
     // Tutte le azioni delle regole dell'utente, come nella cattura: anche il nome del negozio e il conto (caso 115).
@@ -472,7 +494,7 @@ transactionsApi.post('/', async (c) => {
     id = await insertTransaction(c.env.DB, userId, {
       type, account_id: b.account_id ?? ruleAccount ?? (await defaultAccountId(c.env.DB, userId)), amount: milli, currency, occurred_at: occurred, merchant_raw: merchantRaw,
       merchant: renamed ?? merchant ?? merchantRaw, note: b.note ?? null, category_id: category, nature, source: 'manual', labels, rule_ids: ruleIds, place: b.place ?? null,
-      external_id: externalId,
+      external_id: externalId, ...(ask && !category ? { status: 'review' as const, review_reason: 'Scegli la categoria', review_choices: ask } : {}),
     });
   } catch (e) {
     // Due invii simultanei della stessa spesa in coda (caso 97): il secondo trova il codice già usato e riceve lo stesso movimento.
@@ -558,6 +580,8 @@ transactionsApi.put('/:id', async (c) => {
     if (!fx) status = 'review';
     else if (row.status === 'review' && !reasons.length) status = 'confirmed';
   }
+  // Da un dettaglio rimasto aperto: un conto appena archiviato non riceve movimenti (caso 236), come all'inserimento (caso 119).
+  if (b.account_id && b.account_id !== row.account_id && !(await activeAccount(db, userId, b.account_id))) bad('Il conto scelto è archiviato: scegline un altro o riattivalo');
   if (b.account_id !== undefined) set('account_id', b.account_id);
   if (row.type === 'transfer' && row.transfer_group && b.account_id !== undefined) {
     // I due lati di uno spostamento stanno su conti diversi (caso 170: lo stesso conto sui due lati era accettato).
@@ -634,9 +658,12 @@ transactionsApi.put('/:id', async (c) => {
       .bind(reason, status, nowIso(), userId, row.transfer_group, id).run();
   }
   if (b.labels) {
-    await db.prepare('DELETE FROM transaction_labels WHERE transaction_id = ?').bind(id).run();
+    // Sostituzione intera in un batch solo: due schede che cambiano le etichette insieme non ne lasciano l'unione (caso 281).
     const ids = await ensureLabels(db, userId, b.labels);
-    await runBatch(db, ids.map((l) => db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) VALUES (?, ?)').bind(id, l)));
+    await db.batch([
+      db.prepare('DELETE FROM transaction_labels WHERE transaction_id = ?').bind(id),
+      ...ids.map((l) => db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) VALUES (?, ?)').bind(id, l)),
+    ]);
   }
   // Carta o conto di un movimento catturato: Ledgy li ricorda per le notifiche successive della stessa fonte
   // e li mette anche ai movimenti già arrivati da lì. Il conto che riceve un prelievo non è la fonte dei pagamenti (caso 53).
@@ -644,9 +671,15 @@ transactionsApi.put('/:id', async (c) => {
   const learnAccount = b.account_id !== undefined && b.account_id !== row.account_id && !receiving;
   let source: { card: string | null; applied: number } | null = null;
   if (row.capture_id && (b.card !== undefined || learnAccount)) {
-    const cap = await db.prepare('SELECT app, title FROM captures WHERE id = ? AND user_id = ?').bind(row.capture_id, userId).first<{ app: string | null; title: string | null }>();
+    const cap = await db.prepare('SELECT app, title, device_id FROM captures WHERE id = ? AND user_id = ?').bind(row.capture_id, userId).first<{ app: string | null; title: string | null; device_id: string | null }>();
     const key = cap ? sourceKey(cap.app, cap.title) : null;
     if (key) source = await learnSource(db, userId, key, b.card, learnAccount ? b.account_id : undefined, row.card);
+    // Anche per il solo telefono da cui è arrivata: vince sulla scelta generale della stessa banca (caso 253).
+    if (cap?.device_id && learnAccount) {
+      const dk = `dev:${cap.device_id}|${titleKey(cap.app, cap.title) ?? key}`;
+      await db.prepare(`INSERT INTO capture_sources (user_id, key, card, account_id, updated_at) VALUES (?, ?, NULL, ?, ?)
+          ON CONFLICT (user_id, key) DO UPDATE SET account_id = excluded.account_id, updated_at = excluded.updated_at`).bind(userId, dk, b.account_id ?? null, nowIso()).run();
+    }
   } else if (b.card !== undefined) {
     await db.prepare('UPDATE transactions SET card = ? WHERE id = ? AND user_id = ?').bind(b.card?.trim().slice(0, 60) || null, id, userId).run();
   }
@@ -689,8 +722,10 @@ transactionsApi.post('/recategorize', async (c) => {
   // Il cambio mancante resta da rivedere (caso 39).
   const r = await c.env.DB
     .prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(?, nature), updated_at = ?,
-                status = CASE WHEN status = 'review' AND duplicate_of IS NULL AND NOT (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0) THEN 'confirmed' ELSE status END,
-                review_reason = CASE WHEN status = 'review' AND duplicate_of IS NULL THEN (CASE WHEN (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0) THEN '${FX_MISSING}' ELSE NULL END) ELSE review_reason END,
+                status = CASE WHEN status = 'review' AND duplicate_of IS NULL AND NOT (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0)
+                  AND instr(COALESCE(review_reason, ''), '${AMBIGUOUS}') = 0 THEN 'confirmed' ELSE status END,
+                review_reason = CASE WHEN status = 'review' AND duplicate_of IS NULL AND instr(COALESCE(review_reason, ''), '${AMBIGUOUS}') = 0
+                  THEN (CASE WHEN (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0) THEN '${FX_MISSING}' ELSE NULL END) ELSE review_reason END,
                 review_choices = CASE WHEN status = 'review' AND duplicate_of IS NULL THEN NULL ELSE review_choices END
               WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND deleted_at IS NULL AND (category_id IS NULL OR category_id <> ?)
                 AND type = (SELECT CASE WHEN kind = 'income' THEN 'income' ELSE 'expense' END FROM categories WHERE id = ? AND user_id = ?) RETURNING 1`)
@@ -928,7 +963,7 @@ transactionsApi.post('/:id/merge', async (c) => {
   }
   // L'originale deve esserci ancora nell'istante della cancellazione: si controlla nella stessa istruzione.
   const [done] = await db.batch([
-    db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL
+    db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NOT NULL
       AND ${row.transfer_group ? 'transfer_group = ?' : 'id = ?'}
       AND EXISTS (SELECT 1 FROM transactions o WHERE o.id = ? AND o.user_id = ? AND o.deleted_at IS NULL) RETURNING 1`)
       .bind(now, now, u, row.transfer_group ?? id, original, u),
@@ -952,10 +987,14 @@ transactionsApi.post('/:id/not-duplicate', async (c) => {
   if (row.type !== 'transfer' && !row.category_id && !reasons.length) reasons.push(row.review_choices ? 'Scegli la categoria' : 'Categoria da scegliere');
   const ready = !reasons.length;
   // Un prelievo resta un prelievo: si libera tutta la coppia (caso 51).
-  await db
-    .prepare(`UPDATE transactions SET duplicate_of = NULL, status = ?, review_reason = ?, updated_at = ? WHERE user_id = ? AND ${row.transfer_group ? 'transfer_group = ?' : 'id = ?'}`)
-    .bind(ready ? 'confirmed' : 'review', reasons.join(' · ') || null, nowIso(), u, row.transfer_group ?? id)
-    .run();
+  // Solo se è ancora un possibile doppione: «Sono due» e «Unisci» scelti insieme su due dispositivi non riescono entrambi
+  // (caso 284: l'utente vedeva €80 mai contati).
+  const kept = await db
+    .prepare(`UPDATE transactions SET duplicate_of = NULL, status = ?, review_reason = ?, updated_at = ? WHERE user_id = ? AND ${row.transfer_group ? 'transfer_group = ?' : 'id = ?'}
+              AND deleted_at IS NULL AND (duplicate_of IS NOT NULL OR ? = 0) RETURNING 1`)
+    .bind(ready ? 'confirmed' : 'review', reasons.join(' · ') || null, nowIso(), u, row.transfer_group ?? id, row.duplicate_of ? 1 : 0)
+    .all();
+  if (!kept.results.length) throw new HttpError(409, 'Questo movimento è già stato deciso su un altro dispositivo: ricarica Da rivedere');
   return c.json({ ok: true, status: ready ? 'confirmed' : 'review' });
 });
 
@@ -968,6 +1007,7 @@ transactionsApi.post('/confirm-ready', async (c) => {
   const ids = Array.isArray(b.ids) ? b.ids.filter((x): x is string => typeof x === 'string').slice(0, 1000) : null;
   const base = `UPDATE transactions SET status = 'confirmed', review_reason = NULL, updated_at = ? WHERE user_id = ? AND status = 'review' AND category_id IS NOT NULL
     AND duplicate_of IS NULL AND review_choices IS NULL AND deleted_at IS NULL AND NOT (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0)
+    AND instr(COALESCE(review_reason, ''), '${AMBIGUOUS}') = 0
     AND NOT (transfer_group IS NOT NULL AND EXISTS (SELECT 1 FROM transactions o WHERE o.user_id = transactions.user_id AND o.transfer_group = transactions.transfer_group
       AND o.amount < 0 AND o.account_id IS NULL AND o.deleted_at IS NULL))`;
   let confirmed = 0;
