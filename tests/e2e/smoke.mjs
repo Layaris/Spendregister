@@ -19,6 +19,7 @@ import { checkAudit196 } from './audit-196.mjs';
 import { checkAudit233 } from './audit-233.mjs';
 import { checkAudit287 } from './audit-287.mjs';
 import { checkAssistantClear } from './assistant-clear.mjs';
+import { checkPlacesAndSubscriptions } from './places-subs.mjs';
 
 // Playwright può essere installato globalmente: lo si cerca anche in NODE_PATH.
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -348,6 +349,8 @@ await checkAudit287(browser, BASE, await page.context().storageState());
 check(true, 'quinta verifica: la quota aperta su rete lenta non riscrive quella di prima (caso 307)');
 await checkAssistantClear(browser, BASE, await page.context().storageState());
 check(true, 'assistente: «Svuota la chat» con conferma e avviso delle bozze non salvate');
+await checkPlacesAndSubscriptions(browser, BASE, await page.context().storageState());
+check(true, 'paese di una spesa con un tocco, paese del viaggio proposto dal nome, «È il rinnovo di…?» nella pagina Abbonamenti');
 
 await checkMovementsAndBudget(browser, BASE, await page.context().storageState());
 check(true, 'movimenti e budget: pagine, fusi, ricerche sovrapposte, tastiera, valuta e ultimo giorno');

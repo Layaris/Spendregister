@@ -10,6 +10,7 @@ import { CategoryIcon, CategorySelect, CategorySheet, ErrorBox, Loading, TopBar,
 import { parseTypedAmount } from '../../shared/money';
 import { detailForm } from '../txForm';
 import { movedOccurredAt } from '../../shared/time';
+import { COUNTRY_CHOICES, countryInfo, type PlaceHow } from '../../shared/countries';
 import { eur, fitSize, formatMoney, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL } from '../util';
 
 export function TxDetail({ id }: { id: string }) {
@@ -266,6 +267,8 @@ export function TxDetail({ id }: { id: string }) {
             onBlur={() => { if (form.labels !== detailForm(t, editFor(t.id)).labels) save({ labels: form.labels.split(',').map((x) => x.trim()).filter(Boolean) }); }} />
         </label>
         {t.type !== 'transfer' && <TripRowForTx txId={t.id} />}
+        {t.type === 'expense' && <CountryRowForTx t={t} onChange={(country) => save({ country },
+          country ? `${countryInfo(country).name}: vale per tutte le spese di quel giorno` : 'Paese automatico: dove eri quel giorno')} />}
         {t.type === 'expense' && <RecurringRowForTx t={{ ...t, merchant: t.merchant ?? '' }} />}
         <a className="lrow" href={`#/regole/nuova?da=${t.id}`}>
           <span className="lrow-ic"><Icon name="rules" size={18} /></span>
@@ -300,6 +303,50 @@ export function TxDetail({ id }: { id: string }) {
         <button className="btn ghost" style={{ color: 'var(--danger)', alignSelf: 'center' }} onClick={() => setConfirmDelete(true)}>Elimina movimento</button>
       )}
     </div>
+  );
+}
+
+interface PlaceInfo { day: string; country: string | null; name: string | null; flag: string | null; how: PlaceHow | null; trip: string | null }
+
+/** Da dove viene il paese del giorno, detto in breve sotto la riga «Paese». */
+function placeReason(p: PlaceInfo | null, own: boolean): string {
+  if (own) return 'Scelto da te: vale per tutto il giorno';
+  switch (p?.how) {
+    case 'manual': return 'Scelto su un’altra spesa di quel giorno';
+    case 'trip': return `Dal viaggio «${p.trip}»`;
+    case 'spending': return 'Dalle spese di quel giorno';
+    case 'neighbors': return 'Dai giorni vicini';
+    case 'home': return 'Stimato: dove passi più giorni';
+    case 'currency': return 'Stimato dalla valuta';
+    default: return 'Dove eri quel giorno';
+  }
+}
+
+/**
+ * Paese della spesa (Statistiche › Paesi): dove eri quel giorno, non la valuta. Si corregge con un tocco; la scelta vale
+ * per tutte le spese di quel giorno che non ne hanno una loro (shared/countries.ts).
+ */
+function CountryRowForTx({ t, onChange }: { t: Detail; onChange: (country: string | null) => void }) {
+  const day = t.occurred_at.slice(0, 10);
+  const place = useApi<PlaceInfo>(`/stats/place?day=${day}`, [t.country ?? null]);
+  const own = t.country ? countryInfo(t.country) : null;
+  const flag = own?.flag ?? place.data?.flag ?? null;
+  const shown = own?.name ?? place.data?.name ?? (place.error ? 'Automatico' : '…');
+  return (
+    <label className="lrow">
+      {/* La bandiera al posto dell'icona: si distingue dalla riga «Viaggio» lì sopra. */}
+      <span className="lrow-ic" style={{ fontSize: 19 }} aria-hidden="true">{flag ?? <Icon name="plane" size={18} />}</span>
+      <span className="lrow-label">Paese</span>
+      <span className="lrow-value set" style={{ display: 'grid', gap: 0 }}>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{shown}</span>
+        <span className="muted" style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis' }}>{placeReason(place.data, !!own)}</span>
+      </span>
+      <Icon name="next" size={18} />
+      <select className="overlay" aria-label="Paese" value={t.country ?? ''} onChange={(e) => onChange(e.target.value || null)}>
+        <option value="">Automatico: dove eri quel giorno</option>
+        {COUNTRY_CHOICES.map((c) => <option key={c.code} value={c.code}>{c.flag} {c.name}</option>)}
+      </select>
+    </label>
   );
 }
 

@@ -1,4 +1,4 @@
-import { countryOf } from '../../shared/countries';
+import { countryInfo, countryOf } from '../../shared/countries';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { parseAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
@@ -6,12 +6,15 @@ import { Icon } from '../icons';
 import { onLocalChange } from '../localcopy';
 import { useApi, useStore } from '../store';
 import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow } from '../ui';
+import { subscriptionTest, useRecurring } from './Recurring';
 import { displayCurrency, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod } from '../util';
 
 const PAGE = 60;
 
 /** Filtri dei movimenti: tutti facoltativi. Importi scritti nella valuta di visualizzazione. */
-export interface Filters { exact?: string; type?: string; from?: string; to?: string; category?: string; account?: string; card?: string; label?: string; min?: string; max?: string; trip?: string; currency?: string }
+export interface Filters { exact?: string; type?: string; from?: string; to?: string; category?: string; account?: string; card?: string; label?: string; min?: string; max?: string; trip?: string; currency?: string;
+  /** Paese dove eri (da Statistiche › Paesi): vale solo con un periodo, per non ricalcolare tutto lo storico. */
+  country?: string }
 interface Summary { count: number; spent: number; income: number; missing_fx?: number }
 /** `currency`: valuta di totali e netti (quella di visualizzazione, o euro se il suo cambio manca). */
 interface MovementPage { items: Tx[]; summary?: Summary; day_net: Record<string, number>; currency?: string }
@@ -54,6 +57,7 @@ function movementQuery(search: string, filters: Filters) {
   for (const key of ['type', 'from', 'category', 'exact', 'account', 'card', 'label', 'trip', 'currency'] as const) {
     if (filters[key]) params.set(key, filters[key]!);
   }
+  if (filters.country && filters.from) params.set('country', filters.country);
   // «Fino al» include tutto il giorno locale, l’API usa un estremo escluso.
   if (filters.to) params.set('to', localDay(new Date(new Date(`${filters.to}T12:00:00`).getTime() + 86400_000)));
   for (const key of ['min', 'max'] as const) {
@@ -76,6 +80,9 @@ export function Movements({ category }: { category?: string }) {
   const [error, setError] = useState<string | null>(null);
   const cards = useApi<{ items: Array<{ name: string }> }>('/cards');
   const trips = useApi<{ items: Trip[] }>('/trips');
+  // Icona degli abbonamenti accanto ai loro pagamenti.
+  const recurring = useRecurring();
+  const isSub = subscriptionTest(recurring.data?.confirmed ?? []);
 
   const [busy, setBusy] = useState(false);
   const [net, setNet] = useState<Record<string, number>>({});
@@ -151,10 +158,12 @@ export function Movements({ category }: { category?: string }) {
   if (filters.label) chips.push(['label', store.labels.find((l) => l.id === filters.label)?.name ?? 'Etichetta']);
   if (filters.min || filters.max) chips.push(['amount', `${filters.min || '0'} – ${filters.max || '…'} ${displayCurrency()}`]);
   if (filters.currency) chips.push(['currency', `${countryOf(filters.currency).flag} ${countryOf(filters.currency).name}`]);
+  if (filters.country && filters.from) chips.push(['country', `${countryInfo(filters.country).flag} ${countryInfo(filters.country).name}`]);
   if (filters.trip) chips.push(['trip', trips.data?.items.find((t) => t.id === filters.trip)?.name ?? 'Viaggio']);
   const drop = (k: string) => {
     const next = { ...filters };
-    if (k === 'period') { delete next.from; delete next.to; } else if (k === 'amount') { delete next.min; delete next.max; } else delete next[k as keyof Filters];
+    // Senza periodo il paese si toglie anche lui: andrebbe ricalcolato su tutto lo storico.
+    if (k === 'period') { delete next.from; delete next.to; delete next.country; } else if (k === 'amount') { delete next.min; delete next.max; } else delete next[k as keyof Filters];
     setFilters(next);
   };
   const filtering = chips.length > 0 || !!q.trim();
@@ -201,7 +210,7 @@ export function Movements({ category }: { category?: string }) {
             <span>Netto <strong className="num money">{money(net[day] ?? 0)}</strong></span>
           </header>
           <div className="movement-list">
-            {byDay.get(day)!.map((t) => <TxRow key={t.id} t={t} inMovements />)}
+            {byDay.get(day)!.map((t) => <TxRow key={t.id} t={t} inMovements sub={isSub(t)} />)}
           </div>
         </section>
       ))}
@@ -284,7 +293,8 @@ function FilterSheet({ value, onApply, onClose, lockCategory, cards, trips }: { 
         {amountError && <p className="error" role="alert" style={{ margin: 0 }}>{amountError}</p>}
         <div className="row" style={{ gap: 8, paddingTop: 4 }}>
           <button className="btn grow" onClick={() => setF({})}>Azzera</button>
-          <button className="btn primary grow" disabled={!!amountError} onClick={() => onApply(Object.fromEntries(Object.entries(f).filter(([, v]) => v)) as Filters)}>Mostra</button>
+          <button className="btn primary grow" disabled={!!amountError}
+            onClick={() => onApply(Object.fromEntries(Object.entries(f).filter(([k, v]) => v && (k !== 'country' || f.from))) as Filters)}>Mostra</button>
         </div>
       </div>
     </SheetDialog>

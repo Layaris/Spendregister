@@ -8,7 +8,7 @@ import { parseShortcutQueue } from '../shared/shortcutQueue';
 import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
 import { cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
-import { normalizePostedAt } from '../shared/time';
+import { hasZoneOffset, normalizePostedAt } from '../shared/time';
 import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, randomToken, uid, type AppEnv, type Env } from './lib';
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource } from './cards';
@@ -180,6 +180,8 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   }
 
   const occurred = normalizePostedAt(p.posted_at, await getTimeZone(db, userId));
+  // Fuso del telefono (comando iPhone): dice dove eri, per il paese della spesa (shared/countries.ts).
+  const phoneTz = hasZoneOffset(p.posted_at) ? 1 : null;
   const sign = parsed.direction === 'income' ? 1 : -1;
   const amount = roundMilli(toMilli(parsed.amount), parsed.currency) * sign;
   const conv = await convertToEur(db, amount, parsed.currency, occurred);
@@ -292,7 +294,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
       merchant_raw: merchantRaw, merchant: sign > 0 ? `Prelievo ${finalMerchant ?? ''}`.trim() : finalMerchant ?? 'Prelievo', category_id: null, nature: null, card,
       source: 'capture', status: legReasons.length ? 'review' : 'confirmed', review_reason: legReasons.join(' · ') || null, transfer_group: group,
       // Due prelievi uguali a un minuto: la coppia nuova resta un prelievo, esclusa dai saldi finché non si decide (caso 51).
-      duplicate_of: twin?.id ?? null, capture_id: captureId, rule_ids: rules.matched, labels: [],
+      duplicate_of: twin?.id ?? null, capture_id: captureId, rule_ids: rules.matched, labels: [], phone_tz: phoneTz,
       ...(conv ? { amount_eur: absEur * sign, fx_rate: conv.fx_rate, fx_date: conv.fx_date } : { amount_eur: 0 }),
     });
     // I due lati insieme, in un solo batch: mai l'accredito senza l'addebito (caso 190).
@@ -310,7 +312,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
     merchant_raw: merchantRaw, merchant: finalMerchant, category_id: category,
     nature: rules.nature ?? null, card, source: 'capture', status,
     review_reason: reasons.join(' · ') || null, review_choices: rules.ask ?? null,
-    duplicate_of: twin?.id ?? null, capture_id: captureId, rule_ids: rules.matched, labels: rules.labels,
+    duplicate_of: twin?.id ?? null, capture_id: captureId, rule_ids: rules.matched, labels: rules.labels, phone_tz: phoneTz,
     ...(conv ?? {}),
   });
   if (opts.failAfterInsert) throw new Error('D1_ERROR: scrittura finta fallita');

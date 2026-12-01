@@ -171,6 +171,8 @@ export interface Tx {
   labels: string[];
   rule_ids: string[];
   place: string | null;
+  /** Paese scelto a mano (vale per tutto il giorno); null = dove eri quel giorno, deciso da Ledgy. */
+  country?: string | null;
 }
 
 export interface CardFx { card: string; currency: string | null; markup_bp: number | null; sample_tx_id: string | null; sample_charged: number | null; updated_at: string }

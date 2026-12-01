@@ -1,10 +1,15 @@
+import { sameMerchant } from './merchants';
+
 // Spese ricorrenti: l'app propone, l'utente conferma o scarta. Per evitare errori una proposta nasce solo se:
 // stesso negozio (nome pulito), importo simile (entro il 15%), intervallo regolare (settimana, mese o anno,
 // con qualche giorno di margine), almeno 3 volte, e l'ultima volta non è troppo lontana (è ancora attiva).
 
 export type Period = 'week' | 'month' | 'year';
-/** Un pagamento: le parti di una spesa divisa sono già sommate (caso 80). `amount`/`currency` originali; `fx_missing` se manca il cambio. */
-export interface Occurrence { merchant: string; day: string; amount_eur: number; category_id: string | null; amount?: number; currency?: string; fx_missing?: number; account_id?: string | null }
+/**
+ * Un pagamento: le parti di una spesa divisa sono già sommate (caso 80). `amount`/`currency` originali; `fx_missing` se
+ * manca il cambio. `id`: il movimento da aprire (per una divisa, la parte originale); `source` 'recurring' = registrato da Ledgy.
+ */
+export interface Occurrence { merchant: string; day: string; amount_eur: number; category_id: string | null; amount?: number; currency?: string; fx_missing?: number; account_id?: string | null; id?: string; source?: string }
 export interface Candidate { merchant: string; period: Period; every: number; amount_eur: number; last_date: string; next_date: string; count: number; category_id: string | null }
 
 /** Intervalli riconosciuti, con qualche giorno di margine. */
@@ -43,6 +48,10 @@ export const graceDays = (period: Period, every = 1) => (period === 'week' ? 3 +
 /** Quanto pesa al mese una spesa ricorrente (negativa = uscita). */
 export const perMonth = (amount: number, period: Period, every = 1) =>
   Math.round(period === 'week' ? (amount * 52) / 12 / every : period === 'year' ? amount / 12 / every : amount / every);
+
+/** Quanto pesa in un anno (52 settimane, 12 mesi). */
+export const perYear = (amount: number, period: Period, every = 1) =>
+  Math.round(period === 'week' ? (amount * 52) / every : period === 'year' ? amount / every : (amount * 12) / every);
 
 /** "ogni mese", "ogni 3 mesi", "ogni 2 settimane", "ogni anno". */
 export function everyLabel(period: Period, every = 1): string {
@@ -161,6 +170,8 @@ export const paymentTolerance = (r: { auto_add?: number | boolean | null }) => (
 
 /** Giorni di tolleranza tra la data prevista di una ricorrente e quella vera (le banche addebitano anche 2-3 giorni dopo). */
 export const matchWindowDays = (period: Period, every = 1) => (period === 'week' && every === 1 ? 2 : 5);
+/** Metà di un giro (3 giorni per le settimanali, 15 per le mensili): fin qui un pagamento in ritardo è ancora quello del giro. */
+export const halfPeriodDays = (period: Period, every = 1) => Math.floor(((period === 'week' ? 7 : period === 'month' ? 30 : 365) * every) / 2);
 
 
 /** Stesso abbonamento? Importo simile entro `tol` (nella valuta originale se è la stessa, altrimenti in euro). */
@@ -175,9 +186,42 @@ export interface SavedRecurring {
   auto_add: number; account_id: string | null; amount: number | null; currency: string | null; updated_at?: string | null;
   /** Giorno del mese scelto (31 resta 31 dopo febbraio); null = quello di last_date. */
   day?: number | null;
+  /** Movimenti per cui hai risposto «No» a «È il rinnovo di…?» (JSON, migrazione 0025). */
+  rejected_tx?: string | null;
 }
 
-const lowerKey = (m: string) => m.trim().toLocaleLowerCase();
+export const lowerKey = (m: string) => m.trim().toLocaleLowerCase();
+
+/**
+ * Riconosce i pagamenti degli abbonamenti confermati: stesso nome e importo simile, come nella pagina Abbonamenti (un
+ * acquisto diverso nello stesso negozio no). Usato per la pagina Paesi (shared/countries.ts) e per l'icona nell'elenco.
+ */
+export function subscriptionMatcher(subs: Array<{ merchant: string; amount_eur: number; amount: number | null; currency: string | null; auto_add?: number | boolean | null }>) {
+  const byName = new Map<string, typeof subs>();
+  for (const r of subs) { const k = lowerKey(r.merchant); const l = byName.get(k); if (l) l.push(r); else byName.set(k, [r]); }
+  // Lo stesso negozio torna spesso: il nome in minuscolo si calcola una volta (CPU della pagina Paesi).
+  const keys = new Map<string, string>();
+  const keyOf = (m: string) => { let k = keys.get(m); if (k === undefined) { k = lowerKey(m); keys.set(m, k); } return k; };
+  return (merchant: string | null | undefined, pay: { amount_eur: number; amount?: number; currency?: string; fx_missing?: number }) =>
+    !!merchant && byName.size > 0 && !!byName.get(keyOf(merchant))?.some((r) => similarAmount(pay, r, paymentTolerance(r)));
+}
+
+/** Stato dell'addebito attuale: pagata, in attesa (data passata da poco), mancante (in ritardo), in arrivo, senza data. */
+export type SubscriptionState = 'paid' | 'due' | 'late' | 'upcoming' | 'unknown';
+
+/** Rata registrata da Ledgy poi tolta perché è arrivata la spesa vera (worker/recurring.ts, replaceAutoTwin). */
+export const REPLACED_NOTE = 'Sostituita dalla spesa vera';
+/** Giorni in cui la pagina dice ancora che una rata è stata sostituita, e in cui si cercano i rinnovi col nome diverso. */
+export const REPLACED_DAYS = 60;
+export const CHECK_DAYS = 45;
+
+/** Copia di Ledgy sostituita: `external_id` = rec:<ricorrente>:<data> della rata tolta, `day` = suo giorno. */
+export interface ReplacedCopy { external_id: string | null; day: string }
+
+const parseIds = (s: string | null | undefined): string[] => {
+  if (!s) return [];
+  try { const v = JSON.parse(s); return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
+};
 
 /**
  * La pagina Spese ricorrenti, uguale sul server e sul telefono: proposte dallo storico fino a oggi (caso 72) e le
@@ -185,7 +229,7 @@ const lowerKey = (m: string) => m.trim().toLocaleLowerCase();
  * data, il ritardo e il prezzo cambiato confrontato nella valuta originale (casi 67, 77). Un abbonamento dichiarato
  * finito non si ripropone sulle stesse date (caso 82).
  */
-export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine: Occurrence[], today: string) {
+export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine: Occurrence[], today: string, replaced: ReplacedCopy[] = []) {
   const lastOcc = new Map<string, string>();
   for (const r of rows) if (r.merchant) lastOcc.set(lowerKey(r.merchant), r.day > (lastOcc.get(lowerKey(r.merchant)) ?? '') ? r.day : lastOcc.get(lowerKey(r.merchant))!);
   const known = new Set(saved.filter((r) => r.status === 'confirmed' || !r.updated_at || (lastOcc.get(lowerKey(r.merchant)) ?? '') <= iso(dayMs(r.updated_at.slice(0, 10)) + 86400_000))
@@ -210,21 +254,48 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
       const moved = sameCur ? Math.abs(Math.abs(l.amount!) - Math.abs(r.amount!)) > Math.abs(r.amount!) * 0.05 : Math.abs(l.amount_eur - r.amount_eur) > Math.abs(r.amount_eur) * 0.05;
       if (moved) { changed = l.amount_eur; changedOriginal = l.amount ?? null; }
     }
+    const state: SubscriptionState = !next ? 'unknown' : next > today ? (l ? 'paid' : 'upcoming') : late ? 'late' : 'due';
+    // Rata di Ledgy tolta nei giorni scorsi perché è arrivata la spesa vera: la pagina lo dice (niente doppioni).
+    const swapped = replaced.filter((x) => x.external_id?.startsWith(`rec:${r.id}:`) && x.day >= iso(dayMs(today) - REPLACED_DAYS * 86400_000))
+      .reduce<string | null>((a, x) => (a == null || x.day > a ? x.day : a), null);
+    const { rejected_tx: _rejected, ...rest } = r;
+    void _rejected;
     return {
-      ...r, every, last_date: l?.day ?? null, next_date: next, late, new_amount: changed, new_amount_original: changedOriginal, new_currency: changed != null ? l?.currency ?? null : null,
-      per_month: perMonth(r.amount_eur, r.period, every),
+      ...rest, every, last_date: l?.day ?? null, next_date: next, late, new_amount: changed, new_amount_original: changedOriginal, new_currency: changed != null ? l?.currency ?? null : null,
+      per_month: perMonth(r.amount_eur, r.period, every), per_year: perYear(r.amount_eur, r.period, every),
+      last_id: l?.id ?? null, last_auto: l?.source === 'recurring', state, replaced: swapped,
     };
-  }).sort((a, b) => (a.next_date ?? '9').localeCompare(b.next_date ?? '9'));
-  return { confirmed, suggestions, per_month: confirmed.reduce((s, r) => s + r.per_month, 0), dismissed: saved.filter((r) => r.status === 'dismissed').length };
+  }).sort((a, b) => (a.next_date ?? '9').localeCompare(b.next_date ?? '9') || lowerKey(a.merchant).localeCompare(lowerKey(b.merchant)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+  // «È il rinnovo di Netflix?»: un pagamento recente con un nome simile ma non uguale (es. «NETFLIX.COM») e un importo
+  // simile, dopo l'ultimo pagamento riconosciuto. Solo se l'addebito di adesso non è già pagato con una spesa vera.
+  const names = new Set(saved.filter((r) => r.status === 'confirmed').map((r) => lowerKey(r.merchant)));
+  const from = iso(dayMs(today) - CHECK_DAYS * 86400_000);
+  const checks: Array<{ id: string; merchant: string; tx_id: string; tx_merchant: string; day: string; amount_eur: number; amount: number | null; currency: string | null }> = [];
+  for (const c of confirmed) {
+    if (c.state === 'paid' && !c.last_auto) continue;
+    const no = new Set(parseIds(saved.find((r) => r.id === c.id)?.rejected_tx));
+    const cands = rows.filter((o) => o.id && !no.has(o.id) && o.source !== 'recurring' && o.day >= from && o.day <= today && (!c.last_date || o.day > c.last_date)
+      && !names.has(lowerKey(o.merchant)) && sameMerchant(o.merchant, c.merchant) && similarAmount(o, c, paymentTolerance(c)));
+    const o = cands.reduce<Occurrence | null>((a, x) => (!a || x.day > a.day || (x.day === a.day && x.id! < a.id!) ? x : a), null);
+    if (o) checks.push({ id: c.id, merchant: c.merchant, tx_id: o.id!, tx_merchant: o.merchant, day: o.day, amount_eur: o.amount_eur, amount: o.amount ?? null, currency: o.currency ?? null });
+  }
+  return {
+    confirmed, suggestions, per_month: confirmed.reduce((s, r) => s + r.per_month, 0), per_year: confirmed.reduce((s, r) => s + r.per_year, 0),
+    dismissed: saved.filter((r) => r.status === 'dismissed').length, checks,
+  };
 }
 
 /** Pagamenti per l'elenco: le parti di una stessa spesa divisa diventano un pagamento solo (caso 80). */
 export function groupOccurrences(list: Array<Occurrence & { group: string }>): Occurrence[] {
   const by = new Map<string, Occurrence>();
+  // Id del pagamento: la parte originale di una divisa (ha l'id del gruppo), altrimenti il più piccolo: uguale sul server
+  // e sul telefono, che non leggono le righe nello stesso ordine.
+  const pick = (a: string | undefined, b: string | undefined, group: string) => (a === group || b === group ? group : a == null ? b : b == null ? a : a < b ? a : b);
   for (const o of list) {
     const prev = by.get(o.group);
-    if (!prev) by.set(o.group, { merchant: o.merchant, day: o.day, amount_eur: o.amount_eur, category_id: o.category_id, amount: o.amount, currency: o.currency, fx_missing: o.fx_missing, account_id: o.account_id });
-    else by.set(o.group, { ...prev, amount_eur: prev.amount_eur + o.amount_eur, amount: (prev.amount ?? 0) + (o.amount ?? 0), fx_missing: Math.max(prev.fx_missing ?? 0, o.fx_missing ?? 0) });
+    if (!prev) by.set(o.group, { merchant: o.merchant, day: o.day, amount_eur: o.amount_eur, category_id: o.category_id, amount: o.amount, currency: o.currency, fx_missing: o.fx_missing, account_id: o.account_id, id: o.id, source: o.source });
+    else by.set(o.group, { ...prev, amount_eur: prev.amount_eur + o.amount_eur, amount: (prev.amount ?? 0) + (o.amount ?? 0), fx_missing: Math.max(prev.fx_missing ?? 0, o.fx_missing ?? 0), id: pick(prev.id, o.id, o.group) });
   }
-  return [...by.values()].sort((a, b) => a.day.localeCompare(b.day));
+  return [...by.values()].sort((a, b) => a.day.localeCompare(b.day) || ((a.id ?? '') < (b.id ?? '') ? -1 : (a.id ?? '') > (b.id ?? '') ? 1 : 0));
 }

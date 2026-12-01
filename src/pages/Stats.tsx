@@ -550,7 +550,14 @@ function Months() {
 
 interface CountriesData {
   home: string | null;
-  countries: Array<{ currency: string; name: string; flag: string; home: boolean; spent: number; count: number; days: number; per_day: number; amount: number; missing: number; stays: Array<{ from: string; to: string; days: number; spent: number; count: number }> }>;
+  countries: Array<{
+    country: string; currency: string; name: string; flag: string; home: boolean; spent: number; count: number; days: number; per_day: number;
+    /** Importo nella valuta del paese; spese senza cambio, con gli importi per valuta. */
+    amount: number; missing: number; missing_amounts: Array<{ currency: string; amount: number }>;
+    /** Di cui abbonamenti (euro) e giorni in cui il paese è stimato (né spese del giorno né vicini). */
+    subscriptions: number; estimated_days: number;
+    stays: Array<{ from: string; to: string; days: number; spent: number; count: number }>;
+  }>;
 }
 
 const dayShort = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', timeZone: 'UTC' }).replace('.', '');
@@ -565,7 +572,7 @@ function CountriesTile({ from, to }: { from: string; to: string }) {
     <a href="#/statistiche/paesi" className="card" style={{ textDecoration: 'none', color: 'inherit', padding: '16px 18px', gap: 8 }}>
       <span className="row between"><span className="label">Per paese</span><Icon name="next" size={18} /></span>
       {list.slice(0, 3).map((c) => (
-        <span key={c.currency} className="row between" style={{ fontSize: 15 }}>
+        <span key={c.country} className="row between" style={{ fontSize: 15 }}>
           <span>{c.flag} {c.name}{c.home ? <span className="muted"> · casa</span> : ''}</span>
           <b className="num money">{eur(c.spent)}</b>
         </span>
@@ -574,56 +581,70 @@ function CountriesTile({ from, to }: { from: string; to: string }) {
   );
 }
 
-/** Statistiche › Paesi: spese per paese (dalla valuta) e soggiorni all'estero trovati da soli. */
+/** Statistiche › Paesi: spese per paese (dove eri quel giorno) e soggiorni all'estero trovati da soli. */
 function Countries() {
   const store = useStore();
   const spec = usePeriodSpec();
   const period = periodOf(spec);
   const r = useApi<CountriesData>(`/stats/countries?from=${period.from}&to=${period.to}`, [store.review_count]);
   const [open, setOpen] = useState<string | null>(null);
-  const showMovements = (currency: string, from?: string, to?: string) => {
-    try { sessionStorage.setItem('ledgy-filters', JSON.stringify({ currency, type: 'expense', ...(from ? { from, to } : { from: period.from, to: dayBefore(period.to) }) })); } catch { /* ignora */ }
+  const showMovements = (country: string, from?: string, to?: string) => {
+    try { sessionStorage.setItem('ledgy-filters', JSON.stringify({ country, type: 'expense', ...(from ? { from, to } : { from: period.from, to: dayBefore(period.to) }) })); } catch { /* ignora */ }
     go('/movimenti');
   };
   return (
     <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
       <TopBar title="Per paese" backTo="/statistiche" />
-      <p className="lead">Il paese viene dalla valuta della spesa, anche per quelle arrivate dalle notifiche. I giorni all'estero vicini diventano un soggiorno.</p>
+      <p className="lead">Ogni spesa conta nel paese dove eri quel giorno: lo dicono le spese del giorno, i viaggi con il paese e le tue correzioni. Un abbonamento in dollari non ti porta negli Stati Uniti. I giorni all’estero vicini diventano un soggiorno.</p>
       <ErrorBox error={r.error} />
       {!r.data ? <Loading /> : !r.data.countries.length ? <p className="empty">Nessuna spesa in questo periodo.</p> : r.data.countries.map((c) => (
-        <section key={c.currency} className="card" style={{ gap: 8 }}>
-          <button className="row between" style={{ background: 'none', border: 0, padding: 0, color: 'inherit', textAlign: 'left' }} onClick={() => setOpen(open === c.currency ? null : c.currency)} aria-expanded={open === c.currency}>
+        <section key={c.country} className="card" style={{ gap: 8 }}>
+          <button className="row between" style={{ background: 'none', border: 0, padding: 0, color: 'inherit', textAlign: 'left' }} onClick={() => setOpen(open === c.country ? null : c.country)} aria-expanded={open === c.country}>
             <span className="stack" style={{ gap: 2 }}>
               <b style={{ fontSize: 17 }}>{c.flag} {c.name}{c.home && <span className="muted" style={{ fontWeight: 400 }}> · casa</span>}</b>
               <span className="muted" style={{ fontSize: 13 }}>{c.days} {c.days === 1 ? 'giorno' : 'giorni'} con spese · {eur(c.per_day)} al giorno · {c.count} spese</span>
+              {(c.subscriptions > 0 || c.estimated_days > 0) && (
+                <span className="muted" style={{ fontSize: 13 }}>
+                  {c.subscriptions > 0 && <>di cui abbonamenti <span className="num money">{eur(c.subscriptions)}</span></>}
+                  {c.subscriptions > 0 && c.estimated_days > 0 && ' · '}
+                  {c.estimated_days > 0 && (c.estimated_days === 1 ? '1 giorno stimato' : `${c.estimated_days} giorni stimati`)}
+                </span>
+              )}
             </span>
             <span className="stack" style={{ gap: 2, alignItems: 'flex-end' }}>
               <b className="num money" style={{ fontSize: 18 }}>{eur(c.spent)}</b>
-              {c.missing > 0 && <span className="muted num money" style={{ fontSize: 12 }}>{formatMoney(c.amount, c.currency)} · {c.missing === 1 ? '1 senza cambio' : `${c.missing} senza cambio`}</span>}
+              {c.missing > 0 && (
+                <span className="muted num money" style={{ fontSize: 12 }}>
+                  + {c.missing_amounts.map((m) => formatMoney(m.amount, m.currency)).join(' + ')} · {c.missing === 1 ? '1 senza cambio' : `${c.missing} senza cambio`}
+                </span>
+              )}
             </span>
           </button>
           {c.stays.length > 0 && (
             <div className="stack" style={{ gap: 4 }}>
               {c.stays.map((st) => (
-                <button key={st.from} className="row between chip-row" style={{ background: 'var(--sunken)', border: 0, borderRadius: 10, padding: '8px 10px', color: 'inherit' }} onClick={() => showMovements(c.currency, st.from, st.to)}>
+                <button key={st.from} className="row between chip-row" style={{ background: 'var(--sunken)', border: 0, borderRadius: 10, padding: '8px 10px', color: 'inherit' }} onClick={() => showMovements(c.country, st.from, st.to)}>
                   <span style={{ fontSize: 14 }}>{dayShort(st.from)} – {dayShort(st.to)} · {st.days} giorni</span>
                   <span className="num money" style={{ fontSize: 14 }}>{eur(st.spent)}</span>
                 </button>
               ))}
             </div>
           )}
-          {open === c.currency && <CountryDetail currency={c.currency} from={period.from} to={period.to} />}
-          <button className="btn ghost" style={{ alignSelf: 'flex-start' }} onClick={() => showMovements(c.currency)}>Vedi le spese</button>
+          {open === c.country && <CountryDetail country={c.country} from={period.from} to={period.to} />}
+          <button className="btn ghost" style={{ alignSelf: 'flex-start' }} onClick={() => showMovements(c.country)}>Vedi le spese</button>
         </section>
       ))}
+      {r.data && r.data.countries.length > 0 && (
+        <p className="muted" style={{ fontSize: 13, margin: 0, padding: '0 6px' }}>Un giorno è stimato quando non ci sono spese che dicono dove eri: vale il paese dove sei stato di più negli ultimi 6 mesi. Se è sbagliato, apri una spesa di quel giorno e scegli il paese.</p>
+      )}
       <PeriodBar />
     </div>
   );
 }
 
-function CountryDetail({ currency, from, to }: { currency: string; from: string; to: string }) {
+function CountryDetail({ country, from, to }: { country: string; from: string; to: string }) {
   const store = useStore();
-  const r = useApi<StatsData>(`/stats?from=${from}&to=${to}&currency=${currency}&today=${localDay()}`, [store.review_count]);
+  const r = useApi<StatsData>(`/stats?from=${from}&to=${to}&country=${country}&today=${localDay()}`, [store.review_count]);
   if (!r.data) return <Loading />;
   return (
     <div className="stack" style={{ gap: 6 }}>

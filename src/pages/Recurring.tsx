@@ -1,17 +1,41 @@
-// Spese ricorrenti: proposte dall'app (tu confermi o scarti) e quelle confermate, con la prossima data.
+// Abbonamenti (spese ricorrenti): proposte dall'app (tu confermi o scarti) e quelli confermati, con lo stato dell'addebito
+// di adesso, la prossima data e i totali; «È il rinnovo di…?» per i pagamenti con un nome simile.
 import { useState } from 'react';
 import { parseAmount } from '../../shared/money';
-import { everyLabel, FREQUENCIES, nextDate } from '../../shared/recurring';
-import { api } from '../api';
+import { everyLabel, FREQUENCIES, nextDate, subscriptionMatcher, type SubscriptionState } from '../../shared/recurring';
+import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
-import { displayCurrency, draftUnit, eur, formatDayShort, formatMoney, fromDisplay, localDay, unitToEur } from '../util';
+import { displayCurrency, draftUnit, eur, fitSize, formatDayShort, formatMoney, fromDisplay, localDay, unitToEur } from '../util';
 
 type Period = 'week' | 'month' | 'year';
 export interface Suggestion { merchant: string; period: Period; every: number; amount_eur: number; last_date: string; next_date: string; count: number; category_id: string | null }
-export interface Confirmed { id: string; merchant: string; category_id: string | null; amount_eur: number; period: Period; every: number; last_date: string | null; next_date: string | null; late: boolean; new_amount: number | null; new_amount_original?: number | null; new_currency?: string | null; per_month: number; auto_add?: number | boolean; account_id?: string | null }
-export interface RecurringData { confirmed: Confirmed[]; suggestions: Suggestion[]; per_month: number; dismissed: number }
+export interface Confirmed {
+  id: string; merchant: string; category_id: string | null; amount_eur: number; amount?: number | null; currency?: string | null; period: Period; every: number;
+  last_date: string | null; next_date: string | null; late: boolean; new_amount: number | null; new_amount_original?: number | null; new_currency?: string | null;
+  per_month: number; per_year?: number; auto_add?: number | boolean; account_id?: string | null;
+  /** Addebito di adesso: pagato, da pagare, in ritardo, prossimo. */
+  state?: SubscriptionState;
+  /** Ultimo pagamento riconosciuto (collegamento) e se è la copia registrata da Ledgy. */
+  last_id?: string | null; last_auto?: boolean;
+  /** Giorno della copia di Ledgy tolta perché è arrivata la spesa vera (ultimi 60 giorni). */
+  replaced?: string | null;
+}
+/** «È il rinnovo di…?»: un pagamento recente con un nome simile a quello di un abbonamento. */
+export interface RenewalCheck { id: string; merchant: string; tx_id: string; tx_merchant: string; day: string; amount_eur: number; amount: number | null; currency: string | null }
+export interface RecurringData { confirmed: Confirmed[]; suggestions: Suggestion[]; per_month: number; per_year?: number; dismissed: number; checks?: RenewalCheck[] }
+
+/**
+ * Il movimento è il pagamento di un abbonamento confermato? Stesso nome e importo simile, come nella pagina Abbonamenti
+ * (un acquisto diverso nello stesso negozio no). Per l'icona nell'elenco dei movimenti.
+ */
+export function subscriptionTest(confirmed: Confirmed[]): (t: Tx) => boolean {
+  const isSubscription = subscriptionMatcher(confirmed.map((c) => ({ ...c, amount: c.amount ?? null, currency: c.currency ?? null })));
+  return (t) => t.type === 'expense' && isSubscription(t.merchant, {
+    amount_eur: t.amount_eur, amount: t.amount, currency: t.currency, fx_missing: t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur ? 1 : 0,
+  });
+}
 
 
 export function useRecurring(enabled = true) {
@@ -56,6 +80,69 @@ export function SuggestionCard({ s, onDone }: { s: Suggestion; onDone: () => voi
   );
 }
 
+/** Stato dell'addebito di adesso, detto in una riga: pagato (con il collegamento alla spesa), da pagare, in ritardo, in arrivo. */
+function StateLine({ c }: { c: Confirmed }) {
+  const next = c.next_date ? formatDayShort(c.next_date) : null;
+  switch (c.state) {
+    case 'paid':
+      return (
+        <span className="row wrap" style={{ gap: 6, fontSize: 13 }}>
+          <span className="chip ok"><Icon name="check" size={12} />{c.last_id
+            ? <a href={`#/m/${encodeURIComponent(c.last_id)}`} style={{ color: 'inherit' }}>Pagato il {formatDayShort(c.last_date!)}</a>
+            : <>Pagato il {formatDayShort(c.last_date!)}</>}</span>
+          {c.last_auto && <span className="muted">registrato da Ledgy</span>}
+          {next && <span className="muted">· prossimo {next}</span>}
+        </span>
+      );
+    case 'due':
+      return <span className="chip">{c.auto_add ? `Lo registra Ledgy: previsto il ${next}` : `Da pagare: previsto il ${next}`}</span>;
+    case 'late':
+      return <span className="chip warn">In ritardo: era previsto il {next}. È finito o è cambiato?</span>;
+    case 'upcoming':
+      return <span className="muted" style={{ fontSize: 13 }}>Prossimo addebito {next}</span>;
+    default:
+      return c.late ? <span className="chip warn">Non è arrivata: è finita o è cambiata?</span> : null;
+  }
+}
+
+/** «È il rinnovo di Netflix?»: un pagamento recente con un nome simile. Sì lo unisce all'abbonamento (niente doppioni). */
+function RenewalCard({ c, onDone }: { c: RenewalCheck; onDone: () => void }) {
+  const store = useStore();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const answer = async (answer: 'yes' | 'no') => {
+    setError(null);
+    setBusy(true);
+    try {
+      const r = await api<{ merged?: boolean; replaced?: boolean }>(`/recurring/${encodeURIComponent(c.id)}/link`, { method: 'POST', json: { tx_id: c.tx_id, answer } });
+      store.toast(answer === 'no' ? `Va bene: «${c.tx_merchant}» non è ${c.merchant}`
+        : r.replaced ? `${c.merchant}: pagato. Ledgy ha tolto la sua copia, così non conta due volte`
+        : r.merged ? `${c.merchant}: pagato. Anche le prossime spese «${c.tx_merchant}» prendono questo nome`
+        : `${c.merchant}: pagato`);
+      onDone();
+      if (answer === 'yes') store.refresh().catch(() => {});
+    } catch (e) {
+      setError(`${(e as Error).message}. Riprova.`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const amount = c.amount != null && c.currency ? formatMoney(Math.abs(c.amount), c.currency) : eur(-c.amount_eur);
+  return (
+    <div className="stack" style={{ gap: 8 }}>
+      <span style={{ fontWeight: 600 }}>È il rinnovo di {c.merchant}?</span>
+      <a href={`#/m/${encodeURIComponent(c.tx_id)}`} className="muted" style={{ fontSize: 14 }}>
+        {c.tx_merchant} · <span className="num money">{amount}</span> · {formatDayShort(c.day)}
+      </a>
+      <ErrorBox error={error} />
+      <div className="row" style={{ gap: 8 }}>
+        <button className="btn grow" disabled={busy} onClick={() => answer('no')}>No</button>
+        <button className="btn primary grow" disabled={busy} onClick={() => answer('yes')}>Sì, è il rinnovo</button>
+      </div>
+    </div>
+  );
+}
+
 export function Recurring() {
   const store = useStore();
   const r = useRecurring();
@@ -64,43 +151,63 @@ export function Recurring() {
   if (!r.data) return <Loading />;
   const d = r.data;
   const act = async (fn: () => Promise<unknown>) => { setError(null); try { await fn(); r.reload(); } catch (e) { setError((e as Error).message); } };
+  const perYear = d.per_year ?? d.per_month * 12;
   return (
     <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 14 }}>
       <TopBar backTo="/altro" />
-      <h1 className="page-title">Spese ricorrenti</h1>
-      <p className="lead">Abbonamenti, affitto, palestra… L’app ne propone una solo se lo stesso negozio torna almeno 3 volte con importo simile e a intervalli regolari: decidi tu se lo è.</p>
+      <h1 className="page-title">Abbonamenti</h1>
+      <p className="lead">Abbonamenti, affitto, palestra… Ledgy ne propone uno solo se lo stesso negozio torna almeno 3 volte con importo simile e a intervalli regolari: decidi tu se lo è.</p>
       <ErrorBox error={error} />
+      {d.confirmed.length > 0 && (
+        <section className="card" style={{ flexDirection: 'row', gap: 12 }} aria-label="Totale degli abbonamenti">
+          <div className="grow stack" style={{ gap: 2, minWidth: 0 }}>
+            <span className="label">Al mese</span>
+            <b className="num money" style={{ font: `700 ${fitSize(eur(-d.per_month), 24)}px var(--f-display)` }}>{eur(-d.per_month)}</b>
+          </div>
+          <div className="grow stack" style={{ gap: 2, minWidth: 0 }}>
+            <span className="label">All’anno</span>
+            <b className="num money" style={{ font: `700 ${fitSize(eur(-perYear), 24)}px var(--f-display)` }}>{eur(-perYear)}</b>
+          </div>
+        </section>
+      )}
+      {(d.checks?.length ?? 0) > 0 && (
+        <section className="card warn">
+          <h2 className="h2">Da controllare</h2>
+          {d.checks!.map((c) => <RenewalCard key={`${c.id}:${c.tx_id}`} c={c} onDone={r.reload} />)}
+        </section>
+      )}
       {d.suggestions.length > 0 && (
         <section className="card warn">
-          <h2 className="h2">Sembrano ricorrenti</h2>
+          <h2 className="h2">Sembrano abbonamenti</h2>
           {d.suggestions.map((s) => <SuggestionCard key={s.merchant} s={s} onDone={r.reload} />)}
         </section>
       )}
       {d.confirmed.length > 0 ? (
         <>
-          <div className="row between" style={{ padding: '0 4px' }}>
-            <span className="section-title" style={{ padding: 0 }}>Confermate</span>
-            <span className="muted" style={{ fontSize: 14 }}>≈ <b className="num money" style={{ color: 'var(--ink)' }}>{eur(-d.per_month)}</b> al mese</span>
-          </div>
+          <span className="section-title">I tuoi abbonamenti</span>
           <div className="list">
             {d.confirmed.map((c) => (
               <div key={c.id} className="lrow" style={{ cursor: 'default', alignItems: 'flex-start' }}>
                 <CategoryIcon id={c.category_id} size={32} />
-                <div className="grow stack" style={{ gap: 3, minWidth: 0 }}>
+                <div className="grow stack" style={{ gap: 5, minWidth: 0 }}>
                   <span className="row between" style={{ gap: 8 }}><b>{c.merchant}</b><b className="num money">{eur(-c.amount_eur)}</b></span>
+                  <StateLine c={c} />
                   <span className="row wrap" style={{ gap: 6, fontSize: 13 }}>
                     <select className="chip" style={{ border: 0, font: 'inherit', fontSize: 13 }} aria-label={`Ogni quanto: ${c.merchant}`} value={`${c.period}:${c.every}`}
                       onChange={(e) => { const [period, every] = e.target.value.split(':'); act(() => api(`/recurring/${c.id}`, { method: 'PUT', json: { period, every: Number(every) } })); }}>
                       {FREQUENCIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                     </select>
-                    {c.next_date && <span className="muted">prossima {formatDayShort(c.next_date)}</span>}
                     <select className="chip" style={{ border: 0, font: 'inherit', fontSize: 13 }} aria-label={`Come la paghi: ${c.merchant}`} value={c.auto_add ? 'auto' : 'card'}
                       onChange={(e) => act(() => api(`/recurring/${c.id}`, { method: 'PUT', json: { auto_add: e.target.value === 'auto' } }))}>
-                      <option value="card">dalla notifica della carta</option>
-                      <option value="auto">la registra Ledgy</option>
+                      <option value="card">Dalla carta</option>
+                      <option value="auto">Automatico</option>
                     </select>
                   </span>
-                  {c.late && <span className="chip warn">Non è arrivata: è finita o è cambiata?</span>}
+                  {c.replaced && (
+                    <span className="muted" style={{ fontSize: 13 }}>
+                      Il {formatDayShort(c.replaced)} è arrivata la spesa vera: Ledgy ha tolto la sua copia, così non conta due volte.
+                    </span>
+                  )}
                   {c.new_amount != null && (
                     <span className="row wrap" style={{ gap: 6, fontSize: 13 }}>
                       <span style={{ color: 'var(--warn)' }}>L’ultima volta {eur(-c.new_amount)}: è cambiato il prezzo?</span>
@@ -112,8 +219,11 @@ export function Recurring() {
               </div>
             ))}
           </div>
+          <p className="muted" style={{ fontSize: 13, margin: 0, padding: '0 6px' }}>
+            «Dalla carta»: Ledgy aspetta la notifica della carta. «Automatico» (PayPal, bonifico, contanti…): la registra Ledgy il giorno previsto; se poi arriva anche la spesa vera, tiene quella e toglie la sua.
+          </p>
         </>
-      ) : !d.suggestions.length && <p className="empty">Nessuna spesa ricorrente per ora. Aggiungine una qui sotto o dal dettaglio di un movimento.</p>}
+      ) : !d.suggestions.length && <p className="empty">Nessun abbonamento per ora. Aggiungine uno qui sotto o dal dettaglio di un movimento.</p>}
       <AddRecurring onDone={r.reload} />
     </div>
   );
@@ -148,10 +258,10 @@ function AddRecurring({ onDone }: { onDone: () => void }) {
   };
   // La valuta del campo è quella mostrata quando si apre il modulo e non cambia mentre si scrive (casi 286, 306: il cambio
   // arrivato prima del primo carattere faceva diventare SGD i 100 scritti accanto a «EUR»).
-  if (!open) return <button className="btn" onClick={() => { setUnit(draftUnit()); setOpen(true); }}><Icon name="plus" size={18} />Aggiungi una spesa ricorrente</button>;
+  if (!open) return <button className="btn" onClick={() => { setUnit(draftUnit()); setOpen(true); }}><Icon name="plus" size={18} />Aggiungi un abbonamento o una spesa fissa</button>;
   return (
     <section className="card">
-      <h2 className="h2">Nuova spesa ricorrente</h2>
+      <h2 className="h2">Nuovo abbonamento o spesa fissa</h2>
       <label className="field"><span>Nome (come appare nelle spese)</span><input className="input" value={f.merchant} onChange={(e) => setF({ ...f, merchant: e.target.value })} placeholder="Es. Netflix, Affitto villa, Assicurazione" /></label>
       <div className="row" style={{ gap: 8 }}>
         <label className="field grow"><span>Importo ({unit.currency})</span><input className="input num" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></label>
@@ -179,12 +289,12 @@ export function PayModeChoice({ auto, onChange, account, onAccount }: { auto: bo
     <div className="stack" style={{ gap: 6 }}>
       <span className="label">Come la paghi?</span>
       <button type="button" className="sheet-option" aria-pressed={!auto} onClick={() => onChange(false)} style={{ display: 'grid', gap: 2 }}>
-        <span>Con una carta che Ledgy legge</span>
-        <span className="muted" style={{ fontSize: 13, fontWeight: 400 }}>Ledgy aspetta la notifica: se l’addebito arriva qualche giorno prima o dopo, resta una spesa sola.</span>
+        <span>Dalla carta</span>
+        <span className="muted" style={{ fontSize: 13, fontWeight: 400 }}>La paghi con una carta che Ledgy legge: aspetta la notifica. Se l’addebito arriva qualche giorno prima o dopo, resta una spesa sola.</span>
       </button>
       <button type="button" className="sheet-option" aria-pressed={auto} onClick={() => onChange(true)} style={{ display: 'grid', gap: 2 }}>
-        <span>In un altro modo (PayPal, bonifico, contanti…)</span>
-        <span className="muted" style={{ fontSize: 13, fontWeight: 400 }}>Ledgy la registra da sola il giorno previsto. Se arriva anche la notifica entro qualche giorno, tiene quella vera e toglie la sua.</span>
+        <span>Automatico</span>
+        <span className="muted" style={{ fontSize: 13, fontWeight: 400 }}>La paghi in un altro modo (PayPal, bonifico, contanti…): Ledgy la registra da sola il giorno previsto. Se poi arriva anche la spesa vera, tiene quella e toglie la sua.</span>
       </button>
       {auto && (
         <label className="field"><span>Conto da cui esce</span>

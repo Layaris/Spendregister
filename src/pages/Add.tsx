@@ -156,7 +156,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     // viaggio le 00:30 di Guangzhou diventavano le 00:30 di Londra, otto ore dopo).
     const keepWhen = held && typeof hj.occurred_at === 'string' && when === hj.occurred_at.slice(0, 16);
     const movement = { ...json, occurred_at: keepWhen ? String(hj.occurred_at) : localIso(new Date(when)) };
-    let result: { id: string; repeated?: boolean };
+    let result: { id: string; repeated?: boolean; replaced_auto?: boolean };
     try {
       result = await api('/transactions', { method: 'POST', json: { ...movement, client_id: clientId } });
     } catch (error) {
@@ -178,6 +178,8 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
 
     if (held) await dropPending(clientId);
     let message = result.repeated ? 'Movimento già registrato. Puoi verificarlo nel dettaglio.' : (kind === 'expense' ? 'Spesa salvata' : 'Entrata salvata');
+    // Era il pagamento di un abbonamento che Ledgy aveva già registrato da solo: la sua copia è stata tolta.
+    if (result.replaced_auto) message = 'Spesa salvata: era l’abbonamento che Ledgy aveva già registrato, la sua copia è stata tolta';
     if (star) {
       try {
         await api('/favorites', { method: 'POST', json: { ...json, name: merchant.trim() || note.trim() || store.catName(category) } });

@@ -1812,6 +1812,18 @@ describe('righe lette dal database (limite gratuito: 5 milioni al giorno per tut
     expect(await rows(`/api/transactions?from=${Number(today.slice(0, 4)) - 3}-10-01&to=${Number(today.slice(0, 4)) - 3}-11-01&sum=1&limit=100`)).toBeLessThan(1000);
     expect(await rows('/api/transactions?status=review&limit=100')).toBeLessThan(200);
   });
+  it('paesi: per sapere dove eri si leggono solo i giorni che servono (6 mesi prima e 2 settimane dopo)', async () => {
+    const y = Number(today.slice(0, 4));
+    const each: Record<string, number> = {};
+    for (const p of [`/api/stats/countries?from=${month}-01&to=${today}`, `/api/stats/countries?from=${y}-01-01&to=${y + 1}-01-01`, `/api/stats/place?day=${today}`,
+      `/api/transactions?country=EU&from=${month}-01&to=${today}&sum=1&limit=100`, `/api/stats?from=${month}-01&to=${today}&country=EU`]) each[p] = await rows(p);
+    const [month1, year1, place, list, stats] = Object.values(each);
+    expect(month1, JSON.stringify(each)).toBeLessThan(1000);
+    expect(year1, JSON.stringify(each)).toBeLessThan(2500);
+    expect(place, JSON.stringify(each)).toBeLessThan(800);
+    expect(list, JSON.stringify(each)).toBeLessThan(1500);
+    expect(stats, JSON.stringify(each)).toBeLessThan(3000);
+  });
   it('il saldo del conto non somma tutto lo storico a ogni apertura', async () => {
     const b = (await c.get('/api/bootstrap')).json;
     // 5.000 movimenti: 125 entrate da 2.000 € e 4.875 spese; il saldo viene dalla tabella dei totali.
@@ -2043,16 +2055,16 @@ describe('spesa divisa in più categorie', () => {
 });
 
 describe('spese per paese', () => {
-  it('casa dalla valuta più usata, soggiorni all\'estero trovati da soli, filtri per valuta', async () => {
+  it('casa = paese con più giorni di spesa, soggiorni all\'estero trovati da soli, filtri per valuta', async () => {
     const c = new Client('10.80.0.4');
     await c.post('/api/guest');
     for (let d = 1; d <= 6; d++) await c.post('/api/transactions', { amount: 100_000, currency: 'IDR', merchant: `Warung ${d}`, occurred_at: `2026-10-0${d}T10:00:00+08:00` });
     for (const d of ['2026-10-10', '2026-10-11', '2026-10-12']) await c.post('/api/transactions', { amount: 300, currency: 'THB', merchant: 'Pad thai', occurred_at: `${d}T12:00:00+07:00` });
     await c.post('/api/transactions', { amount: 10, currency: 'USD', merchant: 'Netflix', occurred_at: '2026-10-20T10:00:00+08:00' });
     const r = (await c.get('/api/stats/countries?from=2026-10-01&to=2026-11-01')).json;
-    expect(r.home).toBe('IDR');
+    expect(r.home).toBe('ID');
     const idr = r.countries.find((x: any) => x.currency === 'IDR');
-    expect(idr).toMatchObject({ name: 'Indonesia', home: true, days: 6, spent: 30_000, stays: [] });
+    expect(idr).toMatchObject({ country: 'ID', name: 'Indonesia', home: true, days: 6, spent: 30_000, stays: [] });
     expect(r.countries.find((x: any) => x.currency === 'THB').stays).toEqual([{ from: '2026-10-10', to: '2026-10-12', days: 3, spent: 0, count: 3 }]
       .map((s) => ({ ...s, spent: expect.any(Number) })));
     expect(r.countries.find((x: any) => x.currency === 'USD').stays).toEqual([]);
@@ -2239,8 +2251,9 @@ async function richAccount(): Promise<Client> {
   await c.put(`/api/transactions/${ids[5]}`, { card: 'Revolut' });
   await c.post('/api/cards/calibrate', { tx_id: ids[1], charged: 3.0, currency: 'USD' });
   await c.post(`/api/transactions/${ids[2]}/split`, { parts: [{ amount: 30_000, category_id: o.cat_food }, { amount: 22_000, category_id: o.cat_home }] });
-  const trip = (await c.post('/api/trips', { name: 'Bangkok', start_date: d(12), end_date: d(9) })).json.id;
+  const trip = (await c.post('/api/trips', { name: 'Bangkok', start_date: d(12), end_date: d(9), country: 'TH' })).json.id;
   await c.put(`/api/trips/of/${ids[0]}`, { trip_id: trip });
+  await c.put(`/api/transactions/${ids[4]}`, { country: 'SG' }); // paese scelto a mano
   await c.put('/api/budgets', { category_id: '*', amount: 400_000 });
   await c.put('/api/budgets', { category_id: o.cat_food, amount: 50_000 });
   await c.post('/api/recurring', { merchant: 'Netflix', period: 'month', every: 1, amount_eur: -10_800, status: 'confirmed', next_date: d(-20), auto_add: true });
@@ -2304,6 +2317,8 @@ describe('copia completa sul telefono', () => {
     const cat = b.categories.find((x: any) => x.parent_id == null && x.kind === 'expense')?.id;
     const label = b.labels[0]?.id;
     const trip = db.trips().items[0]?.id;
+    // Paese con più spese nei due anni: filtri «paese» di movimenti e statistiche (dove eri ogni giorno).
+    const cc = (db.get(`/stats/countries?from=${y - 1}-01-01&to=${y + 1}-01-01`) as any)?.countries?.[0]?.country as string | undefined;
     return [
       '/bootstrap', '/cards', '/trips',
       '/transactions?day_net=1&sum=1&limit=60', '/transactions?day_net=1&limit=10&offset=10&type=expense',
@@ -2314,6 +2329,9 @@ describe('copia completa sul telefono', () => {
       `/stats?from=${month}-01&to=${today}`, `/stats?from=${y}-01-01&to=${y + 1}-01-01`, '/stats?from=2000-01-01&to=2100-01-01', `/stats?from=${y - 2}-01-01&to=${y + 1}-01-01&currency=IDR`,
       '/stats/balance?days=30', '/stats/balance?days=10&today=2028-02-29', '/stats/balance?from=2028-03-01&to=2028-03-10&today=2028-02-29', '/stats?from=2028-02-01&to=2028-03-01&today=2028-02-28', `/stats/balance?from=${y}-01-01&to=${y + 1}-01-01`,
       '/stats/fees?from=2000-01-01&to=2100-01-01', `/stats/countries?from=${y - 1}-01-01&to=${y + 1}-01-01`, `/stats/months?months=12&today=${today}`,
+      `/stats/countries?from=${month}-01&to=${today}`, `/stats/place?day=${today}`, `/stats/place?day=${y}-01-15`,
+      ...(cc ? [`/transactions?country=${cc}&from=${y - 1}-01-01&to=${y + 1}-01-01&sum=1&limit=500`, `/transactions?country=${cc}&limit=500`,
+        `/stats?from=${y}-01-01&to=${y + 1}-01-01&country=${cc}`, `/stats?from=${month}-01&to=${today}&country=${cc}`] : []),
       `/budgets?today=${today}`, `/budgets?today=${today}&month=${month}`, `/insights?today=${today}`, `/recurring?today=${today}`,
     ];
   }

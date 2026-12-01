@@ -29,7 +29,7 @@ function alertText(a: Alert, catName: (id: string | null | undefined) => string)
 
 /** Schede della Home: si accendono, si spengono e si riordinano (Personalizza). */
 export const HOME_WIDGETS: Array<[string, string]> = [
-  ['balance', 'Saldo totale dei conti'], ['hero', 'Budget mensile'], ['alerts', 'Avvisi'], ['week', 'La tua settimana'], ['budget', 'Budget per categoria'], ['review', 'Da rivedere'], ['recurring', 'Spese ricorrenti in arrivo'], ['forecast', 'Previsione a fine mese'], ['accounts', 'Conti'],
+  ['balance', 'Saldo totale dei conti'], ['hero', 'Budget mensile'], ['alerts', 'Avvisi'], ['week', 'La tua settimana'], ['budget', 'Budget per categoria'], ['review', 'Da rivedere'], ['recurring', 'Abbonamenti in arrivo'], ['forecast', 'Previsione a fine mese'], ['accounts', 'Conti'],
   ['cashflow', 'Entrate e uscite'], ['top', 'Spese principali'], ['cards', 'Spesa per carta'], ['recent', 'Ultimi movimenti'],
 ];
 export const DEFAULT_HOME = ['balance', 'hero', 'accounts', 'cashflow', 'forecast', 'alerts', 'review', 'week', 'budget', 'recurring', 'top', 'cards', 'recent'];
@@ -309,13 +309,19 @@ export function Home() {
       const week = localDay(new Date(Date.now() + 7 * 86400_000));
       const soon = r.confirmed.filter((c) => c.next_date && c.next_date <= week);
       const s = r.suggestions[0];
-      if (!s && !soon.length) return null;
+      const checks = r.checks ?? [];
+      if (!s && !soon.length && !checks.length) return null;
       return (
         <section className="card">
-          <CardTitle icon="repeat" title="Spese ricorrenti" right={<a href="#/ricorrenti" style={{ fontSize: 14, fontWeight: 600, textDecoration: 'none' }}>Tutte</a>} />
+          <CardTitle icon="repeat" title="Abbonamenti" right={<a href="#/ricorrenti" style={{ fontSize: 14, fontWeight: 600, textDecoration: 'none' }}>Tutti</a>} />
+          {checks.length > 0 && (
+            <a href="#/ricorrenti" className="chip warn" style={{ textDecoration: 'none' }}>
+              {checks.length === 1 ? `È il rinnovo di ${checks[0].merchant}?` : `${checks.length} pagamenti da controllare`}
+            </a>
+          )}
           {soon.map((c) => (
             <div key={c.id} className="row between" style={{ fontSize: 14 }}>
-              <span>{c.merchant} <span className="muted">· {c.next_date! < localDay() ? 'in ritardo' : formatDayShort(c.next_date!)}</span></span>
+              <span>{c.merchant} <span className="muted">· {c.state === 'late' || (!c.state && c.next_date! < localDay()) ? 'in ritardo' : c.next_date! <= localDay() ? 'da pagare' : formatDayShort(c.next_date!)}</span></span>
               <b className="num money">{eur(-c.amount_eur)}</b>
             </div>
           ))}

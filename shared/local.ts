@@ -8,9 +8,9 @@ import { appLabel } from './apps';
 import { balanceRange, balanceSeries } from './balance';
 import { civilToday, periodForecast, previousPeriod, zonedIso } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
-import { countryOf, staysOf, type DayRow } from './countries';
+import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetAlert, findDuplicates, hideDismissed, silentDevices, type Alert } from './insights';
-import { groupOccurrences, recurringView, type Period } from './recurring';
+import { groupOccurrences, recurringView, REPLACED_DAYS, REPLACED_NOTE, type Period } from './recurring';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type Row = Record<string, any>;
@@ -149,10 +149,11 @@ export class LocalDb {
     switch (p) {
       case '/bootstrap': return this.bootstrap();
       case '/transactions': return this.transactions(q);
-      case '/stats': return q.from && q.to ? this.stats(q.from, q.to, q.currency, civilToday(q.today, now)) : undefined;
+      case '/stats': return q.from && q.to ? this.stats(q.from, q.to, q.currency, civilToday(q.today, now), q.country) : undefined;
       case '/stats/balance': return this.balance(q, now);
       case '/stats/fees': return q.from && q.to ? this.fees(q.from, q.to) : undefined;
-      case '/stats/countries': return q.from && q.to ? this.countries(q.from, q.to) : undefined;
+      case '/stats/countries': return DAY.test(q.from ?? '') && DAY.test(q.to ?? '') ? this.countries(q.from, q.to) : undefined;
+      case '/stats/place': return DAY.test(q.day ?? '') ? this.place(q.day) : undefined;
       case '/stats/months': return this.months(q, utcToday);
       case '/budgets': {
         // Come il server: senza la data dell'app vale il giorno nel fuso del bilancio.
@@ -241,6 +242,7 @@ export class LocalDb {
     const val = (t: Row) => displayValue(t as { currency: string; amount: number; amount_eur: number }, base, perEur);
     const unknown = (t: Row) => fxMissingRow(t) && t.currency !== base;
     const trip = q.trip ? this.inTrip(q.trip) : null;
+    const inCountry = isCountryCode(q.country) ? this.inCountry(q.country, q.from || COUNTRY_FROM, q.to || COUNTRY_TO) : null;
     const min = q.min && Number.isFinite(Number(q.min)) ? Number(q.min) : null;
     const max = q.max && Number.isFinite(Number(q.max)) ? Number(q.max) : null;
     const rows = (q.from ? this.period(q.from, q.to || null) : this.rows('transactions')).filter((t) => {
@@ -252,6 +254,7 @@ export class LocalDb {
       if (cats && !cats.has(t.category_id)) return false;
       if (q.merchant && t.merchant !== q.merchant) return false;
       if (q.currency && /^[A-Z]{3}$/.test(q.currency) && t.currency !== q.currency) return false;
+      if (inCountry && !inCountry(t)) return false;
       if (like && ![t.merchant, t.merchant_raw, t.note, t.card, t.place].some((v) => v != null && fold(String(v)).includes(like))) return false;
       if (q.type && ['expense', 'income', 'transfer'].includes(q.type) && t.type !== q.type) return false;
       if (q.card) { if (q.card === '-' ? t.card != null : t.card !== q.card) return false; }
@@ -301,10 +304,11 @@ export class LocalDb {
   }
 
   // ---- /stats (worker/stats.ts) ----
-  stats(from: string, to: string, currency: string | undefined, today: string) {
+  stats(from: string, to: string, currency: string | undefined, today: string, country?: string) {
     const cur = /^[A-Z]{3}$/.test(currency ?? '') ? currency! : null;
-    const inBase = (t: Row) => live(t) && t.type !== 'transfer' && (!cur || t.currency === cur);
     const [prevFrom, prevTo] = previousPeriod(from, to);
+    const inCountry = isCountryCode(country) ? this.inCountry(country, prevFrom, to) : null;
+    const inBase = (t: Row) => live(t) && t.type !== 'transfer' && (!cur || t.currency === cur) && (!inCountry || inCountry(t));
     const rows = this.period(from, to).filter(inBase);
     const parentOf = this.parentOf();
     type Sum = { total: number; count: number };
@@ -446,33 +450,37 @@ export class LocalDb {
     return { cards: results, fees: sumBy(results, (r) => r.fees), cash: sumBy(results, (r) => r.cash), fx: sumBy(results, (r) => r.fx) };
   }
 
+  /** Movimenti, viaggi e abbonamenti per sapere dove eri dal giorno `from` a `to` (worker/places.ts, loadPlaces). */
+  private placeInputs(from: string, to: string): { rows: PlaceRow[]; trips: PlaceTrip[] } {
+    const w = placeWindow(from, to);
+    const txs = this.period(w.from, w.to).filter((t) => isPlaceSource(t as { type: string; source: string; amount: number })).map((t) => ({
+      id: t.id, occurred_at: t.occurred_at, currency: t.currency, type: t.type, source: t.source, amount: t.amount, amount_eur: t.amount_eur,
+      fx_rate: t.fx_rate ?? null, merchant: t.merchant ?? null, split_group: t.split_group ?? null, country: t.country ?? null, phone_tz: t.phone_tz ?? null,
+    }));
+    const trips = this.rows('trips').filter((tr) => tr.country != null)
+      .map((tr) => ({ id: tr.id, name: tr.name, country: tr.country, start_date: tr.start_date, end_date: tr.end_date }));
+    const subs = this.rows('recurring').filter((r) => r.status === 'confirmed')
+      .map((r) => ({ merchant: r.merchant, amount_eur: r.amount_eur, amount: r.amount ?? null, currency: r.currency ?? null, auto_add: r.auto_add }));
+    return { rows: placeRows(txs, subs), trips };
+  }
+
+  /** Filtro «paese» (worker/places.ts, countryFilter): scelto a mano, oppure senza scelta e il giorno è lì. */
+  private inCountry(code: string, from: string, to: string): (t: Row) => boolean {
+    const { rows, trips } = this.placeInputs(from, to);
+    const days = new Set(daysIn(placeDays(rows, trips, placeWindow(from, to)), code).filter((d) => d >= from && d < to));
+    return (t) => t.country === code || (t.country == null && days.has(t.occurred_at.slice(0, 10)));
+  }
+
   /** Spese per paese (worker/stats.ts, /stats/countries). */
   countries(from: string, to: string) {
-    const homeFrom = shift(to, -183);
-    const start = homeFrom < from ? homeFrom : from;
-    const grouped = new Map<string, DayRow>();
-    for (const t of this.period(start, to)) {
-      if (!live(t) || t.type !== 'expense') continue;
-      const day = t.occurred_at.slice(0, 10);
-      const k = `${t.currency}\u0000${day}`;
-      const g = grouped.get(k) ?? { currency: t.currency, day, spent: 0, count: 0, amount: 0, missing: 0 };
-      g.spent += -t.amount_eur; g.count += 1; g.amount! += -t.amount; g.missing! += fxMissingRow(t) ? 1 : 0; grouped.set(k, g);
-    }
-    const rows = [...grouped.values()].sort((a, b) => cmp(a.currency, b.currency) || cmp(a.day, b.day));
-    const homeDays = new Map<string, number>();
-    for (const r of rows) if (r.day >= homeFrom) homeDays.set(r.currency, (homeDays.get(r.currency) ?? 0) + 1);
-    const home = [...homeDays.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-    const byCur = new Map<string, DayRow[]>();
-    for (const r of rows) if (r.day >= from) byCur.set(r.currency, [...(byCur.get(r.currency) ?? []), r]);
-    const countries = [...byCur.entries()].map(([currency, days]) => {
-      const spent = sumBy(days, (d) => d.spent);
-      return {
-        currency, ...countryOf(currency), home: currency === home, spent, count: sumBy(days, (d) => d.count), days: days.length,
-        amount: sumBy(days, (d) => d.amount ?? 0), missing: sumBy(days, (d) => d.missing ?? 0),
-        per_day: Math.round(spent / Math.max(1, days.length)), stays: currency === home ? [] : staysOf(days),
-      };
-    }).sort((a, b) => b.spent - a.spent);
-    return { home, countries };
+    const { rows, trips } = this.placeInputs(from, to);
+    return countriesView(rows, trips, from, to);
+  }
+
+  /** Dove eri un giorno (worker/stats.ts, /stats/place). */
+  place(day: string) {
+    const { rows, trips } = this.placeInputs(day, plusDay(day));
+    return placeView(rows, trips, day);
   }
 
   /** Mese per mese (worker/stats.ts, /stats/months). */
@@ -650,15 +658,21 @@ export class LocalDb {
     const saved = this.rows('recurring').map((r) => ({
       id: r.id, merchant: r.merchant, category_id: r.category_id, amount_eur: r.amount_eur, period: r.period as Period, every: r.every, status: r.status,
       last_date: r.last_date, auto_add: r.auto_add, account_id: r.account_id, amount: r.amount, currency: r.currency, updated_at: r.updated_at, day: r.day ?? null,
+      rejected_tx: r.rejected_tx ?? null,
     }));
     const occ = (t: Row) => ({
+      id: t.id, source: t.source,
       merchant: t.merchant, day: t.occurred_at.slice(0, 10), amount_eur: t.amount_eur, category_id: t.category_id, amount: t.amount, currency: t.currency,
       account_id: t.account_id, group: t.split_group ?? t.id, fx_missing: t.fx_rate == null && t.currency !== 'EUR' && t.amount !== 0 && !t.amount_eur ? 1 : 0,
     });
     const rows = this.period(since, null).filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end).map(occ);
     const confirmedNames = saved.filter((r) => r.status === 'confirmed').map((r) => r.merchant);
     const mine = this.txs().filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end && confirmedNames.some((n) => nocaseEq(n, t.merchant))).map(occ);
-    return recurringView(saved, groupOccurrences(rows), groupOccurrences(mine), today);
+    // Rate di Ledgy tolte perché è arrivata la spesa vera (worker/recurring.ts).
+    const replaced = this.period(shift(today, -REPLACED_DAYS), null)
+      .filter((t) => t.source === 'recurring' && t.deleted_at != null && t.note === REPLACED_NOTE)
+      .map((t) => ({ external_id: t.external_id ?? null, day: t.occurred_at.slice(0, 10) }));
+    return recurringView(saved, groupOccurrences(rows), groupOccurrences(mine), today, replaced);
   }
 
   // ---- /cards (worker/cards.ts) ----
@@ -700,7 +714,7 @@ export class LocalDb {
     for (const t of exp) { const x = byCur.get(t.currency) ?? { currency: t.currency, amount: 0, eur: 0, missing: 0, pending: 0 }; x.amount -= t.amount; x.eur -= t.amount_eur; if (fxMissingRow(t)) { x.missing++; x.pending -= t.amount; } byCur.set(t.currency, x); }
     const by_currency = [...byCur.values()].sort((a, b) => b.eur - a.eur || cmp(a.currency, b.currency));
     return {
-      id: trip.id, name: trip.name, place: trip.place, start_date: trip.start_date, end_date: trip.end_date, days, count: rows.length, spent,
+      id: trip.id, name: trip.name, place: trip.place, start_date: trip.start_date, end_date: trip.end_date, country: trip.country ?? null, days, count: rows.length, spent,
       income: sumBy(rows.filter((t) => t.type === 'income'), (t) => t.amount_eur) || 0, per_day: Math.round(spent / days), normal_per_day: normal ? Math.round(normal / 90) : null,
       by_category: [...byCat.values()].sort((a, b) => b.total - a.total || cmpNull(a.category_id, b.category_id)), by_currency,
       duplicates: this.rows('transactions').filter((t) => t.deleted_at == null && t.duplicate_of != null && inTrip(t)).length,
@@ -715,7 +729,7 @@ export class LocalDb {
         const inTrip = this.inTrip(tr.id);
         const exp = this.rows('transactions').filter((t) => live(t) && t.type === 'expense' && inTrip(t));
         const spent = -sumBy(exp, (t) => t.amount_eur) || 0;
-        return { id: tr.id, name: tr.name, place: tr.place, start_date: tr.start_date, end_date: tr.end_date, spent, missing: exp.filter(fxMissingRow).length };
+        return { id: tr.id, name: tr.name, place: tr.place, start_date: tr.start_date, end_date: tr.end_date, country: tr.country ?? null, spent, missing: exp.filter(fxMissingRow).length };
       }),
     };
   }

@@ -373,6 +373,100 @@ describe('paesi dalla valuta', () => {
   });
 });
 
+describe('paese di ogni giorno = dove eri', () => {
+  type P = import('../shared/countries').PlaceInput;
+  let n = 0;
+  /** Spesa del giorno `day` nella valuta `cur`, alle 12 con il fuso `tz` (solo con `phone` il fuso conta). */
+  const tx = (day: string, cur: string, o: Partial<P> & { tz?: string } = {}): P => {
+    const id = `t${++n}`;
+    const { tz = '+08:00', ...rest } = o;
+    return { id, occurred_at: `${day}T12:00:00${tz}`, currency: cur, group: id, phone_tz: false, recurring: false, country: null, ...rest };
+  };
+  const W = { from: '2026-01-01', to: '2026-12-31' };
+  const days = (d: string[], cur: string, o: Partial<P> & { tz?: string } = {}) => d.map((x) => tx(x, cur, o));
+  // Ogni riga: movimenti, viaggi, giorno da guardare, paese e motivo attesi.
+  it.each([
+    // Vicini a 4-5 giorni: oltre la regola delle «una o due spese», conta solo che l'abbonamento non dica dove eri.
+    ['Netflix in dollari pagato dalla Cina conta in Cina (giorni vicini)',
+      [...days(['2026-03-06', '2026-03-14'], 'CNY'), tx('2026-03-10', 'USD', { recurring: true })], [], '2026-03-10', 'CN', 'neighbors'],
+    ['un giorno con la sola spesa in dollari: il fuso del telefono (+8) dice che non eri negli Stati Uniti',
+      [...days(['2026-03-06', '2026-03-14'], 'CNY'), tx('2026-03-10', 'USD', { phone_tz: true })], [], '2026-03-10', 'CN', 'neighbors'],
+    ['dollari pagati col telefono a +7: Cambogia, non Stati Uniti',
+      [tx('2026-04-02', 'USD', { phone_tz: true, tz: '+07:00' })], [], '2026-04-02', 'KH', 'spending'],
+    ['una o due spese in un\'altra valuta tra giorni tutti in Indonesia restano Indonesia',
+      [...days(['2026-05-01', '2026-05-03'], 'IDR'), ...days(['2026-05-02', '2026-05-02'], 'SGD')], [], '2026-05-02', 'ID', 'neighbors'],
+    ['tre spese a Singapore sono un giorno a Singapore',
+      [...days(['2026-05-01', '2026-05-03'], 'IDR'), ...days(['2026-05-02', '2026-05-02', '2026-05-02'], 'SGD')], [], '2026-05-02', 'SG', 'spending'],
+    ['le parti di una spesa divisa sono un pagamento solo',
+      [...days(['2026-05-01', '2026-05-03'], 'IDR'), ...[1, 2, 3].map(() => tx('2026-05-02', 'SGD', { group: 'split1' }))], [], '2026-05-02', 'ID', 'neighbors'],
+    ['un viaggio con il paese vale più delle spese del giorno',
+      days(['2026-06-05', '2026-06-05'], 'IDR'), [{ id: 'tr1', name: 'Bangkok', country: 'TH', start_date: '2026-06-04', end_date: '2026-06-06' }], '2026-06-05', 'TH', 'trip'],
+    ['il paese scelto a mano vale più del viaggio, per tutto il giorno',
+      [tx('2026-06-05', 'IDR'), tx('2026-06-05', 'IDR', { country: 'SG' })], [{ id: 'tr1', name: 'Bangkok', country: 'TH', start_date: '2026-06-04', end_date: '2026-06-06' }], '2026-06-05', 'SG', 'manual'],
+    ['senza vicini per una settimana: il paese dei 6 mesi prima («casa»)',
+      [...days(['2026-02-01', '2026-02-02', '2026-02-03'], 'IDR'), tx('2026-03-20', 'USD', { recurring: true })], [], '2026-03-20', 'ID', 'home'],
+    ['senza nessun altro indizio: la valuta',
+      [tx('2026-03-20', 'USD', { recurring: true })], [], '2026-03-20', 'US', 'currency'],
+    ['una spesa a Bali e una a Singapore il primo giorno a Singapore: pari, vale il giorno dopo',
+      [tx('2026-08-01', 'IDR'), tx('2026-08-01', 'SGD'), ...days(['2026-08-02', '2026-08-02', '2026-08-02'], 'SGD')], [], '2026-08-01', 'SG', 'spending'],
+    ['giorno di passaggio tra Giappone e Thailandia: decide il fuso del telefono',
+      [tx('2026-07-01', 'JPY'), tx('2026-07-03', 'THB'), tx('2026-07-02', 'USD', { recurring: true, phone_tz: true, tz: '+07:00' })], [], '2026-07-02', 'TH', 'neighbors'],
+    ['giorno di passaggio senza fuso: il paese del giorno prima a pari distanza',
+      [tx('2026-07-01', 'JPY'), tx('2026-07-03', 'THB'), tx('2026-07-02', 'USD', { recurring: true })], [], '2026-07-02', 'JP', 'neighbors'],
+  ] as Array<[string, P[], import('../shared/countries').PlaceTrip[], string, string, string]>)('%s', async (_name, txs, trips, day, country, how) => {
+    const { placeDays } = await import('../shared/countries');
+    const p = placeDays(txs, trips, W).get(day);
+    expect(p && { country: p.country, how: p.how }).toEqual({ country, how });
+    // Lo stesso risultato in qualunque ordine arrivino i movimenti (server e telefono non li leggono nello stesso ordine).
+    expect(placeDays([...txs].reverse(), [...trips].reverse(), W).get(day)).toEqual(p);
+  });
+
+  it('pagina Paesi: le spese contano dove eri, gli abbonamenti si dicono a parte, i giorni senza indizi sono stimati', async () => {
+    const { countriesView, placeRows } = await import('../shared/countries');
+    const src = (id: string, day: string, cur: string, amount: number, eur: number, o: Record<string, unknown> = {}) => ({
+      id, occurred_at: `${day}T12:00:00+08:00`, currency: cur, type: 'expense', source: 'capture', amount: -amount, amount_eur: -eur, fx_rate: eur ? 1 : null,
+      merchant: 'Negozio', split_group: null, country: null, phone_tz: null, ...o,
+    });
+    const subs = [{ merchant: 'Netflix', amount_eur: -15_000, amount: -17_000, currency: 'USD', auto_add: 0 }];
+    const rows = placeRows([
+      ...['2026-10-01', '2026-10-02', '2026-10-04'].map((d, i) => src(`c${i}`, d, 'CNY', 100_000, 13_000)),
+      src('nf', '2026-10-03', 'USD', 17_000, 15_000, { merchant: 'netflix ' }),
+      // Stesso negozio, importo diverso: un acquisto, non l'abbonamento.
+      src('nf2', '2026-10-04', 'USD', 99_000, 88_000, { merchant: 'Netflix' }),
+      // Spesa senza cambio, in una valuta diversa da quella del paese.
+      src('hk', '2026-10-02', 'HKD', 50_000, 0),
+      // Mesi prima a Bali: «casa».
+      ...Array.from({ length: 30 }, (_, i) => src(`b${i}`, `2026-0${5 + Math.floor(i / 10)}-${String(10 + (i % 10)).padStart(2, '0')}`, 'IDR', 200_000_000, 11_000)),
+    ], subs);
+    expect(rows.find((r) => r.id === 'nf')!.recurring).toBe(true);
+    expect(rows.find((r) => r.id === 'nf2')!.recurring).toBe(false);
+    const v = countriesView(rows, [], '2026-10-01', '2026-11-01');
+    expect(v.home).toBe('ID');
+    expect(v.countries.map((c) => c.country)).toEqual(['CN']);
+    const cn = v.countries[0];
+    expect(cn).toMatchObject({ name: 'Cina', currency: 'CNY', days: 4, count: 6, spent: 3 * 13_000 + 15_000 + 88_000, subscriptions: 15_000, amount: 300_000, missing: 1,
+      missing_amounts: [{ currency: 'HKD', amount: 50_000 }], estimated_days: 0, home: false });
+    expect(cn.stays).toEqual([{ from: '2026-10-01', to: '2026-10-04', days: 4, spent: cn.spent, count: 6 }]);
+  });
+
+  it.each([
+    ['2026-12-01T17:15:00+08:00', true], ['2026-12-01T17:15:00-0500', true], ['2026-12-01 17:15+07:00', true],
+    ['2026-12-01T09:15:00Z', false], ['2026-12-01T17:15:00', false], ['1764580500', false], [null, false],
+  ] as Array<[string | null, boolean]>)('fuso del telefono in «%s»: %s', async (input, expected) => {
+    const { hasZoneOffset } = await import('../shared/time');
+    expect(hasZoneOffset(input)).toBe(expected);
+  });
+
+  // Paese proposto per un viaggio dal nome o dal luogo; parole intere, senza maiuscole né accenti.
+  it.each([
+    ['Bangkok', 'TH'], ['Tokyo e Kyoto', 'JP'], ['Giappone', 'JP'], ['Weekend a KUALA LUMPUR', 'MY'], ['Perù 2027', 'PE'], ['Isole Gili', 'ID'],
+    ['Romania', 'RO'], ['Sopralluogo', null], ['Bali, Singapore', 'SG'], ['', null],
+  ] as Array<[string, string | null]>)('paese del viaggio «%s» → %s', async (text, code) => {
+    const { guessCountry } = await import('../shared/countries');
+    expect(guessCountry(text)).toBe(code);
+  });
+});
+
 describe('macro per MacroDroid', () => {
   it('il file ha trigger notifica e richiesta HTTP con il corpo a righe, che il server rilegge', async () => {
     const { buildMacro, parseMacroBody } = await import('../shared/macrodroid');
@@ -661,6 +755,56 @@ describe('quarta verifica: ricorrenza scartata a cavallo della mezzanotte (caso 
     const v = recurringView(saved, rows, rows, '2026-12-01');
     expect(v.suggestions.map((s: any) => s.merchant)).not.toContain('Palestra');
     expect(v.dismissed).toBe(1);
+  });
+});
+
+describe('pagina Abbonamenti: stato, totali, rinnovi con un nome diverso', () => {
+  type Saved = import('../shared/recurring').SavedRecurring;
+  const sub = (o: Partial<Saved> = {}): Saved => ({ id: 'r1', merchant: 'Netflix', category_id: null, amount_eur: -12_000, period: 'month', every: 1, status: 'confirmed',
+    last_date: null, auto_add: 0, account_id: null, amount: null, currency: null, ...o });
+  const pay = (id: string, day: string, eur = 12_000, o: Record<string, unknown> = {}) => ({ id, merchant: 'Netflix', day, amount_eur: -eur, category_id: null, source: 'capture', ...o });
+  const today = '2026-12-10';
+  // Ogni riga: abbonamento, pagamenti, stato atteso, id dell'ultimo pagamento, registrato da Ledgy.
+  it.each([
+    ['pagata questo mese con la carta', sub(), [pay('a', '2026-11-05'), pay('b', '2026-12-05')], 'paid', 'b', false],
+    ['in attesa: data passata da poco', sub(), [pay('a', '2026-10-08'), pay('b', '2026-11-08')], 'due', 'b', false],
+    ['mancante: data passata da più di qualche giorno', sub(), [pay('a', '2026-09-20'), pay('b', '2026-10-20')], 'late', 'b', false],
+    ['mai pagata, prossima data scelta a mano', sub({ last_date: '2026-12-20' }), [], 'upcoming', null, false],
+    ['registrata da Ledgy (PayPal)', sub({ auto_add: 1 }), [pay('a', '2026-12-01', 12_000, { source: 'recurring' })], 'paid', 'a', true],
+  ] as Array<[string, Saved, any[], string, string | null, boolean]>)('%s', async (_n, saved, pays, state, lastId, auto) => {
+    const { recurringView } = await import('../shared/recurring');
+    const c = recurringView([saved], pays, pays, today).confirmed[0];
+    expect({ state: c.state, last_id: c.last_id, last_auto: c.last_auto }).toEqual({ state, last_id: lastId, last_auto: auto });
+  });
+
+  it('totali al mese e all\'anno, e la rata di Ledgy sostituita dalla spesa vera', async () => {
+    const { recurringView } = await import('../shared/recurring');
+    const v = recurringView([sub(), sub({ id: 'r2', merchant: 'Dominio', amount_eur: -24_000, period: 'year' }), sub({ id: 'r3', merchant: 'Yoga', amount_eur: -10_000, period: 'week', every: 2 })],
+      [], [], today, [{ external_id: 'rec:r1:2026-12-05', day: '2026-12-05' }, { external_id: 'rec:r1:2026-09-05', day: '2026-09-05' }, { external_id: 'rec:r2:2026-12-01', day: '2026-12-01' }]);
+    expect(v.per_year).toBe(-(12_000 * 12 + 24_000 + 10_000 * 26));
+    expect(v.confirmed.find((c) => c.id === 'r1')!.per_year).toBe(-144_000);
+    // Solo le sostituzioni degli ultimi 60 giorni, di quell'abbonamento.
+    expect(Object.fromEntries(v.confirmed.map((c) => [c.id, c.replaced]))).toEqual({ r1: '2026-12-05', r2: '2026-12-01', r3: null });
+  });
+
+  it('«È il rinnovo di Netflix?»: nome simile, importo simile, dopo l\'ultimo pagamento; non se già pagata o se hai detto no', async () => {
+    const { recurringView } = await import('../shared/recurring');
+    const near = pay('n1', '2026-12-06', 12_500, { merchant: 'NETFLIX.COM' });
+    const rows = [pay('a', '2026-10-05'), pay('b', '2026-11-05'), near,
+      pay('x1', '2026-12-07', 80_000, { merchant: 'NETFLIX.COM' }), // importo diverso: un'altra cosa
+      pay('x2', '2026-12-07', 12_000, { merchant: 'Spotify' })]; // nome diverso
+    const mine = rows.filter((r) => r.merchant === 'Netflix');
+    expect(recurringView([sub()], rows, mine, today).checks).toEqual([
+      { id: 'r1', merchant: 'Netflix', tx_id: 'n1', tx_merchant: 'NETFLIX.COM', day: '2026-12-06', amount_eur: -12_500, amount: null, currency: null },
+    ]);
+    // Già pagata questo mese con il nome giusto: nessuna domanda.
+    const paid = [...mine, pay('c', '2026-12-05')];
+    expect(recurringView([sub()], [...rows, pay('c', '2026-12-05')], paid, today).checks).toEqual([]);
+    // Risposto «No».
+    expect(recurringView([sub({ rejected_tx: '["n1"]' })], rows, mine, today).checks).toEqual([]);
+    // Registrata da Ledgy il 5: la notifica vera col nome diverso del 6 va chiesta (così la copia si toglie).
+    const auto = [...mine, pay('c', '2026-12-05', 12_000, { source: 'recurring' })];
+    expect(recurringView([sub({ auto_add: 1 })], [...rows, auto[auto.length - 1]], auto, today).checks.map((c) => c.tx_id)).toEqual(['n1']);
   });
 });
 
