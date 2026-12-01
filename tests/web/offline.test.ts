@@ -276,3 +276,30 @@ describe('prima copia sul telefono', () => {
     expect(rows.map((t: any) => t.amount)).toEqual([-100_000]);
   });
 });
+
+describe('nota scritta senza rete su una spesa in attesa', () => {
+  it('235 · la modifica aspetta la spesa e poi parte per il suo codice', async () => {
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    localStorage.setItem('ledgy-outbox', JSON.stringify([item('c235', { amount: 12, currency: 'EUR', merchant: 'Bar' }, { owner: 'usr_a' })]));
+    expect(ob.queueEdit('attesa-c235', { note: 'Colazione con Marco' })).toBe(true);
+    handler = () => ({ status: 200, body: { ok: true } });
+    expect(await ob.flushEdits()).toBe(0); // la spesa è ancora sul telefono: la nota non parte prima di lei
+    expect(ob.pendingEdits()).toHaveLength(1);
+    localStorage.removeItem('ledgy-outbox'); // spesa arrivata
+    expect(await ob.flushEdits()).toBe(1);
+    expect(calls.map((c) => c.path)).toEqual(['/transactions/attesa-c235']);
+  });
+});
+
+describe('ripristino con modifiche in attesa', () => {
+  it('245 · «Sostituisci» non parte finché una nota scritta senza rete è sul telefono', async () => {
+    const ob = await import('../../src/outbox');
+    const { importBackup } = await import('../../src/backup');
+    ob.setOutboxOwner('usr_a');
+    ob.queueEdit('tx_1', { note: 'B' });
+    handler = () => ({ status: 200, body: { rows: [], next: null } });
+    await expect(importBackup({ format: 'ledgy-backup', version: 1, exported_at: 'x', tables: {} } as any, 'replace')).rejects.toThrow('fatte senza rete ancora da inviare');
+    expect(calls.filter((c) => c.path.startsWith('/backup/import'))).toEqual([]);
+  });
+});

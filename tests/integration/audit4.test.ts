@@ -368,3 +368,12 @@ describe('verifica 1 dic (4) · statistiche e viaggi', () => {
     expect((await c.get(`/api/trips/of/${id}`)).json.trips.map((t: any) => t.id)).toEqual([b]);
   });
 });
+
+describe('verifica 1 dic (4) · modifiche fatte senza rete', () => {
+  it('235 · la nota scritta su «attesa-<codice>» arriva alla spesa con quel codice', async () => {
+    const c = await guest();
+    await c.post('/api/transactions', { amount: 12, currency: 'EUR', merchant: 'Bar 235', client_id: 'c235-colazione' });
+    expect((await c.put('/api/transactions/attesa-c235-colazione', { note: 'Colazione con Marco' })).status).toBe(200);
+    expect((await items(c)).find((t) => t.merchant === 'Bar 235').note).toBe('Colazione con Marco');
+  });
+});

@@ -152,7 +152,10 @@ export const editFor = (id: string) => pendingEdits().find((e) => e.id === id &&
 export async function flushEdits(onRejected?: (msg: string) => void): Promise<number> {
   if (!owner) return 0;
   let sent = 0;
+  const waiting = new Set(pending().map((p) => `attesa-${p.client_id}`));
   for (const e of pendingEdits().filter((x) => !x.owner || x.owner === owner)) {
+    // La spesa non è ancora partita: la modifica aspetta lei (caso 235), poi il server la trova dal codice.
+    if (waiting.has(e.id)) continue;
     try {
       await api(`/transactions/${encodeURIComponent(e.id)}`, { method: 'PUT', json: e.patch });
     } catch (err) {

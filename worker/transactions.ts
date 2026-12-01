@@ -527,9 +527,13 @@ transactionsApi.post('/', async (c) => {
 });
 
 transactionsApi.put('/:id', async (c) => {
-  const id = c.req.param('id');
   const userId = uid(c);
   const db = c.env.DB;
+  // Modifica fatta senza rete su una spesa ancora in attesa (`attesa-<client_id>`): vale per la spesa arrivata con
+  // quel codice (caso 235: la nota spariva con un 404).
+  const asked = c.req.param('id');
+  const held = /^attesa-(.+)$/.exec(asked);
+  const id = held ? (await db.prepare('SELECT id FROM transactions WHERE user_id = ? AND external_id = ? AND deleted_at IS NULL').bind(userId, `app:${held[1]}`).first<{ id: string }>())?.id ?? asked : asked;
   const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, userId).first<TxRow>();
   if (!row) notFound();
   const b = await body<TxInput>(c);
