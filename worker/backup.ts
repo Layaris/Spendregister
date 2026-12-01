@@ -4,6 +4,7 @@
 // Sicurezza tra account: l'import non sovrascrive mai righe esistenti. Se un id del file appartiene
 // già a un altro account, la riga riceve un id nuovo (id~account) e i riferimenti seguono lo stesso cambio.
 import { Hono } from 'hono';
+import { addDismissed } from '../shared/insights';
 import { KEY_COLUMN, PAIR_KEY, sameValue } from '../shared/restore';
 import { isValidTimeZone } from '../shared/time';
 import { bad, body, nowIso, uid, type AppEnv, type AppContext, type Env } from './lib';
@@ -66,7 +67,7 @@ backupApi.get('/export', async (c) => {
   if (!cols) bad('Tabella sconosciuta');
   const u = uid(c);
   if (table === 'settings') {
-    const s = await c.env.DB.prepare('SELECT timezone, display_currency, theme, home_layout, home_layout_v, features, hero_style FROM users WHERE id = ?').bind(u).first<{ timezone: string; display_currency: string; theme: string; home_layout: string | null; home_layout_v: number | null; features: string | null; hero_style: string | null }>();
+    const s = await c.env.DB.prepare('SELECT timezone, display_currency, theme, home_layout, home_layout_v, features, hero_style, dismissed_alerts FROM users WHERE id = ?').bind(u).first<{ timezone: string; display_currency: string; theme: string; home_layout: string | null; home_layout_v: number | null; features: string | null; hero_style: string | null; dismissed_alerts: string | null }>();
     // Chiavi e scelte dell'AI: nel backup, così passano a un altro account o a un'installazione nuova (scelta del proprietario).
     const ai = await c.env.DB.prepare('SELECT enabled, gemini_key, nanogpt_key, gemini_model, nanogpt_model FROM ai_settings WHERE user_id = ?').bind(u).first();
     return c.json({ rows: [
@@ -75,6 +76,7 @@ backupApi.get('/export', async (c) => {
       { key: 'features', value: s?.features ?? null },
       { key: 'hero_style', value: s?.hero_style ?? null },
       { key: 'home_layout_v', value: s?.home_layout_v ?? null },
+      { key: 'dismissed_alerts', value: s?.dismissed_alerts ?? null },
     ], next: null });
   }
   const after = Number(c.req.query('after')) || 0;
@@ -394,7 +396,7 @@ async function importChunk(c: AppContext): Promise<Response> {
       if (typeof theme === 'string' && ['light', 'aqua1', 'blue', 'navy', 'minimal', 'sakura', 'dark', 'system'].includes(theme)) await db.prepare('UPDATE users SET theme = ? WHERE id = ? AND theme IS NOT ?').bind(theme, u, theme).run();
       // Valore predefinito dichiarato nel file (null): si rimette il predefinito; una chiave assente non tocca niente (caso 90).
       const has = (k: string) => rows.some((r) => r.key === k);
-      for (const k of ['home_layout', 'features', 'hero_style']) {
+      for (const k of ['home_layout', 'features', 'hero_style', 'dismissed_alerts']) {
         if (has(k) && get(k) === null) await db.prepare(`UPDATE users SET ${k} = NULL WHERE id = ? AND ${k} IS NOT NULL`).bind(u).run();
       }
       const home = get('home_layout');
@@ -404,6 +406,17 @@ async function importChunk(c: AppContext): Promise<Response> {
       // Versione della disposizione: quella del file; un file vecchio con una disposizione salvata è già della versione 3.
       const lv = has('home_layout_v') ? get('home_layout_v') : typeof home === 'string' ? 3 : undefined;
       if (lv === null || typeof lv === 'number') await db.prepare('UPDATE users SET home_layout_v = ? WHERE id = ? AND home_layout_v IS NOT ?').bind(lv, u, lv).run();
+      // Avvisi chiusi con la X: quelli del file, così un ripristino non li fa tornare.
+      const closed = get('dismissed_alerts');
+      if (typeof closed === 'string') {
+        try {
+          const v = JSON.parse(closed);
+          if (Array.isArray(v) && v.every((k) => typeof k === 'string')) {
+            const keep = JSON.stringify(addDismissed([], v));
+            await db.prepare('UPDATE users SET dismissed_alerts = ? WHERE id = ? AND dismissed_alerts IS NOT ?').bind(keep, u, keep).run();
+          }
+        } catch { /* ignora */ }
+      }
       const hero = get('hero_style');
       if (hero === 'compact' || hero === 'ring') await db.prepare('UPDATE users SET hero_style = ? WHERE id = ? AND hero_style IS NOT ?').bind(hero, u, hero).run();
       const features = get('features');

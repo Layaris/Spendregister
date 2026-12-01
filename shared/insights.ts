@@ -1,5 +1,21 @@
 // Avvisi calcolati sia dal server sia dall'app (copia locale dei dati).
 
+/** Avvisi chiusi tenuti nell'account (users.dismissed_alerts): oltre si dimenticano i più vecchi, ormai scaduti. */
+export const MAX_DISMISSED = 300;
+
+/** Aggiunge in fondo gli avvisi chiusi ora (senza doppioni) e tiene gli ultimi `MAX_DISMISSED`. */
+export function addDismissed(saved: readonly string[], ids: readonly string[]): string[] {
+  const fresh = new Set(ids);
+  return [...saved.filter((k) => !fresh.has(k)), ...fresh].slice(-MAX_DISMISSED);
+}
+
+/** Toglie gli avvisi chiusi: uguale per il server e per la copia sul telefono. */
+export function hideDismissed<T extends { id: string }>(alerts: T[], dismissed: readonly string[] | undefined): T[] {
+  if (!dismissed?.length) return alerts;
+  const hidden = new Set(dismissed);
+  return alerts.filter((a) => !hidden.has(a.id));
+}
+
 /** Il testo lo compone l'app (valuta di visualizzazione): qui solo i dati. */
 export interface Alert { id: string; kind: 'unusual' | 'duplicate' | 'fees' | 'budget' | 'capture_silent'; days?: number; device?: string; tx?: string; amount?: number; avg?: number; merchant?: string | null; category_id?: string; pct?: number; cards?: Array<{ card: string; total: number }> }
 

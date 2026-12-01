@@ -48,7 +48,7 @@ async function extras(db: D1Database, u: string) {
   }
   return {
     user_id: u, today, rates, devices, card_sources: sources, parsers,
-    settings: { timezone: info.timezone, recovery_created_at: info.recovery_created_at, display_currency: info.display_currency, theme: info.theme, home_layout: info.home_layout, home_layout_v: info.home_layout_v, features: info.features, hero_style: info.hero_style },
+    settings: { timezone: info.timezone, recovery_created_at: info.recovery_created_at, display_currency: info.display_currency, theme: info.theme, home_layout: info.home_layout, home_layout_v: info.home_layout_v, features: info.features, hero_style: info.hero_style, dismissed_alerts: info.dismissed_alerts },
     account: { email: info.email },
   };
 }

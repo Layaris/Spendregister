@@ -98,15 +98,28 @@ export function Home() {
   const budget = useApi<BudgetView>(on('budget') || on('hero') ? `/budgets?today=${today}` : null, [store.review_count]);
   const recurring = useRecurring(on('recurring'));
   const insights = useApi<Insights>(`/insights?today=${today}`, [store.review_count]);
-  // Avvisi nascosti per profilo: nascondere un avviso di un bilancio non lo nasconde a un altro sullo stesso telefono (caso 143).
+  // Avvisi chiusi con la X: nell'account (`dismissed_alerts`, il server non li manda più a nessun telefono). Il browser
+  // tiene una copia per profilo (caso 143) solo finché il server non li ha: senza rete, o chiusi prima di questa versione,
+  // partono alla prossima apertura. Prima stavano solo qui e tornavano (app sulla Home e Safari separati, memoria piena).
   const dismissKey = `ledgy-dismissed:${outboxOwner() ?? 'ospite'}`;
-  const [dismissed, setDismissed] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem(dismissKey) ?? '[]') as string[]; } catch { return []; } });
+  const [localDismissed, setLocalDismissed] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem(dismissKey) ?? '[]') as string[]; } catch { return []; } });
+  const serverDismissed = store.settings.dismissed_alerts;
+  const dismissed = new Set([...(serverDismissed ?? []), ...localDismissed]);
+  const sendDismissed = (ids: string[]) =>
+    api('/settings', { method: 'PUT', json: { dismiss_alerts: ids } }).then(() => store.refresh()).catch(() => { /* resta nel browser e riparte */ });
   const dismiss = (id: string) => {
-    const next = [...dismissed, id].slice(-200);
-    setDismissed(next);
-    try { localStorage.setItem(dismissKey, JSON.stringify(next)); } catch { /* ignora */ }
+    const next = [...localDismissed.filter((k) => k !== id), id].slice(-200);
+    setLocalDismissed(next);
+    try { localStorage.setItem(dismissKey, JSON.stringify(next)); } catch { /* ignora: c'è il server */ }
   };
-  const alertList = insights.data?.alerts.filter((a) => !dismissed.includes(a.id)) ?? [];
+  // Chiusi qui ma non ancora nell'account (appena toccata la X, o senza rete): si mandano subito, altrimenti alla prossima apertura.
+  const unsent = serverDismissed ? localDismissed.filter((k) => !serverDismissed.includes(k)).slice(-50) : [];
+  const unsentKey = unsent.join('|');
+  useEffect(() => {
+    if (unsent.length) void sendDismissed(unsent);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unsentKey]);
+  const alertList = insights.data?.alerts.filter((a) => !dismissed.has(a.id)) ?? [];
   const alertCount = alertList.length;
   const recent = useApi<{ items: Tx[] }>('/transactions?limit=5', [store.review_count]);
   const review = useApi<{ items: Tx[] }>('/transactions?status=review&limit=1', [store.review_count]);
@@ -238,7 +251,7 @@ export function Home() {
       </a>
     ),
     alerts: (() => {
-      const list = insights.data?.alerts.filter((a) => !dismissed.includes(a.id)) ?? [];
+      const list = alertList;
       if (!list.length) return null;
       return (
         <section className="card warn" style={{ gap: 10 }}>

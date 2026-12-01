@@ -4,6 +4,7 @@ import { roundMilli, toMilli } from '../shared/money';
 import { evaluateRules, type RuleActions, type RuleDefinition } from '../shared/rules';
 import { isValidTimeZone } from '../shared/time';
 import { accountInfo, FEATURE_DEFAULTS } from './auth';
+import { addDismissed } from '../shared/insights';
 import { getEurRate } from './fx';
 import { upgradeCatalog } from './seed';
 import { addWrites, checkWrites } from './quota';
@@ -81,7 +82,7 @@ catalogApi.get('/bootstrap', async (c) => {
     archived_accounts: offAccs.results,
     labels: labels.results,
     review_count: review?.n ?? 0,
-    settings: { timezone: account.timezone, recovery_created_at: account.recovery_created_at, display_currency: account.display_currency, theme: account.theme, home_layout: account.home_layout, home_layout_v: account.home_layout_v, features: account.features, hero_style: account.hero_style },
+    settings: { timezone: account.timezone, recovery_created_at: account.recovery_created_at, display_currency: account.display_currency, theme: account.theme, home_layout: account.home_layout, home_layout_v: account.home_layout_v, features: account.features, hero_style: account.hero_style, dismissed_alerts: account.dismissed_alerts },
     account: { email: account.email },
   });
 });
@@ -594,7 +595,7 @@ export const DISPLAY_CURRENCIES = ['EUR', 'USD', 'AED', 'PHP', 'IDR', 'SGD', 'CN
 export const HOME_WIDGETS = ['hero', 'alerts', 'week', 'budget', 'review', 'recurring', 'forecast', 'accounts', 'cashflow', 'balance', 'top', 'cards', 'recent'];
 
 catalogApi.put('/settings', async (c) => {
-  const b = await body<{ timezone?: string; display_currency?: string; theme?: string; home_layout?: string[] | null; features?: Record<string, boolean>; hero_style?: string }>(c);
+  const b = await body<{ timezone?: string; display_currency?: string; theme?: string; home_layout?: string[] | null; features?: Record<string, boolean>; hero_style?: string; dismiss_alerts?: string[] }>(c);
   const db = c.env.DB;
   if (b.timezone !== undefined) {
     if (!isValidTimeZone(b.timezone)) bad('Fuso orario non valido');
@@ -628,6 +629,22 @@ catalogApi.put('/settings', async (c) => {
     if (set.length) {
       const expr = set.reduce((e) => `json_set(${e}, ?, json(?))`, "COALESCE(CASE WHEN json_valid(features) THEN features END, '{}')");
       await db.prepare(`UPDATE users SET features = ${expr} WHERE id = ?`).bind(...set.flatMap(([k, v]) => [`$.${k}`, v ? 'true' : 'false']), uid(c)).run();
+    }
+  }
+  if (b.dismiss_alerts !== undefined) {
+    // Avvisi chiusi con la X nella Home: si aggiungono a quelli già chiusi (anche da altri telefoni), mai sostituiti.
+    const ids = b.dismiss_alerts;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 50 || !ids.every((k) => typeof k === 'string' && k.length > 0 && k.length <= 200)) bad('Avvisi non validi');
+    // Due X toccate di seguito arrivano insieme: si scrive solo se l'elenco letto è ancora quello, altrimenti si rilegge.
+    for (let i = 0; i < 5; i++) {
+      const row = await db.prepare('SELECT dismissed_alerts FROM users WHERE id = ?').bind(uid(c)).first<{ dismissed_alerts: string | null }>();
+      const before = row?.dismissed_alerts ?? null;
+      let saved: string[] = [];
+      try { const v = before ? JSON.parse(before) : []; saved = Array.isArray(v) ? v.filter((k) => typeof k === 'string') : []; } catch { saved = []; }
+      const next = JSON.stringify(addDismissed(saved, ids));
+      if (next === before) break;
+      const done = await db.prepare('UPDATE users SET dismissed_alerts = ?1 WHERE id = ?2 AND dismissed_alerts IS ?3 RETURNING 1').bind(next, uid(c), before).all();
+      if (done.results.length) break;
     }
   }
   return c.json({ ok: true });

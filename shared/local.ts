@@ -9,7 +9,7 @@ import { balanceRange, balanceSeries } from './balance';
 import { civilToday, periodForecast, previousPeriod, zonedIso } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { countryOf, staysOf, type DayRow } from './countries';
-import { budgetAlert, findDuplicates, silentDevices, type Alert } from './insights';
+import { budgetAlert, findDuplicates, hideDismissed, silentDevices, type Alert } from './insights';
 import { groupOccurrences, recurringView, type Period } from './recurring';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -22,7 +22,7 @@ export interface SyncExtras {
   devices: Array<{ name: string; last_capture_at: string | null }>;
   card_sources?: Array<{ key: string; card: string }>;
   parsers?: Array<{ name: string; app: string }>;
-  settings: Row & { features?: Record<string, boolean> };
+  settings: Row & { features?: Record<string, boolean>; dismissed_alerts?: string[] };
   account: { email: string | null };
 }
 
@@ -588,6 +588,7 @@ export class LocalDb {
         const a = budgetAlert('*', budget.total.spent, budget.total.amount, budget.total.left, today.slice(0, 7));
         if (a) out.alerts.push(a);
       }
+      out.alerts = hideDismissed(out.alerts, this.extras.settings.dismissed_alerts);
     }
     if (features.forecast) {
       const from = monthStart(today, -3);
