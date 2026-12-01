@@ -29,6 +29,7 @@ export async function checkAudit233(browser, base, storageState) {
     const b = (await post('/api/trips', { name: 'Secondo 263', start_date: '2026-05-05', end_date: '2026-05-15' })).id;
     const tx = (await post('/api/transactions', { amount: 90, currency: 'EUR', merchant: 'Hotel 263', occurred_at: '2026-05-06 10:00:00' })).id;
     await page.goto(`${base}/#/m/${tx}`);
+    await page.reload(); // la copia sul telefono scarica i viaggi appena creati
     const select = page.getByLabel('Viaggio');
     await select.waitFor();
     await select.selectOption(a);
@@ -43,7 +44,8 @@ export async function checkAudit233(browser, base, storageState) {
     await put('/api/budgets', { category_id: cat.id, amount: 100_000 });
     await put('/api/budgets', { category_id: '*', amount: null });
     await page.goto(`${base}/#/budget`);
-    await page.getByText('Per categoria').waitFor({ timeout: 10000 });
+    await page.reload();
+    await page.getByText('Per categoria', { exact: true }).waitFor({ timeout: 10000 });
     assert.ok(await page.locator('.lrow', { hasText: cat.name }).first().isVisible(), '261: categoria con budget visibile senza totale');
     await put('/api/budgets', { category_id: cat.id, amount: null });
   } finally {
