@@ -45,6 +45,7 @@ export function Assistant() {
   const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const recRef = useRef<Recognition | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
 
   useEffect(() => {
     try { sessionStorage.setItem('ledgy-chat', JSON.stringify(msgs.slice(-30))); } catch { /* ignora */ }
@@ -77,6 +78,15 @@ export function Assistant() {
     const image = await shrink(file);
     send({ mode: 'image', image }, { role: 'user', text: 'Scontrino o screenshot', image: true });
   };
+
+  // La conversazione vive solo in questa sessione del telefono (sessionStorage, ultimi 30 messaggi), mai su D1:
+  // svuotarla serve a ripartire da capo, perché gli ultimi messaggi vanno all'AI come contesto.
+  const clearChat = () => {
+    setMsgs([]);
+    setConfirmClear(false);
+    try { sessionStorage.removeItem('ledgy-chat'); } catch { /* ignora */ }
+  };
+  const unsaved = msgs.reduce((n, m) => n + (m.saved ? 0 : (m.drafts ?? []).filter((d) => !d.done).length), 0);
 
   const dictate = () => {
     const Ctor = SpeechCtor();
@@ -130,7 +140,23 @@ export function Assistant() {
 
   return (
     <div className="stack chat-page" style={{ gap: 12 }}>
-      <h1 className="page-title">Assistente</h1>
+      <div className="row between" style={{ gap: 8 }}>
+        <h1 className="page-title" style={{ margin: 0 }}>Assistente</h1>
+        {msgs.length > 0 && !confirmClear && (
+          <button className="btn ghost small" disabled={busy || savingNow !== null} onClick={() => setConfirmClear(true)}>
+            <Icon name="trash" size={16} /> Svuota la chat
+          </button>
+        )}
+      </div>
+      {confirmClear && (
+        <section className="card stack" style={{ gap: 8 }}>
+          <span>Cancellare la conversazione?{unsaved > 0 && <> {unsaved === 1 ? 'Un movimento trovato non è ancora salvato e si perde.' : `${unsaved} movimenti trovati non sono ancora salvati e si perdono.`}</>} I movimenti già salvati restano.</span>
+          <div className="row" style={{ gap: 8 }}>
+            <button className="btn grow" onClick={() => setConfirmClear(false)}>Annulla</button>
+            <button className="btn grow" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }} disabled={busy || savingNow !== null} onClick={clearChat}>Svuota</button>
+          </div>
+        </section>
+      )}
       {!msgs.length && (
         <section className="card">
           <p style={{ margin: 0 }}>Chiedimi delle tue spese, scrivi o detta una spesa (“taxi 50k ieri”), oppure manda la foto di uno scontrino o lo screenshot della tua banca.</p>
