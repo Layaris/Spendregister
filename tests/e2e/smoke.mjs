@@ -339,7 +339,7 @@ check(true, 'seconda verifica: rettifica col saldo futuro, decimali in italiano,
 await checkAudit196(browser, BASE, await page.context().storageState());
 check(true, 'terza verifica: correzione nella valuta cambiata, budget ambiguo o negativo, file di backup scelto per ultimo (casi 222, 225, 230)');
 await checkAudit233(browser, BASE, await page.context().storageState());
-check(true, 'quarta verifica: spesa in attesa corretta dopo un viaggio, primo di due viaggi sovrapposti, budget di categoria senza totale (casi 250, 261, 263)');
+check(true, 'quarta verifica: spesa in attesa corretta dopo un viaggio, primo di due viaggi sovrapposti, budget di categoria senza totale, categoria senza movimenti, fascia «2,5» (casi 250, 260, 261, 263, 271)');
 
 await checkMovementsAndBudget(browser, BASE, await page.context().storageState());
 check(true, 'movimenti e budget: pagine, fusi, ricerche sovrapposte, tastiera, valuta e ultimo giorno');
