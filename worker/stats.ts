@@ -26,7 +26,8 @@ statsApi.get('/', async (c) => {
   // Quattro passaggi sul periodo (prima erano nove): gruppi per categoria/tipo/carta, giorni, negozi, periodo prima.
   // Le somme per categoria madre, tipo e carta si fanno qui dai gruppi, che sono poche centinaia di righe anche per anni.
   const [groups, daily, byMerchant, prev, cats, missing] = await Promise.all([
-    db.prepare(`SELECT category_id, nature, card, CASE WHEN amount_eur < 0 THEN -1 WHEN amount_eur > 0 THEN 1 ELSE 0 END AS sign,
+    db.prepare(`SELECT category_id, nature, card, CASE WHEN amount_eur < 0 THEN -1 WHEN amount_eur > 0 THEN 1
+                       WHEN fx_rate IS NOT NULL AND amount < 0 THEN -1 WHEN fx_rate IS NOT NULL AND amount > 0 THEN 1 ELSE 0 END AS sign,
                        SUM(amount_eur) AS total, COUNT(*) AS count FROM transactions WHERE ${base}
                 GROUP BY category_id, nature, card, sign`).bind(...args(from, to))
       .all<{ category_id: string | null; nature: string | null; card: string | null; sign: number; total: number; count: number }>(),
@@ -45,7 +46,8 @@ statsApi.get('/', async (c) => {
       .bind(...args(prevFrom, prevTo)).first<{ spent: number; income: number }>(),
     db.prepare('SELECT id, parent_id FROM categories WHERE user_id = ?').bind(u).all<{ id: string; parent_id: string | null }>(),
     // Movimenti senza cambio: valgono 0 € nei totali finché il cambio non arriva (caso 23, lo si dice).
-    db.prepare(`SELECT COUNT(*) AS n FROM transactions WHERE ${base} AND currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0`).bind(...args(from, to)).first<{ n: number }>(),
+    // Per tipo, così un'entrata senza cambio non si descrive come una spesa (caso 258).
+    db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN amount < 0 THEN 1 ELSE 0 END), 0) AS e FROM transactions WHERE ${base} AND currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0`).bind(...args(from, to)).first<{ n: number; e: number }>(),
   ]);
   const parentOf = new Map(cats.results.map((c) => [c.id, c.parent_id ?? c.id]));
   type Sum = { total: number; count: number };
@@ -90,7 +92,8 @@ statsApi.get('/', async (c) => {
   return c.json({
     from, to, spent, income: totals?.income ?? 0, count: totals?.count ?? 0,
     previous: { from: prevFrom, to: prevTo, spent: prev?.spent ?? 0, income: prev?.income ?? 0 },
-    forecast, spent_to_date, planned, missing_fx: missing?.n ?? 0, days: { total: totalDays, elapsed },
+    forecast, spent_to_date, planned, missing_fx: missing?.n ?? 0,
+    missing_fx_by_type: { expense: missing?.e ?? 0, income: (missing?.n ?? 0) - (missing?.e ?? 0) }, days: { total: totalDays, elapsed },
     by_category: byCategory.results, by_subcategory: bySub.results, income_by_category: incomeByCategory.results,
     by_nature: byNature.results, by_merchant: byMerchant.results, by_card: byCard.results, daily: daily.results,
   });

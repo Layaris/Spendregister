@@ -57,3 +57,14 @@ describe('valute', () => {
     for (const c of ['EUR', 'USD', 'AED', 'PHP', 'IDR', 'SGD', 'CNY', 'THB']) expect(CURRENCIES).toContain(c);
   });
 });
+
+describe('collegamenti delle statistiche (quarta verifica)', () => {
+  it('256 e 257 · la riga porta tipo e categoria esatta; 258 · un’entrata senza cambio non è «una spesa»', async () => {
+    const { catLink, pendingText } = await import('../../src/pages/Stats');
+    expect(catLink(null, '2026-08-01', '2026-09-01', 'income')).toBe('/movimenti/-?from=2026-08-01&to=2026-08-31&type=income');
+    expect(catLink('cat_club', '2026-08-01', '2026-09-01', 'expense', true)).toBe('/movimenti/cat_club?from=2026-08-01&to=2026-08-31&type=expense&exact=1');
+    const s = { missing_fx: 1, missing_fx_by_type: { expense: 0, income: 1 } };
+    expect(pendingText(s, 'expense')).toBeNull();
+    expect(pendingText(s, 'income')).toMatch(/^Un’entrata senza cambio/);
+  });
+});

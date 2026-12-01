@@ -75,8 +75,9 @@ tripsApi.get('/:id', async (c) => {
     db.prepare(`SELECT t.category_id, -SUM(t.amount_eur) AS total, COUNT(*) AS count FROM transactions t WHERE ${where} AND t.type = 'expense'
         GROUP BY t.category_id ORDER BY total DESC, t.category_id`).bind(id, u).all<{ category_id: string | null; total: number; count: number }>(),
     // Per valuta, con quante spese non hanno ancora il cambio (caso 136: 50 CHF non sono 0 €).
-    db.prepare(`SELECT t.currency, -SUM(t.amount) AS amount, -SUM(t.amount_eur) AS eur, SUM(CASE WHEN (t.currency <> 'EUR' AND t.fx_rate IS NULL AND t.amount <> 0 AND t.amount_eur = 0) THEN 1 ELSE 0 END) AS missing FROM transactions t WHERE ${where} AND t.type = 'expense'
-        GROUP BY t.currency ORDER BY eur DESC, t.currency`).bind(id, u).all<{ currency: string; amount: number; eur: number; missing: number }>(),
+    db.prepare(`SELECT t.currency, -SUM(t.amount) AS amount, -SUM(t.amount_eur) AS eur, SUM(CASE WHEN (t.currency <> 'EUR' AND t.fx_rate IS NULL AND t.amount <> 0 AND t.amount_eur = 0) THEN 1 ELSE 0 END) AS missing,
+        -SUM(CASE WHEN (t.currency <> 'EUR' AND t.fx_rate IS NULL AND t.amount <> 0 AND t.amount_eur = 0) THEN t.amount ELSE 0 END) AS pending FROM transactions t WHERE ${where} AND t.type = 'expense'
+        GROUP BY t.currency ORDER BY eur DESC, t.currency`).bind(id, u).all<{ currency: string; amount: number; eur: number; missing: number; pending: number }>(),
     db.prepare(`SELECT COALESCE(-SUM(t.amount_eur), 0) AS spent FROM transactions t WHERE ${BASE} AND t.type = 'expense'
         AND t.occurred_at >= ?3 AND t.occurred_at < ?4 AND NOT ${IN_TRIP}`).bind(id, u, before, trip.start_date).first<{ spent: number }>(),
     // Possibili doppioni nelle date del viaggio: esclusi dai totali, ma l'elenco li mostra (caso 133).
@@ -119,7 +120,8 @@ tripsApi.put('/of/:txId', async (c) => {
   for (const t of trips) {
     const inDates = day >= t.start_date && day <= t.end_date;
     const want = t.id === b.trip_id;
-    if (want && !inDates) stmts.push(db.prepare("INSERT INTO trip_items (user_id, trip_id, transaction_id, mode) VALUES (?, ?, ?, 'in')").bind(u, t.id, tx.id));
+    // Scelta esplicita: resta anche se poi cambia la data (caso 264).
+    if (want) stmts.push(db.prepare("INSERT INTO trip_items (user_id, trip_id, transaction_id, mode) VALUES (?, ?, ?, 'in')").bind(u, t.id, tx.id));
     if (!want && inDates) stmts.push(db.prepare("INSERT INTO trip_items (user_id, trip_id, transaction_id, mode) VALUES (?, ?, ?, 'out')").bind(u, t.id, tx.id));
   }
   await db.batch(stmts);

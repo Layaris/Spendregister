@@ -199,6 +199,8 @@ export interface Stats {
   planned: number;
   /** Movimenti del periodo senza cambio: valgono 0 € nei totali (caso 23). */
   missing_fx: number;
+  /** Senza cambio per tipo (caso 258). */
+  missing_fx_by_type?: { expense: number; income: number };
   days: { total: number; elapsed: number };
   by_category: Array<{ category_id: string | null; total: number; count: number }>;
   by_subcategory: Array<{ category_id: string | null; parent_id: string | null; total: number; count: number }>;

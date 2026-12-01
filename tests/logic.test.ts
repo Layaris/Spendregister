@@ -626,3 +626,19 @@ describe('quarta verifica: lettura delle ricevute (casi 240-243)', () => {
     if (_n.startsWith('243')) expect(read(text, [parser])).toBeNull();
   });
 });
+
+describe('quarta verifica: avviso del budget (caso 259)', () => {
+  it.each([
+    // speso, stanziato → avviso atteso (null = nessuno)
+    [99_600, 100_000, { pct: 99, over: false }],
+    [100_000, 100_000, { pct: 99, over: false }], // speso tutto ma non oltre: «al 99%», non «superato»
+    [100_400, 100_000, { pct: 100, over: true }],
+    [79_999, 100_000, null],
+  ])('speso %i su %i', async (spent, amount, want) => {
+    const { budgetAlert } = await import('../shared/insights');
+    const a = budgetAlert('*', spent, amount, amount - spent, '2026-12');
+    if (!want) return expect(a).toBeNull();
+    expect(a?.pct).toBe(want.pct);
+    expect(a?.id.endsWith(want.over ? ':100' : ':80')).toBe(true);
+  });
+});

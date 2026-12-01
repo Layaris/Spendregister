@@ -108,7 +108,18 @@ function Tile({ to, label, value, chart, extra, note, tone }: { to: View; label:
 /** Giorno prima (date civili, senza fuso del telefono: caso 27, in Nuova Zelanda diventava il giorno dopo). */
 const dayBefore = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) - 86400_000).toISOString().slice(0, 10);
 /** Movimenti di una categoria nello stesso periodo delle statistiche (caso 26); `to` delle statistiche è escluso. */
-export const catLink = (id: string | null, from: string, to: string) => `/movimenti/${id ? encodeURIComponent(id) : '-'}?from=${from}&to=${dayBefore(to)}`;
+/** Collegamento ai movimenti di una riga: tipo della vista (caso 257) ed `exact` per i soli movimenti messi sul gruppo (caso 256). */
+/** Movimenti senza cambio di un tipo: non sono «nessuna spesa» né «nessuna entrata» (casi 155 e 258). */
+export function pendingText(s: { missing_fx: number; missing_fx_by_type?: { expense: number; income: number } }, kind: 'expense' | 'income'): string | null {
+  const n = s.missing_fx_by_type ? s.missing_fx_by_type[kind] : kind === 'expense' ? s.missing_fx : 0;
+  if (!n) return null;
+  const one = n === 1;
+  const what = kind === 'income' ? (one ? 'Un’entrata' : `${n} entrate`) : (one ? 'Una spesa' : `${n} spese`);
+  return `${what} senza cambio: non ${one ? 'è contata' : 'sono contate'} nei totali finché il cambio non arriva.`;
+}
+
+export const catLink = (id: string | null, from: string, to: string, type?: 'expense' | 'income', exact = false) =>
+  `/movimenti/${id ? encodeURIComponent(id) : '-'}?from=${from}&to=${dayBefore(to)}${type ? `&type=${type}` : ''}${exact ? '&exact=1' : ''}`;
 
 function Detail({ view }: { view: View }) {
   const { store, period, s, error, series } = useStatsData();
@@ -150,7 +161,8 @@ function Spending({ s }: { s: StatsData }) {
       <section className="card">
         <span className="label">Per categoria</span>
         {/* Spese senza cambio non sono «nessuna spesa» (caso 155). */}
-        {s.by_category.length === 0 && <p className="empty" style={{ padding: 8 }}>{s.missing_fx ? `${s.missing_fx === 1 ? 'Una spesa' : `${s.missing_fx} spese`} senza cambio: non ${s.missing_fx === 1 ? 'è contata' : 'sono contate'} nei totali finché il cambio non arriva.` : 'Nessuna spesa in questo periodo.'}</p>}
+        {s.by_category.length === 0 && <p className="empty" style={{ padding: 8 }}>{pendingText(s, 'expense') ?? 'Nessuna spesa in questo periodo.'}</p>}
+        {s.by_category.length > 0 && pendingText(s, 'expense') && <p className="muted" style={{ margin: 0 }}>{pendingText(s, 'expense')}</p>}
         {s.by_category.map((c) => {
           const id = c.category_id ?? 'none';
           const subs = s.by_subcategory.filter((x) => (x.parent_id ?? 'none') === id && x.category_id !== c.category_id);
@@ -158,7 +170,7 @@ function Spending({ s }: { s: StatsData }) {
           const direct = subs.length ? s.by_subcategory.find((x) => x.category_id === c.category_id && c.category_id) : undefined;
           return (
             <div key={id} className="stack" style={{ gap: 8 }}>
-              <button onClick={() => (subs.length ? setOpen(open === id ? null : id) : go(catLink(c.category_id, s.from, s.to)))}
+              <button onClick={() => (subs.length ? setOpen(open === id ? null : id) : go(catLink(c.category_id, s.from, s.to, 'expense')))}
                 className="stack" style={{ gap: 6, background: 'none', border: 0, padding: 0, textAlign: 'left', cursor: 'pointer', color: 'inherit' }}>
                 <span className="row between" style={{ fontSize: 16, fontWeight: 600 }}>
                   <span>{store.catName(c.category_id)}{subs.length > 0 && <span className="muted" style={{ fontWeight: 400 }}> {open === id ? '▴' : '▾'}</span>}</span>
@@ -167,13 +179,13 @@ function Spending({ s }: { s: StatsData }) {
                 <span className="bar" style={{ height: 12, borderRadius: 6 }}><span style={{ display: 'block', height: '100%', borderRadius: 6, width: `${(c.total / s.by_category[0].total) * 100}%`, background: store.cat(c.category_id)?.color ?? GREY }} /></span>
               </button>
               {open === id && direct && (
-                <a href={`#${catLink(c.category_id, s.from, s.to)}`} className="row between" style={{ fontSize: 15, paddingLeft: 12, textDecoration: 'none', color: 'inherit' }}>
+                <a href={`#${catLink(c.category_id, s.from, s.to, 'expense', true)}`} className="row between" style={{ fontSize: 15, paddingLeft: 12, textDecoration: 'none', color: 'inherit' }}>
                   <span>{store.catName(c.category_id)} senza sottocategoria <span className="muted">· {direct.count}</span></span>
                   <span className="num money">{eur(direct.total)}</span>
                 </a>
               )}
               {open === id && subs.map((x) => (
-                <a key={x.category_id ?? 'n'} href={`#${catLink(x.category_id, s.from, s.to)}`} className="row between" style={{ fontSize: 15, paddingLeft: 12, textDecoration: 'none', color: 'inherit' }}>
+                <a key={x.category_id ?? 'n'} href={`#${catLink(x.category_id, s.from, s.to, 'expense')}`} className="row between" style={{ fontSize: 15, paddingLeft: 12, textDecoration: 'none', color: 'inherit' }}>
                   <span>{store.catName(x.category_id)} <span className="muted">· {x.count}</span></span>
                   <span className="num money">{eur(x.total)}</span>
                 </a>
@@ -259,9 +271,9 @@ function FlowDetail({ s }: { s: StatsData }) {
       </div>
       <section className="card">
         <span className="label">{kind === 'income' ? 'Entrate' : 'Spese'} per categoria</span>
-        {!rows.length && <p className="empty" style={{ padding: 8 }}>{kind === 'income' ? 'Nessuna entrata' : 'Nessuna spesa'} in questo periodo.</p>}
+        {!rows.length && <p className="empty" style={{ padding: 8 }}>{pendingText(s, kind) ?? `${kind === 'income' ? 'Nessuna entrata' : 'Nessuna spesa'} in questo periodo.`}</p>}
         {rows.map((c) => (
-          <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, s.from, s.to)}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
+          <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, s.from, s.to, kind)}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
             <span className="row between" style={{ fontSize: 15 }}>
               <span>{store.catName(c.category_id)} <span className="muted" style={{ fontSize: 13 }}>· {c.count}</span></span>
               <span className="num money" style={{ fontWeight: 600 }}>{eur(c.total)} <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{total ? Math.round((c.total / total) * 100) : 0}%</span></span>
@@ -293,9 +305,10 @@ function Income({ s }: { s: StatsData }) {
       </section>
       <section className="card">
         <span className="label">Per categoria</span>
-        {s.income_by_category.length === 0 && <p className="empty" style={{ padding: 8 }}>Nessuna entrata in questo periodo.</p>}
+        {s.income_by_category.length === 0 && <p className="empty" style={{ padding: 8 }}>{pendingText(s, 'income') ?? 'Nessuna entrata in questo periodo.'}</p>}
+        {s.income_by_category.length > 0 && pendingText(s, 'income') && <p className="muted" style={{ margin: 0 }}>{pendingText(s, 'income')}</p>}
         {s.income_by_category.map((c) => (
-          <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, s.from, s.to)}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
+          <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, s.from, s.to, 'income')}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
             <span className="row between" style={{ fontSize: 16, fontWeight: 600 }}><span>{store.catName(c.category_id)}</span><span className="num money">{eur(c.total)}</span></span>
             <span className="bar" style={{ height: 12, borderRadius: 6 }}><span style={{ display: 'block', height: '100%', borderRadius: 6, width: `${(c.total / top) * 100}%`, background: 'var(--pos)' }} /></span>
           </a>

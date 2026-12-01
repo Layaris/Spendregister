@@ -1,7 +1,7 @@
 // Regressioni della quarta verifica (1 dic 2026, casi 233-286, docs/verifica-233-286.md). Un test per causa; le varianti
 // con la stessa causa stanno nello stesso test o in una tabella (it.each). Worker e D1 locali, cambi fissi dei test.
 import { describe, expect, it } from 'vitest';
-import { BASE, balances, Client, guest, items, phone } from './helpers';
+import { BASE, balances, Client, guest, items, phone, same } from './helpers';
 
 const acc = async (c: Client, name: string, currency: string, initial: number) => (await c.post('/api/accounts', { name, currency, initial_balance: initial })).json.id as string;
 const total = async (c: Client) => (await c.get('/api/bootstrap')).json.accounts.reduce((s: number, a: any) => s + (a.balance_eur ?? 0), 0);
@@ -275,5 +275,96 @@ describe('verifica 1 dic (4) · scritture contemporanee e stato', () => {
     await c.post(p2, { title: 'Banco Aurora', text: 'Hai pagato 60,00 EUR a Ferramenta con carta ****2222', ref: 'b4' });
     const bal = await balances(c);
     expect([bal.Personale, bal.Lavoro]).toEqual([455_000, 434_000]);
+  });
+});
+
+describe('verifica 1 dic (4) · spese divise, ricorrenti e categorie', () => {
+  it('249 · riunire parti con note diverse si rifiuta: la nota «Rimborsabile» non si perde', async () => {
+    const c = await guest();
+    const id = (await c.post('/api/transactions', { amount: 100, currency: 'EUR', merchant: 'Cena 249', occurred_at: '2026-11-10 20:00:00' })).json.id;
+    const ids = (await c.post(`/api/transactions/${id}/split`, { parts: [{ amount: 60 }, { amount: 40 }] })).json.ids;
+    await c.put(`/api/transactions/${ids[1]}`, { note: 'Rimborsabile' });
+    expect((await c.post(`/api/transactions/${id}/unsplit`)).status).toBe(400);
+    expect((await c.get(`/api/transactions/${ids[1]}`)).json.note).toBe('Rimborsabile');
+  });
+  it('251 · «Aggiungi» con il nome di una ricorrente confermata non sovrascrive la prima', async () => {
+    const c = await guest();
+    expect((await c.post('/api/recurring', { new: true, merchant: 'Enel', period: 'month', amount_eur: -40_000, status: 'confirmed' })).status).toBe(200);
+    expect((await c.post('/api/recurring', { new: true, merchant: 'Enel', period: 'month', amount_eur: -90_000, status: 'confirmed' })).status).toBe(409);
+    const all = (await c.get('/api/recurring')).json.confirmed.filter((r: any) => r.merchant === 'Enel');
+    expect(all.map((r: any) => r.amount_eur)).toEqual([-40_000]);
+  });
+  it('254 · eliminando un gruppo con figlia gli stanziamenti si sommano nella destinazione: €150 + €250 + €100 = €500', async () => {
+    const c = await guest();
+    const group = (await c.post('/api/categories', { name: 'Club 254', kind: 'expense' })).json.id;
+    const child = (await c.post('/api/categories', { name: 'Quote 254', kind: 'expense', parent_id: group })).json.id;
+    const dest = (await c.post('/api/categories', { name: 'Svago 254', kind: 'expense' })).json.id;
+    for (const [id, amount] of [[group, 150_000], [child, 250_000], [dest, 100_000]] as const) await c.put('/api/budgets', { category_id: id, amount });
+    expect((await c.del(`/api/categories/${group}?into=${dest}`)).status).toBe(200);
+    const b = (await c.get('/api/budgets')).json.categories.find((x: any) => x.category_id === dest);
+    expect(b.amount).toBe(500_000);
+  });
+});
+
+describe('verifica 1 dic (4) · statistiche e viaggi', () => {
+  const importRows = async (c: Client, rows: any[]) => {
+    expect((await c.post('/api/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 })).status).toBe(200);
+    expect((await c.post('/api/backup/import/chunk', { mode: 'merge', table: 'transactions', rows, maps: {} })).status).toBe(200);
+  };
+  const row = (id: string, account: string, amount: number, currency: string, eur: number, at: string, type = 'expense') => ({
+    id, type, account_id: account, amount, currency, amount_eur: eur, fx_rate: null, occurred_at: at, merchant: `M ${id}`, source: 'wallet', status: 'confirmed',
+  });
+  it('255 · viaggio con 100 CHF già in euro (€105) e 10 CHF senza cambio: in attesa solo 10 CHF', async () => {
+    const c = await guest();
+    const account = (await c.get('/api/bootstrap')).json.accounts[0].id;
+    const trip = (await c.post('/api/trips', { name: 'Zurigo 255', start_date: '2026-09-01', end_date: '2026-09-05' })).json.id;
+    await importRows(c, [row('t255a', account, -100_000, 'CHF', -105_000, '2026-09-02 10:00:00'), row('t255b', account, -10_000, 'CHF', 0, '2026-09-03 10:00:00')]);
+    const t = await same(c, `/trips/${trip}`);
+    expect(t.spent).toBe(105_000);
+    expect(t.by_currency).toEqual([expect.objectContaining({ currency: 'CHF', amount: 110_000, missing: 1, pending: 10_000 })]);
+  });
+  it('256 e 257 · categoria esatta e tipo: «senza sottocategoria» €80 e «senza categoria» per tipo', async () => {
+    const c = await guest();
+    const group = (await c.post('/api/categories', { name: 'Club 256', kind: 'expense' })).json.id;
+    const child = (await c.post('/api/categories', { name: 'Gare 256', kind: 'expense', parent_id: group })).json.id;
+    await c.post('/api/transactions', { amount: 80, currency: 'EUR', merchant: 'Quota club', category_id: group, occurred_at: '2026-08-10 10:00:00' });
+    await c.post('/api/transactions', { amount: 20, currency: 'EUR', merchant: 'Gara', category_id: child, occurred_at: '2026-08-11 10:00:00' });
+    const exact = await same(c, `/transactions?category=${group}&exact=1&from=2026-08-01&to=2026-09-01`);
+    expect(exact.items.map((t: any) => t.amount)).toEqual([-80_000]);
+    expect((await same(c, `/transactions?category=${group}&from=2026-08-01&to=2026-09-01`)).items).toHaveLength(2);
+    const d = await guest();
+    const account = (await d.get('/api/bootstrap')).json.accounts[0].id;
+    await importRows(d, [{ ...row('t257a', account, 60_000, 'EUR', 60_000, '2026-08-10 10:00:00', 'income'), category_id: null }, { ...row('t257b', account, -40_000, 'EUR', -40_000, '2026-08-11 10:00:00'), category_id: null }]);
+    expect((await same(d, '/transactions?category=-&type=income&from=2026-08-01&to=2026-09-01')).items.map((t: any) => t.amount)).toEqual([60_000]);
+    expect((await same(d, '/transactions?category=-&type=expense&from=2026-08-01&to=2026-09-01')).items.map((t: any) => t.amount)).toEqual([-40_000]);
+  });
+  it('258 · un’entrata senza cambio si conta fra le entrate, non fra le spese', async () => {
+    const c = await guest();
+    const account = (await c.get('/api/bootstrap')).json.accounts[0].id;
+    await importRows(c, [row('t258', account, 300_000, 'VND', 0, '2026-07-10 10:00:00', 'income')]);
+    const s = await same(c, '/stats?from=2026-07-01&to=2026-08-01');
+    expect(s.missing_fx_by_type).toEqual({ expense: 0, income: 1 });
+  });
+  it('283 · 50 spese da 60 IDR (0 € l’una arrotondate) restano nelle statistiche', async () => {
+    const c = await guest();
+    const account = (await c.get('/api/bootstrap')).json.accounts[0].id;
+    await importRows(c, Array.from({ length: 50 }, (_, i) => ({ ...row(`t283-${i}`, account, -60_000, 'IDR', 0, `2026-06-${String(1 + (i % 28)).padStart(2, '0')} 08:00:00`), fx_rate: 0.000055 })));
+    const s = await same(c, '/stats?from=2026-06-01&to=2026-07-01');
+    expect(s.count).toBe(50);
+    expect(s.by_category.reduce((n: number, x: any) => n + x.count, 0)).toBe(50);
+    expect(s.missing_fx).toBe(0);
+  });
+  it('263 e 264 · viaggio scelto fra due sovrapposti: resta scelto anche anticipando la data', async () => {
+    const c = await guest();
+    const a = (await c.post('/api/trips', { name: 'Primo 264', start_date: '2026-05-01', end_date: '2026-05-10' })).json.id;
+    const b = (await c.post('/api/trips', { name: 'Secondo 264', start_date: '2026-05-05', end_date: '2026-05-15' })).json.id;
+    const id = (await c.post('/api/transactions', { amount: 90, currency: 'EUR', merchant: 'Hotel', occurred_at: '2026-05-06 10:00:00' })).json.id;
+    // 263: anche il primo si può scegliere da solo.
+    await c.put(`/api/trips/of/${id}`, { trip_id: a });
+    expect([(await c.get(`/api/trips/${a}`)).json.spent, (await c.get(`/api/trips/${b}`)).json.spent]).toEqual([90_000, 0]);
+    await c.put(`/api/trips/of/${id}`, { trip_id: b });
+    await c.put(`/api/transactions/${id}`, { occurred_at: '2026-05-02 10:00:00' });
+    expect([(await same(c, `/trips/${a}`)).spent, (await same(c, `/trips/${b}`)).spent]).toEqual([0, 90_000]);
+    expect((await c.get(`/api/trips/of/${id}`)).json.trips.map((t: any) => t.id)).toEqual([b]);
   });
 });

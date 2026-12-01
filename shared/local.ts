@@ -233,7 +233,7 @@ export class LocalDb {
 
   transactions(q: Record<string, string>) {
     const like = q.q ? fold(q.q) : null;
-    const cats = q.category && q.category !== '-' ? this.withChildren(q.category) : null;
+    const cats = q.category && q.category !== '-' ? (q.exact === '1' ? new Set<string | null>([q.category]) : this.withChildren(q.category)) : null;
     const dcur = /^[A-Z]{3}$/.test(q.dcur ?? '') && q.dcur !== 'EUR' ? q.dcur : null;
     const dRate = dcur ? this.extras.rates[dcur] ?? null : null;
     const perEur = dRate ? 1 / dRate : null;
@@ -315,7 +315,8 @@ export class LocalDb {
     // Gruppi come nel server (categoria, tipo, carta, segno), poi le somme.
     const groups = new Map<string, { category_id: string | null; nature: string | null; card: string | null; sign: number; total: number; count: number }>();
     for (const t of rows) {
-      const sign = t.amount_eur < 0 ? -1 : t.amount_eur > 0 ? 1 : 0;
+      // Importi minuscoli con il cambio (60 IDR → 0 €): contano lo stesso (caso 283).
+      const sign = t.amount_eur < 0 ? -1 : t.amount_eur > 0 ? 1 : t.fx_rate != null && t.amount < 0 ? -1 : t.fx_rate != null && t.amount > 0 ? 1 : 0;
       const k = JSON.stringify([t.category_id, t.nature, t.card, sign]);
       const g = groups.get(k) ?? { category_id: t.category_id, nature: t.nature, card: t.card, sign, total: 0, count: 0 };
       g.total += t.amount_eur; g.count += 1; groups.set(k, g);
@@ -362,7 +363,9 @@ export class LocalDb {
     return {
       from, to, spent: totals.spent, income: totals.income, count: totals.count,
       previous: { from: prevFrom, to: prevTo, spent: sumBy(prev.filter((t) => t.amount_eur < 0), (t) => -t.amount_eur), income: sumBy(prev.filter((t) => t.amount_eur > 0), (t) => t.amount_eur) },
-      forecast, spent_to_date, planned, missing_fx: rows.filter(fxMissingRow).length, days: { total: totalDays, elapsed },
+      forecast, spent_to_date, planned, missing_fx: rows.filter(fxMissingRow).length,
+      missing_fx_by_type: { expense: rows.filter((t) => fxMissingRow(t) && t.amount < 0).length, income: rows.filter((t) => fxMissingRow(t) && t.amount > 0).length },
+      days: { total: totalDays, elapsed },
       by_category: [...catSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc),
       by_subcategory: [...subSum].map(([category_id, v]) => ({ category_id, parent_id: category_id ? parentOf.get(category_id) ?? null : null, ...v })).sort(byDesc),
       income_by_category: [...incomeSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc),
@@ -692,8 +695,8 @@ export class LocalDb {
     const normal = -sumBy(this.rows('transactions').filter((t) => live(t) && t.type === 'expense' && t.occurred_at >= before && t.occurred_at < trip.start_date && !inTrip(t)), (t) => t.amount_eur) || 0;
     const byCat = new Map<string | null, { category_id: string | null; total: number; count: number }>();
     for (const t of exp) { const x = byCat.get(t.category_id) ?? { category_id: t.category_id, total: 0, count: 0 }; x.total -= t.amount_eur; x.count++; byCat.set(t.category_id, x); }
-    const byCur = new Map<string, { currency: string; amount: number; eur: number; missing: number }>();
-    for (const t of exp) { const x = byCur.get(t.currency) ?? { currency: t.currency, amount: 0, eur: 0, missing: 0 }; x.amount -= t.amount; x.eur -= t.amount_eur; x.missing += fxMissingRow(t) ? 1 : 0; byCur.set(t.currency, x); }
+    const byCur = new Map<string, { currency: string; amount: number; eur: number; missing: number; pending: number }>();
+    for (const t of exp) { const x = byCur.get(t.currency) ?? { currency: t.currency, amount: 0, eur: 0, missing: 0, pending: 0 }; x.amount -= t.amount; x.eur -= t.amount_eur; if (fxMissingRow(t)) { x.missing++; x.pending -= t.amount; } byCur.set(t.currency, x); }
     const by_currency = [...byCur.values()].sort((a, b) => b.eur - a.eur || cmp(a.currency, b.currency));
     return {
       id: trip.id, name: trip.name, place: trip.place, start_date: trip.start_date, end_date: trip.end_date, days, count: rows.length, spent,

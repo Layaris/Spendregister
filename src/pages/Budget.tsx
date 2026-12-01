@@ -171,7 +171,8 @@ export function Budget() {
               <span className="muted" style={{ fontSize: 14 }}>
                 {String(v.total.percent / 100).replace('.', ',')}% delle entrate di {monthName(v.total.base_month)}: <span className="num money">{eur(v.total.base_income ?? 0)}</span>
                 {v.total.base_missing ? ` (${v.total.base_missing === 1 ? '1 entrata' : `${v.total.base_missing} entrate`} senza cambio non ${v.total.base_missing === 1 ? 'contata' : 'contate'})` : ''}
-                {!v.total.base_income ? ' · nessuna entrata quel mese' : ''}
+                {/* «Nessuna entrata» solo se non ce n'è neanche una senza cambio (caso 268). */}
+                {!v.total.base_income && !v.total.base_missing ? ' · nessuna entrata quel mese' : ''}
               </span>
             )}
             {v.missing_fx > 0 && (

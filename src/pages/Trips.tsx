@@ -11,7 +11,7 @@ interface TripRow { id: string; name: string; place: string | null; start_date: 
 interface TripView extends TripRow {
   days: number; count: number; income: number; per_day: number; normal_per_day: number | null;
   by_category: Array<{ category_id: string | null; total: number; count: number }>;
-  by_currency: Array<{ currency: string; amount: number; eur: number; missing?: number }>;
+  by_currency: Array<{ currency: string; amount: number; eur: number; missing?: number; pending?: number }>;
   duplicates?: number;
 }
 
@@ -116,7 +116,7 @@ export function TripDetail({ id }: { id: string }) {
         </span>
         {/* Spese senza cambio: non sono gratis, si mostra l'importo originale (caso 136). */}
         {t.by_currency.some((c) => c.missing) && (
-          <span className="chip warn">Cambio non disponibile: {t.by_currency.filter((c) => c.missing).map((c) => formatMoney(c.amount, c.currency)).join(' + ')} non ancora in euro</span>
+          <span className="chip warn">Cambio non disponibile: {t.by_currency.filter((c) => c.missing).map((c) => formatMoney(c.pending ?? c.amount, c.currency)).join(' + ')} non ancora in euro</span>
         )}
         {/* I possibili doppioni non contano nei totali ma l'elenco li mostra: si dice a parte (caso 133). */}
         <button className="btn" onClick={showMovements}>Vedi i {t.count} movimenti{t.duplicates ? ` (+${t.duplicates} da decidere se doppioni)` : ''}</button>
@@ -170,7 +170,9 @@ export function TripRowForTx({ txId }: { txId: string }) {
       <span className="lrow-ic"><Icon name="plane" size={18} /></span>
       <span className="lrow-label">Viaggio</span>
       <select className="lrow-input" style={{ textAlign: 'right', border: 0, background: 'transparent', font: 'inherit', color: 'inherit' }} aria-label="Viaggio"
-        value={of.data.trip?.id ?? ''} onChange={async (e) => { await api(`/trips/of/${txId}`, { method: 'PUT', json: { trip_id: e.target.value || null } }); of.reload(); }}>
+        value={all.length > 1 ? '__more' : of.data.trip?.id ?? ''} onChange={async (e) => { if (e.target.value === '__more') return; await api(`/trips/of/${txId}`, { method: 'PUT', json: { trip_id: e.target.value || null } }); of.reload(); }}>
+        {/* Più viaggi insieme: nessuno è già «scelto», così anche il primo si può confermare (caso 263). */}
+        {all.length > 1 && <option value="__more" disabled>{all.length} viaggi</option>}
         <option value="">Nessuno</option>
         {trips.data.items.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
       </select>

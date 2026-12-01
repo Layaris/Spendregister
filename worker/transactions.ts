@@ -347,6 +347,7 @@ transactionsApi.get('/', async (c) => {
   if (q.account) { where.push('t.account_id = ?'); args.push(q.account); }
   // «-» = senza categoria (caso 19: prima la scelta toglieva il filtro).
   if (q.category === '-') where.push('t.category_id IS NULL');
+  else if (q.category && q.exact === '1') { where.push('t.category_id = ?'); args.push(q.category); }
   else if (q.category) { where.push('(t.category_id = ? OR t.category_id IN (SELECT id FROM categories WHERE parent_id = ? AND user_id = ?))'); args.push(q.category, q.category, uid(c)); }
   if (q.merchant) { where.push('t.merchant = ?'); args.push(q.merchant); }
   if (q.currency && /^[A-Z]{3}$/.test(q.currency)) { where.push('t.currency = ?'); args.push(q.currency); }

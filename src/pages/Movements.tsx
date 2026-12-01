@@ -11,7 +11,7 @@ import { displayCurrency, eur, formatDayShort, formatMoney, formatWhen, localDay
 const PAGE = 60;
 
 /** Filtri dei movimenti: tutti facoltativi. Importi scritti nella valuta di visualizzazione. */
-export interface Filters { type?: string; from?: string; to?: string; category?: string; account?: string; card?: string; label?: string; min?: string; max?: string; trip?: string; currency?: string }
+export interface Filters { exact?: string; type?: string; from?: string; to?: string; category?: string; account?: string; card?: string; label?: string; min?: string; max?: string; trip?: string; currency?: string }
 interface Summary { count: number; spent: number; income: number; missing_fx?: number }
 /** `currency`: valuta di totali e netti (quella di visualizzazione, o euro se il suo cambio manca). */
 interface MovementPage { items: Tx[]; summary?: Summary; day_net: Record<string, number>; currency?: string }
@@ -23,7 +23,10 @@ const TYPES: Array<[string, string]> = [['', 'Tutti'], ['expense', 'Spese'], ['i
 function hashFilters(): Filters {
   const q = new URLSearchParams(location.hash.split('?')[1] ?? '');
   const day = (k: string) => (/^\d{4}-\d{2}-\d{2}$/.test(q.get(k) ?? '') ? q.get(k)! : undefined);
-  return Object.fromEntries(Object.entries({ from: day('from'), to: day('to') }).filter(([, v]) => v)) as Filters;
+  // Dalle Statistiche: tipo della vista (caso 257) e categoria esatta, senza figlie (caso 256).
+  const type = ['expense', 'income'].includes(q.get('type') ?? '') ? q.get('type')! : undefined;
+  const exact = q.get('exact') === '1' ? '1' : undefined;
+  return Object.fromEntries(Object.entries({ from: day('from'), to: day('to'), type, exact }).filter(([, v]) => v)) as Filters;
 }
 
 function readSaved(): Filters {
@@ -48,7 +51,7 @@ function movementQuery(search: string, filters: Filters) {
   // Netto, totali e filtro per importo nella valuta in cui si vedono le righe (caso 35).
   if (displayCurrency() !== 'EUR') { params.set('dcur', displayCurrency()); params.set('today', localDay()); }
   if (search) params.set('q', search);
-  for (const key of ['type', 'from', 'category', 'account', 'card', 'label', 'trip', 'currency'] as const) {
+  for (const key of ['type', 'from', 'category', 'exact', 'account', 'card', 'label', 'trip', 'currency'] as const) {
     if (filters[key]) params.set(key, filters[key]!);
   }
   // «Fino al» include tutto il giorno locale, l’API usa un estremo escluso.
