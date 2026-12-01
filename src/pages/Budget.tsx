@@ -185,7 +185,8 @@ export function Budget() {
         )}
       </section>
 
-      {v.total && (
+      {/* Anche senza il totale i budget di categoria restano visibili e modificabili: continuano a mandare avvisi (caso 261). */}
+      {(v.total || v.categories.length > 0) && (
         <>
           <span className="section-title">Per categoria</span>
           <div className="list">

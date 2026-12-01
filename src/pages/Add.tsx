@@ -152,7 +152,10 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     setBusy(true);
     setError(null);
     const json = { type: kind, amount, currency, merchant: merchant.trim() || null, category_id: category, account_id: account || null, note: note.trim() || null };
-    const movement = { ...json, occurred_at: localIso(new Date(when)) };
+    // Correggendo una spesa in attesa senza toccare la data resta l'istante originale col suo fuso (caso 250: dopo un
+    // viaggio le 00:30 di Guangzhou diventavano le 00:30 di Londra, otto ore dopo).
+    const keepWhen = held && typeof hj.occurred_at === 'string' && when === hj.occurred_at.slice(0, 16);
+    const movement = { ...json, occurred_at: keepWhen ? String(hj.occurred_at) : localIso(new Date(when)) };
     let result: { id: string; repeated?: boolean };
     try {
       result = await api('/transactions', { method: 'POST', json: { ...movement, client_id: clientId } });

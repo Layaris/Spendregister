@@ -70,7 +70,9 @@ async function contextFor(db: D1Database, u: string, today: string, display: str
     spese_ricorrenti: recurring.results.map((r) => ({ negozio: r.merchant, importo: conv(-r.amount_eur), frequenza: everyLabel(r.period, r.every) })),
     viaggi: trips.results,
     budget: budget.total ? { totale: conv(budget.total.amount), speso: conv(budget.total.spent), restano: conv(budget.total.left),
-      categorie: budget.categories.map((b) => ({ categoria: names.get(b.category_id), budget: conv(b.amount), speso: conv(b.spent) })) } : null,
+      categorie: budget.categories.map((b) => ({ categoria: names.get(b.category_id), budget: conv(b.amount), speso: conv(b.spent) })),
+      // Spese senza cambio escluse: lo si dice, così il residuo non sembra definitivo (caso 247).
+      ...(budget.missing_fx ? { attenzione: `${budget.missing_fx} ${budget.missing_fx === 1 ? 'spesa' : 'spese'} senza cambio non ${budget.missing_fx === 1 ? 'contata' : 'contate'}: speso e restano sono parziali` } : {}) } : null,
   };
 }
 
@@ -82,8 +84,9 @@ async function categoryLines(db: D1Database, u: string) {
 
 /** Valuta più usata negli ultimi 30 giorni (per "50k" senza valuta). */
 async function usualCurrency(db: D1Database, u: string, today: string, fallback: string) {
-  const r = await db.prepare(`SELECT t.currency FROM transactions t WHERE ${LIVE} AND t.occurred_at >= ?2 GROUP BY t.currency ORDER BY COUNT(*) DESC LIMIT 1`)
-    .bind(u, shift(today, -30)).first<{ currency: string }>();
+  const r = await db.prepare(`SELECT t.currency FROM transactions t WHERE ${LIVE} AND t.occurred_at >= ?2 AND t.occurred_at < date(?3, '+1 day') GROUP BY t.currency ORDER BY COUNT(*) DESC LIMIT 1`)
+    // Solo fino a oggi: le spese pianificate nel futuro non sono la valuta in cui si spende adesso (caso 239).
+    .bind(u, shift(today, -30), today).first<{ currency: string }>();
   return r?.currency ?? fallback;
 }
 

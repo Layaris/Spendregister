@@ -377,3 +377,23 @@ describe('verifica 1 dic (4) · modifiche fatte senza rete', () => {
     expect((await items(c)).find((t) => t.merchant === 'Bar 235').note).toBe('Colazione con Marco');
   });
 });
+
+describe('verifica 1 dic (4) · assistente', () => {
+  it('239 · le spese pianificate nel futuro non decidono la valuta di «taxi 50k»', async () => {
+    const c = await guest();
+    await c.put('/api/ai', { gemini_key: 'gemini-ok' });
+    await c.post('/api/transactions', { amount: 20, currency: 'EUR', merchant: 'Bar', occurred_at: '2026-11-15 10:00:00' });
+    for (const d of ['2026-11-20', '2026-11-21', '2026-11-22']) await c.post('/api/transactions', { amount: 20, currency: 'IDR', merchant: 'Pianificata', occurred_at: `${d} 10:00:00` });
+    const r = (await c.post('/api/assistant', { mode: 'parse', text: 'taxi 50k ieri', today: '2026-11-17' })).json;
+    expect(r.drafts[0].currency).toBe('EUR');
+  });
+  it('247 · budget con una spesa senza cambio: al modello arriva che speso e residuo sono parziali', async () => {
+    const c = await guest();
+    await c.put('/api/ai', { gemini_key: 'gemini-ok' });
+    await c.put('/api/budgets', { category_id: '*', amount: 100_000 });
+    await c.post('/api/transactions', { amount: 10, currency: 'EUR', merchant: 'Bar', occurred_at: '2026-11-10 10:00:00' });
+    await c.post('/api/transactions', { amount: 80, currency: 'CHF', merchant: 'Zurigo', occurred_at: '2026-11-11 10:00:00' });
+    const d = JSON.parse((await c.post('/api/assistant', { mode: 'ask', text: 'ECO_DATI', today: '2026-11-30' })).json.answer);
+    expect(d.budget.attenzione).toContain('1 spesa senza cambio');
+  });
+});

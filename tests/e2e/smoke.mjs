@@ -16,6 +16,7 @@ import { checkAuditOffline } from './audit-offline.mjs';
 import { checkAuditDetail } from './audit-detail.mjs';
 import { checkAudit161 } from './audit-161.mjs';
 import { checkAudit196 } from './audit-196.mjs';
+import { checkAudit233 } from './audit-233.mjs';
 
 // Playwright può essere installato globalmente: lo si cerca anche in NODE_PATH.
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -337,6 +338,8 @@ await checkAudit161(browser, BASE, await page.context().storageState());
 check(true, 'seconda verifica: rettifica col saldo futuro, decimali in italiano, divisione in KWD (casi 173, 180, 181)');
 await checkAudit196(browser, BASE, await page.context().storageState());
 check(true, 'terza verifica: correzione nella valuta cambiata, budget ambiguo o negativo, file di backup scelto per ultimo (casi 222, 225, 230)');
+await checkAudit233(browser, BASE, await page.context().storageState());
+check(true, 'quarta verifica: spesa in attesa corretta dopo un viaggio, primo di due viaggi sovrapposti, budget di categoria senza totale (casi 250, 261, 263)');
 
 await checkMovementsAndBudget(browser, BASE, await page.context().storageState());
 check(true, 'movimenti e budget: pagine, fusi, ricerche sovrapposte, tastiera, valuta e ultimo giorno');

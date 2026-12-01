@@ -642,3 +642,17 @@ describe('quarta verifica: avviso del budget (caso 259)', () => {
     expect(a?.id.endsWith(want.over ? ':100' : ':80')).toBe(true);
   });
 });
+
+describe('quarta verifica: ricorrenza scartata a cavallo della mezzanotte (caso 248, corretto da 5b5187b)', () => {
+  // Scartata alle 00:30 di Bali (16:30 UTC del giorno prima) e alle 07:30 di Bali (stesso giorno anche in UTC):
+  // l'ultimo pagamento di oggi non la fa tornare fra le proposte.
+  it.each(['2026-11-30T16:30:00Z', '2026-11-30T23:59:00Z', '2026-12-01T00:00:00Z', '2026-12-01T07:30:00Z'])('scartata alle %s UTC', async (at) => {
+    const { recurringView } = await import('../shared/recurring');
+    const occ = (day: string) => ({ merchant: 'Palestra', day, amount_eur: -30_000, category_id: null });
+    const rows = [occ('2026-09-01'), occ('2026-10-01'), occ('2026-11-01'), occ('2026-12-01')];
+    const saved = [{ id: 'r1', merchant: 'Palestra', category_id: null, amount_eur: -30_000, period: 'month' as const, every: 1, status: 'dismissed', last_date: null, auto_add: 0, account_id: null, amount: null, currency: null, updated_at: at }];
+    const v = recurringView(saved, rows, rows, '2026-12-01');
+    expect(v.suggestions.map((s: any) => s.merchant)).not.toContain('Palestra');
+    expect(v.dismissed).toBe(1);
+  });
+});
