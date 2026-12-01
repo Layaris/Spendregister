@@ -10,7 +10,7 @@ import { relativeTime } from '../util';
 interface Device { id: string; name: string; platform: string; method: string; token_hint: string; last_seen_at: string | null; last_capture_at: string | null; client_version: string | null }
 
 /** Versione del comando iPhone servito a /ledgy.shortcut (uguale a VERSION in tools/shortcut/build_shortcut.py). */
-const SHORTCUT_VERSION = 6;
+const SHORTCUT_VERSION = 7;
 interface Capture { id: string; received_at: string; app: string | null; title: string | null; text: string; status: string; detail: string | null; transaction_id: string | null; card?: string | null }
 interface Parser { id: string; name: string; app: string; pattern: string; default_currency: string | null; sample: string | null; enabled: number }
 
@@ -121,7 +121,7 @@ export function Capture() {
       {hasShortcut && (
         <section className="card">
           <div className="row between"><h2 className="h2">Comando iPhone</h2><span className="chip">versione {SHORTCUT_VERSION}</span></div>
-          <span className="muted" style={{ fontSize: 14 }}>Manda subito la spesa a Ledgy; chiede la categoria ad Apple Intelligence solo se Ledgy non la trova. Nessuna notifica. La versione 6 torna al funzionamento della 3: niente file sul telefono, la spesa parte subito.</span>
+          <span className="muted" style={{ fontSize: 14 }}>Manda subito la spesa a Ledgy; chiede la categoria ad Apple Intelligence solo se Ledgy non la trova. Nessuna notifica. La versione 7 manda la spesa subito come la 6; solo quando il telefono non ha nessuna rete la tiene nel file Ledgy-coda.txt e la manda con la spesa successiva o col segnale del mattino.</span>
           <a className="btn primary" href="/ledgy.shortcut" download="Ledgy.shortcut"><Icon name="download" size={18} />Scarica il comando</a>
           <details>
             <summary className="muted" style={{ fontSize: 14, cursor: 'pointer' }}>Come aggiornarlo o reinstallarlo</summary>
