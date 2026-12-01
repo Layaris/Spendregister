@@ -15,17 +15,21 @@ export async function checkAudit287(browser, base, storageState) {
     await page.reload(); // la copia sul telefono scarica la divisione appena fatta
     const amount = page.getByLabel('Importo in EUR');
     await amount.waitFor();
+    const puts = []; page.on('request', (r) => { if (r.method() === 'PUT') puts.push(r.url().split('/api/')[1] + ' ' + r.postData()); });
     const slow = async (route) => { await new Promise((r) => setTimeout(r, 2500)); await route.continue(); };
     await page.route(`**/api/transactions/${second}`, slow);
     await page.locator(`a[href="#/m/${second}"]`).first().click();
     // Indirizzo già della seconda quota, come nel caso segnalato; poi si scrive subito.
     await page.waitForURL(`**/#/m/${second}`);
+    // La pagina ha disegnato il cambio d'indirizzo (due fotogrammi): il campo che si vede ora è quello che l'app mostra per la seconda quota.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await page.waitForTimeout(100);
     await amount.fill('35');
     await page.getByLabel('Descrizione').focus();
     await page.waitForTimeout(3500);
     await page.unroute(`**/api/transactions/${second}`, slow);
     const [a, b] = [(await get(`/api/transactions/${id}`)).amount, (await get(`/api/transactions/${second}`)).amount];
-    assert.deepEqual([a, b], [-60_000, -35_000], `307: prima quota intatta, seconda 35 € (erano ${a} e ${b})`);
+    assert.deepEqual([a, b], [-60_000, -35_000], `307: prima quota intatta, seconda 35 € (erano ${a} e ${b}; PUT ${JSON.stringify(puts)}; campo ${await amount.inputValue().catch(() => '?')})`);
   } finally {
     await context.close();
   }
