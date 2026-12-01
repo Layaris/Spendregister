@@ -609,3 +609,20 @@ describe('importo del budget (caso 222)', () => {
     expect(parseBudgetInput('20.000.000', 'IDR')).toBe(20_000_000);
   });
 });
+
+describe('quarta verifica: lettura delle ricevute (casi 240-243)', () => {
+  const read = (t: string, parsers: any[] = []) => { const p = parseNotification({ title: 'Banco Aurora', text: t }, parsers); return p && [p.direction, p.amount]; };
+  it.each([
+    ['240 accredito «credited with»', 'Your account was credited with 120.00 EUR from Aurora Services.', ['income', 120]],
+    ['240 controllo «You received»', 'You received 120.00 EUR from Aurora Services.', ['income', 120]],
+    ['241 promemoria della password in fondo', 'Your card payment of 40.00 EUR at Carrefour was completed. Never share your password with anyone.', ['expense', 40]],
+    ['241 controllo: codice di verifica', 'Verification code for a proposed payment of 40.00 EUR at Carrefour.', null],
+    ['242 lordo, sconto, totale', 'Pagamento con carta presso Carrefour. Importo lordo: 120,00 EUR. Sconto: 20,00 EUR. Totale addebitato sulla tua carta: 100,00 EUR.', ['expense', 100]],
+    ['242 totale per primo', 'Pagamento con carta presso Carrefour. Totale addebitato sulla tua carta: 100,00 EUR. Importo lordo: 120,00 EUR. Sconto: 20,00 EUR.', ['expense', 100]],
+    ['243 rifiutato, anche con un lettore salvato', 'Card payment declined: 40.00 EUR at Carrefour. No funds were withdrawn.', null],
+  ] as Array<[string, string, unknown]>)('%s', (_n, text, want) => {
+    const parser = { id: 'p', name: 'Banco Aurora', app: 'Banco Aurora', pattern: '(?<amount>\\d+\\.\\d{2}) (?<currency>EUR) at (?<merchant>\\w+)', flags: 'i', direction: 'expense', default_currency: null };
+    expect(read(text)).toEqual(want);
+    if (_n.startsWith('243')) expect(read(text, [parser])).toBeNull();
+  });
+});

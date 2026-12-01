@@ -48,7 +48,7 @@ const PREFIX_RE = new RegExp(`(?:^|[^A-Za-z])(${CURRENCY_ALT})\\s?(${NUMBER})`, 
 const SUFFIX_RE = new RegExp(`(${NUMBER})\\s?(${CURRENCY_ALT})(?![A-Za-z])`, 'g');
 
 const INCOME_WORDS =
-  /\b(ricevut[oi]|accredit|rimbors|refund|received|incoming|masuk|diterima|dana masuk|top.?up received|stipendio|salary)/i;
+  /\b(ricevut[oi]|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary)/i;
 // "Cashback" da solo è un'entrata; dentro una notifica di pagamento è solo un dettaglio ("Card payment | Cashback: +$0.04").
 const CASHBACK = /\bcashback\b/i;
 const PAYMENT_WORDS =
@@ -69,11 +69,13 @@ export function directionOf(text: string): Direction {
   return 'expense';
 }
 // Operazioni non avvenute (casi 110): anche le forme flesse italiane (rifiutato, respinta, non riuscito, negato).
-const SKIP_WORDS = /\b(otp|codice di verifica|verification code|kode verifikasi|password|declined|rejected|rifiutat[aeio]?|respint[aeio]|non riuscit[aeio]|negat[aeio]|ditolak|gagal|failed)\b/i;
+const SKIP_WORDS = /\b(otp|codice di verifica|verification code|kode verifikasi|declined|rejected|rifiutat[aeio]?|respint[aeio]|non riuscit[aeio]|negat[aeio]|ditolak|gagal|failed)\b/i;
 // Rifiuti e addebiti non fatti in altre lingue e in cinese (caso 217); le parole accentate non hanno confini \b.
 const SKIP_INTL = /(?:^|[^\p{L}])(refus[ée]e?s?|rejet[ée]e?s?|[ée]chou[ée]e?|rechazad[ao]s?|denegad[ao]s?|fallid[ao]s?|abgelehnt|fehlgeschlagen|recusad[ao]s?|aucun d[ée]bit|ning[uú]n cargo)(?![\p{L}])/iu;
 const SKIP_CJK = /(支付失败|交易失败|扣款失败|付款失败|未扣款|已拒绝|被拒绝|交易关闭)/;
-export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text);
+// «password» da sola: un messaggio di sicurezza. In fondo a una ricevuta («Never share your password») non toglie il pagamento (caso 241).
+const PASSWORD_ONLY = (text: string) => /\bpassword\b/i.test(text) && !PAYMENT_WORDS.test(text) && !/\b(completed|riuscit|eseguit|completat|berhasil|sukses)/i.test(text);
+export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text) || PASSWORD_ONLY(text);
 const MERCHANT_RE =
   /(?:\b(?:a|at|to|presso|da|di|ke|pada|from|merchant:?)\s+)([A-Za-z0-9*][^\n,;]*?)(?=\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|pada|alle|at\s+\d)\b|[.,;\n]|$)/i;
 
@@ -135,6 +137,10 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   const isBalance = (i: number) => /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|limit|limite)\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
   const notAmount = (i: number) => isBalance(i) || /cashback\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
   let best: { cur: string; parsed: { value: number; ambiguous: boolean }; index: number; end: number } | null = null;
+  // Prezzo, sconto e totale: vale l'importo addebitato, in qualunque ordine (caso 242: −€120 invece di −€100).
+  const TOTAL = /(totale|total|addebitat[oa]?|charged|importo pagato|amount paid|you paid|hai pagato|dibayar)[^\d\n]{0,30}$/i;
+  const totals = candidates.filter((c) => TOTAL.test(text.slice(Math.max(0, c.index - 45), c.index + (text.slice(c.index).match(/^[^\d]*/)?.[0].length ?? 0))) && !notAmount(c.index));
+  if (totals.length && candidates.length > 1) candidates.splice(0, candidates.length, ...totals, ...candidates.filter((c) => !totals.includes(c)));
   // Prima gli importi che non sono saldi o cashback; se c'è solo quello (es. "Cashback 2.50 USD credited") vale lui.
   for (const pass of [true, false]) {
     for (const c of candidates) {
