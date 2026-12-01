@@ -182,10 +182,12 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const byDevice = deviceId && (precise || key)
     ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, `dev:${deviceId}|${precise ?? key}`).first<{ card: string | null; account_id: string | null }>()
     : null;
-  const source = byDevice ?? (precise
+  const general = (precise
     ? (await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, precise).first<{ card: string | null; account_id: string | null }>())
       ?? (key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null)
     : key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null);
+  // Il telefono decide il conto; la carta resta quella scelta per la banca (il telefono ne impara solo il conto).
+  const source = byDevice ? { card: general?.card ?? null, account_id: byDevice.account_id } : general;
   // Ordine: carta scritta dall'utente per questa fonte ('' = nessuna carta, scelta), poi il lettore per banca, poi l'app.
   const card = source && source.card != null ? source.card || null : parsed.bank ?? appLabel(p.app);
 

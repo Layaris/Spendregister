@@ -45,6 +45,6 @@ export function silentDevices(devs: Array<{ name: string; last_capture_at: strin
 export function budgetAlert(categoryId: string, spent: number, amount: number, left: number, month: string): Alert | null {
   if (!(amount > 0) || spent * 100 < amount * 80) return null;
   const over = spent > amount;
-  const pct = over ? Math.round((spent / amount) * 100) : Math.min(99, Math.floor((spent / amount) * 100));
+  const pct = over ? Math.round((spent / amount) * 100) : Math.min(99, Math.round((spent / amount) * 100));
   return { id: `budget:${categoryId}:${month}:${over ? 100 : 80}`, kind: 'budget', amount: left, category_id: categoryId, pct };
 }

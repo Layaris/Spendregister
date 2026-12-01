@@ -214,7 +214,9 @@ walletApi.post('/page', async (c) => {
   let skipped = 0;
   let unmapped = 0;
   let alreadyKnown = 0;
-  for (const r of page.records ?? []) {
+  for (const [i, r] of (page.records ?? []).entries()) {
+    // I primi della pagina sono il ripasso di quella prima (OVERLAP): se già importati non si contano di nuovo.
+    const reread = offset > 0 && i < OVERLAP;
     const acc = r.accountId ? accounts[r.accountId] : undefined;
     if (skipWalletRecord(r) || acc === 'skip' || !r.amount || !r.recordDate) { skipped++; continue; }
     // Un conto di Wallet senza corrispondenza: la spesa non diventa "senza conto" in silenzio, si salta e si dice.
@@ -222,7 +224,7 @@ walletApi.post('/page', async (c) => {
     const occurred = zonedIso(new Date(r.recordDate), tz);
     // "Fino al giorno X" nel fuso del bilancio: il giorno X è escluso per intero (caso 100).
     if (b.before && occurred.slice(0, 10) >= b.before) { skipped++; continue; }
-    if (seen.has(`wallet:${r.id}`)) { alreadyKnown++; continue; }
+    if (seen.has(`wallet:${r.id}`)) { if (!reread) alreadyKnown++; continue; }
     const amt = walletAmounts(r);
     // Il controvalore dato da Wallet porta il suo cambio (euro / importo): niente tasso vuoto (caso 175).
     const fx = amt.amount_eur != null

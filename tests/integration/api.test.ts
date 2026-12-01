@@ -1011,7 +1011,9 @@ describe('carta o banca e conti in altre valute', () => {
   });
   it('le carte riconosciute finiscono nel backup', async () => {
     const rows = (await c.get('/api/backup/export?table=capture_sources')).json.rows;
-    expect(rows).toEqual([expect.objectContaining({ key: 'card payment', card: 'Carta cripto', account_id: wise })]);
+    // Dalla quarta verifica (caso 253) c'è anche il conto imparato per il telefono che ha mandato la notifica.
+    expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'card payment', card: 'Carta cripto', account_id: wise })]));
+    expect(rows.filter((r: any) => r.key.startsWith('dev:'))).toEqual([expect.objectContaining({ key: expect.stringMatching(/\|card payment$/), card: null, account_id: wise })]);
   });
 });
 
