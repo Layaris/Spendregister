@@ -14,6 +14,12 @@ export function setDisplayCurrency(currency: string, perEur: number) {
   display = { currency, perEur };
 }
 export const displayCurrency = () => display.currency;
+/**
+ * Unità di un modulo che si sta scrivendo: valuta e cambio di quando si è aperto. Se intanto arriva il cambio o si
+ * cambia la valuta di visualizzazione, la cifra scritta resta nella sua valuta (caso 286: 1000 EUR diventavano 1000 SGD = €650).
+ */
+export const draftUnit = () => ({ ...display });
+export const unitToEur = (milli: number, unit: { perEur: number }) => Math.round(milli / unit.perEur);
 /** Dai millesimi di euro ai millesimi della valuta di visualizzazione. */
 export const toDisplay = (milli: number) => Math.round(milli * display.perEur);
 /** Un importo in millesimi di euro, mostrato nella valuta scelta nelle Impostazioni. */

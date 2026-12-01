@@ -248,3 +248,31 @@ describe('backup a pagine con modifiche in corso', () => {
     expect(b.tables.transactions.reduce((a, t) => a + Number(t.amount_eur), 0)).toBe(-100_000);
   });
 });
+
+describe('prima copia sul telefono', () => {
+  it('234 · spesa riunita da un altro telefono fra due pagine: la copia ha €100, non la quota da €60', async () => {
+    await import('../../src/api'); // ordine di caricamento dell'app (api → localcopy)
+    const lc = await import('../../src/localcopy');
+    const tx = (id: string, amount: number, group: string | null) => ({ id, user_id: 'usr_a', type: 'expense', account_id: 'acc_1', amount, currency: 'EUR', amount_eur: amount,
+      occurred_at: '2026-11-20 10:00:00', occurred_utc: '2026-11-20T02:00:00Z', status: 'confirmed', split_group: group, deleted_at: null, duplicate_of: null, merchant: 'Cena' });
+    handler = (p) => {
+      if (p.startsWith('/sync?since=0')) return { status: 200, body: { cursor: 5, reset: true, changes: {}, removed: {}, user_id: 'usr_a', settings: {}, rates: {} } };
+      // La pagina dei movimenti è letta dopo la riunione: la quota da €40 non c'è più, quella da €60 è ancora vecchia
+      // perché la sua pagina era stata letta prima.
+      if (p.includes('/sync/full') && p.includes('table=transactions')) return { status: 200, body: { rows: [tx('tx_60', -60_000, 'g1')], next: null } };
+      // Righe valide: il conto c'è, nessun riferimento mancante.
+      if (p.includes('/sync/full') && p.includes('table=accounts')) return { status: 200, body: { rows: [{ id: 'acc_1', user_id: 'usr_a', name: 'Banca', currency: 'EUR', initial_balance: 1_000_000, archived: 0 }], next: null } };
+      if (p.includes('/sync/full')) return { status: 200, body: { rows: [], next: null } };
+      if (p.startsWith('/sync?since=5')) return { status: 200, body: { cursor: 9, changes: { transactions: [tx('tx_60', -100_000, null)] }, removed: { transactions: ['tx_40'] }, user_id: 'usr_a', settings: {}, rates: {} } };
+      return { status: 200, body: { cursor: 9, changes: {}, removed: {}, user_id: 'usr_a', settings: {}, rates: {} } };
+    };
+    // Qui la sincronizzazione risponde (le altre prove la tengono spenta).
+    vi.stubGlobal('fetch', async (url: string) => {
+      const r = handler(String(url).replace(/^\/api/, ''), {});
+      return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'content-type': 'application/json' } });
+    });
+    await lc.sync();
+    const rows = (lc.localGet('/transactions?limit=50') as any).items;
+    expect(rows.map((t: any) => t.amount)).toEqual([-100_000]);
+  });
+});

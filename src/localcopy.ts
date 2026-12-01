@@ -172,7 +172,9 @@ async function runSync(): Promise<void> {
       if (mine !== gen) return;
       // Un altro dispositivo ha scritto durante il primo scaricamento (caso 88): i cambi dopo il cursore iniziale si
       // applicano subito, così la copia non resta con una spesa senza il suo conto.
-      for (let i = 0; i < 3 && missingRefs(fresh.snapshot().tables).length; i++) {
+      // Sempre almeno un giro: anche righe valide possono essere di due momenti diversi (caso 234: spesa riunita fra
+      // due pagine, restava la quota da €60 senza quella da €40 e il saldo era €940 invece di €900).
+      for (let i = 0; i < 3 && (i === 0 || missingRefs(fresh.snapshot().tables).length); i++) {
         const more = await getJson<SyncResponse>(`/sync?since=${fresh.cursor}`);
         if (mine !== gen) return;
         if (more.reset) fresh = await downloadAll(more);

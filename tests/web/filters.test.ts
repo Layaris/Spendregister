@@ -68,3 +68,15 @@ describe('collegamenti delle statistiche (quarta verifica)', () => {
     expect(pendingText(s, 'income')).toMatch(/^Un’entrata senza cambio/);
   });
 });
+
+describe('moduli aperti mentre arriva il cambio (caso 286)', () => {
+  it('1000 scritti in EUR restano €1.000 anche se poi la visualizzazione passa a SGD', async () => {
+    const u = await import('../../src/util');
+    u.setDisplayCurrency('EUR', 1);
+    const unit = u.draftUnit();
+    u.setDisplayCurrency('SGD', 1 / 0.65); // arriva il cambio mentre il modulo è aperto
+    expect(unit.currency).toBe('EUR');
+    expect(u.unitToEur(1_000_000, unit)).toBe(1_000_000);
+    expect(u.fromDisplay(1_000_000)).toBe(650_000); // quello che succedeva prima
+  });
+});

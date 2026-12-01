@@ -109,10 +109,11 @@ export function Assistant() {
     setMsgs((all) => all.map((m, i) => (i === mi ? { ...m, drafts } : m)));
     let ok = 0;
     try {
-      for (const [j, d] of drafts.entries()) {
+      for (const d of drafts) {
         if (!d.done) {
           await api('/transactions', { method: 'POST', json: { type: d.type, amount: d.amount, currency: d.currency, merchant: d.merchant, note: d.note, category_id: d.category_id, occurred_at: `${d.date} ${d.time ?? '12:00'}:00`, client_id: d.cid } });
-          updateDraft(mi, j, { done: true });
+          // Per codice, non per posizione: le posizioni cambiano se una bozza si toglie.
+          setMsgs((all) => all.map((m, i) => (i !== mi ? m : { ...m, drafts: m.drafts!.map((x) => (x.cid === d.cid ? { ...x, done: true } : x)) })));
         }
         ok++;
       }
@@ -151,10 +152,11 @@ export function Assistant() {
                   <div className="row between" style={{ gap: 8 }}>
                     <b className="grow" style={{ minWidth: 0 }}>{d.merchant ?? (d.type === 'income' ? 'Entrata' : 'Spesa')}</b>
                     <b className={`num money ${d.type === 'income' ? 'pos' : ''}`}>{d.type === 'income' ? '+' : '−'}{formatMoney(Math.round(d.amount * 1000), d.currency)}</b>
-                    {!m.saved && <button className="iconbtn" style={{ width: 30, height: 30 }} aria-label="Togli" onClick={() => updateDraft(i, j, null)}><Icon name="close" size={14} /></button>}
+                    {/* Durante il salvataggio niente «Togli»: la bozza si sta già registrando (caso 238). */}
+                    {!m.saved && savingNow !== i && !d.done && <button className="iconbtn" style={{ width: 30, height: 30 }} aria-label="Togli" onClick={() => updateDraft(i, j, null)}><Icon name="close" size={14} /></button>}
                   </div>
                   <span className="muted" style={{ fontSize: 13 }}>{formatDayShort(d.date)}{d.time ? `, ${d.time}` : ''}{d.note ? ` · ${d.note}` : ''}</span>
-                  {!m.saved && <CategorySelect value={d.category_id} kind={d.type} onChange={(v) => updateDraft(i, j, { category_id: v })} />}
+                  {!m.saved && savingNow !== i && !d.done && <CategorySelect value={d.category_id} kind={d.type} onChange={(v) => updateDraft(i, j, { category_id: v })} />}
                 </div>
               ))}
               {m.saved ? <span className="chip ok">Salvat{m.saved === 1 ? 'o' : 'i'} ✓</span>

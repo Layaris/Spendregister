@@ -6,7 +6,7 @@ import { api } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
-import { displayCurrency, eur, fitSize, fromDisplay, localDay, monthPeriod, toDisplay } from '../util';
+import { displayCurrency, draftUnit, eur, fitSize, fromDisplay, localDay, monthPeriod, toDisplay, unitToEur } from '../util';
 
 export interface BudgetView {
   month: string;
@@ -39,20 +39,21 @@ export function BudgetBar({ spent, amount, dayPct, height = 10 }: { spent: numbe
 }
 
 function AmountEditor({ label, initial, onSave, onRemove }: { label: string; initial: number | null; onSave: (milliEur: number) => Promise<void>; onRemove?: () => Promise<void> }) {
-  const initialText = initial == null ? '' : (toDisplay(initial) / 1000).toFixed(currencyDecimals(displayCurrency())).replace('.', ',');
+  const [unit] = useState(draftUnit);
+  const [initialText] = useState(() => initial == null ? '' : (Math.round(initial * unit.perEur) / 1000).toFixed(currencyDecimals(unit.currency)).replace('.', ','));
   const [text, setText] = useState(initialText);
   const [error, setError] = useState<string | null>(null);
   const save = async () => {
-    const v = parseBudgetInput(text, displayCurrency());
+    const v = parseBudgetInput(text, unit.currency);
     if (typeof v === 'string') { setError(v); return; }
     setError(null);
     // Il cambio e i decimali visibili possono arrotondare: salvare la stessa cifra conserva i millesimi originali.
-    await onSave(initial != null && text === initialText ? initial : fromDisplay(Math.round(v * 1000)));
+    await onSave(initial != null && text === initialText ? initial : unitToEur(Math.round(v * 1000), unit));
   };
   return (
     <div className="stack" style={{ gap: 8 }}>
       <div className="row" style={{ gap: 8 }}>
-        <input className="input num grow" inputMode="decimal" aria-label={label} placeholder={`Es. 1000 ${displayCurrency()}`} value={text} onChange={(e) => setText(e.target.value)}
+        <input className="input num grow" inputMode="decimal" aria-label={label} placeholder={`Es. 1000 ${unit.currency}`} value={text} onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') save(); }} />
         <button className="btn primary" onClick={save}>Salva</button>
         {onRemove && <button className="iconbtn" style={{ background: 'var(--sunken)' }} aria-label="Togli il budget" onClick={onRemove}><Icon name="trash" size={18} /></button>}

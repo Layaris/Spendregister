@@ -6,7 +6,7 @@ import { api } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
-import { displayCurrency, eur, formatDayShort, formatMoney, fromDisplay, localDay } from '../util';
+import { displayCurrency, draftUnit, eur, formatDayShort, formatMoney, fromDisplay, localDay, unitToEur } from '../util';
 
 type Period = 'week' | 'month' | 'year';
 export interface Suggestion { merchant: string; period: Period; every: number; amount_eur: number; last_date: string; next_date: string; count: number; category_id: string | null }
@@ -125,15 +125,17 @@ function AddRecurring({ onDone }: { onDone: () => void }) {
   const [open, setOpen] = useState(false);
   const [f, setF] = useState({ merchant: '', amount: '', freq: 'month:1', next: localDay(), category: null as string | null, auto: false, account: null as string | null });
   const [error, setError] = useState<string | null>(null);
+  // Valuta del campo fissata quando si comincia a scrivere (caso 286).
+  const [unit, setUnit] = useState(draftUnit);
   const save = async () => {
     setError(null);
-    const v = parseAmount(f.amount, displayCurrency());
+    const v = parseAmount(f.amount, unit.currency);
     if (!f.merchant.trim()) { setError('Scrivi il nome (es. Netflix): è anche il negozio delle spese future'); return; }
     if (!v || v.value <= 0) { setError('Scrivi l’importo'); return; }
     const [period, every] = f.freq.split(':');
     try {
       await api('/recurring', { method: 'POST', json: {
-        new: true, merchant: f.merchant.trim(), period, every: Number(every), amount_eur: fromDisplay(Math.round(v.value * 1000)), amount: Math.round(v.value * 1000), currency: displayCurrency(),
+        new: true, merchant: f.merchant.trim(), period, every: Number(every), amount_eur: unitToEur(Math.round(v.value * 1000), unit), amount: Math.round(v.value * 1000), currency: unit.currency,
         category_id: f.category, next_date: f.next, status: 'confirmed', auto_add: f.auto, account_id: f.auto ? f.account : null,
       } });
       store.toast(`${f.merchant.trim()}: aggiunta`);
@@ -150,7 +152,7 @@ function AddRecurring({ onDone }: { onDone: () => void }) {
       <h2 className="h2">Nuova spesa ricorrente</h2>
       <label className="field"><span>Nome (come appare nelle spese)</span><input className="input" value={f.merchant} onChange={(e) => setF({ ...f, merchant: e.target.value })} placeholder="Es. Netflix, Affitto villa, Assicurazione" /></label>
       <div className="row" style={{ gap: 8 }}>
-        <label className="field grow"><span>Importo ({displayCurrency()})</span><input className="input num" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></label>
+        <label className="field grow"><span>Importo ({unit.currency})</span><input className="input num" inputMode="decimal" value={f.amount} onChange={(e) => { if (!f.amount) setUnit(draftUnit()); setF({ ...f, amount: e.target.value }); }} /></label>
         <label className="field grow"><span>Ogni quanto</span>
           <select className="input" value={f.freq} onChange={(e) => setF({ ...f, freq: e.target.value })}>{FREQUENCIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
         </label>
