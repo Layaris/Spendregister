@@ -19,6 +19,7 @@ export const walletApi = new Hono<AppEnv>();
 
 const DEFAULT_API = 'https://rest.budgetbakers.com/wallet/v1/api';
 const PAGE = 100;
+const OVERLAP = 10;
 /** Inizio della storia: senza un limite Wallet restituisce solo gli ultimi 3 mesi. */
 const SINCE = '1990-01-01';
 
@@ -131,6 +132,7 @@ walletApi.post('/start', async (c) => {
   const stmts: D1PreparedStatement[] = [];
   const pos = (await db.prepare('SELECT COALESCE(MAX(position), 0) AS p FROM accounts WHERE user_id = ?').bind(u).first<{ p: number }>())?.p ?? 0;
   let i = 0;
+  const created: string[] = [];
   // Tutti i conti scelti (caso 102: dal 201° le spese restavano senza conto).
   for (const a of (b.accounts ?? []).slice(0, 2000)) {
     if (!a?.id || a.target === 'skip') continue;
@@ -142,9 +144,12 @@ walletApi.post('/start', async (c) => {
       if (existing) stmts.push(db.prepare('UPDATE accounts SET external_id = NULL WHERE id = ? AND user_id = ?').bind(existing.id, u));
       const id = newId('acc');
       const cur = /^[A-Z]{3}$/.test(a.currency ?? '') ? a.currency : 'EUR';
-      stmts.push(db.prepare('INSERT INTO accounts (id, user_id, name, type, currency, initial_balance, position, external_id, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)')
-        .bind(id, u, String(a.name || 'Conto Wallet').slice(0, 80), TYPES[a.type ?? ''] ?? 'general', cur, pos + ++i, `wallet:${a.id}`, nowIso()));
+      // Due schede che importano insieme: un conto solo per lo stesso conto Wallet, controllato nella scrittura (caso 246).
+      stmts.push(db.prepare(`INSERT INTO accounts (id, user_id, name, type, currency, initial_balance, position, external_id, created_at) SELECT ?, ?, ?, ?, ?, 0, ?, ?, ?
+          WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE user_id = ? AND external_id = ? AND archived = 0)`)
+        .bind(id, u, String(a.name || 'Conto Wallet').slice(0, 80), TYPES[a.type ?? ''] ?? 'general', cur, pos + ++i, `wallet:${a.id}`, nowIso(), u, `wallet:${a.id}`));
       map[a.id] = id;
+      created.push(a.id);
     } else {
       const own = await db.prepare('SELECT id, external_id FROM accounts WHERE id = ? AND user_id = ?').bind(a.target, u).first<{ id: string; external_id: string | null }>();
       if (!own) bad('Conto non trovato');
@@ -163,6 +168,10 @@ walletApi.post('/start', async (c) => {
     stmts.push(db.prepare('INSERT INTO labels (id, user_id, name) VALUES (?, ?, ?)').bind(newId('lab'), u, name));
   }
   if (stmts.length) await db.batch(stmts);
+  for (const wid of created) {
+    const row = await db.prepare('SELECT id FROM accounts WHERE user_id = ? AND external_id = ? AND archived = 0 ORDER BY created_at LIMIT 1').bind(u, `wallet:${wid}`).first<{ id: string }>();
+    if (row) map[wid] = row.id;
+  }
   return c.json({ accounts: map });
 });
 
@@ -246,7 +255,10 @@ walletApi.post('/page', async (c) => {
   let already = 0;
   results.forEach((res, i) => { if (isTx[i]) { if (res.meta.changes) imported++; else already++; } });
   await addWrites(c.env, imported * ROWS_PER_TX + (stmts.length - txCount) * 3);
-  return c.json({ imported, already: already + alreadyKnown, skipped, unmapped, next: page.nextOffset ?? null });
+  // Le pagine si sovrappongono un po': se in Wallet sparisce un movimento già letto, quelli dopo scalano indietro e senza
+  // sovrapposizione il primo della pagina dopo si saltava (caso 252). I già importati si riconoscono dal codice di Wallet.
+  const next = page.nextOffset == null ? null : Math.max(offset + 1, page.nextOffset - OVERLAP);
+  return c.json({ imported, already: already + alreadyKnown, skipped, unmapped, next });
 });
 
 /** 4. Saldi come in Wallet: il saldo iniziale dei conti scelti si corregge perché il totale torni uguale. */

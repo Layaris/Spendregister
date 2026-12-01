@@ -11,6 +11,26 @@ import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, parseJson, 
 import { checkOwned, convertToEur, insertTransaction, loadRules, ruleInputFromTx, type TxRow } from './transactions';
 import { zonedIso } from '../shared/time';
 
+/**
+ * Crea una riga solo se la stessa (colonne di `same`) non è stata creata da meno di un minuto: un'unica istruzione, quindi
+ * vale anche per due richieste in parallelo (doppio tocco, risposta persa e reinvio, due schede con lo stesso modulo).
+ */
+export async function createOnce(db: D1Database, table: 'accounts' | 'rules' | 'trips', id: string, userId: string,
+  same: Record<string, unknown>, more: Record<string, unknown>): Promise<{ id: string; repeated: boolean }> {
+  const now = nowIso();
+  const since = new Date(Date.now() - 60_000).toISOString();
+  const cols = ['id', 'user_id', ...Object.keys(same), ...Object.keys(more), 'created_at'];
+  const vals = [id, userId, ...Object.values(same), ...Object.values(more), now];
+  const match = Object.keys(same).map((k) => `x.${k} IS ?`).join(' AND ');
+  const done = await db.prepare(`INSERT INTO ${table} (${cols.join(', ')}) SELECT ${cols.map(() => '?').join(', ')}
+      WHERE NOT EXISTS (SELECT 1 FROM ${table} x WHERE x.user_id = ? AND ${match} AND x.created_at >= ?) RETURNING id`)
+    .bind(...vals, userId, ...Object.values(same), since).all<{ id: string }>();
+  if (done.results.length) return { id, repeated: false };
+  const prev = await db.prepare(`SELECT id FROM ${table} x WHERE x.user_id = ? AND ${match} AND x.created_at >= ? ORDER BY created_at LIMIT 1`)
+    .bind(userId, ...Object.values(same), since).first<{ id: string }>();
+  return { id: prev?.id ?? id, repeated: true };
+}
+
 export const catalogApi = new Hono<AppEnv>();
 
 /** Tutto ciò che serve all'app all'avvio, solo per l'account della sessione. */
@@ -70,12 +90,12 @@ catalogApi.post('/accounts', async (c) => {
   if (!b.name?.trim()) bad('Nome del conto mancante');
   const currency = (b.currency ?? 'EUR').toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
-  const id = newId('acc');
-  await c.env.DB
-    .prepare('INSERT INTO accounts (id, user_id, name, type, currency, initial_balance, color, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM accounts WHERE user_id = ?), ?)')
-    .bind(id, uid(c), b.name.trim().slice(0, 80), b.type ?? 'general', currency, roundMilli(toMilli(b.initial_balance ?? 0), currency), b.color ?? null, uid(c), nowIso())
-    .run();
-  return c.json({ id }, 201);
+  // Doppio tocco o risposta persa: lo stesso conto creato da meno di un minuto è quello (caso 233: due conti da €1.000).
+  const pos = (await c.env.DB.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM accounts WHERE user_id = ?').bind(uid(c)).first<{ p: number }>())?.p ?? 1;
+  const r = await createOnce(c.env.DB, 'accounts', newId('acc'), uid(c),
+    { name: b.name.trim().slice(0, 80), currency, initial_balance: roundMilli(toMilli(b.initial_balance ?? 0), currency), type: b.type ?? 'general' },
+    { color: b.color ?? null, position: pos });
+  return c.json({ id: r.id, ...(r.repeated ? { repeated: true } : {}) }, r.repeated ? 200 : 201);
 });
 
 /**
@@ -405,6 +425,9 @@ catalogApi.get('/rules', async (c) => c.json({ items: await loadRules(c.env.DB, 
 /** Controlla la regola e che categorie e conti indicati siano dell'account. */
 async function validateDefinition(db: D1Database, userId: string, d: RuleDefinition | undefined): Promise<RuleDefinition> {
   if (!d || !Array.isArray(d.conditions) || typeof d.actions !== 'object') bad('Regola non valida');
+  // Senza condizioni una regola vale per ogni movimento, entrate comprese: creata da una spesa senza negozio riscriveva
+  // tutto lo storico (caso 267). Serve almeno una condizione.
+  if (!d.conditions.length) bad('Aggiungi almeno una condizione (per esempio il negozio): senza, la regola varrebbe per tutti i movimenti');
   for (const cond of d.conditions) {
     if (cond.op === 'regex') {
       try { new RegExp(String(cond.value)); } catch { bad(`Espressione non valida: ${cond.value}`); }
@@ -427,12 +450,10 @@ catalogApi.post('/rules', async (c) => {
   const b = await body<{ name?: string; priority?: number; enabled?: boolean; definition?: RuleDefinition }>(c);
   if (!b.name?.trim()) bad('Dai un nome alla regola');
   const def = await validateDefinition(c.env.DB, uid(c), b.definition);
-  const id = newId('rule');
-  await c.env.DB
-    .prepare('INSERT INTO rules (id, user_id, name, enabled, priority, definition, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(id, uid(c), b.name.trim().slice(0, 80), b.enabled === false ? 0 : 1, b.priority ?? 100, JSON.stringify(def), nowIso(), nowIso())
-    .run();
-  return c.json({ id }, 201);
+  // Doppio tocco o risposta persa: la stessa regola salvata da meno di un minuto è quella (caso 278).
+  const r = await createOnce(c.env.DB, 'rules', newId('rule'), uid(c), { name: b.name.trim().slice(0, 80), definition: JSON.stringify(def) },
+    { enabled: b.enabled === false ? 0 : 1, priority: b.priority ?? 100, updated_at: nowIso() });
+  return c.json({ id: r.id, ...(r.repeated ? { repeated: true } : {}) }, r.repeated ? 200 : 201);
 });
 
 catalogApi.put('/rules/:id', async (c) => {

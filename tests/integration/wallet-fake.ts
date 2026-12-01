@@ -78,6 +78,12 @@ export const V3 = {
     { id: 'v3-saldo', accountId: 'v3-usd', amount: { value: -100, currencyCode: 'USD' }, convertedAmount: { value: -90, currencyCode: 'EUR' }, recordDate: recent(7), recordType: 'expense', counterParty: 'Fornitore B' },
   ] as Array<Record<string, unknown>>,
 };
+/** «wallet-v3-pagine»: 102 spese; dopo la prima pagina Wallet annulla un vecchio pagamento da €10 già letto (caso 252). */
+export const V3_PAGES = Array.from({ length: 102 }, (_, i) => ({
+  id: `p-${String(i).padStart(3, '0')}`, accountId: 'v3-chf', amount: { value: i === 50 ? -10 : i === 100 ? -80 : -1, currencyCode: 'EUR' },
+  recordDate: new Date(Date.now() - (60 - i * 0.5) * 86400_000).toISOString(), recordType: 'expense', counterParty: i === 100 ? 'Sanitaria' : `Spesa ${i}`,
+})) as Array<Record<string, unknown>>;
+let pagesServed = 0;
 let pauseHits = 0;
 
 let slowHits = 0;
@@ -89,7 +95,8 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   const auth = String(req.headers.authorization ?? '');
   if (auth === 'Bearer wallet-sync') return send(409, { error: 'initial sync in progress' });
   const audit = auth === 'Bearer wallet-audit' || auth === 'Bearer wallet-pausa';
-  const v3 = auth === 'Bearer wallet-v3';
+  const v3pages = auth === 'Bearer wallet-v3-pagine';
+  const v3 = auth === 'Bearer wallet-v3' || v3pages;
   if (auth !== 'Bearer wallet-ok' && auth !== 'Bearer wallet-lento' && !audit && !v3) return send(401, { error: 'unauthorized' });
   const url = new URL(req.url ?? '/', 'http://x');
   const path = url.pathname.replace(/^\/wallet\/v1\/api/, '');
@@ -111,7 +118,8 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
     const filters = url.searchParams.getAll('recordDate');
     // Come l'API vera: senza filtro sulla data solo gli ultimi 3 mesi.
     const conds = filters.length ? filters : [`gte.${new Date(Date.now() - 92 * 86400_000).toISOString()}`];
-    let items = (v3 ? V3.records : audit ? AUDIT.records as Array<Record<string, unknown>> : WALLET.records).filter((r) => conds.every((f) => {
+    if (v3pages && offset > 0) pagesServed++;
+    let items = (v3pages ? V3_PAGES.filter((r) => !(r.id === 'p-050' && offset > 0)) : v3 ? V3.records : audit ? AUDIT.records as Array<Record<string, unknown>> : WALLET.records).filter((r) => conds.every((f) => {
       const [op, v] = [f.slice(0, f.indexOf('.')), f.slice(f.indexOf('.') + 1)];
       const d = String(r.recordDate);
       return op === 'gte' ? d >= v : op === 'lt' ? d < v : op === 'lte' ? d <= v : op === 'gt' ? d > v : true;

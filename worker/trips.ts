@@ -1,6 +1,7 @@
 // Viaggi: luogo e date. Le spese restano nelle loro categorie; il viaggio è una vista sulle spese di quei giorni,
 // più quelle aggiunte a mano (es. il volo comprato prima) e meno quelle tolte (es. l'affitto di casa).
 import { Hono } from 'hono';
+import { createOnce } from './catalog';
 import { bad, body, newId, notFound, nowIso, uid, type AppEnv } from './lib';
 
 export const tripsApi = new Hono<AppEnv>();
@@ -31,15 +32,10 @@ tripsApi.get('/', async (c) => {
 
 tripsApi.post('/', async (c) => {
   const v = check(await body(c));
-  // Doppio tocco o risposta persa: lo stesso viaggio salvato pochi secondi fa è quello (caso 134).
-  const recent = new Date(Date.now() - 15_000).toISOString();
-  const same = await c.env.DB.prepare('SELECT id FROM trips WHERE user_id = ? AND name = ? AND start_date = ? AND end_date = ? AND created_at >= ?')
-    .bind(uid(c), v.name, v.start, v.end, recent).first<{ id: string }>();
-  if (same) return c.json({ id: same.id, repeated: true });
-  const id = newId('trip');
-  await c.env.DB.prepare('INSERT INTO trips (id, user_id, name, place, start_date, end_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(id, uid(c), v.name, v.place, v.start, v.end, nowIso()).run();
-  return c.json({ id });
+  // Doppio tocco, risposta persa o due schede con lo stesso viaggio: un viaggio solo, anche in parallelo (casi 134, 265).
+  // Il luogo conta: «Sopralluogo» a Roma e a Napoli sono due viaggi (caso 262).
+  const r = await createOnce(c.env.DB, 'trips', newId('trip'), uid(c), { name: v.name, place: v.place, start_date: v.start, end_date: v.end }, {});
+  return c.json({ id: r.id, ...(r.repeated ? { repeated: true } : {}) });
 });
 
 tripsApi.put('/:id', async (c) => {

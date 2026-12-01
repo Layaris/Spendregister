@@ -114,8 +114,12 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     const map = new Map<string, string>();
     for (const r of gRows) {
       const same = swap(r.id, g, a);
-      const sameCur = !r.currency || aRows.find((x) => x.id === same)?.currency === r.currency;
-      const target = (same !== r.id && ids.has(same) && sameCur ? same : null) ?? names.get(nameKey(r));
+      const twin = aRows.find((x) => x.id === same);
+      const sameCur = !r.currency || twin?.currency === r.currency;
+      // Il conto iniziale si unisce solo se ha ancora lo stesso nome: rinominati in «Cassa famiglia» e «Cassa personale»
+      // sono due conti (caso 244: il saldo iniziale dell'ospite, €500, spariva).
+      const sameName = !r.currency || (twin && nameKey(twin) === nameKey(r));
+      const target = (same !== r.id && ids.has(same) && sameCur && sameName ? same : null) ?? names.get(nameKey(r));
       if (target) map.set(r.id, target);
       else stmts.push(db.prepare(`UPDATE ${table} SET user_id = ? WHERE id = ?`).bind(a, r.id));
     }

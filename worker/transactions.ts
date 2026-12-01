@@ -209,13 +209,12 @@ async function ensureLabels(db: D1Database, userId: string, names: string[]): Pr
     const name = raw.trim();
     if (!name) continue;
     // Stessa etichetta anche con maiuscole accentate: «CAFFÈ» e «caffè» sono una (caso 128; NOCASE vale solo per l'ASCII).
+    // Creata solo se manca, in un'unica istruzione: due spese salvate insieme con la stessa etichetta nuova non ne creano
+    // due né fanno fallire la seconda a metà (caso 280).
+    await db.prepare(`INSERT OR IGNORE INTO labels (id, user_id, name) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM labels WHERE user_id = ? AND ${foldSql('name')} = ?)`)
+      .bind(newId('lab'), userId, name, userId, foldSearch(name)).run();
     const found = await db.prepare(`SELECT id FROM labels WHERE user_id = ? AND ${foldSql('name')} = ? ORDER BY rowid LIMIT 1`).bind(userId, foldSearch(name)).first<{ id: string }>();
     if (found) ids.push(found.id);
-    else {
-      const id = newId('lab');
-      await db.prepare('INSERT INTO labels (id, user_id, name) VALUES (?, ?, ?)').bind(id, userId, name).run();
-      ids.push(id);
-    }
   }
   return ids;
 }
@@ -225,8 +224,14 @@ export async function insertTransaction(db: D1Database, userId: string, t: NewTx
   const done = await stmt.all();
   if (!done.results.length) throw new HttpError(409, 'I dati sono cambiati nel frattempo: riprova');
   if (t.labels?.length) {
-    const ids = await ensureLabels(db, userId, t.labels);
-    await runBatch(db, ids.map((l) => db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) VALUES (?, ?)').bind(id, l)));
+    try {
+      const ids = await ensureLabels(db, userId, t.labels);
+      await runBatch(db, ids.map((l) => db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) VALUES (?, ?)').bind(id, l)));
+    } catch (e) {
+      // Etichette non scritte: si toglie anche il movimento, così il reinvio lo rifà intero (caso 280).
+      await db.prepare('DELETE FROM transactions WHERE id = ? AND user_id = ?').bind(id, userId).run().catch(() => {});
+      throw e;
+    }
   }
   return id;
 }
@@ -893,11 +898,16 @@ transactionsApi.post('/:id/confirm', async (c) => {
   } else reasons = reasons.filter((r) => !r.startsWith(FX_MISSING));
   if (row.duplicate_of && !reasons.includes(DUPLICATE)) reasons.push(DUPLICATE);
   const status = reasons.length ? 'review' : 'confirmed';
-  await db
+  // Solo se importo, valuta, tipo e data sono ancora quelli letti: un'altra scheda che li cambia nel frattempo non si
+  // ritrova un controvalore calcolato sui dati vecchi (caso 269: −200 CHF confermati a −€100).
+  const done = await db
     .prepare(`UPDATE transactions SET status = ?, category_id = ?, nature = ?, review_reason = ?, review_choices = NULL,
-              amount_eur = COALESCE(?, amount_eur), fx_rate = COALESCE(?, fx_rate), fx_date = COALESCE(?, fx_date), updated_at = ? WHERE id = ? AND user_id = ?`)
-    .bind(status, category, nature, reasons.join(' · ') || null, fx?.amount_eur ?? null, fx?.fx_rate ?? null, fx?.fx_date ?? null, nowIso(), id, u)
-    .run();
+              amount_eur = COALESCE(?, amount_eur), fx_rate = COALESCE(?, fx_rate), fx_date = COALESCE(?, fx_date), updated_at = ? WHERE id = ? AND user_id = ?
+              AND deleted_at IS NULL AND amount = ? AND currency = ? AND type = ? AND occurred_at = ? RETURNING 1`)
+    .bind(status, category, nature, reasons.join(' · ') || null, fx?.amount_eur ?? null, fx?.fx_rate ?? null, fx?.fx_date ?? null, nowIso(), id, u,
+      row.amount, row.currency, row.type, row.occurred_at)
+    .all();
+  if (!done.results.length) throw new HttpError(409, 'Il movimento è cambiato nel frattempo: riaprilo e riprova');
   return c.json({ ok: true, status, review_reason: reasons.join(' · ') || null });
 });
 
