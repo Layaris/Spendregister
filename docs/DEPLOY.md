@@ -38,7 +38,7 @@ Se è il primo Worker dell'account, Cloudflare chiede di scegliere il sottodomin
 
 ## Pubblicazione automatica (GitHub Actions)
 
-`.github/workflows/pubblica.yml`: a ogni push sul branch `claude/friendly-johnson-c89c0f` (escluse le sole modifiche a `docs/` e ai file `.md`) esegue typecheck e tutti i test; se passano mostra il punto di ripristino del database, applica le migrazioni mancanti, pubblica e controlla `/api/health` e `/api/me`. Si può avviare anche a mano da Actions → Pubblica → Run workflow. Senza i segreti la pubblicazione viene saltata con un avviso.
+`.github/workflows/pubblica.yml`: a ogni push sul branch `claude/friendly-johnson-c89c0f` (escluse le sole modifiche a `docs/` e ai file `.md`) esegue sempre typecheck, prove rapide (`test:unit`) e build; integrazione completa e Chromium solo se il push cambia `worker/`, `shared/`, `migrations/`, le prove o la configurazione (o avviando a mano con «Prove complete», scelta già attiva); se passano mostra il punto di ripristino del database, applica le migrazioni mancanti, pubblica e controlla `/api/health` e `/api/me`. Si può avviare anche a mano da Actions → Pubblica → Run workflow. Senza i segreti la pubblicazione viene saltata con un avviso.
 
 Segreti da inserire una volta in GitHub → repository Spendregister → Settings → Secrets and variables → Actions → New repository secret:
 

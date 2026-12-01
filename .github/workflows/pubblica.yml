@@ -1,5 +1,9 @@
 # Pubblicazione automatica della web app e del server su Cloudflare (Worker "ledgy", database D1 "ledgy").
-# A ogni push sul branch: test, poi migrazioni del database e pubblicazione. Se i test falliscono non pubblica.
+# A ogni push sul branch: prove, poi migrazioni del database e pubblicazione. Se una prova fallisce non pubblica.
+# Prove a due livelli (scelta del proprietario, 1 dic 2026, per non far crescere i tempi a ogni build):
+# - sempre: tipi, prove rapide (logica e app senza browser) e compilazione, circa un minuto;
+# - solo se il push cambia server, logica condivisa, migrazioni, configurazione o le prove stesse (elenco in
+#   «cambi»), oppure avviando il workflow a mano con «Prove complete»: integrazione col vero Worker e D1 e Chromium.
 # Servono due segreti del repository: CLOUDFLARE_API_TOKEN e CLOUDFLARE_ACCOUNT_ID (vedi docs/DEPLOY.md).
 # Tocca solo il Worker e il database "ledgy": nessun altro progetto Cloudflare.
 name: Pubblica
@@ -9,6 +13,11 @@ on:
     branches: [claude/friendly-johnson-c89c0f]
     paths-ignore: ['docs/**', '**/*.md']
   workflow_dispatch:
+    inputs:
+      complete:
+        description: Prove complete (integrazione e Chromium) anche se i file non lo richiedono
+        type: boolean
+        default: true
 
 concurrency:
   group: pubblica-ledgy
@@ -18,7 +27,52 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  cambi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      complete: ${{ steps.check.outputs.complete }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Servono le prove complete?
+        id: check
+        env:
+          BEFORE: ${{ github.event.before }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' && inputs.complete }}
+        run: |
+          if [ "$MANUAL" = "true" ]; then echo "complete=true" >> "$GITHUB_OUTPUT"; echo "Avvio a mano: prove complete"; exit 0; fi
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then echo "complete=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # Branch nuovo o storia riscritta: non c'è un confronto affidabile, quindi tutto.
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"; echo "Nessun commit di confronto: prove complete"; exit 0
+          fi
+          FILES=$(git diff --name-only "$BEFORE" "$GITHUB_SHA")
+          echo "$FILES"
+          if echo "$FILES" | grep -qE '^(worker/|shared/|migrations/|tests/integration/|tests/e2e/|wrangler\.jsonc$|package(-lock)?\.json$|vitest\.config\.ts$|\.github/workflows/)'; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"; echo "Cambiano server, logica condivisa, migrazioni o prove: prove complete"
+          else
+            echo "complete=false" >> "$GITHUB_OUTPUT"; echo "Solo app o file minori: prove rapide"
+          fi
+
+  rapide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:unit
+      - run: npm run build
+
+  integrazione:
+    needs: cambi
+    if: needs.cambi.outputs.complete == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -28,11 +82,41 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
+      - run: npm run test:integration
+
+  chromium:
+    needs: cambi
+    if: needs.cambi.outputs.complete == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Playwright non è fra le dipendenze del progetto: solo qui, senza toccare package.json.
+      - run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: npm run db:migrate:local
+      - name: Worker locale
+        run: |
+          nohup npx wrangler dev --port 8787 --var GUEST_LIMITS:1000,100000 > wrangler.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://localhost:8787/api/health >/dev/null && exit 0; sleep 1; done
+          cat wrangler.log; exit 1
+      - run: npm run test:e2e
+      - name: Registro del Worker se qualcosa non va
+        if: failure()
+        run: tail -n 200 wrangler.log
 
   pubblica:
-    needs: test
+    needs: [rapide, integrazione, chromium]
+    # Le prove complete possono essere saltate (nessun cambio che le chieda), mai fallite.
+    if: >-
+      !cancelled() && needs.rapide.result == 'success'
+      && (needs.integrazione.result == 'success' || needs.integrazione.result == 'skipped')
+      && (needs.chromium.result == 'success' || needs.chromium.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
