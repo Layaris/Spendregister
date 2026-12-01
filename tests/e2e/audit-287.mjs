@@ -18,6 +18,8 @@ export async function checkAudit287(browser, base, storageState) {
     const slow = async (route) => { await new Promise((r) => setTimeout(r, 2500)); await route.continue(); };
     await page.route(`**/api/transactions/${second}`, slow);
     await page.locator(`a[href="#/m/${second}"]`).first().click();
+    // Indirizzo già della seconda quota, come nel caso segnalato; poi si scrive subito.
+    await page.waitForURL(`**/#/m/${second}`);
     await amount.fill('35');
     await page.getByLabel('Descrizione').focus();
     await page.waitForTimeout(3500);

@@ -320,6 +320,8 @@ check(await page.isVisible('.hero-card >> text=Budget mensile') && await page.is
 await page.click('.periodpill-label');
 await page.click('[aria-label="Seleziona periodo"] button:has-text("Quest’anno")');
 await page.waitForSelector('.hero-card >> text=Speso quest’anno');
+// La previsione arriva dopo il totale (su un computer lento non era ancora disegnata al controllo).
+await page.waitForSelector('.hero-card >> text=a fine anno', { timeout: 8000 }).catch(() => {});
 check(await page.isVisible('.hero-card >> text=a fine anno') && (await page.textContent('.periodpill-title')).includes(String(new Date().getFullYear())), 'sceglie l’anno dalla Home, con previsione a fine anno');
 await page.click('.periodpill-label');
 await page.click('[aria-label="Seleziona periodo"] button:has-text("Questo mese")');
