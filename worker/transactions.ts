@@ -15,6 +15,8 @@ import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
 import { learnSource } from './cards';
 import { aiCategory, aiMessage } from './ai';
+import { COUNTRY_FROM, COUNTRY_TO, isCountryCode } from '../shared/countries';
+import { countryFilter } from './places';
 
 export interface TxRow {
   id: string;
@@ -45,6 +47,10 @@ export interface TxRow {
   external_id: string | null;
   created_at: string;
   updated_at: string;
+  /** Paese scelto a mano (migrazione 0025); null = dove eri quel giorno, deciso da Ledgy. */
+  country?: string | null;
+  /** 1 = l'ora porta il fuso del telefono (comando iPhone). */
+  phone_tz?: number | null;
 }
 
 export interface NewTx {
@@ -73,6 +79,8 @@ export interface NewTx {
   amount_eur?: number;
   fx_rate?: number | null;
   fx_date?: string | null;
+  country?: string | null;
+  phone_tz?: number | null;
 }
 
 /** Motivi di revisione indipendenti (caso 39): si tolgono solo quelli risolti, gli altri restano. */
@@ -279,13 +287,14 @@ async function prepareInsert(db: D1Database, userId: string, t: NewTx, guard?: {
   const stmt = db
     .prepare(`INSERT INTO transactions (id, user_id, type, account_id, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc, merchant_raw, merchant,
               note, category_id, nature, card, source, status, review_reason, review_choices, transfer_group, duplicate_of, capture_id, rule_ids,
-              place, external_id, created_at, updated_at)
-              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard?.sql ?? '1'} RETURNING 1`)
+              place, external_id, created_at, updated_at, country, phone_tz)
+              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard?.sql ?? '1'} RETURNING 1`)
     .bind(
       id, userId, t.type, t.account_id, t.amount, t.currency, fx?.amount_eur ?? 0, fx?.fx_rate ?? null, fx?.fx_date ?? null, t.occurred_at, toUtc(t.occurred_at),
       t.merchant_raw ?? null, t.merchant ?? null, t.note ?? null, t.category_id ?? null, t.nature ?? null, t.card ?? null, t.source,
       status, reason, t.review_choices?.length ? JSON.stringify(t.review_choices) : null, t.transfer_group ?? null, t.duplicate_of ?? null,
-      t.capture_id ?? null, t.rule_ids?.length ? JSON.stringify(t.rule_ids) : null, t.place ?? null, t.external_id ?? null, now, now, ...(guard?.binds ?? []),
+      t.capture_id ?? null, t.rule_ids?.length ? JSON.stringify(t.rule_ids) : null, t.place ?? null, t.external_id ?? null, now, now,
+      isCountryCode(t.country) ? t.country : null, t.phone_tz ? 1 : null, ...(guard?.binds ?? []),
     );
   return { id, stmt };
 }
@@ -351,6 +360,11 @@ transactionsApi.get('/', async (c) => {
   else if (q.category) { where.push('(t.category_id = ? OR t.category_id IN (SELECT id FROM categories WHERE parent_id = ? AND user_id = ?))'); args.push(q.category, q.category, uid(c)); }
   if (q.merchant) { where.push('t.merchant = ?'); args.push(q.merchant); }
   if (q.currency && /^[A-Z]{3}$/.test(q.currency)) { where.push('t.currency = ?'); args.push(q.currency); }
+  // Paese = dove eri quel giorno (shared/countries.ts), come in Statistiche › Paesi.
+  if (isCountryCode(q.country)) {
+    const f = await countryFilter(c.env.DB, uid(c), q.country, q.from || COUNTRY_FROM, q.to || COUNTRY_TO, (col) => `t.${col}`);
+    where.push(f.sql); args.push(...f.args);
+  }
   if (q.q) {
     const fields = ['merchant', 'merchant_raw', 'note', 'card', 'place'];
     // Ricerca letterale come nella copia sul telefono, anche per «10%» e nomi con trattino basso.
@@ -436,6 +450,8 @@ interface TxInput {
   place?: string | null;
   /** Carta o banca (solo modifica). */
   card?: string | null;
+  /** Dove eri (solo modifica): codice del paese, o null per lasciarlo decidere a Ledgy. */
+  country?: string | null;
   /** Id scelto dall'app per le spese messe in coda senza rete: lo stesso invio due volte crea un solo movimento. */
   client_id?: string;
 }
@@ -509,13 +525,14 @@ transactionsApi.post('/', async (c) => {
     if (seen) return c.json({ id: seen.id, repeated: true });
     throw e;
   }
+  let replacedAuto = false;
   if (type === 'expense') {
     try {
       // Solo test: «-RICONCILIA» nel negozio fa fallire la prima sostituzione della rata per questo client_id (caso 213).
       const marker = c.env.TEST_DB_DOWN?.replace('GIU', 'RICONCILIA');
       const failWrite = !!marker && !!merchantRaw?.includes(marker) && !!b.client_id && !testFailed.has(b.client_id);
       if (failWrite) testFailed.add(b.client_id!);
-      await replaceAutoTwin(c.env.DB, userId, id, { chosenCategory: !!b.category_id, failWrite });
+      replacedAuto = (await replaceAutoTwin(c.env.DB, userId, id, { chosenCategory: !!b.category_id, failWrite })).replaced;
     } catch (e) {
       // Rata non sostituita: la spesa appena scritta si toglie, così l'app la rimanda e tutto si rifà (caso 213: dopo
       // il reinvio restavano spesa e rata, 50 € invece di 25 €).
@@ -527,7 +544,8 @@ transactionsApi.post('/', async (c) => {
     }
     c.executionCtx.waitUntil(budgetPush(c.env, userId).catch(() => {}));
   }
-  return c.json({ id }, 201);
+  // `replaced_auto`: era il pagamento di un abbonamento che Ledgy aveva già registrato da solo; la sua copia si è tolta.
+  return c.json({ id, ...(replacedAuto ? { replaced_auto: true } : {}) }, 201);
 });
 
 transactionsApi.put('/:id', async (c) => {
@@ -615,6 +633,10 @@ transactionsApi.put('/:id', async (c) => {
   if (b.merchant !== undefined) set('merchant', b.merchant);
   if (b.note !== undefined) set('note', b.note);
   if (b.place !== undefined) set('place', b.place);
+  if (b.country !== undefined) {
+    if (b.country !== null && !isCountryCode(b.country)) bad('Paese non valido');
+    set('country', b.country);
+  }
   const category = b.category_id !== undefined ? b.category_id : row.category_id;
   if (b.category_id !== undefined) set('category_id', category);
   if (b.nature !== undefined) set('nature', b.nature);
@@ -857,9 +879,9 @@ export async function splitStatements(db: D1Database, userId: string, row: TxRow
     ids.push(nid);
     stmts.push(
       db.prepare(`INSERT INTO transactions (id, user_id, type, account_id, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc, merchant_raw, merchant,
-                  note, category_id, nature, card, source, status, review_reason, place, lat, lng, split_group, capture_id, created_at, updated_at)
+                  note, category_id, nature, card, source, status, review_reason, place, lat, lng, split_group, capture_id, created_at, updated_at, country, phone_tz)
                   SELECT ?, user_id, type, account_id, ?, currency, ?, fx_rate, fx_date, occurred_at, occurred_utc, merchant_raw, merchant,
-                  note, ?, ?, card, source, CASE WHEN ? OR ? IS NULL THEN 'review' ELSE 'confirmed' END, CASE WHEN ? THEN '${FX_MISSING}' END, place, lat, lng, ?, capture_id, ?, ?
+                  note, ?, ?, card, source, CASE WHEN ? OR ? IS NULL THEN 'review' ELSE 'confirmed' END, CASE WHEN ? THEN '${FX_MISSING}' END, place, lat, lng, ?, capture_id, ?, ?, country, phone_tz
                   FROM transactions WHERE id = ? AND user_id = ?`)
         .bind(nid, amounts[i] * sign, eurs[i], parts[i].category_id ?? null, natures[i], noFx, parts[i].category_id ?? null, noFx, group, now, now, id, userId),
       db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ?, label_id FROM transaction_labels WHERE transaction_id = ?').bind(nid, id),

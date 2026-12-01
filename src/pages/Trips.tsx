@@ -1,5 +1,6 @@
 // Viaggi: luogo e date. Le spese restano nelle loro categorie; qui si vede quanto è costato il viaggio.
 import { useState } from 'react';
+import { COUNTRY_CHOICES, countryInfo, guessCountry } from '../../shared/countries';
 import { api } from '../api';
 import { Icon } from '../icons';
 import { go } from '../router';
@@ -7,7 +8,7 @@ import { useApi, useStore } from '../store';
 import { CategoryIcon, ErrorBox, Loading, TopBar } from '../ui';
 import { eur, fitSize, formatDayShort, formatMoney, localDay, pct } from '../util';
 
-interface TripRow { id: string; name: string; place: string | null; start_date: string; end_date: string; spent: number; missing?: number }
+interface TripRow { id: string; name: string; place: string | null; start_date: string; end_date: string; spent: number; missing?: number; country?: string | null }
 interface TripView extends TripRow {
   days: number; count: number; income: number; per_day: number; normal_per_day: number | null;
   by_category: Array<{ category_id: string | null; total: number; count: number }>;
@@ -22,6 +23,10 @@ function TripForm({ initial, onSaved, onCancel }: { initial?: TripRow; onSaved: 
   const [place, setPlace] = useState(initial?.place ?? '');
   const [start, setStart] = useState(initial?.start_date ?? localDay());
   const [end, setEnd] = useState(initial?.end_date ?? localDay());
+  // Paese del viaggio: proposto dal nome o dal luogo («Bangkok» → Thailandia) finché non lo scegli tu.
+  const [country, setCountry] = useState(initial?.country ?? '');
+  const [touched, setTouched] = useState(initial?.country != null);
+  const shown = touched ? country : guessCountry(`${name} ${place}`) ?? '';
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // Un tocco solo per salvataggio: il secondo, mentre il primo è in viaggio, non crea un altro viaggio (caso 134).
@@ -30,7 +35,7 @@ function TripForm({ initial, onSaved, onCancel }: { initial?: TripRow; onSaved: 
     setError(null);
     setBusy(true);
     try {
-      const json = { name, place, start_date: start, end_date: end };
+      const json = { name, place, start_date: start, end_date: end, country: shown || null };
       if (initial) { await api(`/trips/${initial.id}`, { method: 'PUT', json }); onSaved(initial.id); }
       else onSaved((await api<{ id: string }>('/trips', { method: 'POST', json })).id);
     } catch (e) {
@@ -48,6 +53,13 @@ function TripForm({ initial, onSaved, onCancel }: { initial?: TripRow; onSaved: 
         <label className="field grow"><span>Dal</span><input className="input" type="date" value={start} max={end} onChange={(e) => setStart(e.target.value)} /></label>
         <label className="field grow"><span>Al</span><input className="input" type="date" value={end} min={start} onChange={(e) => setEnd(e.target.value)} /></label>
       </div>
+      <label className="field"><span>Paese</span>
+        <select className="input" aria-label="Paese del viaggio" value={shown} onChange={(e) => { setCountry(e.target.value); setTouched(true); }}>
+          <option value="">Nessuno: decidono le spese di ogni giorno</option>
+          {COUNTRY_CHOICES.map((c) => <option key={c.code} value={c.code}>{c.flag} {c.name}</option>)}
+        </select>
+      </label>
+      <span className="muted" style={{ fontSize: 13 }}>In Statistiche › Paesi i giorni del viaggio contano in questo paese, anche gli abbonamenti pagati in quei giorni. Per un viaggio in più paesi scegli «Nessuno».</span>
       <ErrorBox error={error} />
       <div className="row" style={{ gap: 8 }}>
         {onCancel && <button className="btn grow" onClick={onCancel}>Annulla</button>}
@@ -65,7 +77,7 @@ export function Trips() {
     <div className="stack" style={{ gap: 14 }}>
       <TopBar backTo="/altro" right={!adding ? <button className="btn primary" onClick={() => setAdding(true)}><Icon name="plus" size={18} />Nuovo</button> : undefined} />
       <h1 className="page-title">Viaggi</h1>
-      <p className="lead">Scegli luogo e date: Ledgy ti dice quanto hai speso in viaggio. Le spese restano nelle loro categorie (il ristorante resta Ristoranti).</p>
+      <p className="lead">Scegli luogo, date e paese: Ledgy ti dice quanto hai speso in viaggio. Le spese restano nelle loro categorie (il ristorante resta Ristoranti).</p>
       {adding && <TripForm onSaved={(id) => go(`/viaggi/${id}`)} onCancel={() => setAdding(false)} />}
       {!list.data ? <Loading /> : !list.data.items.length && !adding ? <p className="empty">Nessun viaggio. Creane uno con Nuovo.</p> : (
         <div className="list">
@@ -74,7 +86,7 @@ export function Trips() {
               <span className="lrow-ic" style={{ background: 'var(--blue-soft)', color: 'var(--blue-ink)' }}><Icon name="plane" size={18} /></span>
               <span className="grow stack" style={{ gap: 0, minWidth: 0 }}>
                 <span style={{ fontWeight: 600 }}>{t.name}{t.start_date <= today && today <= t.end_date ? <span className="chip ok" style={{ marginLeft: 6 }}>In corso</span> : null}</span>
-                <span className="muted" style={{ fontSize: 13 }}>{range(t.start_date, t.end_date)}{t.place ? ` · ${t.place}` : ''}</span>
+                <span className="muted" style={{ fontSize: 13 }}>{range(t.start_date, t.end_date)}{t.place ? ` · ${t.place}` : ''}{t.country ? ` · ${countryInfo(t.country).flag} ${countryInfo(t.country).name}` : ''}</span>
               </span>
               <b className="num money">{eur(t.spent)}{t.missing ? ' + ?' : ''}</b>
               <Icon name="next" size={18} />
@@ -104,7 +116,7 @@ export function TripDetail({ id }: { id: string }) {
       <TopBar backTo="/viaggi" right={<button className="btn small" onClick={() => setEditing(!editing)}>Modifica</button>} />
       <div className="stack" style={{ gap: 2 }}>
         <h1 className="page-title" style={{ margin: 0 }}>{t.name}</h1>
-        <span className="muted">{range(t.start_date, t.end_date)} · {t.days} {t.days === 1 ? 'giorno' : 'giorni'}{t.place ? ` · ${t.place}` : ''}</span>
+        <span className="muted">{range(t.start_date, t.end_date)} · {t.days} {t.days === 1 ? 'giorno' : 'giorni'}{t.place ? ` · ${t.place}` : ''}{t.country ? ` · ${countryInfo(t.country).flag} ${countryInfo(t.country).name}` : ''}</span>
       </div>
       {editing && <TripForm initial={t} onSaved={() => { setEditing(false); v.reload(); }} onCancel={() => setEditing(false)} />}
       <section className="card">

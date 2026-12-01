@@ -7,6 +7,7 @@ import { Hono } from 'hono';
 import { addDismissed } from '../shared/insights';
 import { KEY_COLUMN, PAIR_KEY, sameValue } from '../shared/restore';
 import { isValidTimeZone } from '../shared/time';
+import { isCountryCode } from '../shared/countries';
 import { bad, body, nowIso, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc } from './transactions';
@@ -25,15 +26,15 @@ export const TABLES: Record<string, string[]> = {
   devices: ['id', 'name', 'platform', 'method', 'token_hash', 'token_hint', 'created_at', 'last_seen_at', 'last_capture_at', 'revoked_at', 'client_version'],
   transactions: ['id', 'type', 'account_id', 'amount', 'currency', 'amount_eur', 'fx_rate', 'fx_date', 'occurred_at', 'occurred_utc', 'merchant_raw',
     'merchant', 'note', 'category_id', 'nature', 'card', 'source', 'status', 'review_reason', 'review_choices', 'transfer_group', 'duplicate_of',
-    'capture_id', 'rule_ids', 'place', 'lat', 'lng', 'external_id', 'created_at', 'updated_at', 'deleted_at', 'split_group'],
+    'capture_id', 'rule_ids', 'place', 'lat', 'lng', 'external_id', 'created_at', 'updated_at', 'deleted_at', 'split_group', 'country', 'phone_tz'],
   transaction_labels: ['transaction_id', 'label_id'],
   captures: ['id', 'device_id', 'received_at', 'posted_at', 'app', 'title', 'text', 'hint', 'hash', 'status', 'detail', 'transaction_id'],
   favorites: ['id', 'name', 'type', 'amount', 'currency', 'merchant', 'category_id', 'account_id', 'note', 'position', 'created_at'],
   capture_sources: ['key', 'card', 'account_id', 'updated_at'],
   budgets: ['category_id', 'amount', 'percent', 'updated_at'],
-  trips: ['id', 'name', 'place', 'start_date', 'end_date', 'created_at'],
+  trips: ['id', 'name', 'place', 'start_date', 'end_date', 'country', 'created_at'],
   trip_items: ['trip_id', 'transaction_id', 'mode'],
-  recurring: ['id', 'merchant', 'category_id', 'amount_eur', 'period', 'every', 'status', 'last_date', 'auto_add', 'account_id', 'amount', 'currency', 'day', 'created_at', 'updated_at'],
+  recurring: ['id', 'merchant', 'category_id', 'amount_eur', 'period', 'every', 'status', 'last_date', 'auto_add', 'account_id', 'amount', 'currency', 'day', 'created_at', 'updated_at', 'rejected_tx'],
   card_settings: ['card', 'currency', 'markup_bp', 'sample_tx_id', 'sample_charged', 'updated_at'],
   merchant_aliases: ['alias', 'merchant', 'created_at'],
 };
@@ -149,6 +150,12 @@ async function keepRefs(db: D1Database, u: string, out: Row[]): Promise<Row[]> {
   const cats = new Set((await db.prepare('SELECT id FROM categories WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
   const accs = new Set((await db.prepare('SELECT id FROM accounts WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
   return out.map((r) => ({ ...r, category_id: r.category_id && cats.has(String(r.category_id)) ? r.category_id : null, account_id: r.account_id && accs.has(String(r.account_id)) ? r.account_id : null }));
+}
+
+/** Elenco di id salvato come testo JSON (recurring.rejected_tx): solo un array di stringhe, altrimenti niente. */
+function idList(v: unknown): string | null {
+  if (typeof v !== 'string' || !v) return null;
+  try { const a = JSON.parse(v); return Array.isArray(a) && a.every((x) => typeof x === 'string') ? JSON.stringify(a.slice(0, 500)) : null; } catch { return null; }
 }
 
 function pick(row: Row, cols: string[]): unknown[] {
@@ -529,6 +536,9 @@ async function importChunk(c: AppContext): Promise<Response> {
       occurred_utc: r.occurred_utc ?? toUtc(String(r.occurred_at)),
       updated_at: r.updated_at ?? nowIso(),
       created_at: r.created_at ?? nowIso(),
+      // Paese scelto a mano e fuso del telefono (migrazione 0025): solo valori validi, un file vecchio non li ha.
+      country: isCountryCode(r.country) ? r.country : null,
+      phone_tz: r.phone_tz ? 1 : null,
     }));
     if (merge) {
       const skip = new Set(rows.filter(partOfKnown).map((r) => id(r.id)));
@@ -547,7 +557,7 @@ async function importChunk(c: AppContext): Promise<Response> {
       .filter((r) => r.category_id === '*' || cats.has(String(r.category_id)));
   } else if (table === 'trips') {
     const id = await translator(db, 'trips', rows.map((r) => r.id), u);
-    out = rows.map((r) => ({ ...r, id: id(r.id), created_at: r.created_at ?? nowIso() }));
+    out = rows.map((r) => ({ ...r, id: id(r.id), country: isCountryCode(r.country) ? r.country : null, created_at: r.created_at ?? nowIso() }));
   } else if (table === 'recurring') {
     const id = await translator(db, 'recurring', rows.map((r) => r.id), u);
     const cat = await catTr(rows.map((r) => r.category_id));
@@ -556,7 +566,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     out = rows.map((r) => {
       const cid = cat(r.category_id);
       return { ...r, id: id(r.id), category_id: cid && cats.has(cid) ? cid : null, every: Number(r.every) >= 1 ? Number(r.every) : 1, auto_add: r.auto_add ? 1 : 0, account_id: acc(r.account_id),
-        created_at: r.created_at ?? nowIso(), updated_at: r.updated_at ?? nowIso() };
+        created_at: r.created_at ?? nowIso(), updated_at: r.updated_at ?? nowIso(), rejected_tx: idList(r.rejected_tx) };
     });
   } else if (table === 'trip_items') {
     // Solo se viaggio e movimento esistono e sono dell'account.

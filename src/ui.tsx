@@ -25,7 +25,8 @@ export function Money({ milli, currency = 'EUR', sign, className }: { milli: num
   return <span className={`num money ${className ?? ''}`}>{formatMoney(milli, currency, { sign })}</span>;
 }
 
-export function TxRow({ t, inMovements = false }: { t: Tx; inMovements?: boolean }) {
+/** `sub`: pagamento di un abbonamento (pagina Abbonamenti): un'icona accanto al nome. Le rate registrate da Ledgy lo sono sempre. */
+export function TxRow({ t, inMovements = false, sub = false }: { t: Tx; inMovements?: boolean; sub?: boolean }) {
   const { catName } = useStore();
   // Nella valuta di visualizzazione si mostra l'importo originale (niente cambio avanti e indietro); le altre valute sotto.
   const size = inMovements ? 38 : 40;
@@ -37,7 +38,14 @@ export function TxRow({ t, inMovements = false }: { t: Tx; inMovements?: boolean
         ? <div className="ic" style={{ width: size, height: size, background: 'var(--blue-soft)', color: 'var(--blue-ink)' }}><Icon name={t.source === 'adjustment' ? 'wallet' : 'transfer'} size={22} /></div>
         : <CategoryIcon id={t.category_id} size={size} />}
       <div className="grow stack tx-description" style={{ gap: 3 }}>
-        <span style={{ fontWeight: 600 }}>{t.merchant ?? t.note ?? (t.type === 'transfer' ? (t.amount > 0 ? 'Trasferimento in entrata' : 'Trasferimento in uscita') : catName(t.category_id))}</span>
+        <span style={{ fontWeight: 600 }}>
+          {t.merchant ?? t.note ?? (t.type === 'transfer' ? (t.amount > 0 ? 'Trasferimento in entrata' : 'Trasferimento in uscita') : catName(t.category_id))}
+          {(sub || t.source === 'recurring') && t.type === 'expense' && (
+            <span style={{ display: 'inline-flex', marginLeft: 5, verticalAlign: '-2px', color: 'var(--muted)' }}>
+              <Icon name="repeat" size={14} label={t.source === 'recurring' ? 'Abbonamento registrato da Ledgy' : 'Abbonamento'} />
+            </span>
+          )}
+        </span>
         <span className="muted" style={{ fontSize: 13 }}>{t.source === 'adjustment' ? 'Non conta come spesa né come entrata' : t.type === 'transfer' ? 'Trasferimento tra conti' : catName(t.category_id)}</span>
         {t.status === 'review' ? (
           <span className="chip warn">Da rivedere</span>

@@ -68,6 +68,15 @@ export function zonedIso(at: Date, timeZone: string): string {
  * - senza fuso ("2026-11-15 14:32:08", tipico di MacroDroid) è già ora locale del fuso scelto;
  * - mancante o illeggibile: adesso, nel fuso scelto.
  */
+/**
+ * L'ora mandata dal telefono porta il suo fuso («…+08:00», come fa il comando iPhone)? Solo allora il fuso dice dove
+ * eri (shared/countries.ts). «Z», un numero o un'ora senza fuso (MacroDroid, spese a mano) usano il fuso del bilancio.
+ */
+export function hasZoneOffset(input: string | number | null | undefined): boolean {
+  const m = String(input ?? '').trim().match(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?\s*([+-]\d{2}:?\d{2})$/);
+  return !!m;
+}
+
 export function normalizePostedAt(input: string | number | null | undefined, timeZone: string, now = new Date()): string {
   // Anche un numero (epoch) mandato da un'automazione senza virgolette: prima faceva fallire la notifica.
   const s = String(input ?? '').trim();

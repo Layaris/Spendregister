@@ -29,12 +29,18 @@ merchantsApi.get('/', async (c) => {
 
 /** Unisce più nomi in uno: rinomina i movimenti (anche quelli ricorrenti) e ricorda gli alias per il futuro. */
 merchantsApi.post('/merge', async (c) => {
-  const db = c.env.DB;
-  const u = uid(c);
   const b = await body<{ into?: string; names?: string[] }>(c);
-  const into = (b.into ?? '').trim().slice(0, 80);
+  return c.json(await mergeMerchants(c.env.DB, uid(c), b.into ?? '', b.names ?? []));
+});
+
+/**
+ * Unisce più nomi di negozio in `into`: rinomina lo storico, salva gli alias per le spese future e tiene una sola spesa
+ * ricorrente tra quelle dei nomi uniti. Usata da «Negozi uniti» e da «È il rinnovo di…?» (worker/recurring.ts).
+ */
+export async function mergeMerchants(db: D1Database, u: string, intoRaw: string, namesRaw: unknown[]): Promise<{ into: string; changed: number }> {
+  const into = String(intoRaw ?? '').trim().slice(0, 80);
   if (!into) bad('Scegli il nome da tenere');
-  const names = [...new Set((b.names ?? []).map((n) => String(n ?? '').trim()).filter(Boolean))].slice(0, 50);
+  const names = [...new Set(namesRaw.map((n) => String(n ?? '').trim()).filter(Boolean))].slice(0, 50);
   const others = names.filter((n) => n.toLowerCase() !== into.toLowerCase());
   if (!others.length) bad('Scegli almeno un altro nome da unire');
   const now = nowIso();
@@ -70,8 +76,8 @@ merchantsApi.post('/merge', async (c) => {
   let changed = 0;
   const res = await db.batch([...stmts, ...txStmts]);
   for (const r of res.slice(stmts.length)) changed += r.results?.length ?? 0;
-  return c.json({ into, changed });
-});
+  return { into, changed };
+}
 
 /** Toglie un nome unito: i movimenti vecchi restano col nome scelto, quelli nuovi tengono il proprio. */
 merchantsApi.delete('/alias/:alias', async (c) => {

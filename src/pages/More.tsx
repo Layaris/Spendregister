@@ -20,7 +20,7 @@ const LINKS: Array<[string, string, string, string]> = [
   ['#/rivedere', 'inbox', 'Da rivedere', 'Movimenti catturati che aspettano una scelta'],
   ['#/budget', 'wallet', 'Budget', 'Tetto del mese e budget per categoria'],
   ['#/viaggi', 'plane', 'Viaggi', 'Quanto spendi in ogni viaggio'],
-  ['#/ricorrenti', 'repeat', 'Spese ricorrenti', 'Abbonamenti e spese fisse, con la prossima data'],
+  ['#/ricorrenti', 'repeat', 'Abbonamenti', 'Abbonamenti e spese fisse: pagati, da pagare e quanto costano'],
   ['#/cattura', 'bolt', 'Cattura automatica', 'Telefoni collegati, notifiche ricevute, lettori'],
   ['#/carte', 'card', 'Carte e banche', 'Con quale carta paghi, quanto per carta, costo del cambio'],
   ['#/negozi', 'store', 'Negozi', 'Unisci lo stesso negozio scritto in modi diversi'],

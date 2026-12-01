@@ -4,10 +4,13 @@ import { getEurRate } from './fx';
 import { seedId } from './seed';
 import { cardFxAll, fxFeeEstimate } from './cards';
 import { bad, uid, type AppEnv } from './lib';
-import { countryOf, staysOf, type DayRow } from '../shared/countries';
+import { countriesView, isCountryCode, placeView } from '../shared/countries';
+import { countryFilter, loadPlaces } from './places';
 import { civilToday, periodForecast, previousPeriod } from '../shared/time';
 
 export const statsApi = new Hono<AppEnv>();
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 
 /** Riepilogo di un periodo: date locali YYYY-MM-DD, `to` escluso. I trasferimenti non contano. */
@@ -17,11 +20,14 @@ statsApi.get('/', async (c) => {
   if (!from || !to) bad('Servono from e to');
   const db = c.env.DB;
   const u = uid(c);
-  // Paese: solo le spese in una valuta (`currency=THB`).
+  // Solo le spese in una valuta (`currency=THB`, app di prima) o in un paese (`country=TH`: dove eri quel giorno,
+  // shared/countries.ts; giorni calcolati una volta per il periodo e quello prima).
   const cur = /^[A-Z]{3}$/.test(c.req.query('currency') ?? '') ? c.req.query('currency')! : null;
-  const base = `user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND type <> 'transfer' AND occurred_at >= ? AND occurred_at < ?${cur ? ' AND currency = ?' : ''}`;
-  const args = (a: string, b: string) => (cur ? [u, a, b, cur] : [u, a, b]);
+  const code = isCountryCode(c.req.query('country')) ? c.req.query('country')! : null;
   const [prevFrom, prevTo] = previousPeriod(from, to);
+  const place = code ? await countryFilter(db, u, code, prevFrom, to) : null;
+  const base = `user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND type <> 'transfer' AND occurred_at >= ? AND occurred_at < ?${cur ? ' AND currency = ?' : ''}${place ? ` AND ${place.sql}` : ''}`;
+  const args = (a: string, b: string) => [u, a, b, ...(cur ? [cur] : []), ...(place?.args ?? [])];
 
   // Quattro passaggi sul periodo (prima erano nove): gruppi per categoria/tipo/carta, giorni, negozi, periodo prima.
   // Le somme per categoria madre, tipo e carta si fanno qui dai gruppi, che sono poche centinaia di righe anche per anni.
@@ -176,38 +182,25 @@ statsApi.get('/fees', async (c) => {
 });
 
 /**
- * Spese per paese (dalla valuta): totale, giorni, media al giorno e i soggiorni trovati da soli.
- * "Casa" è la valuta con più giorni di spesa negli ultimi 6 mesi: i suoi giorni non sono soggiorni.
+ * Spese per paese: il paese di ogni spesa è dove eri quel giorno (shared/countries.ts), non la valuta. Per paese:
+ * totale, giorni, media al giorno, di cui abbonamenti, giorni stimati e i soggiorni trovati da soli.
+ * "Casa" è il paese con più giorni di spesa negli ultimi 6 mesi: i suoi giorni non sono soggiorni.
  */
 statsApi.get('/countries', async (c) => {
   const from = c.req.query('from');
   const to = c.req.query('to');
-  if (!from || !to) bad('Servono from e to');
-  const u = uid(c);
-  const homeFrom = new Date(Date.parse(`${to}T00:00:00Z`) - 183 * 86400_000).toISOString().slice(0, 10);
-  const start = homeFrom < from ? homeFrom : from;
-  // Anche l'importo nella valuta del paese e quante spese non hanno il cambio: 300 CNY non diventano «0,00 €» (caso 155).
-  const rows = (await c.env.DB.prepare(`SELECT currency, substr(occurred_at, 1, 10) AS day, SUM(-amount_eur) AS spent, COUNT(*) AS count,
-        SUM(-amount) AS amount, COUNT(CASE WHEN currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0 THEN 1 END) AS missing
-      FROM transactions INDEXED BY tx_user_occurred
-      WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND type = 'expense' AND occurred_at >= ? AND occurred_at < ?
-      GROUP BY currency, day`).bind(u, start, to).all<DayRow>()).results;
-  const homeDays = new Map<string, number>();
-  for (const r of rows) if (r.day >= homeFrom) homeDays.set(r.currency, (homeDays.get(r.currency) ?? 0) + 1);
-  const home = [...homeDays.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-  const byCur = new Map<string, DayRow[]>();
-  for (const r of rows) if (r.day >= from) byCur.set(r.currency, [...(byCur.get(r.currency) ?? []), r]);
-  const countries = [...byCur.entries()].map(([currency, days]) => {
-    const spent = days.reduce((a, d) => a + d.spent, 0);
-    const count = days.reduce((a, d) => a + d.count, 0);
-    return {
-      currency, ...countryOf(currency), home: currency === home, spent, count, days: days.length,
-      amount: days.reduce((a, d) => a + (d.amount ?? 0), 0), missing: days.reduce((a, d) => a + (d.missing ?? 0), 0),
-      per_day: Math.round(spent / Math.max(1, days.length)),
-      stays: currency === home ? [] : staysOf(days),
-    };
-  }).sort((a, b) => b.spent - a.spent);
-  return c.json({ home, countries });
+  if (!from || !to || !DAY.test(from) || !DAY.test(to)) bad('Servono from e to');
+  const { rows, trips } = await loadPlaces(c.env.DB, uid(c), from, to);
+  return c.json(countriesView(rows, trips, from, to));
+});
+
+/** Dove eri un giorno e perché (dettaglio di una spesa). */
+statsApi.get('/place', async (c) => {
+  const day = c.req.query('day');
+  if (!day || !DAY.test(day)) bad('Serve il giorno');
+  const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86400_000).toISOString().slice(0, 10);
+  const { rows, trips } = await loadPlaces(c.env.DB, uid(c), day, next);
+  return c.json(placeView(rows, trips, day));
 });
 
 /** Mese per mese: spesa di ogni categoria principale negli ultimi N mesi interi più quello in corso (al massimo 12). */
