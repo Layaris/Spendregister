@@ -540,14 +540,18 @@ async function historyPage(db: D1Database, userId: string, def: RuleDefinition, 
     .bind(userId, after, ...pre.args, PAGE)
     .all<TxRow & { _rowid: number; cap_text: string | null; cap_app: string | null }>();
   const rule = { id: ruleId, name: 'anteprima', enabled: true, priority: 0, definition: def };
-  const changes: Array<{ id: string; from: string | null; to: string; nature?: string }> = [];
+  const changes: Array<{ id: string; from: string | null; to: string | null; nature?: string }> = [];
   let matched = 0;
   const usable = new Map<string, boolean>();
   for (const t of results) {
     const r = evaluateRules([rule], ruleInputFromTx(t, t.cap_text, t.cap_app));
     if (!r.matched.length) continue;
     matched++;
-    if (!r.category_id) continue;
+    // Regola che sceglie solo la natura («Voglio»): cambia la natura e lascia la categoria (caso 331).
+    if (!r.category_id) {
+      if (r.nature && r.nature !== t.nature) changes.push({ id: t.id, from: t.category_id, to: null, nature: r.nature });
+      continue;
+    }
     // Solo categorie del tipo del movimento e accese (casi 276, 277).
     const kind = t.type === 'income' ? 'income' : 'expense';
     const k = `${r.category_id}|${kind}`;
@@ -577,7 +581,7 @@ catalogApi.post('/rules/:id/apply', async (c) => {
   const now = nowIso();
   await checkWrites(c.env, changes.length * 6, 'Regola sullo storico');
   await runBatch(c.env.DB, changes.map((ch) =>
-    c.env.DB.prepare('UPDATE transactions SET category_id = ?, nature = COALESCE(?, nature), updated_at = ? WHERE id = ? AND user_id = ?').bind(ch.to, ch.nature ?? null, now, ch.id, uid(c))));
+    c.env.DB.prepare('UPDATE transactions SET category_id = COALESCE(?, category_id), nature = COALESCE(?, nature), updated_at = ? WHERE id = ? AND user_id = ?').bind(ch.to, ch.nature ?? null, now, ch.id, uid(c))));
   await addWrites(c.env, changes.length * 6);
   return c.json({ changed: changes.length, next });
 });

@@ -50,32 +50,51 @@ export function WalletImport() {
     setError(null);
     setBusy(true);
     try {
-      const start = await api<{ accounts: Record<string, string> }>('/import/wallet/start', {
+      const start = await api<{ accounts: Record<string, string>; started_at?: string }>('/import/wallet/start', {
         method: 'POST', json: { accounts: prep.accounts.map((a) => ({ id: a.id, name: a.name, currency: a.currency, type: a.type, target: accounts[a.id] ?? 'new' })), labels: prep.labels },
       });
       const before = onlyBefore && prep.ledgy.first ? prep.ledgy.first : null;
-      let offset: number | null = 0;
       let done = 0, imported = 0, already = 0, unmapped = 0;
       setProgress({ done, imported, already, note: '' });
-      while (offset != null) {
-        const r: { imported: number; already: number; skipped: number; unmapped?: number; next: number | null; retry_after?: number } = await api('/import/wallet/page', {
-          method: 'POST', json: { token, offset, before, accounts: { ...start.accounts, ...Object.fromEntries(Object.entries(accounts).filter(([, v]) => v === 'skip')) }, categories },
-        });
-        if (r.retry_after) {
-          setProgress({ done, imported, already, note: `Wallet chiede una pausa: riprendo tra ${r.retry_after} secondi…` });
-          await wait(r.retry_after);
-          continue;
+      // Wallet può cambiare mentre si legge (una spesa arretrata aggiunta, una tolta): il totale di ogni pagina si confronta
+      // con quello di partenza. Se cambia si rilegge tutto da capo una volta (i già importati si saltano) e si tolgono
+      // quelli spariti; se cambia ancora i saldi non si allineano (caso 313).
+      let expected = prep.total;
+      let changed = false;
+      let stable = true;
+      for (let pass = 0; pass < 2; pass++) {
+        const keep: string[] = [];
+        changed = false;
+        let offset: number | null = 0;
+        while (offset != null) {
+          const r: { imported: number; already: number; skipped: number; unmapped?: number; next: number | null; retry_after?: number; total?: number | null; ids?: string[] } = await api('/import/wallet/page', {
+            method: 'POST', json: { token, offset, before, since: start.started_at, accounts: { ...start.accounts, ...Object.fromEntries(Object.entries(accounts).filter(([, v]) => v === 'skip')) }, categories },
+          });
+          if (r.retry_after) {
+            setProgress({ done, imported, already, note: `Wallet chiede una pausa: riprendo tra ${r.retry_after} secondi…` });
+            await wait(r.retry_after);
+            continue;
+          }
+          if (r.total != null && r.total !== expected) { changed = true; expected = r.total; }
+          keep.push(...(r.ids ?? []));
+          if (pass === 0) done += r.imported + r.already + r.skipped + (r.unmapped ?? 0);
+          unmapped += pass === 0 ? r.unmapped ?? 0 : 0;
+          imported += r.imported;
+          already += pass === 0 ? r.already : 0;
+          setProgress({ done, imported, already, note: pass ? 'Wallet è cambiato durante la lettura: ricontrollo…' : '' });
+          offset = r.next;
         }
-        done += r.imported + r.already + r.skipped + (r.unmapped ?? 0);
-        unmapped += r.unmapped ?? 0;
-        imported += r.imported;
-        already += r.already;
-        setProgress({ done, imported, already, note: '' });
-        offset = r.next;
+        if (pass === 1 && start.started_at) {
+          const pr = await api<{ removed: number }>('/import/wallet/prune', { method: 'POST', json: { since: start.started_at, keep } });
+          imported -= pr.removed;
+        }
+        if (!changed) break;
+        if (pass === 1) stable = false;
       }
       let aligned = 0;
       let notes: string[] = [];
-      if (align) {
+      if (align && !stable) notes.push('Wallet è cambiato mentre importavo: i saldi non sono stati allineati. Rifai l’importazione quando Wallet non cambia (le spese non si duplicano).');
+      if (align && stable) {
         // Anche alla fine Wallet può chiedere una pausa: si aspetta e si riprova, non si dichiara finito (caso 99).
         for (;;) {
           const f = await api<{ aligned?: number; retry_after?: number; pending?: Array<{ account_id: string; currencies: string[]; missing?: string[]; incomplete?: string }> }>('/import/wallet/finish', { method: 'POST', json: { token, align: start.accounts } });

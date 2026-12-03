@@ -48,13 +48,15 @@ export async function mergeMerchants(db: D1Database, u: string, intoRaw: string,
   const stmts: D1PreparedStatement[] = [];
   // Più spese ricorrenti tra i nomi uniti: ne resta una (quella del nome scelto, o la prima), prima di rinominare (caso 131).
   const wanted = new Set([...others, into].map((n) => n.toLocaleLowerCase()));
-  const recs = (await db.prepare('SELECT id, merchant FROM recurring WHERE user_id = ?').bind(u).all<{ id: string; merchant: string }>()).results
+  const recs = (await db.prepare('SELECT id, merchant, status FROM recurring WHERE user_id = ?').bind(u).all<{ id: string; merchant: string; status: string }>()).results
     .filter((r) => wanted.has(r.merchant.toLocaleLowerCase()));
-  const keepRec = recs.find((r) => r.merchant.toLocaleLowerCase() === into.toLocaleLowerCase()) ?? recs[0];
-  for (const r of recs) {
-    if (r.id === keepRec?.id) stmts.push(db.prepare('UPDATE recurring SET merchant = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(into, now, r.id, u));
-    else stmts.push(db.prepare('DELETE FROM recurring WHERE id = ? AND user_id = ?').bind(r.id, u));
-  }
+  // Resta quella confermata (l'unico abbonamento attivo), anche se il nome da tenere era quello di una vecchia proposta
+  // scartata (caso 337: si cancellava il contratto attivo e il cron non addebitava più). A parità, quella del nome scelto.
+  const rank = (r: { merchant: string; status: string }) => (r.status === 'confirmed' ? 0 : 2) + (r.merchant.toLocaleLowerCase() === into.toLocaleLowerCase() ? 0 : 1);
+  const keepRec = [...recs].sort((a, b) => rank(a) - rank(b))[0];
+  // Prima si tolgono le altre (una può avere già il nome scelto), poi si rinomina quella che resta.
+  for (const r of recs) if (r.id !== keepRec?.id) stmts.push(db.prepare('DELETE FROM recurring WHERE id = ? AND user_id = ?').bind(r.id, u));
+  if (keepRec) stmts.push(db.prepare('UPDATE recurring SET merchant = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(into, now, keepRec.id, u));
   // Anche lo stesso nome scritto con maiuscole diverse prende la forma scelta.
   for (const n of [...others, into]) {
     txStmts.push(
@@ -81,11 +83,16 @@ export async function mergeMerchants(db: D1Database, u: string, intoRaw: string,
 
 /** Toglie un nome unito: i movimenti vecchi restano col nome scelto, quelli nuovi tengono il proprio. */
 merchantsApi.delete('/alias/:alias', async (c) => {
-  // Il parametro arriva già decodificato: "Emporio 50%" non va decodificato di nuovo (caso 132).
-  const raw = c.req.param('alias');
-  let alias = raw;
-  try { alias = /%[0-9A-Fa-f]{2}/.test(raw) ? decodeURIComponent(raw) : raw; } catch { alias = raw; }
-  alias = alias.toLowerCase();
-  const r = await c.env.DB.prepare('DELETE FROM merchant_aliases WHERE user_id = ? AND alias = ? RETURNING 1').bind(uid(c), alias).all();
+  // Il parametro arriva già decodificato: si toglie esattamente il nome scelto, anche se contiene «%20» (caso 349: si
+  // toglieva «Emporio Isola» al posto di «Emporio%20Isola»). Solo se quel nome non c'è si prova a decodificarlo ancora,
+  // per le app vecchie che lo mandavano codificato due volte; «Emporio 50%» resta com'è (caso 132).
+  const raw = c.req.param('alias').toLowerCase();
+  const del = (alias: string) => c.env.DB.prepare('DELETE FROM merchant_aliases WHERE user_id = ? AND alias = ? RETURNING 1').bind(uid(c), alias).all();
+  let r = await del(raw);
+  if (!r.results.length && /%[0-9A-Fa-f]{2}/.test(raw)) {
+    let decoded = raw;
+    try { decoded = decodeURIComponent(raw).toLowerCase(); } catch { decoded = raw; }
+    if (decoded !== raw) r = await del(decoded);
+  }
   return c.json({ deleted: r.results.length });
 });

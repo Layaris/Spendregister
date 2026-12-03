@@ -417,7 +417,7 @@ export function countriesView(rows: PlaceRow[], trips: PlaceTrip[], from: string
   // «Casa»: il paese con più giorni di spesa nei 6 mesi prima della fine del periodo.
   const homeDays = new Map<string, Set<string>>();
   interface Acc { currency: string; spent: number; count: number; days: Map<string, { spent: number; count: number }>; amount: number; missing: number;
-    missingBy: Map<string, number>; subscriptions: number; estimated: Set<string> }
+    missingBy: Map<string, number>; subscriptions: number; estimated: Set<string>; seen: Set<string> }
   const by = new Map<string, Acc>();
   for (const t of rows) {
     if (!t.expense) continue;
@@ -427,11 +427,14 @@ export function countriesView(rows: PlaceRow[], trips: PlaceTrip[], from: string
     if (day >= homeFrom && day < to) { const s = homeDays.get(code); if (s) s.add(day); else homeDays.set(code, new Set([day])); }
     if (day < from || day >= to) continue;
     let a = by.get(code);
-    if (!a) { a = { currency: countryInfo(code).currency, spent: 0, count: 0, days: new Map(), amount: 0, missing: 0, missingBy: new Map(), subscriptions: 0, estimated: new Set() }; by.set(code, a); }
+    if (!a) { a = { currency: countryInfo(code).currency, spent: 0, count: 0, days: new Map(), amount: 0, missing: 0, missingBy: new Map(), subscriptions: 0, estimated: new Set(), seen: new Set() }; by.set(code, a); }
     a.spent += t.spent;
-    a.count += 1;
+    // Una spesa divisa in più categorie è un pagamento solo: conta una volta, anche per i soggiorni (caso 345).
+    const first = !a.seen.has(t.group);
+    a.seen.add(t.group);
+    if (first) a.count += 1;
     const dd = a.days.get(day) ?? { spent: 0, count: 0 };
-    dd.spent += t.spent; dd.count += 1; a.days.set(day, dd);
+    dd.spent += t.spent; if (first) dd.count += 1; a.days.set(day, dd);
     if (t.currency === a.currency) a.amount += t.amount;
     if (t.missing) { a.missing += 1; a.missingBy.set(t.currency, (a.missingBy.get(t.currency) ?? 0) + t.amount); }
     if (t.recurring) a.subscriptions += t.spent;

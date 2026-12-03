@@ -4,7 +4,7 @@ import { bankReference, isLikelyDuplicate, sha256Hex } from '../shared/dedupe';
 import { formatMoney, roundMilli, toMilli } from '../shared/money';
 import { canonicalMerchant } from './merchants';
 import { parseMacroBody } from '../shared/macrodroid';
-import { parseShortcutQueue } from '../shared/shortcutQueue';
+import { QUEUE_SEPARATOR, splitShortcutQueue } from '../shared/shortcutQueue';
 import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
 import { cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
@@ -14,7 +14,7 @@ import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource } from './cards';
 import { accountInfo } from './auth';
 import { seedId } from './seed';
-import { activeAccount, ARCHIVED_TARGET, categoryFromWords, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, type NewTx } from './transactions';
+import { activeAccount, ARCHIVED_TARGET, categoryFromWords, DUPLICATE, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, type NewTx } from './transactions';
 
 interface CapturePayload {
   text?: string;
@@ -60,6 +60,8 @@ export interface CaptureResult {
   status: 'created' | 'review' | 'duplicate' | 'ignored' | 'unrecognized';
   capture_id: string;
   transaction_id?: string;
+  /** Stessa ricevuta ancora in elaborazione da un'altra consegna: non è ancora registrata. */
+  in_flight?: boolean;
   summary?: string;
   /** Solo per le spese da rivedere: il testo della notifica che il comando iPhone mostra. */
   notify?: string;
@@ -90,27 +92,41 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   // Il riferimento della banca vale più del codice del file della coda: la stessa ricevuta arrivata diretta da un telefono
   // e dalla coda di un altro (codici diversi) è un solo pagamento (caso 304). Senza riferimento vale il codice.
   const bankRef = bankReference(text);
-  const hash = await sha256Hex(bankRef ? `rrn|${bankRef}` : ref ? `ref|${ref}` : `${p.app ?? ''}|${p.title ?? ''}|${text}${posted ? `|${posted}` : ''}`);
+  let hash = await sha256Hex(bankRef ? `rrn|${bankRef}` : ref ? `ref|${ref}` : `${p.app ?? ''}|${p.title ?? ''}|${text}${posted ? `|${posted}` : ''}`);
   const captureId = existingCaptureId ?? newId('cap');
   const received = nowIso();
   // Un evento riconoscibile (codice o ora) si "prenota" in modo atomico: due consegne simultanee non creano due
   // spese (caso 108). Se l'elaborazione fallisce la prenotazione si toglie, così il reinvio non va perso.
   const claim = !existingCaptureId && (ref || posted || bankRef);
   if (claim) {
-    const take = () => db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?) RETURNING 1').bind(userId, hash, received).all();
-    let got = await take();
+    const take = (h: string) => db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?) RETURNING 1').bind(userId, h, received).all();
+    const seenOf = (h: string) => db.prepare('SELECT id, transaction_id, status, text FROM captures WHERE user_id = ? AND hash = ? ORDER BY received_at LIMIT 1').bind(userId, h)
+      .first<{ id: string; transaction_id: string | null; status: string; text: string | null }>();
+    let got = await take(hash);
     if (!got.results.length) {
-      const seen = await db.prepare('SELECT id, transaction_id FROM captures WHERE user_id = ? AND hash = ? ORDER BY received_at LIMIT 1').bind(userId, hash)
-        .first<{ id: string; transaction_id: string | null }>();
+      let seen = await seenOf(hash);
       // Prenotazione rimasta senza la sua notifica (es. dopo «Sostituisci» col backup di prima): non è un doppione, la
       // ricevuta si registra (caso 305). Solo se la prenotazione ha più di un minuto: una consegna contemporanea ancora
       // in corso non ha ancora scritto la notifica.
       if (!seen) {
         const old = new Date(Date.now() - 60_000).toISOString();
         const freed = await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ? AND created_at < ? RETURNING 1').bind(userId, hash, old).all();
-        if (freed.results.length) got = await take();
+        if (freed.results.length) got = await take(hash);
       }
-      if (!got.results.length) return { status: 'duplicate', capture_id: seen?.id ?? captureId, transaction_id: seen?.transaction_id ?? undefined };
+      // Stesso riferimento della banca ma non lo stesso pagamento: l'avviso «in attesa» o «rifiutato» seguito dalla
+      // ricevuta contabilizzata (caso 308), o due banche che usano lo stesso numero locale per acquisti diversi (caso
+      // 309). Vale la seconda prenotazione per riferimento, valuta e importo: la stessa ricevuta reinviata resta una.
+      if (!got.results.length && seen && bankRef) {
+        const variant = await bankVariant(db, userId, seen, { app: p.app, title: p.title, text, hint });
+        if (variant) {
+          hash = await sha256Hex(`rrn|${bankRef}|${variant}`);
+          got = await take(hash);
+          if (!got.results.length) seen = await seenOf(hash);
+        }
+      }
+      // Senza notifica salvata la prima consegna è ancora in corso (e può fallire): il comando v8 non toglie la spesa dal
+      // suo file finché non è davvero registrata (in_flight).
+      if (!got.results.length) return { status: 'duplicate', capture_id: seen?.id ?? captureId, transaction_id: seen?.transaction_id ?? undefined, ...(seen ? {} : { in_flight: true }) };
     }
   }
   try {
@@ -122,6 +138,25 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
     if (claim) await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, hash).run().catch(() => {});
     throw e;
   }
+}
+
+/**
+ * Una ricevuta con lo stesso riferimento della banca di una notifica già arrivata è un evento diverso se quella non era un
+ * pagamento (in attesa, rifiutata: nessun movimento) o se l'importo letto è un altro. Restituisce la chiave del pagamento
+ * («EUR|-80000») oppure null se è la stessa ricevuta.
+ */
+async function bankVariant(db: D1Database, userId: string, seen: { transaction_id: string | null; status: string; text: string | null },
+  n: { app: string | null; title: string | null; text: string; hint: AiHint | null }): Promise<string | null> {
+  if (seen.status === 'duplicate') return null;
+  const parsers = await loadParsers(db, userId);
+  const now = parseNotification(n, parsers);
+  if (!now) return null; // anche questa non è un pagamento: niente da registrare
+  const key = `${now.currency}|${now.direction === 'income' ? '' : '-'}${toMilli(now.amount)}`;
+  if (!seen.transaction_id && seen.status === 'unrecognized') return key;
+  const before = seen.text ? parseNotification({ app: n.app, title: n.title, text: seen.text, hint: null }, parsers) : null;
+  if (!before) return null;
+  const keyBefore = `${before.currency}|${before.direction === 'income' ? '' : '-'}${toMilli(before.amount)}`;
+  return keyBefore === key ? null : key;
 }
 
 /** Toglie una notifica già elaborata (movimenti, notifica ricevuta e prenotazione) per rifarla da capo al reinvio. */
@@ -590,17 +625,24 @@ async function processQueueFile(env: Env, ctx: Pick<ExecutionContext, 'waitUntil
     await deviceByHash(env.DB, tokenHash);
     return { status: 413 as const, json: { error: 'File della coda troppo grande: le spese restano sul telefono' } };
   }
-  const items = parseShortcutQueue(raw);
+  const { items, broken } = splitShortcutQueue(raw);
+  const v = String(version ?? '').slice(0, 10) || null;
+  // Comando v8: la risposta dice quali spese tenere nel file (`keep`, il loro testo originale): il comando toglie dal file
+  // solo il resto, quindi una spesa non presa in carico in modo durevole (consegna ancora in corso, errore) resta lì.
+  const v8 = Number(v) >= 8;
+  const keepText = (chunks: string[]) => chunks.map((c) => `${QUEUE_SEPARATOR}${c}`).join('');
   if (!items.length) {
     await deviceByHash(env.DB, tokenHash); // indirizzo sbagliato o revocato: 401 come per le notifiche
-    return { status: 200 as const, json: { status: 'empty', count: 0 } as Record<string, unknown> };
+    // Solo pezzi illeggibili: senza «count» i comandi v5-v7 non svuotano il file (si possono recuperare a mano).
+    if (broken.length) return { status: 200 as const, json: { status: 'unreadable', unreadable: broken.length, ...(v8 ? { ok: '1', keep: keepText(broken), refs: [] } : {}) } as Record<string, unknown> };
+    return { status: 200 as const, json: { status: 'empty', count: 0, ...(v8 ? { ok: '1', keep: '', refs: [] } : {}) } as Record<string, unknown> };
   }
-  const v = String(version ?? '').slice(0, 10) || null;
   const payloadOf = (it: (typeof items)[number], i: number) =>
     JSON.stringify({ source: 'ios-shortcut', title: it.title, text: it.text, posted_at: it.posted_at, ref: it.ref, v, ...(i === items.length - 1 ? { can_hint: '1' } : {}) });
   let last: Record<string, unknown> = {};
   let queued = 0;
   let start = 0;
+  const taken = new Set<number>();
   // Tante spese accumulate senza rete: elaborarle tutte qui supererebbe i 10 ms di CPU del piano gratuito, la richiesta
   // fallirebbe e il file sul telefono non si svuoterebbe più. Le più vecchie vanno in coda (un INSERT l'una) e si
   // registrano a gruppi poco dopo; qui si elabora solo l'ultima, quella appena arrivata.
@@ -611,6 +653,7 @@ async function processQueueFile(env: Env, ctx: Pick<ExecutionContext, 'waitUntil
     for (let i = 0; i < older.length; i += 50) {
       await env.DB.batch(older.slice(i, i + 50).map((it, k) => env.DB.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) VALUES (?, ?, ?, ?)')
         .bind(tokenHash, 'application/json', payloadOf(it, i + k), now)));
+      for (let k = 0; k < older.slice(i, i + 50).length; k++) taken.add(i + k);
     }
     queued = older.length;
     start = items.length - 1;
@@ -620,16 +663,32 @@ async function processQueueFile(env: Env, ctx: Pick<ExecutionContext, 'waitUntil
     const payload = payloadOf(it, i);
     try {
       last = await receive(env, ctx, tokenHash, 'application/json', payload);
+      // Registrata (o già registrata prima). Una consegna dello stesso codice ancora in corso non conta: può fallire.
+      if (!last.in_flight) taken.add(i);
     } catch (e) {
       if (e instanceof HttpError) throw e;
       // Database non disponibile: in coda sul server, con la sua ora (posted_at), come le notifiche singole.
-      await env.DB.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) VALUES (?, ?, ?, ?)').bind(tokenHash, 'application/json', payload, nowIso()).run();
-      queued++;
+      try {
+        await env.DB.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) VALUES (?, ?, ?, ?)').bind(tokenHash, 'application/json', payload, nowIso()).run();
+        queued++;
+        taken.add(i);
+      } catch { /* resta sul telefono */ }
       last = { status: 'queued' };
     }
   }
   ctx.waitUntil(drainInbound(env, ctx).catch(() => 0));
-  return { status: 200 as const, json: { ...last, count: items.length, queued } };
+  const all = taken.size === items.length && !broken.length;
+  // I comandi v5-v7 svuotano il file appena vedono «count»: si manda solo se ogni spesa del file è presa in carico, così
+  // un file letto a metà (pezzo illeggibile, consegna in corso) resta sul telefono e i reinvii non duplicano (codice).
+  const { in_flight: _f, ...lastOut } = last as Record<string, unknown> & { in_flight?: boolean };
+  void _f;
+  return {
+    status: 200 as const,
+    json: {
+      ...lastOut, ...(all ? { count: items.length } : { partial: true, read: items.length, unreadable: broken.length }), queued,
+      ...(v8 ? { ok: '1', refs: items.filter((_, i) => taken.has(i)).map((it) => it.ref), keep: keepText([...items.filter((_, i) => !taken.has(i)).map((it) => it.raw), ...broken]) } : {}),
+    },
+  };
 }
 
 inboundApi.post('/:token/batch', async (c) => {
@@ -642,6 +701,23 @@ inboundApi.post('/:token/ping', async (c) => {
   await c.env.DB.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').bind(nowIso(), dev.id).run();
   return c.json({ ok: true, device: dev.name });
 });
+
+/**
+ * Stessa ricevuta registrata due volte in profili diversi e poi riunita (unione dell'ospite o backup «Aggiungi»): due
+ * notifiche con la stessa impronta (riferimento della banca, codice, ora) e due movimenti. Il secondo arrivato diventa un
+ * possibile doppione del primo, come alla cattura: non conta nei saldi e si decide in Da rivedere (caso 329: −80 € due volte).
+ */
+export async function markReceiptTwins(db: D1Database, userId: string): Promise<number> {
+  const first = `SELECT k1.transaction_id FROM captures k2 JOIN captures k1 ON k1.user_id = k2.user_id AND k1.hash = k2.hash AND k1.transaction_id <> k2.transaction_id
+      AND (k1.received_at < k2.received_at OR (k1.received_at = k2.received_at AND k1.id < k2.id))
+    JOIN transactions t1 ON t1.id = k1.transaction_id AND t1.user_id = k1.user_id AND t1.deleted_at IS NULL AND t1.duplicate_of IS NULL
+    WHERE k2.user_id = ?1 AND k2.transaction_id = transactions.id ORDER BY k1.received_at, k1.id LIMIT 1`;
+  const r = await db.prepare(`UPDATE transactions SET duplicate_of = (${first}), status = 'review',
+      review_reason = CASE WHEN review_reason IS NULL OR review_reason = '' THEN ?2 WHEN instr(review_reason, ?2) > 0 THEN review_reason ELSE review_reason || ' · ' || ?2 END, updated_at = ?3
+    WHERE user_id = ?1 AND deleted_at IS NULL AND duplicate_of IS NULL AND type <> 'transfer' AND split_group IS NULL AND (${first}) IS NOT NULL RETURNING 1`)
+    .bind(userId, DUPLICATE, nowIso()).all();
+  return r.results.length;
+}
 
 /** Gestione di telefoni, notifiche ricevute e lettori (richiede accesso). */
 export const captureAdminApi = new Hono<AppEnv>();
@@ -700,6 +776,15 @@ captureAdminApi.post('/devices/:id/token', async (c) => {
 captureAdminApi.delete('/devices/:id', async (c) => {
   await c.env.DB.prepare('UPDATE devices SET revoked_at = ? WHERE id = ? AND user_id = ?').bind(nowIso(), c.req.param('id'), uid(c)).run();
   return c.json({ ok: true });
+});
+
+/** Quante notifiche dalla data indicata (riepilogo «Ultime 24 ore»): tutte, non solo le ultime 30 dell'elenco (caso 324). */
+captureAdminApi.get('/summary', async (c) => {
+  const since = c.req.query('since') ?? '';
+  const from = /^\d{4}-\d{2}-\d{2}T/.test(since) ? since : new Date(Date.now() - 86400_000).toISOString();
+  const r = await c.env.DB.prepare(`SELECT COUNT(*) AS total, COALESCE(SUM(status = 'created'), 0) AS created, COALESCE(SUM(status = 'review'), 0) AS review
+      FROM captures WHERE user_id = ? AND received_at >= ?`).bind(uid(c), from).first<{ total: number; created: number; review: number }>();
+  return c.json({ total: r?.total ?? 0, created: r?.created ?? 0, review: r?.review ?? 0 });
 });
 
 captureAdminApi.get('/captures', async (c) => {

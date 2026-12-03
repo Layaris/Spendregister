@@ -91,7 +91,9 @@ export const reasonList = (r: string | null | undefined) => (r ?? '').split(' ·
 /** Motivi che la scelta della categoria (o la conferma dell'utente) risolve. */
 export const AMBIGUOUS = 'Separatore ambiguo';
 // Il dubbio sull'importo («1.234» mille o uno virgola due?) non lo risolve la categoria (caso 273).
-const SOLVED_BY_CATEGORY = (r: string) => !r.startsWith(FX_MISSING) && r !== DUPLICATE && r !== PICK_SOURCE && r !== AMBIGUOUS;
+// Motivi che una categoria non risolve: il cambio, il doppione, il conto da scegliere, l'importo letto in modo ambiguo e
+// il conto archiviato di ripiego (caso 341: confermare la categoria approvava anche il conto).
+const SOLVED_BY_CATEGORY = (r: string) => !r.startsWith(FX_MISSING) && r !== DUPLICATE && r !== PICK_SOURCE && r !== AMBIGUOUS && r !== ARCHIVED_TARGET;
 /** Controvalore in euro mancante: valuta diversa dall'euro e nessun cambio usato. */
 export const fxMissing = (t: { currency: string; fx_rate: number | null; amount: number; amount_eur?: number | null }) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
 
@@ -208,7 +210,8 @@ export async function classify(db: D1Database, userId: string, input: RuleInput,
   if (hard.ask) return out;
   const fromHistory = await categoryFromHistory(db, userId, finalMerchant ?? null, kind);
   if (fromHistory) { out.category_id = fromHistory; out.via = 'storico'; return out; }
-  if (soft.category_id && !soft.ignore) {
+  // Anche le regole predefinite: un rimborso Spotify non va in Streaming (spesa) e un gruppo spento non riceve pagamenti (caso 348).
+  if (soft.category_id && !soft.ignore && await usableCategory(db, userId, soft.category_id, kind)) {
     out.category_id = soft.category_id;
     out.via = 'regola predefinita';
     out.nature = out.nature ?? soft.nature ?? null;
@@ -456,6 +459,9 @@ interface TxInput {
   client_id?: string;
 }
 
+/** Prefisso delle spese in coda scartate da «Svuota il bilancio» (in capture_claims). */
+export const WIPED_CLIENT = 'app-svuotata|';
+
 const testFailed = new Set<string>();
 transactionsApi.post('/', async (c) => {
   const b = await body<TxInput>(c);
@@ -469,6 +475,8 @@ transactionsApi.post('/', async (c) => {
   if (externalId) {
     const seen = await c.env.DB.prepare('SELECT id FROM transactions WHERE user_id = ? AND external_id = ?').bind(userId, externalId).first<{ id: string }>();
     if (seen) return c.json({ id: seen.id, repeated: true });
+    // Spesa che era in coda quando il bilancio è stato svuotato: l'invio arrivato dopo non la rimette (caso 314).
+    if (await c.env.DB.prepare('SELECT 1 FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, `${WIPED_CLIENT}${b.client_id}`).first()) return c.json({ discarded: true });
   }
   await checkOwned(c.env.DB, 'categories', b.category_id, userId);
   await checkOwned(c.env.DB, 'accounts', b.account_id, userId);
@@ -610,6 +618,12 @@ transactionsApi.put('/:id', async (c) => {
   // Da un dettaglio rimasto aperto: un conto appena archiviato non riceve movimenti (caso 236), come all'inserimento (caso 119).
   if (b.account_id && b.account_id !== row.account_id && !(await activeAccount(db, userId, b.account_id))) bad('Il conto scelto è archiviato: scegline un altro o riattivalo');
   if (b.account_id !== undefined) set('account_id', b.account_id);
+  // Una scelta esplicita risolve il suo dubbio: l'importo scritto a mano chiude il separatore ambiguo (caso 346: restava
+  // «Separatore ambiguo» anche dopo la correzione) e un conto attivo scelto chiude il conto di ripiego (caso 341).
+  const before = reasons.length;
+  if (b.amount != null) reasons = reasons.filter((r) => r !== AMBIGUOUS);
+  if (b.account_id) reasons = reasons.filter((r) => r !== ARCHIVED_TARGET);
+  if (reasons.length < before && status === 'review' && !reasons.length && !row.duplicate_of && !row.review_choices && (b.category_id ?? row.category_id)) status = 'confirmed';
   if (row.type === 'transfer' && row.transfer_group && b.account_id !== undefined) {
     // I due lati di uno spostamento stanno su conti diversi (caso 170: lo stesso conto sui due lati era accettato).
     const other = await db.prepare('SELECT account_id FROM transactions WHERE user_id = ? AND transfer_group = ? AND id <> ? AND deleted_at IS NULL LIMIT 1')
@@ -650,8 +664,8 @@ transactionsApi.put('/:id', async (c) => {
   // (giroconto importato da Wallet, −100 EUR / +1.720.000 IDR) l'altro lato tiene importo e valuta suoi: segue solo
   // la data (caso 167: cambiare l'ora lo trasformava in +100 EUR).
   const legs = moneyChanged && row.transfer_group
-    ? (await db.prepare('SELECT id, amount, currency, occurred_at FROM transactions WHERE user_id = ? AND transfer_group = ? AND id <> ? AND deleted_at IS NULL')
-      .bind(userId, row.transfer_group, id).all<{ id: string; amount: number; currency: string; occurred_at: string }>()).results
+    ? (await db.prepare('SELECT id, amount, currency, occurred_at, amount_eur, fx_rate, fx_date FROM transactions WHERE user_id = ? AND transfer_group = ? AND id <> ? AND deleted_at IS NULL')
+      .bind(userId, row.transfer_group, id).all<{ id: string; amount: number; currency: string; occurred_at: string; amount_eur: number; fx_rate: number | null; fx_date: string | null }>()).results
     : [];
   for (const o of legs) {
     guard.push('EXISTS (SELECT 1 FROM transactions o WHERE o.id = ? AND o.user_id = ? AND o.deleted_at IS NULL AND o.amount = ? AND o.currency = ? AND o.occurred_at = ?)');
@@ -670,11 +684,20 @@ transactionsApi.put('/:id', async (c) => {
     // l'ora resta la sua.
     const moved = occurred !== row.occurred_at;
     const when = !moved || !sameDate ? o.occurred_at : o.occurred_at === row.occurred_at ? occurred : `${occurred.slice(0, 10)}${o.occurred_at.slice(10)}`;
-    if (opposite && (amount !== row.amount || currency !== row.currency || when !== o.occurred_at)) {
+    if (opposite && (amount !== row.amount || currency !== row.currency || when.slice(0, 10) !== o.occurred_at.slice(0, 10))) {
+      // L'altro lato tiene il suo cambio salvato se resta nella stessa valuta e nello stesso giorno (caso 338: −65/+70 €
+      // diventava −65/+65 €); altrimenti prende quello di questo lato.
+      const oRate = o.fx_rate ?? (o.amount && o.amount_eur && o.currency !== 'EUR' ? o.amount_eur / o.amount : null);
+      const keepOwn = fx && currency === o.currency && when.slice(0, 10) === o.occurred_at.slice(0, 10) && oRate;
+      const legFx = keepOwn
+        ? { amount_eur: currency === 'EUR' ? -amount : roundMilli(-amount * oRate, 'EUR'), fx_rate: currency === 'EUR' ? 1 : oRate, fx_date: o.fx_date ?? o.occurred_at.slice(0, 10) }
+        : { amount_eur: -(fx?.amount_eur ?? 0), fx_rate: fx?.fx_rate ?? null, fx_date: fx?.fx_date ?? null };
       legUpdates.push(db.prepare(`UPDATE transactions SET amount = ?, currency = ?, amount_eur = ?, fx_rate = ?, fx_date = ?, occurred_at = ?, occurred_utc = ?, status = ?, review_reason = ?, updated_at = ?
                   WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
-        .bind(-amount, currency, -(fx?.amount_eur ?? 0), fx?.fx_rate ?? null, fx?.fx_date ?? null, when, toUtc(when), status, reasons.join(' · ') || null, nowIso(), o.id, userId));
-    } else if (!opposite && when !== o.occurred_at) {
+        .bind(-amount, currency, legFx.amount_eur, legFx.fx_rate, legFx.fx_date, when, toUtc(when), status, reasons.join(' · ') || null, nowIso(), o.id, userId));
+    } else if (when !== o.occurred_at) {
+      // Cambiata solo l'ora (o un lato non opposto): l'altro lato si sposta e tiene importo, controvalore e cambio suoi
+      // (caso 338: −65/+70 € diventava −65/+65 €).
       legUpdates.push(db.prepare('UPDATE transactions SET occurred_at = ?, occurred_utc = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL')
         .bind(when, toUtc(when), nowIso(), o.id, userId));
     }
@@ -765,8 +788,9 @@ transactionsApi.post('/recategorize', async (c) => {
   const r = await c.env.DB
     .prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(?, nature), updated_at = ?,
                 status = CASE WHEN status = 'review' AND duplicate_of IS NULL AND NOT (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0)
-                  AND instr(COALESCE(review_reason, ''), '${AMBIGUOUS}') = 0 THEN 'confirmed' ELSE status END,
+                  AND instr(COALESCE(review_reason, ''), '${AMBIGUOUS}') = 0 AND instr(COALESCE(review_reason, ''), '${ARCHIVED_TARGET}') = 0 THEN 'confirmed' ELSE status END,
                 review_reason = CASE WHEN status = 'review' AND duplicate_of IS NULL AND instr(COALESCE(review_reason, ''), '${AMBIGUOUS}') = 0
+                  AND instr(COALESCE(review_reason, ''), '${ARCHIVED_TARGET}') = 0
                   THEN (CASE WHEN (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0) THEN '${FX_MISSING}' ELSE NULL END) ELSE review_reason END,
                 review_choices = CASE WHEN status = 'review' AND duplicate_of IS NULL THEN NULL ELSE review_choices END
               WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND deleted_at IS NULL AND (category_id IS NULL OR category_id <> ?)
@@ -783,16 +807,18 @@ transactionsApi.delete('/:id', async (c) => {
   const now = nowIso();
   const row = await db.prepare('SELECT transfer_group, split_group FROM transactions WHERE id = ? AND user_id = ?').bind(id, u).first<{ transfer_group: string | null; split_group: string | null }>();
   // Una quota di una spesa divisa: le altre quote restano, quindi la copia esclusa della ricevuta resta una copia e passa
-  // a puntare a una quota rimasta (caso 206: la copia da 100 € tornava attiva accanto ai 40 €).
-  const survivor = row?.split_group
-    ? (await db.prepare('SELECT id FROM transactions WHERE user_id = ? AND split_group = ? AND id <> ? AND deleted_at IS NULL ORDER BY created_at, id LIMIT 1')
-      .bind(u, row.split_group, id).first<{ id: string }>())?.id ?? null
-    : null;
-  if (survivor) {
+  // a puntare a una quota rimasta (caso 206: la copia da 100 € tornava attiva accanto ai 40 €). La quota rimasta si
+  // sceglie dentro la stessa scrittura, non prima: due eliminazioni insieme delle ultime quote si vedono a vicenda e
+  // la copia torna una spesa a sé (caso 339: puntava a una quota appena tolta e spariva dai saldi).
+  if (row?.split_group && !row.transfer_group) {
+    const alive = 'SELECT s.id FROM transactions s WHERE s.user_id = ? AND s.split_group = ? AND s.deleted_at IS NULL ORDER BY s.created_at, s.id LIMIT 1';
     await db.batch([
       db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(now, now, id, u),
-      db.prepare(`UPDATE transactions SET duplicate_of = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL
-                  AND duplicate_of IN (SELECT id FROM transactions WHERE user_id = ? AND split_group = ? AND deleted_at IS NOT NULL)`).bind(survivor, now, u, u, row!.split_group),
+      db.prepare(`UPDATE transactions SET duplicate_of = (${alive}),
+                  review_reason = CASE WHEN EXISTS (${alive}) THEN review_reason ELSE 'Il movimento di cui sembrava un doppione è stato eliminato' END,
+                  updated_at = ? WHERE user_id = ? AND deleted_at IS NULL
+                  AND duplicate_of IN (SELECT id FROM transactions WHERE user_id = ? AND split_group = ? AND deleted_at IS NOT NULL)`)
+        .bind(u, row.split_group, u, row.split_group, now, u, u, row.split_group),
       db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(u, id),
     ]);
     return c.json({ ok: true });
@@ -851,6 +877,8 @@ export async function splitStatements(db: D1Database, userId: string, row: TxRow
   if (row.type === 'transfer') bad('Gli spostamenti tra conti non si dividono');
   // Un possibile doppione si decide prima: dividerlo ne conterebbe le parti (caso 54).
   if (row.duplicate_of) bad('Prima decidi in Da rivedere se è un doppione, poi dividila');
+  // Un importo letto con un separatore ambiguo (1.234 EUR) si decide prima: dividerlo confermerebbe le parti (caso 346).
+  if (reasonList(row.review_reason).includes(AMBIGUOUS)) bad('Prima controlla l’importo (separatore ambiguo), poi dividila');
   if (parts.length < 2 || parts.length > 10) bad('Servono da 2 a 10 parti');
   const sign = row.amount < 0 ? -1 : 1;
   const amounts = parts.map((p) => p.amount);
@@ -863,12 +891,16 @@ export async function splitStatements(db: D1Database, userId: string, row: TxRow
   const now = nowIso();
   // Senza cambio le parti restano da rivedere: scegliere le categorie non dà il controvalore in euro (caso 172).
   const noFx = fxMissing(row) ? 1 : 0;
+  // Il conto di ripiego da controllare resta da controllare su ogni parte (caso 341).
+  const held = reasonList(row.review_reason).filter((r) => r === ARCHIVED_TARGET);
+  const heldReason = [...(noFx ? [FX_MISSING] : []), ...held].join(' · ') || null;
+  const hold = noFx || held.length ? 1 : 0;
   const stmts: D1PreparedStatement[] = [
     db.prepare(`UPDATE transactions SET amount = ?, amount_eur = ?, category_id = ?, nature = ?, split_group = ?,
                 status = CASE WHEN ? THEN 'review' WHEN ? IS NOT NULL AND duplicate_of IS NULL THEN 'confirmed' ELSE status END,
-                review_reason = CASE WHEN ? THEN '${FX_MISSING}' WHEN ? IS NOT NULL AND duplicate_of IS NULL THEN NULL ELSE review_reason END, updated_at = ?
+                review_reason = CASE WHEN ? THEN ? WHEN ? IS NOT NULL AND duplicate_of IS NULL THEN NULL ELSE review_reason END, updated_at = ?
                 WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND amount = ? AND split_group IS ? AND updated_at = ?`)
-      .bind(amounts[0] * sign, eurs[0], parts[0].category_id ?? null, natures[0], group, noFx, parts[0].category_id ?? null, noFx, parts[0].category_id ?? null, now, id, userId,
+      .bind(amounts[0] * sign, eurs[0], parts[0].category_id ?? null, natures[0], group, hold, parts[0].category_id ?? null, hold, heldReason, parts[0].category_id ?? null, now, id, userId,
         row.amount, row.split_group, row.updated_at),
     // Due divisioni simultanee: se la riga è già cambiata, l'intero gruppo si annulla (caso 55).
     db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END'),
@@ -881,9 +913,9 @@ export async function splitStatements(db: D1Database, userId: string, row: TxRow
       db.prepare(`INSERT INTO transactions (id, user_id, type, account_id, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc, merchant_raw, merchant,
                   note, category_id, nature, card, source, status, review_reason, place, lat, lng, split_group, capture_id, created_at, updated_at, country, phone_tz)
                   SELECT ?, user_id, type, account_id, ?, currency, ?, fx_rate, fx_date, occurred_at, occurred_utc, merchant_raw, merchant,
-                  note, ?, ?, card, source, CASE WHEN ? OR ? IS NULL THEN 'review' ELSE 'confirmed' END, CASE WHEN ? THEN '${FX_MISSING}' END, place, lat, lng, ?, capture_id, ?, ?, country, phone_tz
+                  note, ?, ?, card, source, CASE WHEN ? OR ? IS NULL THEN 'review' ELSE 'confirmed' END, CASE WHEN ? THEN ? END, place, lat, lng, ?, capture_id, ?, ?, country, phone_tz
                   FROM transactions WHERE id = ? AND user_id = ?`)
-        .bind(nid, amounts[i] * sign, eurs[i], parts[i].category_id ?? null, natures[i], noFx, parts[i].category_id ?? null, noFx, group, now, now, id, userId),
+        .bind(nid, amounts[i] * sign, eurs[i], parts[i].category_id ?? null, natures[i], hold, parts[i].category_id ?? null, hold, heldReason, group, now, now, id, userId),
       db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ?, label_id FROM transaction_labels WHERE transaction_id = ?').bind(nid, id),
       db.prepare('INSERT OR IGNORE INTO trip_items (user_id, trip_id, transaction_id, mode) SELECT user_id, trip_id, ?, mode FROM trip_items WHERE transaction_id = ? AND user_id = ?').bind(nid, id, userId),
     );
@@ -913,11 +945,13 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   const tripOf = new Map(trips.map((r) => [r.transaction_id, r.t]));
   if (new Set(parts.map((p) => tripOf.get(p.id) ?? '')).size > 1) bad('Le parti sono in viaggi diversi: mettile nello stesso viaggio (o toglile) prima di riunirle');
   // Note o etichette diverse fra le parti: riunendo si perderebbero quelle delle altre (caso 249: «Rimborsabile» su €40).
-  const extra = (await db.prepare(`SELECT t.id, COALESCE(t.note, '') AS note, (SELECT group_concat(label_id) FROM (SELECT label_id FROM transaction_labels WHERE transaction_id = t.id ORDER BY label_id)) AS labels
-      FROM transactions t WHERE t.user_id = ? AND t.split_group = ? AND t.deleted_at IS NULL`).bind(userId, row.split_group).all<{ id: string; note: string; labels: string | null }>()).results;
+  const extra = (await db.prepare(`SELECT t.id, COALESCE(t.note, '') AS note, COALESCE(t.country, '') AS country, (SELECT group_concat(label_id) FROM (SELECT label_id FROM transaction_labels WHERE transaction_id = t.id ORDER BY label_id)) AS labels
+      FROM transactions t WHERE t.user_id = ? AND t.split_group = ? AND t.deleted_at IS NULL`).bind(userId, row.split_group).all<{ id: string; note: string; country: string; labels: string | null }>()).results;
   if (new Set(extra.map((p) => p.note)).size > 1 || new Set(extra.map((p) => p.labels ?? '')).size > 1) {
     bad('Le parti hanno note o etichette diverse: rendile uguali (o toglile) prima di riunirle');
   }
+  // Paesi scelti a mano diversi (Thailandia e Malesia): riunendo tutto andrebbe al primo (caso 322).
+  if (new Set(extra.map((p) => p.country)).size > 1) bad('Le parti hanno paesi diversi: scegli lo stesso paese (o «Decide Ledgy») prima di riunirle');
   const keep = parts.find((p) => p.id === row.split_group) ?? parts[0];
   const amount = parts.reduce((a, p) => a + p.amount, 0);
   // Una parte senza cambio: il totale in euro non si conosce, resta da rivedere (caso 171: −100 CHF confermati a −63 €).
@@ -938,6 +972,9 @@ transactionsApi.post('/:id/unsplit', async (c) => {
         .bind(now, now, p.id, userId, p.amount, p.updated_at),
       abort,
     ]),
+    // L'addebito della carta scritto su una parte valeva per quella parte: sulla spesa riunita (o su una parte tolta) non è
+    // più un campione valido, come quando si cambia l'importo (caso 347). Il ricarico stimato resta.
+    db.prepare(`UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id IN (${parts.map(() => '?').join(',')})`).bind(userId, ...parts.map((p) => p.id)),
   ];
   try {
     await db.batch(stmts);
@@ -1055,7 +1092,7 @@ transactionsApi.post('/confirm-ready', async (c) => {
   const ids = Array.isArray(b.ids) ? b.ids.filter((x): x is string => typeof x === 'string').slice(0, 1000) : null;
   const base = `UPDATE transactions SET status = 'confirmed', review_reason = NULL, updated_at = ? WHERE user_id = ? AND status = 'review' AND category_id IS NOT NULL
     AND duplicate_of IS NULL AND review_choices IS NULL AND deleted_at IS NULL AND NOT (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0)
-    AND instr(COALESCE(review_reason, ''), '${AMBIGUOUS}') = 0
+    AND instr(COALESCE(review_reason, ''), '${AMBIGUOUS}') = 0 AND instr(COALESCE(review_reason, ''), '${ARCHIVED_TARGET}') = 0
     AND NOT (transfer_group IS NOT NULL AND EXISTS (SELECT 1 FROM transactions o WHERE o.user_id = transactions.user_id AND o.transfer_group = transactions.transfer_group
       AND o.amount < 0 AND o.account_id IS NULL AND o.deleted_at IS NULL))`;
   let confirmed = 0;

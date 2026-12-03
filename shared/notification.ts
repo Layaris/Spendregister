@@ -58,6 +58,8 @@ const PAYMENT_WORDS =
 // Accrediti e rimborsi in cinese (WeChat, Alipay): senza confini di parola (caso 113).
 const INCOME_CJK = /(退款|到账|收款|已收|退回|入账)/;
 
+const LOGIN_HINT = /\b(?:silakan\s+)?(?:masuk|login|log in|sign in|accedi)\s+(?:ke|di|to|into|all['’]|nell['’])\s*(?:dalam\s+)?(?:aplikasi|app|akun|account|applicazione)\b/gi;
+
 export function directionOf(text: string): Direction {
   // In un pagamento la frase del cashback («Hai ricevuto 0,40 EUR di cashback») non fa diventare entrata l'acquisto (caso 216).
   const parts = text.split(/(?:[.!](?=\s|$)|[\n|。])+/);
@@ -66,7 +68,9 @@ export function directionOf(text: string): Direction {
   const cjk = body.replace(/收款(方|人|商户|商家|单位)/g, '');
   // Il nome del negozio non decide il verso: «Hai pagato 24,00 EUR presso Salary Man Ramen» è una spesa (caso 298).
   const shop = MERCHANT_RE.exec(body)?.[1];
-  const words = shop && PAYMENT_WORDS.test(body) ? body.replace(shop, ' ') : body;
+  const named = shop && PAYMENT_WORDS.test(body) ? body.replace(shop, ' ') : body;
+  // «Masuk ke aplikasi» è l'invito ad accedere all'app, non «dana masuk» (caso 311).
+  const words = named.replace(LOGIN_HINT, ' ');
   if (INCOME_WORDS.test(words) || INCOME_CJK.test(cjk)) return 'income';
   if (CASHBACK.test(text) && !PAYMENT_WORDS.test(text)) return 'income';
   return 'expense';
@@ -88,6 +92,9 @@ export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL
   || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text));
 const MERCHANT_RE =
   /(?:\b(?:a|at|to|presso|da|di|ke|pada|from|merchant:?)\s+)([A-Za-z0-9*][^\n,;]*?)(?=\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|pada|alle|at\s+\d)\b|[.,;\n]|$)/i;
+
+// «商户：天河便利店» (ricevute cinesi con etichette).
+const MERCHANT_CJK = /(?:商户名称|商户|商家|收款方)\s*[:：]\s*([^。\n，,;；]+)/;
 
 // Parole di servizio da togliere quando il nome del negozio si ricava da ciò che resta sulla riga dell'importo.
 const FILLER = new Set(('you paid spent payment purchase card debit credit transaction successful success completed approved charged ' +
@@ -144,11 +151,12 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   }
   // Saldo disponibile, cashback e simili non sono l'importo dell'operazione (caso 111).
   const before = (i: number) => text.slice(Math.max(0, i - 40), i + (text.slice(i).match(/^[^\d]*/)?.[0].length ?? 0));
-  const isBalance = (i: number) => /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|limit|limite)\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
+  // Anche in cinese: «当前余额：800.00 CNY» è il saldo, non il prezzo (caso 310).
+  const isBalance = (i: number) => /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|limit|limite|余额|余額|可用额度|剩余额度)\s*[:：]?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
   const notAmount = (i: number) => isBalance(i) || /cashback\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
   let best: { cur: string; parsed: { value: number; ambiguous: boolean }; index: number; end: number } | null = null;
   // Prezzo, sconto e totale: vale l'importo addebitato, in qualunque ordine (caso 242: −€120 invece di −€100).
-  const TOTAL = /(totale|total|addebitat[oa]?|charged|importo pagato|amount paid|you paid|hai pagato|dibayar)[^\d\n]{0,30}$/i;
+  const TOTAL = /(totale|total|addebitat[oa]?|charged|importo pagato|amount paid|you paid|hai pagato|dibayar|消费金额|支付金额|付款金额|交易金额|实付金额|实付)[^\d\n]{0,30}$/i;
   const totals = candidates.filter((c) => TOTAL.test(text.slice(Math.max(0, c.index - 45), c.index + (text.slice(c.index).match(/^[^\d]*/)?.[0].length ?? 0))) && !notAmount(c.index));
   if (totals.length && candidates.length > 1) candidates.splice(0, candidates.length, ...totals, ...candidates.filter((c) => !totals.includes(c)));
   // Prima gli importi che non sono saldi o cashback; se c'è solo quello (es. "Cashback 2.50 USD credited") vale lui.
@@ -169,7 +177,7 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
     if (parsed && parsed.value > 0) best = { cur: defaultCurrency, parsed, index: m!.index ?? 0, end: (m!.index ?? 0) + m![0].length };
   }
   if (!best) return null;
-  const merchant = cleanMerchant(text.match(MERCHANT_RE)?.[1]) ?? merchantFromLine(text, best.index, best.end);
+  const merchant = cleanMerchant(text.match(MERCHANT_RE)?.[1]) ?? cleanMerchant(text.match(MERCHANT_CJK)?.[1]) ?? merchantFromLine(text, best.index, best.end);
   return {
     amount: best.parsed.value,
     currency: best.cur,

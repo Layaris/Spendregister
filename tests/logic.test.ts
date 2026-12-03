@@ -817,3 +817,36 @@ describe('riferimento della banca nella notifica (caso 289)', () => {
     expect(bankReference(text)).toBe(want);
   });
 });
+
+describe('sesta verifica: ricevute cinesi e indonesiane (casi 310, 311)', () => {
+  it.each([
+    ['310 saldo prima della spesa', '当前余额：800.00 CNY。消费金额：30.00 CNY。商户：天河便利店。', ['expense', 30]],
+    ['310 spesa prima del saldo', '消费金额：30.00 CNY。当前余额：800.00 CNY。商户：天河便利店。', ['expense', 30]],
+    ['310 controllo: senza saldo', '消费金额：30.00 CNY。商户：天河便利店。', ['expense', 30]],
+    ['311 promemoria «masuk ke aplikasi» in fondo', 'Pembayaran berhasil. Anda bayar 125.000 IDR di Toko Pagi. Masuk ke aplikasi untuk melihat detail transaksi.', ['expense', 125000]],
+    ['311 controllo: accredito vero', 'Dana masuk 125.000 IDR dari Nadia.', ['income', 125000]],
+  ] as Array<[string, string, unknown]>)('%s', (_n, text, want) => {
+    const p = parseNotification({ title: 'Banca di prova', text }, []);
+    expect(p && [p.direction, p.amount]).toEqual(want);
+  });
+});
+
+describe('coda del comando v8 e macro formato 2 (appendice iPhone, Android)', () => {
+  it('ogni spesa tiene il suo testo; una senza codice prende un codice stabile; i pezzi senza testo sono illeggibili', async () => {
+    const { splitShortcutQueue } = await import('../shared/shortcutQueue');
+    const a = '\nledgy-q1\nA-1\n2026-12-01T10:00:00+08:00\nBanca\nPagati 15,00 EUR a Bar\n';
+    const b = '\nledgy-q1\n\n2026-12-01T10:05:00+08:00\nBanca\nPagati 9,00 EUR a Edicola\n';
+    const rotto = '\nledgy-q1\nC-3\n2026-12-01T10:06:00+08:00\nBanca\n';
+    const r = splitShortcutQueue(`=====LEDGY=====${a}=====LEDGY=====${b}=====LEDGY=====${rotto}`);
+    expect(r.items.map((x) => [x.ref, x.raw])).toEqual([['A-1', a], [expect.stringMatching(/^auto-/), b]]);
+    expect(splitShortcutQueue(`=====LEDGY=====${b}`).items[0].ref).toBe(r.items[1].ref);
+    expect(r.broken).toEqual([rotto]);
+  });
+  it('macro formato 2: codice e ora letti; un testo magico non sostituito si ignora', async () => {
+    const { parseMacroBody } = await import('../shared/macrodroid');
+    expect(parseMacroBody('ledgy-md2\ncom.bank\nBanca\nR-1\n2026-12-01T10:00:00+08:00\nPaid 5 EUR\nat Bar')).toEqual({
+      app: 'com.bank', title: 'Banca', text: 'Paid 5 EUR\nat Bar', source: 'macrodroid', ref: 'R-1', posted_at: '2026-12-01T10:00:00+08:00',
+    });
+    expect(parseMacroBody('ledgy-md2\ncom.bank\nBanca\n{system_time}\n[time]\nPaid 5 EUR')).toEqual({ app: 'com.bank', title: 'Banca', text: 'Paid 5 EUR', source: 'macrodroid' });
+  });
+});

@@ -1,4 +1,4 @@
-import { countryInfo, countryOf } from '../../shared/countries';
+import { countryInfo } from '../../shared/countries';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { parseAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
@@ -82,7 +82,7 @@ export function Movements({ category }: { category?: string }) {
   const trips = useApi<{ items: Trip[] }>('/trips');
   // Icona degli abbonamenti accanto ai loro pagamenti.
   const recurring = useRecurring();
-  const isSub = subscriptionTest(recurring.data?.confirmed ?? []);
+  const isSub = subscriptionTest(recurring.data?.confirmed ?? [], items ?? []);
 
   const [busy, setBusy] = useState(false);
   const [net, setNet] = useState<Record<string, number>>({});
@@ -157,8 +157,9 @@ export function Movements({ category }: { category?: string }) {
   if (filters.card) chips.push(['card', filters.card === '-' ? 'Senza carta' : filters.card]);
   if (filters.label) chips.push(['label', store.labels.find((l) => l.id === filters.label)?.name ?? 'Etichetta']);
   if (filters.min || filters.max) chips.push(['amount', `${filters.min || '0'} – ${filters.max || '…'} ${displayCurrency()}`]);
-  if (filters.currency) chips.push(['currency', `${countryOf(filters.currency).flag} ${countryOf(filters.currency).name}`]);
-  if (filters.country && filters.from) chips.push(['country', `${countryInfo(filters.country).flag} ${countryInfo(filters.country).name}`]);
+  // Valuta e paese hanno etichette diverse: «Valuta THB» e «Paese 🇹🇭 Thailandia» (caso 327: due chip «Thailandia» uguali).
+  if (filters.currency) chips.push(['currency', `Valuta ${filters.currency}`]);
+  if (filters.country && filters.from) chips.push(['country', `Paese ${countryInfo(filters.country).flag} ${countryInfo(filters.country).name}`]);
   if (filters.trip) chips.push(['trip', trips.data?.items.find((t) => t.id === filters.trip)?.name ?? 'Viaggio']);
   const drop = (k: string) => {
     const next = { ...filters };

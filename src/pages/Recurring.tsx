@@ -30,11 +30,23 @@ export interface RecurringData { confirmed: Confirmed[]; suggestions: Suggestion
  * Il movimento è il pagamento di un abbonamento confermato? Stesso nome e importo simile, come nella pagina Abbonamenti
  * (un acquisto diverso nello stesso negozio no). Per l'icona nell'elenco dei movimenti.
  */
-export function subscriptionTest(confirmed: Confirmed[]): (t: Tx) => boolean {
+export function subscriptionTest(confirmed: Confirmed[], rows: Tx[] = []): (t: Tx) => boolean {
   const isSubscription = subscriptionMatcher(confirmed.map((c) => ({ ...c, amount: c.amount ?? null, currency: c.currency ?? null })));
-  return (t) => t.type === 'expense' && isSubscription(t.merchant, {
-    amount_eur: t.amount_eur, amount: t.amount, currency: t.currency, fx_missing: t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur ? 1 : 0,
-  });
+  // Una spesa divisa è un pagamento solo: ogni quota si confronta col totale delle quote, come nella pagina Abbonamenti e
+  // nei Paesi (caso 326: l'icona c'era sulla quota da 60 € e non su quella da 40 €).
+  const groups = new Map<string, { amount: number; amount_eur: number; missing: boolean }>();
+  for (const t of rows) {
+    if (!t.split_group) continue;
+    const g = groups.get(t.split_group) ?? { amount: 0, amount_eur: 0, missing: false };
+    groups.set(t.split_group, { amount: g.amount + t.amount, amount_eur: g.amount_eur + t.amount_eur, missing: g.missing || (t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur) });
+  }
+  return (t) => {
+    if (t.type !== 'expense') return false;
+    const g = t.split_group ? groups.get(t.split_group) : undefined;
+    return isSubscription(t.merchant, g
+      ? { amount_eur: g.amount_eur, amount: g.amount, currency: t.currency, fx_missing: g.missing ? 1 : 0 }
+      : { amount_eur: t.amount_eur, amount: t.amount, currency: t.currency, fx_missing: t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur ? 1 : 0 });
+  };
 }
 
 

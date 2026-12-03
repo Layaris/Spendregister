@@ -267,7 +267,8 @@ function WipeBalance() {
     setError(null);
     try {
       const held = outboxState().waiting.concat(outboxState().rejected);
-      const r = await api<{ deleted: number }>('/account/wipe-transactions', { method: 'POST', json: { confirm: 'SVUOTA' } });
+      // Il server ricorda queste spese come scartate: un invio già partito e arrivato dopo non le rimette (caso 314).
+      const r = await api<{ deleted: number }>('/account/wipe-transactions', { method: 'POST', json: { confirm: 'SVUOTA', discard: held.map((p) => p.client_id) } });
       // Le spese ancora sul telefono fanno parte del bilancio svuotato: non ripartono dopo (caso 05).
       for (const p of held) await dropPending(p.client_id);
       setOpen(false);

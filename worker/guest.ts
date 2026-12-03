@@ -1,5 +1,6 @@
 // Uso senza account: chi apre l'app riceve un account "ospite" (senza email) e può usarla subito,
 // anche con la cattura dal telefono. Quando entra in un account esistente sceglie cosa fare dei dati.
+import { markReceiptTwins } from './capture';
 import { runBatch } from './lib';
 
 export type LoginChoice = 'account' | 'merge' | 'replace';
@@ -50,7 +51,7 @@ function swap(id: string, from: string, to: string): string {
 }
 
 interface Cat { id: string; name: string; parent_id: string | null; kind: string }
-interface Named { id: string; name: string; currency?: string }
+interface Named { id: string; name: string; currency?: string; archived?: number }
 interface RuleRow { id: string; definition: string }
 
 /**
@@ -79,8 +80,8 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   const [gCats, aCats, gAcc, aAcc, gLab, aLab, gRules, aRules] = await Promise.all([
     all<Cat>('SELECT id, name, parent_id, kind FROM categories WHERE user_id = ? ORDER BY parent_id IS NOT NULL', g),
     all<Cat>('SELECT id, name, parent_id, kind FROM categories WHERE user_id = ?', a),
-    all<Named>('SELECT id, name, currency FROM accounts WHERE user_id = ?', g),
-    all<Named>('SELECT id, name, currency FROM accounts WHERE user_id = ?', a),
+    all<Named>('SELECT id, name, currency, archived FROM accounts WHERE user_id = ?', g),
+    all<Named>('SELECT id, name, currency, archived FROM accounts WHERE user_id = ?', a),
     all<Named>('SELECT id, name FROM labels WHERE user_id = ?', g),
     all<Named>('SELECT id, name FROM labels WHERE user_id = ?', a),
     all<RuleRow>('SELECT id, definition FROM rules WHERE user_id = ?', g),
@@ -110,7 +111,10 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     const ids = new Set(aRows.map((r) => r.id));
     // Conti: stesso nome e stessa valuta (caso 89); etichette: stesso nome.
     const nameKey = (r: Named) => `${norm(r.name)}|${r.currency ?? ''}`;
-    const names = new Map(aRows.map((r) => [nameKey(r), r.id]));
+    // Un conto archiviato dell'account non assorbe un conto attivo omonimo dell'ospite (caso 315): per nome si cerca
+    // prima tra i conti nello stesso stato.
+    const names = new Map(aRows.filter((r) => !r.archived).map((r) => [nameKey(r), r.id]));
+    const archivedNames = new Map(aRows.filter((r) => r.archived).map((r) => [nameKey(r), r.id]));
     const map = new Map<string, string>();
     // Un conto dell'account riceve al massimo un conto dell'ospite: due «Banca» dell'ospite non finiscono nello stesso
     // conto (caso 292: tre spese e un saldo iniziale solo). Le etichette invece si uniscono tutte per nome.
@@ -122,7 +126,8 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
       // Il conto iniziale si unisce solo se ha ancora lo stesso nome: rinominati in «Cassa famiglia» e «Cassa personale»
       // sono due conti (caso 244: il saldo iniziale dell'ospite, €500, spariva).
       const sameName = !r.currency || (twin && nameKey(twin) === nameKey(r));
-      const found = (same !== r.id && ids.has(same) && sameCur && sameName ? same : null) ?? names.get(nameKey(r));
+      const found = (same !== r.id && ids.has(same) && sameCur && sameName && (!twin?.archived || !!r.archived) ? same : null)
+        ?? (r.archived ? archivedNames.get(nameKey(r)) ?? names.get(nameKey(r)) : names.get(nameKey(r)));
       const target = found && !(table === 'accounts' && taken.has(found)) ? found : undefined;
       if (target) { map.set(r.id, target); taken.add(target); }
       else stmts.push(db.prepare(`UPDATE ${table} SET user_id = ? WHERE id = ?`).bind(a, r.id));
@@ -193,4 +198,6 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   stmts.push(pushMove);
   stmts.push(...deleteUserStatements(db, g));
   await runBatch(db, stmts);
+  // La stessa ricevuta registrata nei due profili: la copia dell'ospite diventa un possibile doppione (caso 329).
+  await markReceiptTwins(db, a);
 }

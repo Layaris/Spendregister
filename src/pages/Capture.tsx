@@ -7,7 +7,7 @@ import { useApi, useStore } from '../store';
 import { CardSheet, ErrorBox, Loading, TopBar } from '../ui';
 import { relativeTime } from '../util';
 
-interface Device { id: string; name: string; platform: string; method: string; token_hint: string; last_seen_at: string | null; last_capture_at: string | null; client_version: string | null }
+interface Device { id: string; name: string; platform: string; method: string; token_hint: string; created_at?: string | null; last_seen_at: string | null; last_capture_at: string | null; client_version: string | null }
 
 /** Versione del comando iPhone servito a /ledgy.shortcut (uguale a VERSION in tools/shortcut/build_shortcut.py). */
 const SHORTCUT_VERSION = 7;
@@ -20,6 +20,9 @@ export function Capture() {
   const store = useStore();
   const devices = useApi<{ items: Device[] }>('/capture/devices');
   const captures = useApi<{ items: Capture[] }>('/capture/captures?limit=30');
+  // Il riepilogo delle ultime 24 ore si conta sul server: l'elenco qui sotto mostra solo le ultime 30 (caso 324).
+  const [since] = useState(() => new Date(Date.now() - 86400_000).toISOString());
+  const summary = useApi<{ total: number; created: number; review: number }>(`/capture/summary?since=${encodeURIComponent(since)}`, [captures.data]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [cardFor, setCardFor] = useState<Capture | null>(null);
   const parsers = useApi<{ items: Parser[] }>('/capture/parsers');
@@ -88,7 +91,7 @@ export function Capture() {
       <TopBar backTo="/altro" />
       <div className="stack" style={{ gap: 4 }}>
         <h1 className="page-title">Cattura automatica</h1>
-        <p className="lead">Ultime 24 ore: {todayCaptures.length} notifiche, {todayCaptures.filter((c) => c.status === 'created').length} salvate da sole, {todayCaptures.filter((c) => c.status === 'review').length} da rivedere.</p>
+        <p className="lead">Ultime 24 ore: {summary.data?.total ?? todayCaptures.length} notifiche, {summary.data?.created ?? todayCaptures.filter((c) => c.status === 'created').length} salvate da sole, {summary.data?.review ?? todayCaptures.filter((c) => c.status === 'review').length} da rivedere.</p>
       </div>
       <ErrorBox error={error ?? devices.error} />
 
@@ -139,13 +142,17 @@ export function Capture() {
       <section className="card">
         <h2 className="h2">Dispositivi</h2>
         {!devices.data ? <Loading /> : !devices.data.items.length ? <p className="muted" style={{ margin: 0 }}>Nessun telefono collegato.</p> : devices.data.items.map((d) => {
-          const stale = !d.last_seen_at || Date.now() - Date.parse(d.last_seen_at) > 26 * 3600_000;
+          // Mai arrivato un segnale: appena collegato è «in attesa del primo segnale», non una cattura ferma (caso 325).
+          const created = d.created_at ? Date.parse(d.created_at) : 0;
+          const waiting = !d.last_seen_at && Date.now() - created <= 26 * 3600_000;
+          const stale = !waiting && (!d.last_seen_at || Date.now() - Date.parse(d.last_seen_at) > 26 * 3600_000);
           return (
             <div key={d.id} className="row" style={stale ? { background: 'var(--warn-soft)', borderRadius: 14, padding: 10, margin: '0 -4px' } : undefined}>
               <span className={`dot ${stale ? 'warn' : ''}`} />
               <div className="grow stack" style={{ gap: 2, fontSize: 14 }}>
                 <b>{d.name}</b>
                 <span className="muted">{d.method === 'shortcut' ? `Comandi${d.client_version ? ` v${d.client_version}` : ''}` : 'MacroDroid'} · segnale {relativeTime(d.last_seen_at)} · ultima spesa {relativeTime(d.last_capture_at)}</span>
+                {waiting && <span className="muted">In attesa del primo segnale: {d.method === 'shortcut' ? 'avvia il comando Ledgy una volta a mano e rispondi «Consenti sempre».' : 'importa la macro in MacroDroid e attivala.'}</span>}
                 {stale && <span style={{ color: 'var(--warn)' }}>{d.method === 'shortcut'
                   ? 'Nessun segnale da oltre un giorno: avvia il comando Ledgy una volta a mano e rispondi «Consenti sempre» (internet e file della coda); controlla che le automazioni eseguano ancora «Ledgy».'
                   : 'Nessun segnale da oltre un giorno: controlla il risparmio batteria.'}</span>}

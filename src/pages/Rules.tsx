@@ -93,9 +93,13 @@ export function RuleEditor({ id }: { id: string }) {
   // Da un movimento (#/regole/nuova?da=<id>): regola già compilata con negozio, categoria e natura.
   const from = isNew ? new URLSearchParams(location.hash.split('?')[1] ?? '').get('da') : null;
   const source = useApi<Tx>(from ? `/transactions/${from}` : null);
+  // Anche la bozza da un movimento si compila una volta sola: la sincronizzazione ricarica il movimento e riscriveva nome,
+  // condizione e natura appena cambiati (caso 330).
+  const filled = useRef<string | null>(null);
   useEffect(() => {
     const t = source.data;
-    if (!t) return;
+    if (!t || filled.current === t.id) return;
+    filled.current = t.id;
     setName(t.merchant ?? '');
     setDef({
       conditions: [{ field: 'merchant', op: 'contains', value: (t.merchant ?? '').toLowerCase() }],
@@ -265,7 +269,7 @@ export function RuleEditor({ id }: { id: string }) {
 
       <section className="card">
         <h2 className="h2">Prova sullo storico</h2>
-        {preview ? <p style={{ margin: 0, fontSize: 14 }}>Corrisponde a <b>{preview.matched}</b> movimenti; <b>{preview.changed}</b> cambierebbero categoria. La fascia “chiedimi” non tocca il passato.</p>
+        {preview ? <p style={{ margin: 0, fontSize: 14 }}>Corrisponde a <b>{preview.matched}</b> movimenti; <b>{preview.changed}</b> cambierebbero categoria o natura. La fascia “chiedimi” non tocca il passato.</p>
           : <p className="muted" style={{ margin: 0, fontSize: 14 }}>Controlla quanti movimenti passati cambierebbero.</p>}
         <div className="row between">
           <button className="btn" onClick={runPreview}>Prova</button>

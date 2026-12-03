@@ -6,10 +6,33 @@ import { KNOWN_APPS } from './apps';
 
 export const MACRO_MARK = 'ledgy-md1';
 
+/**
+ * Formato 2 (prototipo, da provare su Android): come il primo con due righe in più dopo il titolo, codice unico della
+ * notifica (`ref`) e ora (`posted_at`), presi una volta sola dalla macro e riusati a ogni nuovo tentativo, così un
+ * reinvio dopo una risposta persa non crea una seconda spesa (come il comando iPhone v8).
+ *   riga 1: ledgy-md2   riga 2: pacchetto   riga 3: titolo   riga 4: codice   riga 5: ora   resto: testo
+ */
+export const MACRO_MARK_2 = 'ledgy-md2';
+
+/** Un testo magico che MacroDroid non ha sostituito ({…} o […]) non è un valore: si ignora. */
+const filled = (v: string | undefined) => {
+  const t = (v ?? '').trim();
+  return t && !/[{}[\]]/.test(t) ? t.slice(0, 80) : null;
+};
+
 /** Legge il corpo mandato dalla macro; null se non è nel formato a righe. */
-export function parseMacroBody(raw: string): { app: string; title: string; text: string; source: string } | null {
+export function parseMacroBody(raw: string): { app: string; title: string; text: string; source: string; ref?: string; posted_at?: string } | null {
   const lines = raw.replace(/\r\n/g, '\n').split('\n');
-  if (lines[0]?.trim() !== MACRO_MARK) return null;
+  const mark = lines[0]?.trim();
+  if (mark === MACRO_MARK_2) {
+    const ref = filled(lines[3]);
+    const posted = filled(lines[4]);
+    return {
+      app: (lines[1] ?? '').trim(), title: (lines[2] ?? '').trim(), text: lines.slice(5).join('\n').trim(), source: 'macrodroid',
+      ...(ref ? { ref } : {}), ...(posted ? { posted_at: posted } : {}),
+    };
+  }
+  if (mark !== MACRO_MARK) return null;
   return { app: (lines[1] ?? '').trim(), title: (lines[2] ?? '').trim(), text: lines.slice(3).join('\n').trim(), source: 'macrodroid' };
 }
 

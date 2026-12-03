@@ -82,6 +82,7 @@ export function Assistant() {
   // La conversazione vive solo in questa sessione del telefono (sessionStorage, ultimi 30 messaggi), mai su D1:
   // svuotarla serve a ripartire da capo, perché gli ultimi messaggi vanno all'AI come contesto.
   const clearChat = () => {
+    if (saving.current.size) return; // un salvataggio è ancora in corso
     setMsgs([]);
     setConfirmClear(false);
     try { sessionStorage.removeItem('ledgy-chat'); } catch { /* ignora */ }
@@ -110,11 +111,13 @@ export function Assistant() {
   // Ogni bozza ha un codice stabile (client_id): un doppio tocco o un nuovo invio dopo una risposta persa non la
   // registrano due volte, e dopo un errore a metà si rimandano solo quelle non ancora salvate (caso 156).
   const saving = useRef(new Set<number>());
-  const [savingNow, setSavingNow] = useState<number | null>(null);
+  // Tutti i gruppi in salvataggio, non solo l'ultimo: finito uno, «Svuota la chat» resta spento finché c'è un altro
+  // salvataggio in corso (caso 318: la chat si svuotava e le spese «perse» si registravano lo stesso).
+  const [savingSet, setSavingSet] = useState<ReadonlySet<number>>(new Set());
   const save = async (mi: number) => {
     if (saving.current.has(mi)) return;
     saving.current.add(mi);
-    setSavingNow(mi);
+    setSavingSet(new Set(saving.current));
     const drafts = (msgs[mi].drafts ?? []).map((d) => (d.cid ? d : { ...d, cid: newClientId() }));
     setMsgs((all) => all.map((m, i) => (i === mi ? { ...m, drafts } : m)));
     let ok = 0;
@@ -134,7 +137,7 @@ export function Assistant() {
       store.toast(ok ? `${ok} di ${drafts.length} salvati. ${(e as Error).message}: riprova per gli altri` : (e as Error).message);
     } finally {
       saving.current.delete(mi);
-      setSavingNow(null);
+      setSavingSet(new Set(saving.current));
     }
   };
 
@@ -143,7 +146,7 @@ export function Assistant() {
       <div className="row between" style={{ gap: 8 }}>
         <h1 className="page-title" style={{ margin: 0 }}>Assistente</h1>
         {msgs.length > 0 && !confirmClear && (
-          <button className="btn ghost small" disabled={busy || savingNow !== null} onClick={() => setConfirmClear(true)}>
+          <button className="btn ghost small" disabled={busy || savingSet.size > 0} onClick={() => setConfirmClear(true)}>
             <Icon name="trash" size={16} /> Svuota la chat
           </button>
         )}
@@ -153,7 +156,7 @@ export function Assistant() {
           <span>Cancellare la conversazione?{unsaved > 0 && <> {unsaved === 1 ? 'Un movimento trovato non è ancora salvato e si perde.' : `${unsaved} movimenti trovati non sono ancora salvati e si perdono.`}</>} I movimenti già salvati restano.</span>
           <div className="row" style={{ gap: 8 }}>
             <button className="btn grow" onClick={() => setConfirmClear(false)}>Annulla</button>
-            <button className="btn grow" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }} disabled={busy || savingNow !== null} onClick={clearChat}>Svuota</button>
+            <button className="btn grow" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }} disabled={busy || savingSet.size > 0} onClick={clearChat}>Svuota</button>
           </div>
         </section>
       )}
@@ -179,14 +182,14 @@ export function Assistant() {
                     <b className="grow" style={{ minWidth: 0 }}>{d.merchant ?? (d.type === 'income' ? 'Entrata' : 'Spesa')}</b>
                     <b className={`num money ${d.type === 'income' ? 'pos' : ''}`}>{d.type === 'income' ? '+' : '−'}{formatMoney(Math.round(d.amount * 1000), d.currency)}</b>
                     {/* Durante il salvataggio niente «Togli»: la bozza si sta già registrando (caso 238). */}
-                    {!m.saved && savingNow !== i && !d.done && <button className="iconbtn" style={{ width: 30, height: 30 }} aria-label="Togli" onClick={() => updateDraft(i, j, null)}><Icon name="close" size={14} /></button>}
+                    {!m.saved && !savingSet.has(i) && !d.done && <button className="iconbtn" style={{ width: 30, height: 30 }} aria-label="Togli" onClick={() => updateDraft(i, j, null)}><Icon name="close" size={14} /></button>}
                   </div>
                   <span className="muted" style={{ fontSize: 13 }}>{formatDayShort(d.date)}{d.time ? `, ${d.time}` : ''}{d.note ? ` · ${d.note}` : ''}</span>
-                  {!m.saved && savingNow !== i && !d.done && <CategorySelect value={d.category_id} kind={d.type} onChange={(v) => updateDraft(i, j, { category_id: v })} />}
+                  {!m.saved && !savingSet.has(i) && !d.done && <CategorySelect value={d.category_id} kind={d.type} onChange={(v) => updateDraft(i, j, { category_id: v })} />}
                 </div>
               ))}
               {m.saved ? <span className="chip ok">Salvat{m.saved === 1 ? 'o' : 'i'} ✓</span>
-                : <button className="btn primary" disabled={savingNow === i} onClick={() => save(i)}>{(() => {
+                : <button className="btn primary" disabled={savingSet.has(i)} onClick={() => save(i)}>{(() => {
                   const left = m.drafts.filter((d) => !d.done).length;
                   return left === m.drafts.length ? `Salva ${left === 1 ? 'il movimento' : `${left} movimenti`}` : `Salva ${left === 1 ? 'l’ultimo' : `gli altri ${left}`}`;
                 })()}</button>}
