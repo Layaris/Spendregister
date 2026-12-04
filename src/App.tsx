@@ -10,7 +10,7 @@ import { Cards } from './pages/Cards';
 import { Categories } from './pages/Categories';
 import { Home } from './pages/Home';
 import { Login } from './pages/Login';
-import { ComingSoon, More } from './pages/More';
+import { More } from './pages/More';
 import { Movements } from './pages/Movements';
 import { Review } from './pages/Review';
 import { RuleEditor, RulesList } from './pages/Rules';

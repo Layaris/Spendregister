@@ -2,7 +2,7 @@
 // più quelle aggiunte a mano (es. il volo comprato prima) e meno quelle tolte (es. l'affitto di casa).
 import { Hono } from 'hono';
 import { createOnce } from './catalog';
-import { bad, body, newId, notFound, nowIso, uid, type AppEnv } from './lib';
+import { bad, body, newId, notFound, uid, type AppEnv } from './lib';
 import { isCountryCode } from '../shared/countries';
 
 export const tripsApi = new Hono<AppEnv>();

@@ -7,7 +7,7 @@ import { silentDevices } from '../shared/insights';
 import { Hono } from 'hono';
 import { formatMoney } from '../shared/money';
 import { nextDue, type Period } from '../shared/recurring';
-import { zonedIso } from '../shared/time';
+import { DEFAULT_TIMEZONE, zonedIso } from '../shared/time';
 import { budgetView } from './budgets';
 import { getEurRate } from './fx';
 import { bad, body, getTimeZone, newId, nowIso, uid, type AppEnv, type Env } from './lib';
@@ -132,7 +132,7 @@ export async function dailyPush(env: Env): Promise<void> {
   for (const u of users) {
     try {
       const f = featuresOf(u);
-      const today = zonedIso(new Date(), u.timezone ?? 'Asia/Makassar').slice(0, 10);
+      const today = zonedIso(new Date(), u.timezone ?? DEFAULT_TIMEZONE).slice(0, 10);
       if (f.push_capture) {
         const { results: devs } = await db.prepare('SELECT name, last_capture_at FROM devices WHERE user_id = ? AND revoked_at IS NULL AND last_capture_at IS NOT NULL').bind(u.id).all<{ name: string; last_capture_at: string }>();
         // Ogni telefono per conto suo: uno che manda spese non nasconde un altro fermo (caso 142).

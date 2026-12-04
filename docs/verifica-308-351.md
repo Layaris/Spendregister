@@ -116,7 +116,7 @@ Dopo le prove: firma con HubSign la variante scelta, sostituisci `public/ledgy.s
 
 ### Piano di prova Android
 
-Le istruzioni complete per farlo con un assistente sul PC con l'emulatore (preparazione, prove A1-A11, report) sono in [prova-android-codex.md](prova-android-codex.md).
+Le istruzioni date a Codex per la prova sull'emulatore (preparazione, prove A1-A11, report) erano in `docs/prova-android-codex.md`, tolto il 4 dic 2026 dopo la prova: restano nella storia di git.
 
 1. Importa `Ledgy.macro` da Altro › Cattura e verifica che la notifica di prova arrivi come movimento. Questo controllo non è mai stato fatto su un telefono vero.
 2. Nel menu «…» dell'azione HTTP annota i testi magici per data e ora (ISO) e per un numero casuale o l'identificativo della notifica. Poi cambia il corpo in `ledgy-md2`, pacchetto, titolo, codice, ora, testo.

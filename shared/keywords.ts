@@ -188,6 +188,5 @@ export function categoryFromKeywords(kind: 'expense' | 'income', ...texts: Array
   return null;
 }
 
-export const KEYWORD_CATEGORIES = ORDER;
 /** Quante voci conosce (per i test e per curiosità). */
 export const KEYWORD_COUNT = TABLES.expense.phrases.size + TABLES.expense.other.length + TABLES.income.phrases.size + TABLES.income.other.length;

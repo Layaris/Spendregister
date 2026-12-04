@@ -7,7 +7,7 @@ import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
-import { displayCurrency, draftUnit, eur, fitSize, formatDayShort, formatMoney, fromDisplay, localDay, unitToEur } from '../util';
+import { draftUnit, eur, fitSize, formatDayShort, formatMoney, localDay, unitToEur } from '../util';
 
 type Period = 'week' | 'month' | 'year';
 export interface Suggestion { merchant: string; period: Period; every: number; amount_eur: number; last_date: string; next_date: string; count: number; category_id: string | null }

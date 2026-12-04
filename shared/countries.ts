@@ -153,7 +153,6 @@ export function currencyCountry(currency: string, offset: number | null): { code
   return other ? { code: other, fits: true } : { code: list[0], fits: false };
 }
 
-export interface DayRow { currency: string; day: string; spent: number; count: number; amount?: number; missing?: number }
 export interface Stay { from: string; to: string; days: number; spent: number; count: number }
 
 const dayNum = (d: string) => Math.round(Date.parse(`${d}T00:00:00Z`) / 86400_000);

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { parseAmount, parseSignedAmount } from '../../shared/money';
+import { parseSignedAmount } from '../../shared/money';
 import { TIMEZONES } from '../../shared/time';
 import { api, clearCache } from '../api';
 import { dropPending, newClientId, outboxState, pending } from '../outbox';
@@ -676,15 +676,6 @@ function RecoveryCode() {
       ) : (
         <button className="btn" onClick={() => setAsking(true)}>{exists ? 'Crea un nuovo codice di recupero' : 'Crea il codice di recupero'}</button>
       ))}
-    </div>
-  );
-}
-
-export function ComingSoon({ title, text }: { title: string; text: string }) {
-  return (
-    <div className="stack" style={{ gap: 14 }}>
-      <h1 className="page-title">{title}</h1>
-      <section className="card"><p style={{ margin: 0 }}>{text}</p></section>
     </div>
   );
 }

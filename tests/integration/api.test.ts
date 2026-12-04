@@ -562,7 +562,32 @@ async function exportAll(c: Client) {
   return { format: 'ledgy-backup', version: 1, exported_at: new Date().toISOString(), tables };
 }
 
+/** Tutte le tabelle del backup, come le esporta l'app. */
+async function fullExport(c: Client) {
+  const tables: Record<string, any[]> = {};
+  for (const t of RESTORE_ORDER) {
+    tables[t] = [];
+    for (let after = 0; ;) {
+      const r = (await c.get(`/api/backup/export?table=${t}&after=${after}&limit=1000`)).json;
+      tables[t].push(...r.rows);
+      if (r.next == null) break;
+      after = r.next;
+    }
+  }
+  return { format: 'ledgy-backup', version: 1, exported_at: new Date().toISOString(), tables };
+}
+const poster = (c: Client): Post => (async (path: string, json: unknown) => {
+  const r = await c.post(`/api${path}`, json);
+  if (r.status !== 200) throw Object.assign(new Error(r.json?.error ?? `HTTP ${r.status}`), { status: r.status, data: r.json });
+  return r.json;
+}) as Post;
+
+/** "Aggiungi" a blocchi; "sostituisci" come fa l'app, a differenze (shared/restore.ts). */
 async function importAll(c: Client, b: any, mode: 'merge' | 'replace') {
+  if (mode === 'replace') {
+    const r = await runRestore(b, await fullExport(c), poster(c));
+    return { status: 200, json: { inserted: r.inserted } };
+  }
   const begin = await c.post('/api/backup/import/begin', { mode, format: b.format, version: b.version });
   if (begin.status !== 200) return begin;
   const maps: Record<string, Record<string, string>> = {};
@@ -1131,7 +1156,7 @@ describe('intelligenza artificiale', () => {
     await d.put('/api/ai', { nanogpt_key: 'nano-mia' });
     await d.post('/api/backup/import/chunk', { mode: 'merge', table: 'settings', rows, maps: {} });
     expect((await d.get('/api/ai')).json).toMatchObject({ gemini: '…i-ok', nanogpt: '…-mia' }); // "aggiungi": riempie solo ciò che manca
-    await d.post('/api/backup/import/chunk', { mode: 'replace', table: 'settings', rows, maps: {} });
+    await d.post('/api/backup/import/chunk', { mode: 'restore', table: 'settings', rows, maps: {} });
     expect((await d.get('/api/ai')).json).toMatchObject({ gemini: '…i-ok', nanogpt: '…-mia' });
   });
   it('una spesa senza categoria la riceve dall’AI in background, cercando il negozio sul web', async () => {
@@ -1250,8 +1275,7 @@ describe('Home personalizzabile', () => {
     expect(rows).toEqual(expect.arrayContaining([{ key: 'home_layout', value: '["hero","cashflow","recent"]' }]));
     const d = new Client('10.48.0.2');
     await d.post('/api/guest');
-    await d.post('/api/backup/import/begin', { mode: 'replace', format: 'ledgy-backup', version: 1 });
-    await d.post('/api/backup/import/chunk', { mode: 'replace', table: 'settings', rows, maps: {} });
+    await d.post('/api/backup/import/chunk', { mode: 'restore', table: 'settings', rows, maps: {} });
     expect((await d.get('/api/bootstrap')).json.settings.home_layout).toEqual(['hero', 'cashflow', 'recent']);
     await c.put('/api/settings', { home_layout: null });
     expect((await c.get('/api/bootstrap')).json.settings.home_layout).toBeNull();
@@ -1629,23 +1653,6 @@ describe('assistente AI', () => {
       { type: 'expense', amount: 185000, currency: 'IDR', merchant: 'Pepito Canggu', date: '2026-11-16', time: '18:42', note: null, category_id: own.cat_food_groceries },
       { type: 'income', amount: 20, currency: 'EUR', merchant: 'Rimborso', date: '2026-11-17', time: null, note: null, category_id: null },
     ]);
-  });
-});
-
-describe('stile del riquadro in alto', () => {
-  it('compatto di base, anello a scelta, nel backup', async () => {
-    const c = new Client('10.58.0.1');
-    await c.post('/api/guest');
-    expect((await c.get('/api/bootstrap')).json.settings.hero_style).toBe('compact');
-    expect((await c.put('/api/settings', { hero_style: 'torta' })).status).toBe(400);
-    await c.put('/api/settings', { hero_style: 'ring' });
-    expect((await c.get('/api/bootstrap')).json.settings.hero_style).toBe('ring');
-    const rows = (await c.get('/api/backup/export?table=settings')).json.rows;
-    expect(rows).toEqual(expect.arrayContaining([{ key: 'hero_style', value: 'ring' }]));
-    const d = new Client('10.58.0.2');
-    await d.post('/api/guest');
-    await d.post('/api/backup/import/chunk', { mode: 'replace', table: 'settings', rows, maps: {} });
-    expect((await d.get('/api/bootstrap')).json.settings.hero_style).toBe('ring');
   });
 });
 
@@ -2582,18 +2589,6 @@ describe('revisione del 28 novembre: la cattura non si blocca mai', () => {
 });
 
 describe('revisione del 28 novembre: limite di scritture del piano gratuito', () => {
-  it('un ripristino "sostituisci" troppo grande per oggi si ferma prima di cancellare qualunque cosa', async () => {
-    const c = new Client('10.94.0.1');
-    c.cookie = `ledgy_session=${OLD.perfSession}`;
-    const before = (await c.get('/api/stats?from=2000-01-01&to=2100-01-01')).json.count;
-    expect(before).toBe(5000);
-    const r = await c.post('/api/backup/import/begin', { mode: 'replace', format: 'ledgy-backup', version: 1, rows: { transactions: 5000 } });
-    expect(r.status).toBe(429);
-    expect(r.json.quota).toBe(true);
-    expect(r.json.error).toContain('Riprova domani');
-    // Niente è stato cancellato.
-    expect((await c.get('/api/stats?from=2000-01-01&to=2100-01-01')).json.count).toBe(5000);
-  });
   it('"svuota il bilancio" toglie davvero i movimenti (anche quelli già cancellati): niente resta a pesare sulle letture', async () => {
     const c = new Client('10.94.0.2');
     await c.post('/api/guest');
@@ -2608,25 +2603,6 @@ describe('revisione del 28 novembre: limite di scritture del piano gratuito', ()
 });
 
 describe('ripristino del backup a differenze ("sostituisci")', () => {
-  /** Tutte le tabelle del backup, come le esporta l'app. */
-  async function fullExport(c: Client) {
-    const tables: Record<string, any[]> = {};
-    for (const t of RESTORE_ORDER) {
-      tables[t] = [];
-      for (let after = 0; ;) {
-        const r = (await c.get(`/api/backup/export?table=${t}&after=${after}&limit=1000`)).json;
-        tables[t].push(...r.rows);
-        if (r.next == null) break;
-        after = r.next;
-      }
-    }
-    return { format: 'ledgy-backup', version: 1, exported_at: new Date().toISOString(), tables };
-  }
-  const poster = (c: Client): Post => (async (path: string, json: unknown) => {
-    const r = await c.post(`/api${path}`, json);
-    if (r.status !== 200) throw Object.assign(new Error(r.json?.error ?? `HTTP ${r.status}`), { status: r.status, data: r.json });
-    return r.json;
-  }) as Post;
   // Come fa l'app: prima esporta i dati attuali (copia di sicurezza), poi confronta e manda solo le differenze.
   const restore = async (c: Client, b: any, post: Post = poster(c)) => runRestore(b, await fullExport(c), post);
   /** Le tabelle come insiemi di righe (l'ordine non conta). */
