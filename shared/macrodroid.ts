@@ -1,16 +1,13 @@
 // Corpo mandato da MacroDroid (Android): testo a righe, non JSON (il testo delle notifiche può contenere virgolette o
-// "&" che romperebbero JSON e moduli). Formato 1 (macro unica distribuita fino al 4 dic 2026, telefoni già configurati):
-//   riga 1: ledgy-md1   riga 2: pacchetto dell'app   riga 3: titolo   resto: testo della notifica
+// "&" che romperebbero JSON e moduli).
 
 import saveTemplate from './macrodroid-md2/salva-spese.json';
 import sendTemplate from './macrodroid-md2/invia-coda.json';
 
-export const MACRO_MARK = 'ledgy-md1';
-
 /**
- * Formato 2 (le due macro di buildMacros): come il primo con due righe in più dopo il titolo, codice unico della
- * notifica (`ref`) e ora (`posted_at`), presi una volta sola dalla macro e riusati a ogni nuovo tentativo, così un
- * reinvio dopo una risposta persa non crea una seconda spesa (come il comando iPhone v8).
+ * Formato delle due macro di buildMacros: pacchetto, titolo, codice unico della notifica (`ref`) e ora (`posted_at`),
+ * presi una volta sola dalla macro e riusati a ogni nuovo tentativo, così un reinvio dopo una risposta persa non crea
+ * una seconda spesa.
  *   riga 1: ledgy-md2   riga 2: pacchetto   riga 3: titolo   riga 4: codice   riga 5: ora   resto: testo
  */
 export const MACRO_MARK_2 = 'ledgy-md2';
@@ -24,22 +21,18 @@ const filled = (v: string | undefined) => {
 /** Legge il corpo mandato dalla macro; null se non è nel formato a righe. */
 export function parseMacroBody(raw: string): { app: string; title: string; text: string; source: string; ref?: string; posted_at?: string } | null {
   const lines = raw.replace(/\r\n/g, '\n').split('\n');
-  const mark = lines[0]?.trim();
-  if (mark === MACRO_MARK_2) {
-    const ref = filled(lines[3]);
-    const posted = filled(lines[4]);
-    return {
-      app: (lines[1] ?? '').trim(), title: (lines[2] ?? '').trim(), text: lines.slice(5).join('\n').trim(), source: 'macrodroid',
-      ...(ref ? { ref } : {}), ...(posted ? { posted_at: posted } : {}),
-    };
-  }
-  if (mark !== MACRO_MARK) return null;
-  return { app: (lines[1] ?? '').trim(), title: (lines[2] ?? '').trim(), text: lines.slice(3).join('\n').trim(), source: 'macrodroid' };
+  if (lines[0]?.trim() !== MACRO_MARK_2) return null;
+  const ref = filled(lines[3]);
+  const posted = filled(lines[4]);
+  return {
+    app: (lines[1] ?? '').trim(), title: (lines[2] ?? '').trim(), text: lines.slice(5).join('\n').trim(), source: 'macrodroid',
+    ...(ref ? { ref } : {}), ...(posted ? { posted_at: posted } : {}),
+  };
 }
 
 /**
  * Le due macro MacroDroid della cattura Android (formato 2), scritte e provate da Codex sull'emulatore Android 16 con
- * MacroDroid 6.2.9 (3 dic 2026, verbale in docs/verifica-308-351.md). Sostituiscono la macro unica del formato 1.
+ * MacroDroid 6.2.9 (3 dic 2026, verbale in docs/verifica-308-351.md).
  *   «Ledgy • Salva spese MD2»: a ogni notifica delle app scelte un blocco «Codice Java» scrive nella memoria privata di
  *   MacroDroid (files/ledgy-md2-spool-v1) il corpo ledgy-md2 completo, con codice unico e ora di pubblicazione di
  *   Android ({not_timestamp}), poi avvia l'invio.

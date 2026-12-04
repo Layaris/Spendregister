@@ -262,7 +262,6 @@ function AndroidSteps({ url }: { url: string }) {
         Ogni notifica si salva prima nel telefono e parte subito; senza rete resta lì e parte da sola quando la rete torna (o entro 15 minuti), con la sua ora.
         Non usare «Cancella dati» di MacroDroid mentre ci sono spese in attesa.
       </span>
-      <span className="muted" style={{ fontSize: 13 }}><b>Avevi già la macro «Ledgy spese»?</b> Disattivala o eliminala dopo aver installato le due nuove: con tutte e tre attive ogni spesa arriverebbe due volte.</span>
       <span className="muted" style={{ fontSize: 13 }}>Batteria: togli MacroDroid dall'ottimizzazione batteria (Xiaomi: Avvio automatico e «Nessuna restrizione»; Samsung: «App mai in sospensione»). Se Android chiude MacroDroid, le notifiche arrivate in quel momento non si possono recuperare.</span>
       <details>
         <summary className="muted" style={{ fontSize: 14, cursor: 'pointer' }}>Il blocco non compare o la macro segna un errore</summary>
