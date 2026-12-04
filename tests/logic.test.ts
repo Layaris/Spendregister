@@ -468,18 +468,26 @@ describe('paese di ogni giorno = dove eri', () => {
 });
 
 describe('macro per MacroDroid', () => {
-  it('il file ha trigger notifica e richiesta HTTP con il corpo a righe, che il server rilegge', async () => {
-    const { buildMacro, parseMacroBody } = await import('../shared/macrodroid');
-    const m = JSON.parse(buildMacro('https://ledgy.example/api/in/abc'));
-    expect(m.macroExportVersion).toBe(1);
-    expect(m.macro.m_triggerList[0].m_classType).toBe('NotificationTrigger');
-    expect(m.macro.m_triggerList[0].m_packageNameList).toContain('com.revolut.revolut');
-    expect(m.macro.m_triggerList[0].m_packageNameList).not.toContain('com.apple.Passbook');
-    const req = m.macro.m_actionList[0].requestConfig;
-    expect(req).toMatchObject({ requestType: 1, urlToOpen: 'https://ledgy.example/api/in/abc', contentType: 'text/plain' });
-    const body = req.contentBodyText.replace('{not_app_package}', 'com.revolut.revolut').replace('{not_title}', 'Revolut').replace('{notification}', 'Paid 50,000 IDR at "Pepito" & co\nsecond line');
-    expect(parseMacroBody(body)).toEqual({ app: 'com.revolut.revolut', title: 'Revolut', text: 'Paid 50,000 IDR at "Pepito" & co\nsecond line', source: 'macrodroid' });
-    expect(parseMacroBody('Paid 5 EUR')).toBeNull();
+  it('le due macro MD2: indirizzo nella macro di invio, collegamenti per nome, codice Java invariato', async () => {
+    const { buildMacros, MD2_SEND_NAME, MD2_BLOCK_NAME } = await import('../shared/macrodroid');
+    const url = 'https://ledgy.example/api/in/abc';
+    const f = buildMacros(url);
+    const send = JSON.parse(f.send).macro, save = JSON.parse(f.save).macro, block = JSON.parse(f.block).macro, sep = JSON.parse(f.saveSeparate).macro;
+    expect(send.m_name).toBe(MD2_SEND_NAME);
+    expect(send.localVariables.find((v: { m_name: string }) => v.m_name === 'indirizzo').m_stringValue).toBe(url);
+    expect(f.send + f.save + f.block + f.saveSeparate).not.toContain('INSERISCI_TOKEN');
+    expect(f.save + f.block + f.saveSeparate).not.toContain(url); // l'indirizzo sta solo nella macro di invio
+    const [blockCall, run] = save.m_actionList;
+    expect(run).toMatchObject({ m_classType: 'ForceMacroRunAction', getByName: true, m_macroName: MD2_SEND_NAME });
+    expect(blockCall).toMatchObject({ m_classType: 'ActionBlockAction', actionBlockName: MD2_BLOCK_NAME });
+    expect(blockCall.inputVarsMap).toEqual({ pacchetto: '{not_app_package}', titolo: '{not_title}', testo: '{notification}', istante: '{not_timestamp}' });
+    expect(block).toMatchObject({ m_name: MD2_BLOCK_NAME, isActionBlock: true });
+    expect(save.exportedActionBlocks[0]).toEqual(block);
+    expect(sep.exportedActionBlocks).toBeUndefined();
+    expect(sep.m_actionList).toEqual(save.m_actionList);
+    expect(save.m_triggerList[0].m_packageNameList).not.toContain('com.android.shell');
+    expect(block.m_actionList[0].scriptText).toContain('"ledgy-md2\\n" + pkg');
+    expect(() => buildMacros('https://ledgy.example/altro')).toThrow();
   });
 });
 
@@ -815,5 +823,38 @@ describe('riferimento della banca nella notifica (caso 289)', () => {
   ])('%s', async (_n, text, want) => {
     const { bankReference } = await import('../shared/dedupe');
     expect(bankReference(text)).toBe(want);
+  });
+});
+
+describe('sesta verifica: ricevute cinesi e indonesiane (casi 310, 311)', () => {
+  it.each([
+    ['310 saldo prima della spesa', '当前余额：800.00 CNY。消费金额：30.00 CNY。商户：天河便利店。', ['expense', 30]],
+    ['310 spesa prima del saldo', '消费金额：30.00 CNY。当前余额：800.00 CNY。商户：天河便利店。', ['expense', 30]],
+    ['310 controllo: senza saldo', '消费金额：30.00 CNY。商户：天河便利店。', ['expense', 30]],
+    ['311 promemoria «masuk ke aplikasi» in fondo', 'Pembayaran berhasil. Anda bayar 125.000 IDR di Toko Pagi. Masuk ke aplikasi untuk melihat detail transaksi.', ['expense', 125000]],
+    ['311 controllo: accredito vero', 'Dana masuk 125.000 IDR dari Nadia.', ['income', 125000]],
+  ] as Array<[string, string, unknown]>)('%s', (_n, text, want) => {
+    const p = parseNotification({ title: 'Banca di prova', text }, []);
+    expect(p && [p.direction, p.amount]).toEqual(want);
+  });
+});
+
+describe('coda del comando v8 e macro formato 2 (appendice iPhone, Android)', () => {
+  it('ogni spesa tiene il suo testo; una senza codice prende un codice stabile; i pezzi senza testo sono illeggibili', async () => {
+    const { splitShortcutQueue } = await import('../shared/shortcutQueue');
+    const a = '\nledgy-q1\nA-1\n2026-12-01T10:00:00+08:00\nBanca\nPagati 15,00 EUR a Bar\n';
+    const b = '\nledgy-q1\n\n2026-12-01T10:05:00+08:00\nBanca\nPagati 9,00 EUR a Edicola\n';
+    const rotto = '\nledgy-q1\nC-3\n2026-12-01T10:06:00+08:00\nBanca\n';
+    const r = splitShortcutQueue(`=====LEDGY=====${a}=====LEDGY=====${b}=====LEDGY=====${rotto}`);
+    expect(r.items.map((x) => [x.ref, x.raw])).toEqual([['A-1', a], [expect.stringMatching(/^auto-/), b]]);
+    expect(splitShortcutQueue(`=====LEDGY=====${b}`).items[0].ref).toBe(r.items[1].ref);
+    expect(r.broken).toEqual([rotto]);
+  });
+  it('macro formato 2: codice e ora letti; un testo magico non sostituito si ignora', async () => {
+    const { parseMacroBody } = await import('../shared/macrodroid');
+    expect(parseMacroBody('ledgy-md2\ncom.bank\nBanca\nR-1\n2026-12-01T10:00:00+08:00\nPaid 5 EUR\nat Bar')).toEqual({
+      app: 'com.bank', title: 'Banca', text: 'Paid 5 EUR\nat Bar', source: 'macrodroid', ref: 'R-1', posted_at: '2026-12-01T10:00:00+08:00',
+    });
+    expect(parseMacroBody('ledgy-md2\ncom.bank\nBanca\n{system_time}\n[time]\nPaid 5 EUR')).toEqual({ app: 'com.bank', title: 'Banca', text: 'Paid 5 EUR', source: 'macrodroid' });
   });
 });

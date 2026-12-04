@@ -1,0 +1,263 @@
+// Regressioni della sesta verifica (3 dic 2026, casi 308-351, docs/verifica-308-351.md). Un test per causa; le varianti
+// con la stessa causa stanno nello stesso test. Worker e D1 locali, cambi fissi dei test. I casi solo dell'interfaccia
+// (318, 323-327, 330, 340, 344, 350, 351) sono provati nel browser dal fascicolo (riproduci.sh), non qui.
+import { describe, expect, it } from 'vitest';
+import { BASE, balances, Client, exportFile, addFile, guest, items, own, phone } from './helpers';
+
+const acc = async (c: Client, name: string, currency: string, initial: number) => (await c.post('/api/accounts', { name, currency, initial_balance: initial })).json.id as string;
+const local = (n = 0) => new Date(Date.now() + 8 * 3600_000 + n * 86400_000).toISOString().slice(0, 10);
+const cron = async () => expect((await fetch(`${BASE}/__scheduled?cron=0+1+*+*+*`)).status).toBe(200);
+const rata = (c: Client, merchant: string, eur: number, extra: Record<string, unknown> = {}) =>
+  c.post('/api/recurring', { merchant, period: 'month', every: 1, amount_eur: -eur * 1000, status: 'confirmed', next_date: local(), auto_add: true, ...extra });
+const live = async (c: Client) => (await items(c)).filter((t) => !t.duplicate_of);
+const subs = async (c: Client) => (await c.get(`/api/recurring?today=${local()}`)).json.confirmed as any[];
+
+describe('verifica 3 dic (6) · ricevute con lo stesso riferimento della banca', () => {
+  it.each([
+    // 308: l'avviso «in attesa» non registra niente; la ricevuta contabilizzata con lo stesso RRN poi sì, una volta.
+    ['308 avviso in attesa, poi ricevuta', ['Your card payment of 80.00 EUR at Tech Store is pending. RRN 805300192745', 'Card payment of 80.00 EUR at Tech Store completed. RRN 805300192745'], [-80_000]],
+    // 309: due banche, stesso numero locale, acquisti diversi: due spese; la stessa ricevuta reinviata resta una.
+    ['309 due banche, stesso numero', ['Hai pagato 35,00 EUR presso Cartoleria Riva. RRN 900100200300', 'Hai pagato 12,00 EUR presso Farmacia Lago. RRN 900100200300', 'Hai pagato 12,00 EUR presso Farmacia Lago. RRN 900100200300'], [-35_000, -12_000]],
+  ] as Array<[string, string[], number[]]>)('%s', async (_n, texts, want) => {
+    const c = await guest();
+    const p = await phone(c);
+    for (const [i, text] of texts.entries()) await c.post(p, { title: 'Banca', text, posted_at: `${local()}T1${i}:00:00+08:00`, v: '7' });
+    expect((await live(c)).map((t) => t.amount).sort((a, b) => a - b)).toEqual([...want].sort((a, b) => a - b));
+  });
+});
+
+describe('verifica 3 dic (6) · coda del comando iPhone (appendice)', () => {
+  const rec = (ref: string, text: string) => `=====LEDGY=====\nledgy-q1\n${ref}\n${local()}T10:00:00+08:00\nBanca\n${text}\n`;
+  it('diretto e coda con lo stesso codice: una spesa; un file con un pezzo illeggibile non riceve «count» e la v8 sa cosa tenere', async () => {
+    const c = await guest();
+    const p = await phone(c);
+    await c.post(p, { title: 'Banca', text: 'Pagati 15,00 EUR a Bar Molo', ref: 'R-1', posted_at: `${local()}T10:00:00+08:00`, v: '8' });
+    const rotto = '=====LEDGY=====\nledgy-q1\nR-9\n2026-12-01T10:00:00+08:00\nBanca\n';
+    const file = rec('R-1', 'Pagati 15,00 EUR a Bar Molo') + rec('R-2', 'Pagati 9,00 EUR a Edicola') + rotto;
+    const old = (await c.req('POST', `${p}/batch?v=7`, file, { 'content-type': 'text/plain' })).json;
+    expect(old.count).toBeUndefined();
+    const v8 = (await c.req('POST', `${p}/batch?v=8`, file, { 'content-type': 'text/plain' })).json;
+    expect(v8).toMatchObject({ ok: '1', refs: ['R-1', 'R-2'], keep: rotto });
+    expect((await live(c)).map((t) => t.amount).sort((a, b) => a - b)).toEqual([-15_000, -9_000]);
+  });
+});
+
+describe('verifica 3 dic (6) · svuota con spese in coda (314)', () => {
+  it('una spesa in coda scartata allo svuotamento non torna quando il suo invio arriva dopo', async () => {
+    const c = await guest();
+    expect((await c.post('/api/account/wipe-transactions', { confirm: 'SVUOTA', discard: ['coda-314'] })).status).toBe(200);
+    const r = await c.post('/api/transactions', { amount: 9, currency: 'EUR', merchant: 'Bar 314', client_id: 'coda-314' });
+    expect(r.json.discarded).toBe(true);
+    expect(await items(c)).toHaveLength(0);
+  });
+});
+
+describe('verifica 3 dic (6) · abbonamenti', () => {
+  it('316 · risposto «No» al rinnovo: il cron registra lo stesso la rata (420 €), e la pagina non conta quel pagamento', async () => {
+    const c = await guest();
+    const conto = await acc(c, 'Conto 316', 'EUR', 500);
+    await rata(c, 'Circolo Faro', 40, { account_id: conto });
+    const tx = (await c.post('/api/transactions', { amount: 40, currency: 'EUR', merchant: 'CIRCOLO FARO SRL', account_id: conto, occurred_at: `${local()} 08:00:00` })).json.id;
+    const rec = (await subs(c)).find((r) => r.merchant === 'Circolo Faro');
+    expect((await c.post(`/api/recurring/${rec.id}/link`, { tx_id: tx, answer: 'no' })).status).toBe(200);
+    await cron();
+    expect((await balances(c))['Conto 316']).toBe(420_000);
+  });
+  it('319 e 336 · la rata del conto Casa non è pagata da un acquisto omonimo su Ufficio; senza conto vale il principale', async () => {
+    const c = await guest();
+    const casa = await acc(c, 'Casa 319', 'EUR', 500);
+    const ufficio = await acc(c, 'Ufficio 319', 'EUR', 500);
+    await rata(c, 'Cinema Faro', 50, { account_id: casa });
+    await c.post('/api/transactions', { amount: 50, currency: 'EUR', merchant: 'Cinema Faro', account_id: ufficio, occurred_at: `${local()} 08:00:00` });
+    expect((await subs(c)).find((r) => r.merchant === 'Cinema Faro').state).not.toBe('paid');
+    await cron();
+    const b = await balances(c);
+    expect([b['Casa 319'], b['Ufficio 319']]).toEqual([450_000, 450_000]);
+  });
+  it('320 · rata automatica con la prima data due giorni fa e nessuno storico: la pagina la dà da pagare a quella data', async () => {
+    const c = await guest();
+    await rata(c, 'Corso 320', 70, { next_date: local(-2) });
+    const r = (await subs(c)).find((x) => x.merchant === 'Corso 320');
+    expect(r.next_date).toBe(local(-2));
+  });
+  it('335 · un pagamento con il nome esatto di un altro abbonamento non sostituisce la rata di un nome simile', async () => {
+    const c = await guest();
+    const conto = await acc(c, 'Conto 335', 'EUR', 500);
+    await rata(c, 'Netflix', 12, { account_id: conto, auto_add: false });
+    await rata(c, 'Netflix Kids', 12, { account_id: conto });
+    await cron();
+    await c.post('/api/transactions', { amount: 12, currency: 'EUR', merchant: 'Netflix', account_id: conto, occurred_at: `${local()} 12:00:00` });
+    expect((await live(c)).map((t) => t.merchant).sort()).toEqual(['Netflix', 'Netflix Kids']);
+  });
+  it('337 · unendo i nomi resta la rata confermata, anche se il nome scelto era quello di una proposta scartata', async () => {
+    const c = await guest();
+    await rata(c, 'Fibra Casa', 30);
+    await c.post('/api/recurring', { merchant: 'FIBRA CASA SPA', period: 'month', every: 1, amount_eur: -30_000, status: 'dismissed' });
+    await c.post('/api/merchants/merge', { into: 'FIBRA CASA SPA', names: ['Fibra Casa', 'FIBRA CASA SPA'] });
+    const left = (await c.get(`/api/recurring?today=${local()}`)).json.confirmed as any[];
+    expect(left.map((r) => [r.merchant, r.auto_add])).toEqual([['FIBRA CASA SPA', 1]]);
+  });
+  it('343 · «Sì» al rinnovo non unisce i nomi per sempre se un pagamento con quel nome era stato rifiutato', async () => {
+    const c = await guest();
+    await rata(c, 'Palazzo Sport', 40, { auto_add: false });
+    const no = (await c.post('/api/transactions', { amount: 40, currency: 'EUR', merchant: 'PALAZZO SPORT SRL', occurred_at: `${local(-20)} 08:00:00` })).json.id;
+    const yes = (await c.post('/api/transactions', { amount: 40, currency: 'EUR', merchant: 'PALAZZO SPORT SRL', occurred_at: `${local()} 08:00:00` })).json.id;
+    const rec = (await subs(c)).find((r) => r.merchant === 'Palazzo Sport');
+    await c.post(`/api/recurring/${rec.id}/link`, { tx_id: no, answer: 'no' });
+    await c.post(`/api/recurring/${rec.id}/link`, { tx_id: yes, answer: 'yes' });
+    expect((await c.get('/api/merchants')).json.aliases).toEqual([]);
+  });
+});
+
+describe('verifica 3 dic (6) · giroconti e spese divise', () => {
+  it('338 · cambiare solo l’ora di un giroconto −65/+70 € tiene i due cambi salvati', async () => {
+    const c = await guest();
+    const a = await acc(c, 'SGD A 338', 'SGD', 0);
+    const b = await acc(c, 'SGD B 338', 'SGD', 0);
+    expect((await c.post('/api/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 })).status).toBe(200);
+    const leg = (id: string, account: string, amount: number, eur: number) => ({
+      id, type: 'transfer', account_id: account, amount, currency: 'SGD', amount_eur: eur, fx_rate: eur / amount, fx_date: '2026-11-20', occurred_at: '2026-11-20T10:00:00+08:00',
+      occurred_utc: '2026-11-20T02:00:00Z', source: 'manual', status: 'confirmed', transfer_group: 'g338', created_at: '2026-11-20T02:00:00Z', updated_at: '2026-11-20T02:00:00Z',
+    });
+    expect((await c.post('/api/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: [leg('t338-out', a, -100_000, -65_000), leg('t338-in', b, 100_000, 70_000)], maps: {} })).status).toBe(200);
+    const out = (await items(c)).find((t) => t.amount === -100_000);
+    expect((await c.put(`/api/transactions/${out.id}`, { occurred_at: '2026-11-20 11:30:00' })).status).toBe(200);
+    expect((await items(c)).map((t) => t.amount_eur).sort((x, y) => x - y)).toEqual([-65_000, 70_000]);
+  });
+  it('339 · eliminando insieme le ultime due quote di più ricevute ogni copia torna una spesa a sé', async () => {
+    const c = await guest();
+    const p = await phone(c);
+    const n = 6;
+    for (let i = 0; i < n; i++) {
+      for (const m of ['00', '03']) await c.post(p, { title: 'Banca', text: `Hai pagato 138,00 EUR presso Mobili ${i}`, posted_at: `${local()}T1${i}:${m}:00+08:00` });
+    }
+    const heads = (await items(c)).filter((t) => !t.duplicate_of);
+    const parts = (await Promise.all(heads.map((h) => c.post(`/api/transactions/${h.id}/split`, { parts: [{ amount: 100 }, { amount: 38 }] })))).flatMap((r) => r.json.ids as string[]);
+    await Promise.all(parts.map((id) => c.del(`/api/transactions/${id}`)));
+    const left = await items(c);
+    expect(left.map((t) => [t.amount, t.duplicate_of ?? null])).toEqual(Array(n).fill([-138_000, null]));
+  });
+  it.each([0, 1])('347 · riunendo le quote il campione della carta (quota %i) non resta sulla spesa intera né su una riga tolta', async (k) => {
+    const c = await guest();
+    const t = (await c.post('/api/transactions', { amount: 100, currency: 'SGD', merchant: 'Negozio 347', occurred_at: `${local()} 10:00:00` })).json.id;
+    await c.put(`/api/transactions/${t}`, { card: 'Visa 347' });
+    const ids = (await c.post(`/api/transactions/${t}/split`, { parts: [{ amount: 60 }, { amount: 40 }] })).json.ids as string[];
+    expect((await c.post('/api/cards/calibrate', { tx_id: ids[k], charged: k ? 27.3 : 40.95, currency: 'EUR' })).status).toBe(200);
+    expect((await c.post(`/api/transactions/${ids[0]}/unsplit`)).status).toBe(200);
+    expect((await c.get(`/api/transactions/${ids[0]}`)).json.card_fx?.sample_tx_id ?? null).toBeNull();
+  });
+  it('346 · un importo ambiguo non si chiude dividendolo; la correzione esplicita dell’importo lo chiude', async () => {
+    const c = await guest();
+    const p = await phone(c);
+    await c.post(p, { title: 'Banca', text: 'Pembayaran 1.234 EUR di Toko Kayu berhasil', posted_at: `${local()}T10:00:00+08:00` });
+    const t = (await items(c))[0];
+    expect(t.review_reason).toContain('Separatore ambiguo');
+    const k = await own(c);
+    expect((await c.post(`/api/transactions/${t.id}/split`, { parts: [{ amount: 1233, category_id: k.cat_home }, { amount: 1, category_id: k.cat_home }] })).status).toBe(400);
+    await c.put(`/api/transactions/${t.id}`, { amount: 1.23 });
+    await c.post(`/api/transactions/${t.id}/confirm`, { category_id: k.cat_home });
+    const after = (await items(c))[0];
+    expect([after.status, after.review_reason ?? null]).toEqual(['confirmed', null]);
+  });
+});
+
+describe('verifica 3 dic (6) · categorie e conti da rivedere', () => {
+  it('341 · scegliere solo la categoria non approva il conto archiviato di ripiego', async () => {
+    const c = await guest();
+    const vecchio = await acc(c, 'Vecchio 341', 'EUR', 0);
+    await c.post('/api/rules', { name: 'Bar 341', definition: { conditions: [{ field: 'merchant', op: 'equals', value: 'Bar 341' }], actions: { account_id: vecchio } } });
+    await c.put(`/api/accounts/${vecchio}`, { archived: true });
+    const id = (await c.post('/api/transactions', { amount: 60, currency: 'EUR', merchant: 'Bar 341' })).json.id;
+    const k = await own(c);
+    await c.post(`/api/transactions/${id}/confirm`, { category_id: k.cat_home });
+    await c.post('/api/transactions/recategorize', { merchant: 'Bar 341', category_id: k.cat_home });
+    const t = (await c.get(`/api/transactions/${id}`)).json;
+    expect([t.status, t.review_reason]).toEqual(['review', expect.stringContaining('archiviato')]);
+  });
+  it('348 · una regola predefinita non dà a un rimborso una categoria di spesa', async () => {
+    const c = await guest();
+    const id = (await c.post('/api/transactions', { type: 'income', amount: 12, currency: 'EUR', merchant: 'Spotify' })).json.id;
+    const t = (await c.get(`/api/transactions/${id}`)).json;
+    const cats = (await c.get('/api/bootstrap')).json.categories as any[];
+    const kind = cats.find((x) => x.id === t.category_id)?.kind ?? null;
+    expect(kind === null || kind === 'income').toBe(true);
+  });
+  it('349 · separare «Emporio%20Isola» toglie quel nome e non «Emporio Isola»', async () => {
+    const c = await guest();
+    await c.post('/api/merchants/merge', { into: 'Negozio A', names: ['Emporio%20Isola'] });
+    await c.post('/api/merchants/merge', { into: 'Negozio B', names: ['Emporio Isola'] });
+    expect((await c.del(`/api/merchants/alias/${encodeURIComponent('emporio%20isola')}`)).json.deleted).toBe(1);
+    expect((await c.get('/api/merchants')).json.aliases.map((a: any) => a.alias)).toEqual(['emporio isola']);
+  });
+});
+
+describe('verifica 3 dic (6) · paesi e viaggi', () => {
+  it('328 · due viaggi omonimi negli stessi giorni in paesi diversi restano due', async () => {
+    const c = await guest();
+    await c.post('/api/trips', { name: 'Sopralluogo', start_date: local(), end_date: local(), country: 'TH' });
+    await c.post('/api/trips', { name: 'Sopralluogo', start_date: local(), end_date: local(), country: 'MY' });
+    expect((await c.get('/api/trips')).json.items.map((t: any) => t.country).sort()).toEqual(['MY', 'TH']);
+  });
+  it('345 · una spesa divisa in tre categorie è un pagamento solo, non un soggiorno', async () => {
+    const c = await guest();
+    for (let i = 1; i <= 4; i++) await c.post('/api/transactions', { amount: 10, currency: 'EUR', merchant: `Bar ${i}`, occurred_at: `${local(-10 - i)} 10:00:00` });
+    const t = (await c.post('/api/transactions', { amount: 90, currency: 'SGD', merchant: 'Hawker 345', occurred_at: `${local(-2)} 12:00:00`, country: 'SG' })).json.id;
+    await c.put(`/api/transactions/${t}`, { country: 'SG' });
+    await c.post(`/api/transactions/${t}/split`, { parts: [{ amount: 30 }, { amount: 25 }, { amount: 35 }] });
+    const sg = (await c.get(`/api/stats/countries?from=${local(-30)}&to=${local(1)}`)).json.countries.find((x: any) => x.country === 'SG');
+    expect([sg.count, sg.stays]).toEqual([1, []]);
+  });
+});
+
+describe('verifica 3 dic (6) · regole sullo storico (331)', () => {
+  it('una regola che cambia solo la natura la applica anche allo storico', async () => {
+    const c = await guest();
+    const id = (await c.post('/api/transactions', { amount: 20, currency: 'EUR', merchant: 'Libreria 331', nature: 'need' })).json.id;
+    const r = (await c.post('/api/rules', { name: 'Libreria 331', definition: { conditions: [{ field: 'merchant', op: 'equals', value: 'Libreria 331' }], actions: { nature: 'want' } } })).json;
+    const rule = (await c.get('/api/rules')).json.items.find((x: any) => x.id === r.id);
+    for (let after: number | null = 0; after != null;) after = (await c.post(`/api/rules/${r.id}/apply`, { after, version: rule.updated_at })).json.next;
+    expect((await c.get(`/api/transactions/${id}`)).json.nature).toBe('want');
+  });
+});
+
+describe('verifica 3 dic (6) · unione di archivi (315, 333)', () => {
+  it.each(['unione', 'backup'])('329 · stessa ricevuta (stesso RRN) nei due profili, %s: un addebito da 80 € (420 €); ricevute diverse restano due', async (way) => {
+    const text = (rrn: string) => `Hai pagato 80,00 EUR presso Elettronica Nord. RRN ${rrn}`;
+    const owner = await guest();
+    const email = `v6-329-${way}-${Date.now()}@example.com`;
+    expect((await owner.post('/api/register', { email, password: 'password-329-ok', choice: 'keep' })).status).toBe(201);
+    const conto = await acc(owner, 'Banca 329', 'EUR', 500);
+    await owner.put(`/api/accounts/${conto}`, { is_default: true });
+    const po = await phone(owner);
+    await owner.post(po, { title: 'Banca', text: text('329000111222'), posted_at: `${local()}T10:00:00+08:00` });
+    const g = await guest();
+    const pg = await phone(g);
+    await g.post(pg, { title: 'Banca', text: text('329000111222'), posted_at: `${local()}T10:05:00+08:00` });
+    await g.post(pg, { title: 'Banca', text: text('329999888777'), posted_at: `${local()}T11:00:00+08:00` });
+    if (way === 'unione') expect((await g.post('/api/login', { email, password: 'password-329-ok', choice: 'merge' })).status).toBe(200);
+    else await addFile(owner, await exportFile(g));
+    const who = way === 'unione' ? g : owner;
+    expect((await live(who)).map((t) => t.amount)).toEqual([-80_000, -80_000]);
+  });
+  it('315 · un conto archiviato omonimo non assorbe il conto attivo del file', async () => {
+    const a = await guest();
+    await acc(a, 'Fondo viaggi', 'EUR', 500);
+    const b = await guest();
+    const old = await acc(b, 'Fondo viaggi', 'EUR', 0);
+    await b.put(`/api/accounts/${old}`, { archived: true });
+    await addFile(b, await exportFile(a));
+    expect((await balances(b))['Fondo viaggi']).toBe(500_000);
+  });
+  it('333 · la spesa è intera nell’account e divisa nel file: aggiungendo il file resta un pagamento da 100 €', async () => {
+    const a = await guest();
+    const t = (await a.post('/api/transactions', { amount: 100, currency: 'EUR', merchant: 'Ottica 333', occurred_at: `${local()} 10:00:00` })).json.id;
+    const intero = await exportFile(a);
+    await a.post(`/api/transactions/${t}/split`, { parts: [{ amount: 60 }, { amount: 40 }] });
+    const diviso = await exportFile(a);
+    // Come «Sostituisci» col primo file: lo stesso id, la spesa di nuovo intera e la quota da 40 € che non c'è più.
+    expect((await a.post('/api/account/wipe-transactions', { confirm: 'SVUOTA' })).status).toBe(200);
+    await addFile(a, intero);
+    await addFile(a, diviso);
+    expect((await live(a)).reduce((s, x) => s + x.amount_eur, 0)).toBe(-100_000);
+  });
+});

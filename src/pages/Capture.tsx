@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { suggestPattern } from '../../shared/notification';
 import { api } from '../api';
 import { Icon } from '../icons';
-import { buildMacro } from '../../shared/macrodroid';
+import { buildMacros } from '../../shared/macrodroid';
 import { useApi, useStore } from '../store';
 import { CardSheet, ErrorBox, Loading, TopBar } from '../ui';
 import { relativeTime } from '../util';
 
-interface Device { id: string; name: string; platform: string; method: string; token_hint: string; last_seen_at: string | null; last_capture_at: string | null; client_version: string | null }
+interface Device { id: string; name: string; platform: string; method: string; token_hint: string; created_at?: string | null; last_seen_at: string | null; last_capture_at: string | null; client_version: string | null }
 
 /** Versione del comando iPhone servito a /ledgy.shortcut (uguale a VERSION in tools/shortcut/build_shortcut.py). */
 const SHORTCUT_VERSION = 7;
@@ -20,6 +20,9 @@ export function Capture() {
   const store = useStore();
   const devices = useApi<{ items: Device[] }>('/capture/devices');
   const captures = useApi<{ items: Capture[] }>('/capture/captures?limit=30');
+  // Il riepilogo delle ultime 24 ore si conta sul server: l'elenco qui sotto mostra solo le ultime 30 (caso 324).
+  const [since] = useState(() => new Date(Date.now() - 86400_000).toISOString());
+  const summary = useApi<{ total: number; created: number; review: number }>(`/capture/summary?since=${encodeURIComponent(since)}`, [captures.data]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [cardFor, setCardFor] = useState<Capture | null>(null);
   const parsers = useApi<{ items: Parser[] }>('/capture/parsers');
@@ -88,7 +91,7 @@ export function Capture() {
       <TopBar backTo="/altro" />
       <div className="stack" style={{ gap: 4 }}>
         <h1 className="page-title">Cattura automatica</h1>
-        <p className="lead">Ultime 24 ore: {todayCaptures.length} notifiche, {todayCaptures.filter((c) => c.status === 'created').length} salvate da sole, {todayCaptures.filter((c) => c.status === 'review').length} da rivedere.</p>
+        <p className="lead">Ultime 24 ore: {summary.data?.total ?? todayCaptures.length} notifiche, {summary.data?.created ?? todayCaptures.filter((c) => c.status === 'created').length} salvate da sole, {summary.data?.review ?? todayCaptures.filter((c) => c.status === 'review').length} da rivedere.</p>
       </div>
       <ErrorBox error={error ?? devices.error} />
 
@@ -139,13 +142,17 @@ export function Capture() {
       <section className="card">
         <h2 className="h2">Dispositivi</h2>
         {!devices.data ? <Loading /> : !devices.data.items.length ? <p className="muted" style={{ margin: 0 }}>Nessun telefono collegato.</p> : devices.data.items.map((d) => {
-          const stale = !d.last_seen_at || Date.now() - Date.parse(d.last_seen_at) > 26 * 3600_000;
+          // Mai arrivato un segnale: appena collegato è «in attesa del primo segnale», non una cattura ferma (caso 325).
+          const created = d.created_at ? Date.parse(d.created_at) : 0;
+          const waiting = !d.last_seen_at && Date.now() - created <= 26 * 3600_000;
+          const stale = !waiting && (!d.last_seen_at || Date.now() - Date.parse(d.last_seen_at) > 26 * 3600_000);
           return (
             <div key={d.id} className="row" style={stale ? { background: 'var(--warn-soft)', borderRadius: 14, padding: 10, margin: '0 -4px' } : undefined}>
               <span className={`dot ${stale ? 'warn' : ''}`} />
               <div className="grow stack" style={{ gap: 2, fontSize: 14 }}>
                 <b>{d.name}</b>
                 <span className="muted">{d.method === 'shortcut' ? `Comandi${d.client_version ? ` v${d.client_version}` : ''}` : 'MacroDroid'} · segnale {relativeTime(d.last_seen_at)} · ultima spesa {relativeTime(d.last_capture_at)}</span>
+                {waiting && <span className="muted">In attesa del primo segnale: {d.method === 'shortcut' ? 'avvia il comando Ledgy una volta a mano e rispondi «Consenti sempre».' : 'importa la macro in MacroDroid e attivala.'}</span>}
                 {stale && <span style={{ color: 'var(--warn)' }}>{d.method === 'shortcut'
                   ? 'Nessun segnale da oltre un giorno: avvia il comando Ledgy una volta a mano e rispondi «Consenti sempre» (internet e file della coda); controlla che le automazioni eseguano ancora «Ledgy».'
                   : 'Nessun segnale da oltre un giorno: controlla il risparmio batteria.'}</span>}
@@ -225,41 +232,46 @@ function IosSteps({ url, hasShortcut }: { url: string; hasShortcut: boolean }) {
   );
 }
 
-function downloadMacro(url: string) {
-  const blob = new Blob([buildMacro(url)], { type: 'application/octet-stream' });
+function downloadFile(name: string, text: string) {
+  const blob = new Blob([text], { type: 'application/octet-stream' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'Ledgy.macro';
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
+/** Le due macro MD2 (shared/macrodroid.ts): prima l'invio, con l'indirizzo dentro, poi il salvataggio che lo richiama per nome. */
 function AndroidSteps({ url }: { url: string }) {
+  const files = useMemo(() => buildMacros(url), [url]);
   return (
     <div className="stack" style={{ gap: 10 }}>
-      <button className="btn primary" onClick={() => downloadMacro(url)}><Icon name="download" size={18} />Scarica la macro per MacroDroid</button>
+      <ol style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 10, fontSize: 14 }}>
+        <li>Installa <b>MacroDroid</b> dal Play Store e concedigli l'<b>accesso alle notifiche</b>. Basta la versione gratuita (fino a 5 macro).</li>
+        <li>
+          <button className="btn primary" onClick={() => downloadFile('02 - Ledgy invia coda MD2.macro', files.send)}><Icon name="download" size={18} />Scarica «Invia coda»</button>
+          <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>Aprila con MacroDroid (oppure Esporta/Importa › Importa) e salvala <b>per prima</b>. Ha già dentro l'indirizzo di questo telefono: non cambiarle il nome.</div>
+        </li>
+        <li>
+          <button className="btn primary" onClick={() => downloadFile('01 - Ledgy salva spese MD2.macro', files.save)}><Icon name="download" size={18} />Scarica «Salva spese»</button>
+          <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>Aprila e salvala, accettando anche il blocco «Ledgy · Conserva una notifica MD2» quando MacroDroid lo propone. Ascolta Revolut, Wise, Jago, SeaBank, BCA, Grab, Gojek e Google Wallet: tieni solo le app che usi (tocca il trigger).</div>
+        </li>
+        <li>Controlla che le due macro siano attive e senza triangoli gialli, poi fai un pagamento o aspetta una notifica: deve comparire qui sotto in «Ultime richieste dal telefono».</li>
+      </ol>
       <span className="muted" style={{ fontSize: 13 }}>
-        La macro ha già dentro l'indirizzo di questo telefono. Aprila con MacroDroid (oppure MacroDroid › Esporta/Importa › Importa) e salvala.
-        Ascolta Revolut, Wise, Jago, SeaBank, BCA, Grab, Gojek e Google Wallet: aggiungi o togli app toccando il trigger. Prova nuova: se l'importazione non va, segui i passi qui sotto.
+        Ogni notifica si salva prima nel telefono e parte subito; senza rete resta lì e parte da sola quando la rete torna (o entro 15 minuti), con la sua ora.
+        Non usare «Cancella dati» di MacroDroid mentre ci sono spese in attesa.
       </span>
-      <span className="muted" style={{ fontSize: 13 }}>Batteria: togli MacroDroid dall'ottimizzazione batteria (Xiaomi: Avvio automatico e “Nessuna restrizione”; Samsung: “App mai in sospensione”).</span>
+      <span className="muted" style={{ fontSize: 13 }}>Batteria: togli MacroDroid dall'ottimizzazione batteria (Xiaomi: Avvio automatico e «Nessuna restrizione»; Samsung: «App mai in sospensione»). Se Android chiude MacroDroid, le notifiche arrivate in quel momento non si possono recuperare.</span>
       <details>
-        <summary className="muted" style={{ fontSize: 14, cursor: 'pointer' }}>Passi a mano</summary>
-        <AndroidManual url={url} />
+        <summary className="muted" style={{ fontSize: 14, cursor: 'pointer' }}>Il blocco non compare o la macro segna un errore</summary>
+        <ol style={{ margin: '8px 0 0', paddingLeft: 20, display: 'grid', gap: 8, fontSize: 14 }}>
+          <li>Guarda in MacroDroid › Blocchi di azioni se c'è «Ledgy · Conserva una notifica MD2». Se manca, <a href="#" onClick={(e) => { e.preventDefault(); downloadFile('Ledgy - Conserva una notifica MD2.ablock', files.block); }}>scarica il blocco</a>, aprilo con MacroDroid, controlla i quattro ingressi (pacchetto, titolo, testo, istante) e salvalo.</li>
+          <li>Poi <a href="#" onClick={(e) => { e.preventDefault(); downloadFile('01b - Ledgy salva spese MD2 (blocco separato).macro', files.saveSeparate); }}>scarica «Salva spese» senza blocco incluso</a> e importala al posto dell'altra. Tieni attiva una sola «Ledgy • Salva spese MD2».</li>
+          <li>Nella macro apri le due azioni: in «Blocco di azioni» scegli «Ledgy · Conserva una notifica MD2», in «Esegui macro» scegli «Ledgy • Invia coda MD2», e salva.</li>
+        </ol>
       </details>
     </div>
-  );
-}
-
-function AndroidManual({ url }: { url: string }) {
-  return (
-    <ol style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 8, fontSize: 14 }}>
-      <li>Installa <b>MacroDroid</b> dal Play Store e concedigli l'accesso alle notifiche.</li>
-      <li>Nuova macro “Ledgy spese”. Trigger: <b>Notifica → Notifica ricevuta</b>, seleziona le app di banca, contenuto qualsiasi.</li>
-      <li>Azione: <b>Web → Richiesta HTTP</b>. Metodo POST, URL: l'indirizzo copiato. Corpo come <b>parametri di modulo</b> (form): <code>app</code> = nome pacchetto app, <code>title</code> = titolo notifica, <code>text</code> = testo notifica (inseriscili con il pulsante “…” del testo magico). Attiva “Blocca azioni successive fino al completamento”.</li>
-      <li>Seconda macro “Ledgy segnale”: trigger <b>Giorno/ora</b> ogni giorno alle 09:00, azione Richiesta HTTP POST a <code>{url.slice(0, 30)}…/ping</code>.</li>
-      <li>Batteria: togli MacroDroid dall'ottimizzazione batteria. Xiaomi: Avvio automatico attivo e “Nessuna restrizione”. Samsung: aggiungilo alle “App mai in sospensione”. Bloccalo nelle app recenti.</li>
-    </ol>
   );
 }
 

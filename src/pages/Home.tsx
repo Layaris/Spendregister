@@ -119,6 +119,17 @@ export function Home() {
     if (unsent.length) void sendDismissed(unsent);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unsentKey]);
+  // Già nell'account: la copia del browser non serve più. Se restasse, dopo un ripristino del backup la Home la
+  // rimanderebbe e l'avviso del file sparirebbe di nuovo (caso 323).
+  const serverKey = serverDismissed ? serverDismissed.join('|') : null;
+  useEffect(() => {
+    if (!serverDismissed) return;
+    const left = localDismissed.filter((k) => !serverDismissed.includes(k));
+    if (left.length === localDismissed.length) return;
+    setLocalDismissed(left);
+    try { if (left.length) localStorage.setItem(dismissKey, JSON.stringify(left)); else localStorage.removeItem(dismissKey); } catch { /* ignora */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverKey, localDismissed.join('|')]);
   const alertList = insights.data?.alerts.filter((a) => !dismissed.has(a.id)) ?? [];
   const alertCount = alertList.length;
   const recent = useApi<{ items: Tx[] }>('/transactions?limit=5', [store.review_count]);

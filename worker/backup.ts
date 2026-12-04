@@ -3,6 +3,7 @@
 // legge nel browser, il server lavora su pochi righi alla volta.
 // Sicurezza tra account: l'import non sovrascrive mai righe esistenti. Se un id del file appartiene
 // già a un altro account, la riga riceve un id nuovo (id~account) e i riferimenti seguono lo stesso cambio.
+import { markReceiptTwins } from './capture';
 import { Hono } from 'hono';
 import { addDismissed } from '../shared/insights';
 import { KEY_COLUMN, PAIR_KEY, sameValue } from '../shared/restore';
@@ -450,12 +451,14 @@ async function importChunk(c: AppContext): Promise<Response> {
     // Abbinamento con ciò che l'account ha già: per id e, in "aggiungi", per nome (e categoria madre).
     // Categorie: anche il tipo fa parte del nome (caso 302: «Consulenza» di entrata e «Consulenza» di spesa restano due).
     const existing = (await db.prepare(table === 'categories' ? "SELECT id, name, COALESCE(parent_id, '') || '|' || kind AS parent_id FROM categories WHERE user_id = ?"
-      : table === 'accounts' ? 'SELECT id, name, currency AS parent_id FROM accounts WHERE user_id = ?' : `SELECT id, name FROM ${table} WHERE user_id = ?`)
-      .bind(u).all<{ id: string; name: string; parent_id?: string | null }>()).results;
+      : table === 'accounts' ? 'SELECT id, name, currency AS parent_id, archived FROM accounts WHERE user_id = ?' : `SELECT id, name FROM ${table} WHERE user_id = ?`)
+      .bind(u).all<{ id: string; name: string; parent_id?: string | null; archived?: number }>()).results;
     const byId = new Set(existing.map((e) => e.id));
     // Un conto si riconosce per nome solo con la stessa valuta (caso 89: "Viaggio" in SGD non è "Viaggio" in EUR).
     const key = (name: unknown, parent: unknown) => `${String(name).trim().toLocaleLowerCase()}|${parent ?? ''}`;
-    const byName = new Map(existing.map((e) => [key(e.name, e.parent_id ?? null), e.id]));
+    const byName = new Map(existing.filter((e) => !e.archived).map((e) => [key(e.name, e.parent_id ?? null), e.id]));
+    // Un conto archiviato si abbina per nome solo a un conto archiviato del file: un conto attivo non finisce nell'archivio (caso 315).
+    const archivedByName = new Map(existing.filter((e) => e.archived).map((e) => [key(e.name, e.parent_id ?? null), e.id]));
     // Due conti diversi del file con lo stesso nome restano due conti: un conto dell'account si abbina a uno solo e un
     // conto appena aggiunto dal file non si abbina più per nome (caso 202: 90 € e 180 € diventavano un conto da 70 €).
     // Anche quelli presi nei blocchi precedenti dello stesso file (caso 291: i due omonimi in blocchi diversi diventavano
@@ -466,7 +469,7 @@ async function importChunk(c: AppContext): Promise<Response> {
       const id = tr(original)!;
       const parent = parentTr && r.parent_id ? (map[String(r.parent_id)] ?? parentTr(r.parent_id)) : table === 'accounts' ? String(r.currency ?? 'EUR').toUpperCase() : null;
       const nameParent = table === 'categories' ? `${parent ?? ''}|${r.kind ?? 'expense'}` : parent;
-      const named = merge ? byName.get(key(r.name, nameParent)) : undefined;
+      const named = merge ? (table === 'accounts' && r.archived ? archivedByName.get(key(r.name, nameParent)) : undefined) ?? byName.get(key(r.name, nameParent)) : undefined;
       const found = byId.has(id) ? id : named && !(table === 'accounts' && claimed.has(named)) ? named : undefined;
       if (found) { map[original] = found; claimed.add(found); skipped++; continue; }
       toInsert.push({ ...r, id, ...(table === 'categories' ? { parent_id: parent } : {}) });
@@ -542,6 +545,22 @@ async function importChunk(c: AppContext): Promise<Response> {
     }));
     if (merge) {
       const skip = new Set(rows.filter(partOfKnown).map((r) => id(r.id)));
+      // Quota di una spesa divisa il cui originale (stesso id) l'account ha già intero: il pagamento è già
+      // contato, la quota non si aggiunge (caso 333: dopo un backup intero, quello diviso aggiungeva 40 € a 100 €).
+      const heads = [...new Set(out.filter((r) => r.split_group != null && r.split_group !== r.id).map((r) => String(r.split_group)))];
+      const have = new Set<string>();
+      for (let i = 0; i < heads.length; i += 90) {
+        const part = heads.slice(i, i + 90);
+        // Intero nell'account (non diviso): un originale scritto da un blocco precedente di questo stesso file è già diviso.
+        for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND split_group IS NULL AND deleted_at IS NULL AND id IN (${part.map(() => '?').join(',')})`).bind(u, ...part).all<{ id: string }>()).results) have.add(r.id);
+      }
+      const ownIds = new Set(out.map((r) => String(r.id)));
+      const existing = new Set<string>();
+      for (let i = 0; i < ownIds.size; i += 90) {
+        const part = [...ownIds].slice(i, i + 90);
+        for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND id IN (${part.map(() => '?').join(',')})`).bind(u, ...part).all<{ id: string }>()).results) existing.add(r.id);
+      }
+      for (const r of out) if (r.split_group != null && r.split_group !== r.id && have.has(String(r.split_group)) && !existing.has(String(r.id))) skip.add(String(r.id));
       const inserted = await insertAll(db, table, cols, (await keepRefs(db, u, out)).filter((r) => !known.has(String(r.external_id ?? '')) && !skip.has(String(r.id))), u);
       return c.json({ inserted, skipped: out.length - inserted, map: txMap });
     }
@@ -563,10 +582,14 @@ async function importChunk(c: AppContext): Promise<Response> {
     const cat = await catTr(rows.map((r) => r.category_id));
     const acc = await accTr(rows.map((r) => r.account_id));
     const cats = new Set((await db.prepare('SELECT id FROM categories WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
-    out = rows.map((r) => {
+    // I «No» a «È il rinnovo di…?» puntano a movimenti: con gli id tradotti come i movimenti, se no la domanda torna (caso 321).
+    const lists = rows.map((r) => idList(r.rejected_tx));
+    const txId = await translator(db, 'transactions', lists.flatMap((l) => (l ? JSON.parse(l) as string[] : [])), u, maps.transactions);
+    out = rows.map((r, i) => {
       const cid = cat(r.category_id);
+      const no = lists[i] ? JSON.stringify((JSON.parse(lists[i]!) as string[]).map((x) => txId(x) ?? x)) : null;
       return { ...r, id: id(r.id), category_id: cid && cats.has(cid) ? cid : null, every: Number(r.every) >= 1 ? Number(r.every) : 1, auto_add: r.auto_add ? 1 : 0, account_id: acc(r.account_id),
-        created_at: r.created_at ?? nowIso(), updated_at: r.updated_at ?? nowIso(), rejected_tx: idList(r.rejected_tx) };
+        created_at: r.created_at ?? nowIso(), updated_at: r.updated_at ?? nowIso(), rejected_tx: no };
     });
   } else if (table === 'trip_items') {
     // Solo se viaggio e movimento esistono e sono dell'account.
@@ -620,5 +643,8 @@ async function importChunk(c: AppContext): Promise<Response> {
   if (table === 'transactions' || table === 'favorites' || table === 'capture_sources') out = await keepRefs(db, u, out);
   if (restore) return c.json(await upsertAll(c.env, db, table, cols, out, u));
   const inserted = await insertAll(db, table, cols, out, u);
+  // «Aggiungi» con una ricevuta che l'account ha già (stessa impronta, movimento diverso): la copia è un possibile
+  // doppione, come alla cattura (caso 329).
+  if (table === 'captures' && inserted) await markReceiptTwins(db, u);
   return c.json({ inserted, skipped: out.length - inserted });
 }

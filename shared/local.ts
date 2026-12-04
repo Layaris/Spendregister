@@ -672,7 +672,8 @@ export class LocalDb {
     const replaced = this.period(shift(today, -REPLACED_DAYS), null)
       .filter((t) => t.source === 'recurring' && t.deleted_at != null && t.note === REPLACED_NOTE)
       .map((t) => ({ external_id: t.external_id ?? null, day: t.occurred_at.slice(0, 10) }));
-    return recurringView(saved, groupOccurrences(rows), groupOccurrences(mine), today, replaced);
+    const main = this.rows('accounts').filter((a) => !a.archived).sort((a, b) => a.position - b.position || (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0))[0];
+    return recurringView(saved, groupOccurrences(rows), groupOccurrences(mine), today, replaced, main?.id ?? null);
   }
 
   // ---- /cards (worker/cards.ts) ----

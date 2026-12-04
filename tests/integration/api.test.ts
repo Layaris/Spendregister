@@ -2153,14 +2153,19 @@ describe('notifiche dell\'app installata', () => {
 });
 
 describe('MacroDroid', () => {
-  it('il corpo a righe della macro registra la spesa con app e titolo', async () => {
+  it('il corpo a righe della macro registra la spesa con app, titolo e ora; il reinvio è un doppione', async () => {
     const c = new Client('10.80.0.7');
     await c.post('/api/guest');
     const phone = (await c.post('/api/capture/devices', { name: 'Galaxy', platform: 'android', method: 'macrodroid' })).json.url.replace(BASE, '');
-    const r = await c.req('POST', phone, 'ledgy-md1\ncom.revolut.revolut\nRevolut\nPaid 55,600 IDR at Pepito "Canggu" & co', { 'content-type': 'text/plain' });
-    expect(r.json.status).toBe('created');
+    const body = 'ledgy-md2\ncom.revolut.revolut\nRevolut\n3d98b246-fd58-456e-8141-1c5b4a025f8a\n2026-12-03T17:51:31.856+08:00\nPaid 55,600 IDR at Pepito "Canggu" & co';
+    const r = await c.req('POST', phone, body, { 'content-type': 'text/plain; charset=utf-8' });
+    expect(r.json).toMatchObject({ status: 'created', capture_id: expect.stringMatching(/^cap_/) });
     const t = (await c.get('/api/transactions?limit=1')).json.items[0];
-    expect(t).toMatchObject({ amount: -55_600_000, currency: 'IDR', card: 'Revolut' });
+    expect(t).toMatchObject({ amount: -55_600_000, currency: 'IDR', card: 'Revolut', occurred_at: '2026-12-03T17:51:31+08:00' });
+    // La macro di invio cancella il file solo con questa risposta: stesso movimento, niente consegna in corso.
+    const again = await c.req('POST', phone, body, { 'content-type': 'text/plain; charset=utf-8' });
+    expect(again.json).toMatchObject({ status: 'duplicate', capture_id: r.json.capture_id, transaction_id: t.id });
+    expect(again.json.in_flight).toBeUndefined();
   });
 });
 

@@ -173,6 +173,8 @@ export interface Tx {
   place: string | null;
   /** Paese scelto a mano (vale per tutto il giorno); null = dove eri quel giorno, deciso da Ledgy. */
   country?: string | null;
+  /** Quote di una spesa divisa: lo stesso codice (id della prima). */
+  split_group?: string | null;
 }
 
 export interface CardFx { card: string; currency: string | null; markup_bp: number | null; sample_tx_id: string | null; sample_charged: number | null; updated_at: string }

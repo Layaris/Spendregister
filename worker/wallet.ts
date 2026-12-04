@@ -126,6 +126,7 @@ const TYPES: Record<string, string> = { Cash: 'cash', CreditCard: 'card', Curren
 
 /** 2. Crea i conti nuovi (e le etichette) e restituisce la corrispondenza Wallet → Ledgy dei conti. */
 walletApi.post('/start', async (c) => {
+  const startedAt = nowIso();
   const b = await body<{ accounts?: Array<{ id: string; name: string; currency: string; type?: string; target: string }>; labels?: string[] }>(c);
   const db = c.env.DB;
   const u = uid(c);
@@ -157,7 +158,15 @@ walletApi.post('/start', async (c) => {
       map[a.id] = own.id;
       // Si ricorda l'abbinamento: la prossima importazione propone lo stesso conto invece di crearne uno nuovo (caso 200).
       // Anche se il conto ne ha già uno: due conti di Wallet nello stesso conto si ricordano entrambi (caso 294).
-      if (!(await db.prepare("SELECT 1 FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ?").bind(u, `% wallet:${a.id} %`).first())) {
+      const linked = await db.prepare("SELECT id, name, archived FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ? ORDER BY archived, created_at LIMIT 1")
+        .bind(u, `% wallet:${a.id} %`).first<{ id: string; name: string; archived: number }>();
+      // Il conto di Wallet è già importato in un altro conto attivo: spostarlo qui lascerebbe là movimenti e saldo e
+      // l'allineamento conterebbe i soldi due volte (caso 312). Si chiede prima una scelta, senza toccare niente.
+      if (linked && linked.id !== own.id && !linked.archived) {
+        throw new HttpError(409, `«${a.name || 'Un conto di Wallet'}» è già importato in «${linked.name}». Scegli «${linked.name}» per aggiornarlo, oppure archivia «${linked.name}» prima di importarlo in un altro conto.`);
+      }
+      if (linked?.archived) stmts.push(db.prepare("UPDATE accounts SET external_id = NULLIF(TRIM(REPLACE(' ' || external_id || ' ', ?, ' ')), '') WHERE id = ? AND user_id = ?").bind(` wallet:${a.id} `, linked.id, u));
+      if (!linked || linked.archived) {
         stmts.push(db.prepare("UPDATE accounts SET external_id = TRIM(COALESCE(external_id, '') || ' ' || ?) WHERE id = ? AND user_id = ?").bind(`wallet:${a.id}`, own.id, u));
       }
     }
@@ -174,19 +183,19 @@ walletApi.post('/start', async (c) => {
     const row = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ? AND archived = 0 ORDER BY created_at LIMIT 1").bind(u, `% wallet:${wid} %`).first<{ id: string }>();
     if (row) map[wid] = row.id;
   }
-  return c.json({ accounts: map });
+  return c.json({ accounts: map, started_at: startedAt });
 });
 
 /** 3. Una pagina di movimenti (100): già importati (stesso id di Wallet) si saltano. */
 walletApi.post('/page', async (c) => {
-  const b = await body<{ token?: string; offset?: number; accounts?: Record<string, string>; categories?: Record<string, string>; before?: string | null }>(c);
+  const b = await body<{ token?: string; offset?: number; accounts?: Record<string, string>; categories?: Record<string, string>; before?: string | null; since?: string | null }>(c);
   const token = checkToken(b.token);
   const db = c.env.DB;
   const u = uid(c);
   const offset = Math.max(0, Math.floor(Number(b.offset) || 0));
-  let page: { records?: WalletRecord[]; nextOffset?: number };
+  let page: { records?: WalletRecord[]; nextOffset?: number; total?: number };
   try {
-    page = await records(c.env, token, { limit: PAGE, offset, sortBy: '+recordDate', convertTo: 'EUR' }, b.before);
+    page = await records(c.env, token, { limit: PAGE, offset, sortBy: '+recordDate', convertTo: 'EUR', withTotal: 'true' }, b.before);
   } catch (e) {
     return fail(c, e);
   }
@@ -205,10 +214,17 @@ walletApi.post('/page', async (c) => {
   // Già importati (stesso id di Wallet): si riconoscono prima di stimare le scritture (caso 103).
   const ext = (page.records ?? []).map((r) => `wallet:${r.id}`);
   const seen = new Set<string>();
+  // Importati in questa stessa importazione (tornando indietro di una pagina o rileggendo Wallet cambiato): non sono
+  // movimenti «che c'erano già» (caso 313: su un profilo vuoto ne dichiarava 90).
+  const thisRun = new Set<string>();
+  const since = typeof b.since === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(b.since) ? b.since : null;
   for (let i = 0; i < ext.length; i += 90) {
     const part = ext.slice(i, i + 90);
-    for (const r of (await db.prepare(`SELECT external_id FROM transactions WHERE user_id = ? AND external_id IN (${part.map(() => '?').join(',')})`).bind(u, ...part)
-      .all<{ external_id: string }>()).results) seen.add(r.external_id);
+    for (const r of (await db.prepare(`SELECT external_id, created_at FROM transactions WHERE user_id = ? AND external_id IN (${part.map(() => '?').join(',')})`).bind(u, ...part)
+      .all<{ external_id: string; created_at: string }>()).results) {
+      seen.add(r.external_id);
+      if (since && r.created_at >= since) thisRun.add(r.external_id);
+    }
   }
   const now = nowIso();
   const stmts: D1PreparedStatement[] = [];
@@ -228,7 +244,7 @@ walletApi.post('/page', async (c) => {
     const occurred = zonedIso(new Date(r.recordDate), tz);
     // "Fino al giorno X" nel fuso del bilancio: il giorno X è escluso per intero (caso 100).
     if (b.before && occurred.slice(0, 10) >= b.before) { skipped++; continue; }
-    if (seen.has(`wallet:${r.id}`)) { if (!reread) alreadyKnown++; continue; }
+    if (seen.has(`wallet:${r.id}`)) { if (!reread && !thisRun.has(`wallet:${r.id}`)) alreadyKnown++; continue; }
     // Il primo della pagina dovrebbe essere uno già letto (sovrapposizione): se è da importare, in Wallet sono spariti
     // più movimenti della sovrapposizione e qualcuno prima di lui può essere stato saltato (caso 293).
     if (i === 0 && offset > 0) firstNew = true;
@@ -269,7 +285,30 @@ walletApi.post('/page', async (c) => {
   // Se la sovrapposizione non è bastata si torna indietro di una pagina: i già importati si saltano dal codice, e alla
   // seconda passata il primo di questa pagina è già importato, quindi si va avanti.
   const next = firstNew ? Math.max(0, offset - PAGE) : page.nextOffset == null ? null : Math.max(offset + 1, page.nextOffset - OVERLAP);
-  return c.json({ imported, already: already + alreadyKnown, skipped, unmapped, next });
+  // Totale di Wallet adesso e codici letti: se Wallet cambia durante l'importazione l'app rilegge da capo e toglie ciò che
+  // questa importazione aveva preso e in Wallet non c'è più (caso 313).
+  return c.json({ imported, already: already + alreadyKnown, skipped, unmapped, next, total: page.total ?? null, ids: (page.records ?? []).map((r) => r.id) });
+});
+
+/**
+ * Dopo una rilettura completa di Wallet cambiato durante l'importazione: toglie i movimenti presi da questa importazione
+ * (creati da `since`) che in Wallet non ci sono più, così storico e saldo iniziale tornano come in Wallet (caso 313).
+ */
+walletApi.post('/prune', async (c) => {
+  const b = await body<{ since?: string; keep?: string[] }>(c);
+  if (typeof b.since !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(b.since) || !Array.isArray(b.keep)) bad('Dati mancanti');
+  const keep = new Set(b.keep.slice(0, 200_000).map((id) => `wallet:${String(id)}`));
+  const db = c.env.DB;
+  const u = uid(c);
+  const { results } = await db.prepare("SELECT id, external_id FROM transactions WHERE user_id = ? AND source = 'wallet' AND created_at >= ? AND deleted_at IS NULL AND external_id LIKE 'wallet:%'")
+    .bind(u, b.since).all<{ id: string; external_id: string }>();
+  const gone = results.filter((r) => !keep.has(r.external_id)).map((r) => r.id);
+  const now = nowIso();
+  for (let i = 0; i < gone.length; i += 90) {
+    const part = gone.slice(i, i + 90);
+    await db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND id IN (${part.map(() => '?').join(',')})`).bind(now, now, u, ...part).run();
+  }
+  return c.json({ removed: gone.length });
 });
 
 /** 4. Saldi come in Wallet: il saldo iniziale dei conti scelti si corregge perché il totale torni uguale. */

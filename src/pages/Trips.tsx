@@ -25,7 +25,8 @@ function TripForm({ initial, onSaved, onCancel }: { initial?: TripRow; onSaved: 
   const [end, setEnd] = useState(initial?.end_date ?? localDay());
   // Paese del viaggio: proposto dal nome o dal luogo («Bangkok» → Thailandia) finché non lo scegli tu.
   const [country, setCountry] = useState(initial?.country ?? '');
-  const [touched, setTouched] = useState(initial?.country != null);
+  // Un viaggio già salvato tiene il suo paese, anche «Nessuno»: modificare il luogo non lo cambia (caso 344).
+  const [touched, setTouched] = useState(!!initial);
   const shown = touched ? country : guessCountry(`${name} ${place}`) ?? '';
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

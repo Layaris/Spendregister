@@ -12,9 +12,9 @@ import { dailyPush, pushApi, pushPublicApi } from './push';
 import { pruneSyncLog, syncApi } from './sync';
 import { catalogApi } from './catalog';
 import { configureFixedRates } from './fx';
-import { body, HttpError, type AppEnv, type Env } from './lib';
+import { body, HttpError, nowIso, type AppEnv, type Env } from './lib';
 import { statsApi } from './stats';
-import { transactionsApi } from './transactions';
+import { transactionsApi, WIPED_CLIENT } from './transactions';
 import { walletApi } from './wallet';
 import { budgetsApi } from './budgets';
 import { tripsApi } from './trips';
@@ -97,8 +97,11 @@ priv.put('/password', async (c) => {
  * conti, carte imparate, lettori, telefoni collegati, preferiti, impostazioni e chiavi AI (per reimportare da Wallet).
  */
 priv.post('/account/wipe-transactions', async (c) => {
-  const b = await body<{ confirm?: string }>(c);
+  const b = await body<{ confirm?: string; discard?: string[] }>(c);
   if (b.confirm !== 'SVUOTA') return c.json({ error: 'Conferma mancante' }, 400);
+  // Spese che il telefono aveva in coda quando si è confermato: fanno parte del bilancio svuotato. Un invio partito prima
+  // e arrivato dopo lo svuotamento non le deve rimettere (caso 314): restano segnate come scartate (90 giorni).
+  const discard = [...new Set((Array.isArray(b.discard) ? b.discard : []).map(String).filter((x) => /^[A-Za-z0-9-]{8,64}$/.test(x)))].slice(0, 500);
   const db = c.env.DB;
   const u = c.get('userId');
   const counts = await db.prepare(`SELECT (SELECT COUNT(*) FROM transactions INDEXED BY tx_user_occurred WHERE user_id = ?1) AS all_tx,
@@ -120,6 +123,7 @@ priv.post('/account/wipe-transactions', async (c) => {
     db.prepare('DELETE FROM transactions WHERE user_id = ?').bind(u),
     db.prepare('DELETE FROM captures WHERE user_id = ?').bind(u),
     db.prepare('UPDATE devices SET last_capture_at = NULL WHERE user_id = ?').bind(u),
+    ...discard.map((id) => db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?)').bind(u, `${WIPED_CLIENT}${id}`, nowIso())),
   ]);
   await addWrites(c.env, estimate);
   return c.json({ ok: true, deleted: n, queued: queued?.n ?? 0 });

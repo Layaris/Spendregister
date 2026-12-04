@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { currencyDecimals, fromMilli, roundMilli, toMilli } from '../../shared/money';
+import { movedOccurredAt } from '../../shared/time';
 import { api, ApiError, isUnreachable, type Tx } from '../api';
 import { dropPending, enqueue, newClientId, pending } from '../outbox';
 import { Icon } from '../icons';
@@ -155,7 +156,11 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     // Correggendo una spesa in attesa senza toccare la data resta l'istante originale col suo fuso (caso 250: dopo un
     // viaggio le 00:30 di Guangzhou diventavano le 00:30 di Londra, otto ore dopo).
     const keepWhen = held && typeof hj.occurred_at === 'string' && when === hj.occurred_at.slice(0, 16);
-    const movement = { ...json, occurred_at: keepWhen ? String(hj.occurred_at) : localIso(new Date(when)) };
+    // Cambiati solo i minuti di una spesa in attesa nata in un altro fuso: resta nel suo fuso (caso 351: le 00:35 di
+    // Guangzhou corrette da Londra diventavano le 00:35 di Londra). Nel fuso del telefono vale l'ora legale del giorno.
+    const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const heldWhen = held && typeof hj.occurred_at === 'string' && /[+-]\d{2}:\d{2}$|Z$/.test(hj.occurred_at) ? movedOccurredAt(hj.occurred_at, when, deviceZone) : null;
+    const movement = { ...json, occurred_at: keepWhen ? String(hj.occurred_at) : heldWhen ?? localIso(new Date(when)) };
     let result: { id: string; repeated?: boolean; replaced_auto?: boolean };
     try {
       result = await api('/transactions', { method: 'POST', json: { ...movement, client_id: clientId } });

@@ -146,6 +146,16 @@ export function queueEdit(id: string, patch: Record<string, unknown>) {
   const next = { id, patch: { ...(old?.patch ?? {}), ...patch }, owner: old?.owner ?? owner ?? undefined, at: new Date().toISOString() };
   return writeEdits([...list.filter((e) => e.id !== id), next]);
 }
+/** Toglie un campo dalla modifica in attesa: il testo è tornato quello del server, non deve partire niente (caso 350). */
+export function dropEditField(id: string, key: string) {
+  const list = pendingEdits();
+  const old = list.find((e) => e.id === id && (!e.owner || e.owner === owner));
+  if (!old || !(key in old.patch)) return false;
+  const patch = { ...old.patch };
+  delete patch[key];
+  const rest = list.filter((e) => e !== old);
+  return writeEdits(Object.keys(patch).length ? [...rest, { ...old, patch, at: new Date().toISOString() }] : rest);
+}
 export const editFor = (id: string) => pendingEdits().find((e) => e.id === id && (!e.owner || e.owner === owner))?.patch ?? null;
 
 /** Manda le modifiche in attesa di questo account. Rifiutate (es. movimento tolto): si scartano dicendolo. */

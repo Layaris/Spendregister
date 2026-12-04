@@ -38,7 +38,8 @@ tripsApi.post('/', async (c) => {
   const v = check(await body(c));
   // Doppio tocco, risposta persa o due schede con lo stesso viaggio: un viaggio solo, anche in parallelo (casi 134, 265).
   // Il luogo conta: «Sopralluogo» a Roma e a Napoli sono due viaggi (caso 262).
-  const r = await createOnce(c.env.DB, 'trips', newId('trip'), uid(c), { name: v.name, place: v.place, start_date: v.start, end_date: v.end }, { country: v.country ?? null });
+  // Anche il paese: «Sopralluogo» in Thailandia e in Malesia negli stessi giorni sono due viaggi (caso 328).
+  const r = await createOnce(c.env.DB, 'trips', newId('trip'), uid(c), { name: v.name, place: v.place, start_date: v.start, end_date: v.end, country: v.country ?? null }, {});
   return c.json({ id: r.id, ...(r.repeated ? { repeated: true } : {}) });
 });
 

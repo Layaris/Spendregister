@@ -183,8 +183,15 @@ function translatorFor(current: BackupLike): (k: string) => string {
       if (m) suffixes.set(m[1], (suffixes.get(m[1]) ?? 0) + 1);
     }
   }
-  const me = [...suffixes].sort((a, b) => b[1] - a[1])[0]?.[0];
-  return (k: string) => (ids.has(k) || !me || !ids.has(`${k}~${me}`) ? k : `${k}~${me}`);
+  // Ogni chiave col suffisso che ha davvero: in un file della versione precedente categorie e regole possono avere il
+  // suffisso di un altro account e i movimenti quello di questo (caso 332: il controllo cercava i cinque movimenti col
+  // suffisso più frequente, li dava per mancanti e l'annullamento li lasciava). A parità, il suffisso più frequente.
+  const order = [...suffixes].sort((a, b) => b[1] - a[1]).map(([s]) => s);
+  return (k: string) => {
+    if (ids.has(k)) return k;
+    for (const s of order) if (ids.has(`${k}~${s}`)) return `${k}~${s}`;
+    return k;
+  };
 }
 
 /** Confronta il backup con i dati attuali dell'account (esportati nello stesso formato). */

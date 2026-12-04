@@ -229,7 +229,7 @@ const parseIds = (s: string | null | undefined): string[] => {
  * data, il ritardo e il prezzo cambiato confrontato nella valuta originale (casi 67, 77). Un abbonamento dichiarato
  * finito non si ripropone sulle stesse date (caso 82).
  */
-export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine: Occurrence[], today: string, replaced: ReplacedCopy[] = []) {
+export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine: Occurrence[], today: string, replaced: ReplacedCopy[] = [], defaultAccount: string | null = null) {
   const lastOcc = new Map<string, string>();
   for (const r of rows) if (r.merchant) lastOcc.set(lowerKey(r.merchant), r.day > (lastOcc.get(lowerKey(r.merchant)) ?? '') ? r.day : lastOcc.get(lowerKey(r.merchant))!);
   const known = new Set(saved.filter((r) => r.status === 'confirmed' || !r.updated_at || (lastOcc.get(lowerKey(r.merchant)) ?? '') <= iso(dayMs(r.updated_at.slice(0, 10)) + 86400_000))
@@ -240,9 +240,15 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
     new Set([...known].map((k) => k)));
   const confirmed = saved.filter((r) => r.status === 'confirmed').map((r) => {
     const every = r.every || 1;
-    const own = mine.filter((o) => lowerKey(o.merchant) === lowerKey(r.merchant) && similarAmount(o, r, paymentTolerance(r)));
+    // Il conto della rata (anche «Conto principale», per quelle che registra Ledgy): un pagamento omonimo da un altro conto
+    // non la paga, come nel cron (casi 319, 336). I pagamenti per cui hai detto «No» non contano.
+    const acc = r.account_id ?? (r.auto_add ? defaultAccount : null);
+    const no = new Set(parseIds(r.rejected_tx));
+    const own = mine.filter((o) => lowerKey(o.merchant) === lowerKey(r.merchant) && similarAmount(o, r, paymentTolerance(r))
+      && (!acc || !o.account_id || o.account_id === acc) && !no.has(o.id ?? ''));
     const l = own.length ? own.reduce((a, b) => (b.day >= a.day ? b : a)) : undefined;
-    const due = nextDue(r.period, every, l?.day ?? null, r.last_date, today, r.day);
+    // Registrata da Ledgy e mai pagata: la prima data, anche se è già passata, è quella che il cron registrerà (caso 320).
+    const due = r.auto_add && !l && r.last_date ? { next: firstDue(r.period, every, null, r.last_date, r.day), fromTx: false } : nextDue(r.period, every, l?.day ?? null, r.last_date, today, r.day);
     const next = due.next;
     // In ritardo: c'è già stata una spesa del negozio e la successiva non è arrivata entro qualche giorno
     // (non per quelle che registra Ledgy da sola).

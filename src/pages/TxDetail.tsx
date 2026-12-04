@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { TripRowForTx } from './Trips';
 import { RecurringRowForTx } from './Recurring';
 import { api, isUnreachable, type TxDetail as Detail } from '../api';
-import { editFor, queueEdit } from '../outbox';
+import { dropEditField, editFor, queueEdit } from '../outbox';
 import { back } from '../router';
 import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
@@ -17,7 +17,11 @@ export function TxDetail({ id }: { id: string }) {
   const store = useStore();
   const { data: t, error, reload } = useApi<Detail>(`/transactions/${id}`);
   const [err, setErr] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  // La conferma vale per il movimento su cui è stata chiesta: aprendo un'altra quota dal collegamento torna «Elimina
+  // movimento» (caso 340: un solo tocco cancellava la seconda quota).
+  const [confirmFor, setConfirmFor] = useState<string | null>(null);
+  const confirmDelete = confirmFor === id;
+  const setConfirmDelete = (on: boolean) => setConfirmFor(on ? id : null);
   const [form, setForm] = useState({ merchant: '', note: '', amount: '', labels: '', when: '', card: '' });
   const [picking, setPicking] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -80,6 +84,15 @@ export function TxDetail({ id }: { id: string }) {
   /** Campo di testo che si salva quando lo lasci, solo se è cambiato. */
   const onBlur = (key: 'merchant' | 'note', current: string | null) => () => {
     const v = form[key].trim();
+    // Una modifica fatta senza rete e non ancora partita: si confronta con quella. Tornare al testo del server la
+    // toglie dalla coda (caso 350: ripristinata «Nota originale», alla riconnessione partiva il testo temporaneo).
+    const queued = editFor(t.id);
+    if (queued && key in queued) {
+      dirty.current.delete(key);
+      if (v === (current ?? '')) { if (dropEditField(t.id, key)) store.toast('Modifica annullata'); return; }
+      if (v !== String(queued[key] ?? '')) save({ [key]: v || null }, key === 'note' ? 'Nota salvata' : 'Salvato');
+      return;
+    }
     if (v !== (current ?? '')) save({ [key]: v || null }, key === 'note' ? 'Nota salvata' : 'Salvato');
   };
 

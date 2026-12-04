@@ -34,8 +34,18 @@ banca e fa controlli, cambio, regole, categoria e anti-duplicati.
   Limite: con il Wi-Fi collegato ma senza internet, o con i dati cellulari spenti, il telefono risulta «in rete»,
   l'invio fallisce e quella spesa non arriva (come nella 6).
 
+- Versione 8 (3 dic 2026, PROTOTIPO non firmato, solo con --v8): ogni notifica riceve una volta sola codice e ora
+  (`ref`, `posted_at`) usati sia nell'invio diretto sia nel file, così il reinvio della stessa spesa non la duplica.
+  Dopo l'invio diretto partono prima le spese rimaste nel file e solo dopo l'eventuale Apple Intelligence. Il file si
+  riscrive togliendo solo quello mandato e sostituendolo con `keep` della risposta (/batch?v=8): le spese non ancora
+  registrate in modo durevole (consegna in corso, pezzo illeggibile) restano, e una spesa aggiunta da un'altra
+  esecuzione nel frattempo non si cancella. Con --scrivi-prima la spesa si aggiunge al file anche PRIMA dell'invio
+  diretto (copre il Wi-Fi senza internet): è la scrittura obbligatoria che nelle v4/v5 fermava le automazioni a
+  telefono bloccato, quindi va provata sul telefono prima di distribuirla (docs/verifica-308-351.md, scheda iPhone).
+  Il file firmato in public/ledgy.shortcut resta la versione 7.
+
 Il file va firmato (HubSign o un Mac) prima di poterlo installare su iPhone.
-Uso: python3 tools/shortcut/build_shortcut.py [cartella_di_uscita]
+Uso: python3 tools/shortcut/build_shortcut.py [cartella_di_uscita] [--v8 [--scrivi-prima]]
 """
 import plistlib
 import sys
@@ -134,7 +144,117 @@ def flush_queue(url: dict) -> list:
     ]
 
 
-def build() -> dict:
+def flush_queue_v8(url: dict) -> list:
+    """Come flush_queue, ma il server dice cosa tenere (`keep`): dal file si toglie il testo mandato e al suo posto va
+    `keep` (le spese non ancora registrate). Il resto del file, scritto nel frattempo da un'altra esecuzione, resta."""
+    u_pend, u_q, u_resp, u_ok, u_keepv, u_again, u_rest, u_keep = (new_uuid() for _ in range(8))
+    g_pend, g_ok = new_uuid(), new_uuid()
+    queue = output_ref(u_q, 'Coda Ledgy')
+    resp = output_ref(u_resp, 'Risposta coda')
+    return [
+        get_file(u_pend, 'Coda in attesa'),
+        action('conditional', GroupingIdentifier=g_pend, WFControlFlowMode=0, WFCondition=100,
+               WFInput={'Type': 'Variable', 'Variable': attachment(output_ref(u_pend, 'Coda in attesa'))}),
+        get_file(u_q, 'Coda Ledgy'),
+        action('downloadurl', UUID=u_resp, CustomOutputName='Risposta coda', WFURL=token([url, '/batch?v=8']), WFHTTPMethod='POST',
+               WFHTTPBodyType='File', WFRequestVariable=attachment(queue)),
+        action('getvalueforkey', UUID=u_ok, CustomOutputName='Coda letta', WFDictionaryKey='ok', WFGetDictionaryValueType='Value', WFInput=attachment(resp)),
+        action('conditional', GroupingIdentifier=g_ok, WFControlFlowMode=0, WFCondition=100,
+               WFInput={'Type': 'Variable', 'Variable': attachment(output_ref(u_ok, 'Coda letta'))}),
+        action('getvalueforkey', UUID=u_keepv, CustomOutputName='Da tenere', WFDictionaryKey='keep', WFGetDictionaryValueType='Value', WFInput=attachment(resp)),
+        get_file(u_again, 'Coda dopo l’invio'),
+        action('text.replace', UUID=u_rest, CustomOutputName='Coda rimasta', WFInput=attachment(output_ref(u_again, 'Coda dopo l’invio')),
+               WFReplaceTextFind=token([queue]), WFReplaceTextReplace=token([output_ref(u_keepv, 'Da tenere')]),
+               WFReplaceTextCaseSensitive=True, WFReplaceTextRegularExpression=False),
+        action('gettext', UUID=u_keep, CustomOutputName='Coda da tenere', WFTextActionText=token([output_ref(u_rest, 'Coda rimasta'), '\n'])),
+        action('documentpicker.save', UUID=new_uuid(), WFInput=attachment(output_ref(u_keep, 'Coda da tenere')), WFAskWhereToSave=False,
+               WFFileDestinationPath=text(QUEUE_FILE), WFSaveFileOverwrite=True),
+        action('conditional', GroupingIdentifier=g_ok, WFControlFlowMode=2, UUID=new_uuid()),
+        action('conditional', GroupingIdentifier=g_pend, WFControlFlowMode=2, UUID=new_uuid()),
+    ]
+
+
+def build_v8(write_first: bool) -> list:
+    """Azioni del prototipo v8 (vedi l'intestazione)."""
+    u_url, u_text, u_resp = new_uuid(), new_uuid(), new_uuid()
+    u_hint, u_cap, u_llm, u_merch, u_cat = (new_uuid() for _ in range(5))
+    u_now, u_rand, u_ref, u_rec, u_wifi, u_radio = (new_uuid() for _ in range(6))
+    g_empty, g_hint, g_wifi, g_radio = (new_uuid() for _ in range(4))
+    now_iso = {'Type': 'CurrentDate', 'Aggrandizements': [{'Type': 'WFDateFormatVariableAggrandizement', 'WFDateFormatStyle': 'ISO 8601', 'WFISO8601IncludeTime': True}]}
+    url = output_ref(u_url, 'Indirizzo Ledgy')
+    full = output_ref(u_text, 'Testo pagamento completo')
+    when = output_ref(u_now, 'Ora della spesa')
+    ref = output_ref(u_ref, 'Codice spesa')
+    resp = output_ref(u_resp, 'Risposta Ledgy')
+    llm = output_ref(u_llm, 'Risposta')
+
+    def get_key(uid: str, key: str, name: str, source: dict) -> dict:
+        return action('getvalueforkey', UUID=uid, CustomOutputName=name, WFDictionaryKey=key, WFGetDictionaryValueType='Value', WFInput=attachment(source))
+
+    append = action('file.append', UUID=new_uuid(), WFInput=attachment(output_ref(u_rec, 'Spesa in coda')), WFFilePath=text(QUEUE_FILE),
+                    WFAppendFileWriteMode='Append', WFAppendOnNewLine=True)
+    return [
+        action('gettext', UUID=u_url, CustomOutputName='Indirizzo Ledgy', WFTextActionText=text('https://incolla-qui-il-tuo-indirizzo-ledgy')),
+        action('gettext', UUID=u_text, CustomOutputName='Testo pagamento completo',
+               WFTextActionText=token([notification_part('Title'), '\n', notification_part('Subtitle'), '\n', notification_part('Body')])),
+        action('conditional', GroupingIdentifier=g_empty, WFControlFlowMode=0, WFCondition=101,
+               WFInput={'Type': 'Variable', 'Variable': attachment(full)}),
+        *flush_queue_v8(url),
+        action('downloadurl', UUID=new_uuid(), WFURL=token([url, '/ping']), WFHTTPMethod='POST'),
+        action('output', UUID=new_uuid()),
+        action('conditional', GroupingIdentifier=g_empty, WFControlFlowMode=2, UUID=new_uuid()),
+        # Codice e ora presi una volta sola: valgono per l'invio diretto, per il file e per ogni reinvio.
+        action('gettext', UUID=u_now, CustomOutputName='Ora della spesa', WFTextActionText=token([now_iso])),
+        action('number.random', UUID=u_rand, CustomOutputName='Numero a caso', WFRandomNumberMinimum=100000000, WFRandomNumberMaximum=999999999),
+        action('gettext', UUID=u_ref, CustomOutputName='Codice spesa', WFTextActionText=token([when, '-', output_ref(u_rand, 'Numero a caso')])),
+        action('gettext', UUID=u_rec, CustomOutputName='Spesa in coda',
+               WFTextActionText=token([f'{SEPARATOR}\n{MARK}\n', ref, '\n', when, '\n', notification_part('Title'), '\n', full])),
+        # Nessuna rete: nel file e basta, come la 7.
+        action('getwifi', UUID=u_wifi, CustomOutputName='Wi-Fi', WFNetworkDetailsNetwork='Wi-Fi', WFWiFiDetail='Network Name'),
+        action('conditional', GroupingIdentifier=g_wifi, WFControlFlowMode=0, WFCondition=101,
+               WFInput={'Type': 'Variable', 'Variable': attachment(output_ref(u_wifi, 'Wi-Fi'))}),
+        action('getwifi', UUID=u_radio, CustomOutputName='Rete cellulare', WFNetworkDetailsNetwork='Cellular', WFCellularDetail='Radio Technology'),
+        action('conditional', GroupingIdentifier=g_radio, WFControlFlowMode=0, WFCondition=101,
+               WFInput={'Type': 'Variable', 'Variable': attachment(output_ref(u_radio, 'Rete cellulare'))}),
+        append,
+        action('output', UUID=new_uuid()),
+        action('conditional', GroupingIdentifier=g_radio, WFControlFlowMode=2, UUID=new_uuid()),
+        action('conditional', GroupingIdentifier=g_wifi, WFControlFlowMode=2, UUID=new_uuid()),
+        # Solo con --scrivi-prima: la spesa è nel file prima dell'invio, quindi un invio fallito (Wi-Fi senza internet)
+        # non la perde; la coda la manda dopo e il codice evita il doppione.
+        *([action('file.append', UUID=new_uuid(), WFInput=attachment(output_ref(u_rec, 'Spesa in coda')), WFFilePath=text(QUEUE_FILE),
+                  WFAppendFileWriteMode='Append', WFAppendOnNewLine=True)] if write_first else []),
+        action('downloadurl', UUID=u_resp, CustomOutputName='Risposta Ledgy', WFURL=token([url]), WFHTTPMethod='POST', WFHTTPBodyType='JSON',
+               WFJSONValues=dict_items([
+                   ('source', text('ios-shortcut')),
+                   ('title', token([notification_part('Title')])),
+                   ('text', token([full])),
+                   ('can_hint', text('1')),
+                   ('v', text('8')),
+                   ('ref', token([ref])),
+                   ('posted_at', token([when])),
+               ])),
+        get_key(u_hint, 'hint', 'Categorie', resp),
+        get_key(u_cap, 'capture_id', 'Notifica', resp),
+        # Prima gli arretrati, poi Apple Intelligence: se l'AI si ferma, le spese del file sono già partite.
+        *flush_queue_v8(url),
+        action('conditional', GroupingIdentifier=g_hint, WFControlFlowMode=0, WFCondition=100,
+               WFInput={'Type': 'Variable', 'Variable': attachment(output_ref(u_hint, 'Categorie'))}),
+        action('askllm', UUID=u_llm, WFGenerativeResultType='Dictionary', WFLLMModel='Apple Intelligence Pro',
+               WFLLMPrompt=token([PROMPT, output_ref(u_hint, 'Categorie'), PROMPT_2, full])),
+        get_key(u_merch, 'merchant', 'Negozio letto', llm),
+        get_key(u_cat, 'category', 'Categoria letta', llm),
+        action('downloadurl', UUID=new_uuid(), WFURL=token([url, '/hint']), WFHTTPMethod='POST', WFHTTPBodyType='JSON',
+               WFJSONValues=dict_items([
+                   ('capture_id', token([output_ref(u_cap, 'Notifica')])),
+                   ('merchant', token([output_ref(u_merch, 'Negozio letto')])),
+                   ('category', token([output_ref(u_cat, 'Categoria letta')])),
+               ])),
+        action('conditional', GroupingIdentifier=g_hint, WFControlFlowMode=2, UUID=new_uuid()),
+    ]
+
+
+def build(v8: bool = False, write_first: bool = False) -> dict:
     u_url, u_text, u_resp = new_uuid(), new_uuid(), new_uuid()
     u_hint, u_cap, u_llm, u_merch, u_cat = new_uuid(), new_uuid(), new_uuid(), new_uuid(), new_uuid()
     g_empty, g_hint = new_uuid(), new_uuid()
@@ -210,6 +330,8 @@ def build() -> dict:
         *flush_queue(url),
     ]
 
+    if v8:
+        actions = build_v8(write_first)
     return {
         'WFWorkflowClientVersion': '1505.3',
         'WFWorkflowMinimumClientVersion': 5015,
@@ -233,12 +355,16 @@ def build() -> dict:
 
 
 def main() -> None:
-    out = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).parent / 'out')
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    v8 = '--v8' in sys.argv
+    write_first = '--scrivi-prima' in sys.argv
+    out = Path(args[0] if args else Path(__file__).parent / 'out')
     out.mkdir(parents=True, exist_ok=True)
-    wf = build()
-    (out / 'Ledgy.shortcut').write_bytes(plistlib.dumps(wf, fmt=plistlib.FMT_BINARY))
-    (out / 'Ledgy.plist.xml').write_bytes(plistlib.dumps(wf, fmt=plistlib.FMT_XML))
-    print(f'Creato {out / "Ledgy.shortcut"} ({len(wf["WFWorkflowActions"])} azioni, non firmato)')
+    wf = build(v8, write_first)
+    name = 'Ledgy' if not v8 else 'Ledgy-v8-scrivi-prima' if write_first else 'Ledgy-v8'
+    (out / f'{name}.shortcut').write_bytes(plistlib.dumps(wf, fmt=plistlib.FMT_BINARY))
+    (out / f'{name}.plist.xml').write_bytes(plistlib.dumps(wf, fmt=plistlib.FMT_XML))
+    print(f'Creato {out / (name + ".shortcut")} ({len(wf["WFWorkflowActions"])} azioni, non firmato)')
 
 
 if __name__ == '__main__':
