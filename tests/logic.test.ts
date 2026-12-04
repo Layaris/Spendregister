@@ -729,6 +729,14 @@ describe('lettura delle ricevute (casi 240-243, 297-299)', () => {
     ['298 controllo: stipendio vero', 'Salary received 1,500.00 EUR from ACME', ['income', 1500]],
     ['299 promemoria OTP in fondo', 'Hai pagato 40,00 EUR presso Libreria Aurora. Non condividere mai il tuo OTP.', ['expense', 40]],
     ['299 controllo: solo codice OTP', 'Il tuo codice OTP è 123456 per autorizzare un pagamento di 40,00 EUR presso Libreria Aurora.', null],
+    // Avvisi di prezzo delle app di crypto e borsa (3 dic 2026): la quotazione non è una spesa.
+    ['prezzo BTC sotto', 'BTC drops below $56,000📉\nBTC drops below $56,000📉\n\nCheck it out now', null],
+    ['prezzo ETH sotto', 'ETH drops below $1,600 📉 Check it out now', null],
+    ['prezzo sopra', 'Bitcoin rises above 60,000 USD 📈', null],
+    ['prezzo in percentuale', 'SOL is down 8.5% in 24h, now $140.20', null],
+    ['prezzo in italiano', 'Bitcoin scende sotto 55.000 $', null],
+    ['prezzo in indonesiano', 'BTC turun di bawah Rp 900.000.000', null],
+    ['controllo: acquisto di crypto', 'You paid 50.00 EUR to Binance for BTC. BTC price dropped below 56,000.', ['expense', 50]],
   ] as Array<[string, string, unknown]>)('%s', (_n, text, want) => {
     const parser = { id: 'p', name: 'Banco Aurora', app: 'Banco Aurora', pattern: '(?<amount>\\d+\\.\\d{2}) (?<currency>EUR) at (?<merchant>\\w+)', flags: 'i', direction: 'expense', default_currency: null };
     expect(read(text)).toEqual(want);

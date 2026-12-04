@@ -88,8 +88,21 @@ const SKIP_INTL = /(?:^|[^\p{L}])(refus[ée]e?s?|rejet[ée]e?s?|[ée]chou[ée]e?
 const SKIP_CJK = /(支付失败|交易失败|扣款失败|付款失败|未扣款|已拒绝|被拒绝|交易关闭)/;
 // «password» da sola: un messaggio di sicurezza. In fondo a una ricevuta («Never share your password») non toglie il pagamento (caso 241).
 const PASSWORD_ONLY = (text: string) => /\bpassword\b/i.test(text) && !PAYMENT_WORDS.test(text) && !/\b(completed|riuscit|eseguit|completat|berhasil|sukses)/i.test(text);
+// Avvisi di prezzo e di mercato (app di crypto e borsa: «BTC drops below $56,000 📉 Check it out now», 3 dic 2026):
+// il numero è una quotazione, non soldi spesi. Vale solo se il testo non dice anche che un pagamento è fatto.
+const PRICE_ALERT = new RegExp([
+  String.raw`\b(?:drops?|dropped|falls?|fell|dips?|dipped|plunges?|plunged|crash(?:es|ed)?|rises?|rose|climbs?|climbed|jumps?|jumped|surges?|surged|soars?|soared|spikes?|spiked|breaks?|broke|crosses|crossed|hits?|reach(?:es|ed)?|trades?|trading|moves?)\s+(?:back\s+)?(?:below|above|under|over|past)\b`,
+  String.raw`\b(?:is|are)\s+(?:now\s+)?(?:up|down)\s+[+-]?\d`,
+  String.raw`\b(?:price|market|crypto|stock|watchlist)\s+(?:alert|movement|update)s?\b`,
+  String.raw`\b(?:scende|sale|crolla|cala|sceso|salito)\s+(?:sotto|sopra|oltre)\b`,
+  String.raw`\bavviso\s+(?:di\s+)?prezzo\b`,
+  String.raw`\b(?:turun|naik|anjlok|melonjak)\s+(?:di\s+)?(?:bawah|atas)\b`,
+  String.raw`\b(?:peringatan|notifikasi)\s+harga\b`,
+].join('|'), 'i');
+const PRICE_ALERT_CJK = /(跌破|突破|涨破|价格提醒|行情提醒|价格预警)/;
+export const isPriceAlert = (text: string) => (PRICE_ALERT.test(text) || PRICE_ALERT_CJK.test(text)) && !PAID.test(text) && !PAYMENT_WORDS.test(text);
 export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text) || PASSWORD_ONLY(text)
-  || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text));
+  || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text)) || isPriceAlert(text);
 const MERCHANT_RE =
   /(?:\b(?:a|at|to|presso|da|di|ke|pada|from|merchant:?)\s+)([A-Za-z0-9*][^\n,;]*?)(?=\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|pada|alle|at\s+\d)\b|[.,;\n]|$)/i;
 
