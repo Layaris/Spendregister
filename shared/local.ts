@@ -6,7 +6,7 @@ import { displayValue, roundMilli } from './money';
 import { foldSearch } from './text';
 import { appLabel } from './apps';
 import { balanceRange, balanceSeries } from './balance';
-import { civilToday, periodForecast, previousPeriod, zonedIso } from './time';
+import { civilToday, DEFAULT_TIMEZONE, periodForecast, previousPeriod, zonedIso } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetAlert, findDuplicates, hideDismissed, silentDevices, type Alert } from './insights';
@@ -157,11 +157,11 @@ export class LocalDb {
       case '/stats/months': return this.months(q, utcToday);
       case '/budgets': {
         // Come il server: senza la data dell'app vale il giorno nel fuso del bilancio.
-        const today = DAY.test(q.today ?? '') ? q.today : zonedIso(now, this.extras.settings.timezone ?? 'Asia/Makassar').slice(0, 10);
+        const today = DAY.test(q.today ?? '') ? q.today : zonedIso(now, this.extras.settings.timezone ?? DEFAULT_TIMEZONE).slice(0, 10);
         const month = /^\d{4}-\d{2}$/.test(q.month ?? '') ? q.month : today.slice(0, 7);
         return this.budgetView(month, today);
       }
-      case '/insights': return this.insights(DAY.test(q.today ?? '') ? q.today : zonedIso(now, this.extras.settings.timezone ?? 'Asia/Makassar').slice(0, 10));
+      case '/insights': return this.insights(DAY.test(q.today ?? '') ? q.today : zonedIso(now, this.extras.settings.timezone ?? DEFAULT_TIMEZONE).slice(0, 10));
       case '/recurring': return this.recurring(DAY.test(q.today ?? '') ? q.today : utcToday);
       case '/cards': return this.cards(now, q.month);
       case '/trips': return this.trips();
@@ -678,7 +678,7 @@ export class LocalDb {
 
   // ---- /cards (worker/cards.ts) ----
   cards(now: Date, monthParam?: string) {
-    const month = /^\d{4}-\d{2}$/.test(monthParam ?? '') ? monthParam! : zonedIso(now, this.extras.settings.timezone ?? 'Asia/Makassar').slice(0, 7);
+    const month = /^\d{4}-\d{2}$/.test(monthParam ?? '') ? monthParam! : zonedIso(now, this.extras.settings.timezone ?? DEFAULT_TIMEZONE).slice(0, 7);
     const map = new Map<string, { name: string; count: number; month_spent: number; sources: string[] }>();
     const get = (name: string) => {
       if (!map.has(name)) map.set(name, { name, count: 0, month_spent: 0, sources: [] });

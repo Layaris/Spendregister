@@ -4,7 +4,7 @@ import { domFor, firstDue, groupOccurrences, halfPeriodDays, lowerKey, matchWind
   similarAmount, type Occurrence, type Period, type ReplacedCopy, type SavedRecurring } from '../shared/recurring';
 import { sameMerchant } from '../shared/merchants';
 import { mergeMerchants } from './merchants';
-import { normalizePostedAt, zonedIso } from '../shared/time';
+import { DEFAULT_TIMEZONE, normalizePostedAt, zonedIso } from '../shared/time';
 import { bad, body, HttpError, newId, notFound, nowIso, uid, type AppEnv, type Env } from './lib';
 import { activeAccount, defaultAccountId, FX_MISSING, insertTransaction, splitStatements, type TxRow } from './transactions';
 import { roundMilli } from '../shared/money';
@@ -264,7 +264,7 @@ export async function runRecurring(env: Env): Promise<number> {
       // Pagamenti per cui hai detto «No, non è il rinnovo»: non saltano la rata (caso 316).
       const no = new Set(rejectedIds(r.rejected_tx));
       const notRejected = (o: { id?: string; group?: string }) => !no.has(o.id ?? '') && !no.has((o as { group?: string }).group ?? '');
-      const tz = r.timezone ?? 'Asia/Makassar';
+      const tz = r.timezone ?? DEFAULT_TIMEZONE;
       const today = zonedIso(new Date(), tz).slice(0, 10);
       const every = r.every || 1;
       const w = matchWindowDays(r.period, every);

@@ -8,7 +8,7 @@ import { PeriodSheet, periodArrows } from '../PeriodSheet';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar, TxRow } from '../ui';
-import { bucketize, displayCurrency, eur, formatMoney, localDay, NATURE_LABEL, PERIOD_KINDS, periodOf, type PeriodKind } from '../util';
+import { bucketize, displayCurrency, eur, formatMoney, localDay, NATURE_LABEL, periodOf } from '../util';
 
 const NATURE_COLOR: Record<string, string> = { must: '#D9483B', need: '#F09A2E', want: '#2BB673', none: '#A9B6C7' };
 const GREY = '#A9B6C7';

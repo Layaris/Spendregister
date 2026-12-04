@@ -293,7 +293,7 @@ Per ripetere le prove del cron e dei cambi, usare un orologio controllato, D1 lo
 
 La suite sul codice del ramo predefinito ha superato 343 test unitari e di integrazione e 81 controlli end-to-end in Chromium. Nei casi della tabella i risultati sono stati confrontati con i movimenti persistiti, i saldi, il contenuto del file o i dati effettivamente passati al servizio di prova. Le frequenze delle operazioni concorrenti si riferiscono ai tentativi locali. La build e il controllo dei tipi sono passati. Una prova di conservazione ha inoltre verificato saldi, trasferimenti, divisioni omogenee ed eliminazioni in EUR, USD, SGD, IDR e KWD. Del primo gruppo sono stati riprodotti sullo stesso commit anche i casi 04, 06–10, 12, 13, 16, 18, 22–24 e 30. Per i casi 23 e 24 la seconda prova ha usato 300 CHF senza quotazione. Gli altri casi del primo gruppo riportano le prove del verbale precedente, con integrazioni ai numeri 05 e 39.
 
-I difetti già corretti e le prove grafiche delle icone sono documentati nel [primo audit](audit-2026-11-30.md) e nel [secondo audit](audit-2026-11-30-seguito.md).
+I difetti già corretti e le prove grafiche delle icone sono documentati nel [primo audit](audit-2026-11-30.md); il verbale del secondo audit (`audit-2026-11-30-seguito.md`, tolto il 4 dic 2026) è confluito in questo registro e resta nella storia di git.
 
 ## Esiti della verifica (30 novembre 2026)
 

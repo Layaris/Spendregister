@@ -6,7 +6,7 @@ import { api } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
-import { displayCurrency, draftUnit, eur, fitSize, fromDisplay, localDay, monthPeriod, toDisplay, unitToEur } from '../util';
+import { draftUnit, eur, fitSize, localDay, monthPeriod, unitToEur } from '../util';
 
 export interface BudgetView {
   month: string;

@@ -1,7 +1,5 @@
 // Importi e valute. Tutti gli importi salvati sono interi in millesimi (x1000).
 
-export const BASE_CURRENCY = 'EUR';
-
 // Senza decimali per ISO 4217, più quelle che nella pratica non li usano mai (rupia, kip, kyat, riel).
 const ZERO_DECIMALS = new Set(['IDR', 'VND', 'JPY', 'KRW', 'CLP', 'ISK', 'PYG', 'UGX', 'XAF', 'XOF', 'XPF', 'LAK', 'MMK', 'KHR',
   'BIF', 'DJF', 'GNF', 'KMF', 'RWF', 'VUV']);

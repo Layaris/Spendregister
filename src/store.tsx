@@ -2,6 +2,7 @@ import { localSession, onLocalChange, rememberHomeAppearance } from './localcopy
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, type Bootstrap, type Category, type HomeAppearance, type Theme } from './api';
 import { setDisplayCurrency, setHiddenAmounts } from './util';
+import { DEFAULT_TIMEZONE } from '../shared/time';
 
 interface Store extends Bootstrap {
   loaded: boolean;
@@ -18,7 +19,7 @@ interface Store extends Bootstrap {
 const Ctx = createContext<Store | null>(null);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [data, setData] = useState<Bootstrap>({ accounts: [], categories: [], labels: [], review_count: 0, settings: { timezone: 'Asia/Makassar', recovery_created_at: null, display_currency: 'EUR', theme: 'light', home_layout: null }, account: { email: null } });
+  const [data, setData] = useState<Bootstrap>({ accounts: [], categories: [], labels: [], review_count: 0, settings: { timezone: DEFAULT_TIMEZONE, recovery_created_at: null, display_currency: 'EUR', theme: 'light', home_layout: null }, account: { email: null } });
   const [loaded, setLoaded] = useState(false);
   const [discreet, setDiscreetState] = useState(() => {
     let v = false;

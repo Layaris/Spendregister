@@ -7,7 +7,7 @@ import { markReceiptTwins } from './capture';
 import { Hono } from 'hono';
 import { addDismissed } from '../shared/insights';
 import { KEY_COLUMN, PAIR_KEY, sameValue } from '../shared/restore';
-import { isValidTimeZone } from '../shared/time';
+import { DEFAULT_TIMEZONE, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
 import { bad, body, nowIso, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
@@ -69,14 +69,13 @@ backupApi.get('/export', async (c) => {
   if (!cols) bad('Tabella sconosciuta');
   const u = uid(c);
   if (table === 'settings') {
-    const s = await c.env.DB.prepare('SELECT timezone, display_currency, theme, home_layout, home_layout_v, features, hero_style, dismissed_alerts FROM users WHERE id = ?').bind(u).first<{ timezone: string; display_currency: string; theme: string; home_layout: string | null; home_layout_v: number | null; features: string | null; hero_style: string | null; dismissed_alerts: string | null }>();
+    const s = await c.env.DB.prepare('SELECT timezone, display_currency, theme, home_layout, home_layout_v, features, dismissed_alerts FROM users WHERE id = ?').bind(u).first<{ timezone: string; display_currency: string; theme: string; home_layout: string | null; home_layout_v: number | null; features: string | null; dismissed_alerts: string | null }>();
     // Chiavi e scelte dell'AI: nel backup, così passano a un altro account o a un'installazione nuova (scelta del proprietario).
     const ai = await c.env.DB.prepare('SELECT enabled, gemini_key, nanogpt_key, gemini_model, nanogpt_model FROM ai_settings WHERE user_id = ?').bind(u).first();
     return c.json({ rows: [
       ...(ai ? [{ key: 'ai', value: JSON.stringify(ai) }] : []),
-      { key: 'timezone', value: s?.timezone ?? 'Asia/Makassar' }, { key: 'display_currency', value: s?.display_currency ?? 'EUR' }, { key: 'theme', value: s?.theme ?? 'light' }, { key: 'home_layout', value: s?.home_layout ?? null },
+      { key: 'timezone', value: s?.timezone ?? DEFAULT_TIMEZONE }, { key: 'display_currency', value: s?.display_currency ?? 'EUR' }, { key: 'theme', value: s?.theme ?? 'light' }, { key: 'home_layout', value: s?.home_layout ?? null },
       { key: 'features', value: s?.features ?? null },
-      { key: 'hero_style', value: s?.hero_style ?? null },
       { key: 'home_layout_v', value: s?.home_layout_v ?? null },
       { key: 'dismissed_alerts', value: s?.dismissed_alerts ?? null },
     ], next: null });
@@ -104,13 +103,14 @@ const writesFor = (table: string, n: number) => n * insertCost(table);
  * - "restore" (sostituisci, shared/restore.ts): il browser dice quante righe scriverà e toglierà; non si cancella
  *   niente qui. Se oggi non ci sta ma ci starebbe in un giorno intero, si rifiuta (domani in una volta sola); se è più
  *   grande di un giorno intero si comincia e si finisce i giorni dopo, riaprendo lo stesso file.
- * - "replace": il modo di prima (cancella tutto e riscrive), per le app non ancora aggiornate.
+ * Il modo di prima ("replace": cancellava tutto e riscriveva) è tolto: un'app ferma a quella versione riceve
+ * "Modalità non valida" senza che niente venga toccato.
  */
 backupApi.post('/import/begin', async (c) => {
   const b = await body<{ mode?: string; format?: string; version?: number; rows?: Record<string, number>; plan?: { writes?: Record<string, unknown>; deletes?: Record<string, unknown> } }>(c);
   if (b.format !== BACKUP_FORMAT) bad('Questo file non è un backup di Ledgy');
   if ((b.version ?? 0) > BACKUP_VERSION) bad("Il backup viene da una versione più recente di Ledgy: aggiorna l'app");
-  if (b.mode !== 'merge' && b.mode !== 'replace' && b.mode !== 'restore') bad('Modalità non valida');
+  if (b.mode !== 'merge' && b.mode !== 'restore') bad('Modalità non valida');
   if (b.mode === 'restore') {
     const n = (v: unknown) => Math.max(0, Math.floor(Number(v) || 0));
     const sum = (m: Record<string, unknown> | undefined, cost: (t: string) => number) => Object.entries(m ?? {}).reduce((s, [t, v]) => s + (TABLES[t] ? n(v) * cost(t) : 0), 0);
@@ -119,22 +119,6 @@ backupApi.post('/import/begin', async (c) => {
     const budget = dailyBudget(c.env);
     if (used + estimate > budget && estimate <= budget) await checkWrites(c.env, estimate, 'Ripristino del backup');
     return c.json({ ok: true, parts: used + estimate > budget, estimate, used, budget });
-  }
-  if (b.mode === 'replace') {
-    const db = c.env.DB;
-    const u = uid(c);
-    // Prima di cancellare qualunque cosa: cancellare tutto e riscrivere il backup deve stare nel limite di oggi.
-    // Se no ci si ferma qui e i dati restano come sono (prima si fermava a metà, con l'account mezzo vuoto).
-    const counts = await db.batch(ACCOUNT_DATA.map((t) => db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE user_id = ?`).bind(u)));
-    const existing = ACCOUNT_DATA.reduce((s, t, i) => s + Number((counts[i].results[0] as { n: number } | undefined)?.n ?? 0) * removeCost(t), 0);
-    const incoming = Object.entries(b.rows ?? {}).reduce((s, [t, n]) => s + (TABLES[t] ? writesFor(t, Math.max(0, Number(n) || 0)) : 0), 0);
-    await checkWrites(c.env, existing + incoming, 'Ripristino del backup (sostituisci)');
-    await addWrites(c.env, existing + incoming); // prenotate: i blocchi di questo ripristino non si fermano a metà
-    await db.batch([
-      db.prepare('DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ?)').bind(u),
-      ...ACCOUNT_DATA.map((t) => db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(u)),
-      db.prepare('DELETE FROM capture_claims WHERE user_id = ?').bind(u), // caso 305
-    ]);
   }
   return c.json({ ok: true });
 });
@@ -350,7 +334,8 @@ backupApi.post('/import/chunk', async (c) => {
   const table = String(b.table ?? '');
   const n = Array.isArray(b.rows) ? b.rows.length : 0;
   // "Aggiungi": ogni blocco controlla il limite di oggi. "Sostituisci" a differenze controlla dentro, sulle righe che
-  // scrive davvero; quello di prima (replace) aveva già prenotato tutto all'inizio.
+  // scrive davvero.
+  if (b.mode !== 'merge' && b.mode !== 'restore') bad('Modalità non valida');
   if (b.mode === 'merge') await checkWrites(c.env, writesFor(table, n), 'Import del backup');
   const res = await importChunk(c);
   if (b.mode === 'merge') {
@@ -361,7 +346,7 @@ backupApi.post('/import/chunk', async (c) => {
 });
 
 async function importChunk(c: AppContext): Promise<Response> {
-  const b = await body<{ mode?: 'merge' | 'replace' | 'restore'; table?: string; rows?: Row[]; maps?: Maps }>(c);
+  const b = await body<{ mode?: 'merge' | 'restore'; table?: string; rows?: Row[]; maps?: Maps }>(c);
   const table = b.table ?? '';
   const cols = TABLES[table];
   if (!cols) bad('Tabella sconosciuta');
@@ -404,7 +389,7 @@ async function importChunk(c: AppContext): Promise<Response> {
       if (typeof theme === 'string' && ['light', 'aqua1', 'blue', 'navy', 'minimal', 'sakura', 'dark', 'system'].includes(theme)) await db.prepare('UPDATE users SET theme = ? WHERE id = ? AND theme IS NOT ?').bind(theme, u, theme).run();
       // Valore predefinito dichiarato nel file (null): si rimette il predefinito; una chiave assente non tocca niente (caso 90).
       const has = (k: string) => rows.some((r) => r.key === k);
-      for (const k of ['home_layout', 'features', 'hero_style', 'dismissed_alerts']) {
+      for (const k of ['home_layout', 'features', 'dismissed_alerts']) {
         if (has(k) && get(k) === null) await db.prepare(`UPDATE users SET ${k} = NULL WHERE id = ? AND ${k} IS NOT NULL`).bind(u).run();
       }
       const home = get('home_layout');
@@ -425,8 +410,6 @@ async function importChunk(c: AppContext): Promise<Response> {
           }
         } catch { /* ignora */ }
       }
-      const hero = get('hero_style');
-      if (hero === 'compact' || hero === 'ring') await db.prepare('UPDATE users SET hero_style = ? WHERE id = ? AND hero_style IS NOT ?').bind(hero, u, hero).run();
       const features = get('features');
       if (typeof features === 'string') {
         try { const f = JSON.parse(features); if (f && typeof f === 'object' && !Array.isArray(f)) await db.prepare('UPDATE users SET features = ? WHERE id = ? AND features IS NOT ?').bind(JSON.stringify(f), u, JSON.stringify(f)).run(); } catch { /* ignora */ }

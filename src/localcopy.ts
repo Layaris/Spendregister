@@ -3,7 +3,6 @@
 // Aggiornamento: GET /api/sync?since=<cursore> porta solo le righe cambiate (all'apertura, quando l'app torna in primo
 // piano, ogni minuto e dopo ogni modifica). La prima volta, o se la copia è troppo vecchia, si riscarica tutto a pagine.
 import { LOCAL_TABLES, LocalDb, type LocalSnapshot, type Row, type SyncResponse } from '../shared/local';
-import { toMilli, roundMilli } from '../shared/money';
 import { pending } from './outbox';
 import { provisionalRows } from './pendingRows';
 import { missingRefs } from '../shared/restore';
@@ -78,7 +77,6 @@ export async function clearLocal() {
   try { d?.transaction(STORE, 'readwrite').objectStore(STORE).delete(KEY); } catch { /* niente */ }
 }
 
-export const localReady = () => !!db;
 export const localSession = () => gen;
 
 /** Protegge i PUT confermati anche se un download della copia, partito prima, arriva in ritardo. */

@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import { DEFAULT_TIMEZONE } from '../shared/time';
 
 export interface Env {
   DB: D1Database;
@@ -27,14 +28,10 @@ export async function getSetting(db: D1Database, key: string): Promise<string | 
   return row?.value ?? null;
 }
 
-export async function setSetting(db: D1Database, key: string, value: string): Promise<void> {
-  await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(key, value).run();
-}
-
 /** Fuso orario dell'account. */
 export async function getTimeZone(db: D1Database, userId: string): Promise<string> {
   const row = await db.prepare('SELECT timezone FROM users WHERE id = ?').bind(userId).first<{ timezone: string }>();
-  return row?.timezone ?? 'Asia/Makassar';
+  return row?.timezone ?? DEFAULT_TIMEZONE;
 }
 
 export type AppEnv = { Bindings: Env; Variables: { userId: string } };

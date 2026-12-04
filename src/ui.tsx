@@ -3,7 +3,7 @@ import { api, type Tx } from './api';
 import { Icon } from './icons';
 import { back } from './router';
 import { useApi, useStore } from './store';
-import { displayCurrency, eur, formatMoney, missingExchangeRate, movementAmount } from './util';
+import { displayCurrency, formatMoney, missingExchangeRate, movementAmount } from './util';
 
 const foodIcons = new Map([['cat_food_groceries', 'basket'], ['cat_food_bar', 'coffee']]);
 
