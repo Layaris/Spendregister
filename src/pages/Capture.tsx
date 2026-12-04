@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { suggestPattern } from '../../shared/notification';
 import { api } from '../api';
 import { Icon } from '../icons';
-import { buildMacro } from '../../shared/macrodroid';
+import { buildMacros } from '../../shared/macrodroid';
 import { useApi, useStore } from '../store';
 import { CardSheet, ErrorBox, Loading, TopBar } from '../ui';
 import { relativeTime } from '../util';
@@ -232,41 +232,47 @@ function IosSteps({ url, hasShortcut }: { url: string; hasShortcut: boolean }) {
   );
 }
 
-function downloadMacro(url: string) {
-  const blob = new Blob([buildMacro(url)], { type: 'application/octet-stream' });
+function downloadFile(name: string, text: string) {
+  const blob = new Blob([text], { type: 'application/octet-stream' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'Ledgy.macro';
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
+/** Le due macro MD2 (shared/macrodroid.ts): prima l'invio, con l'indirizzo dentro, poi il salvataggio che lo richiama per nome. */
 function AndroidSteps({ url }: { url: string }) {
+  const files = useMemo(() => buildMacros(url), [url]);
   return (
     <div className="stack" style={{ gap: 10 }}>
-      <button className="btn primary" onClick={() => downloadMacro(url)}><Icon name="download" size={18} />Scarica la macro per MacroDroid</button>
+      <ol style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 10, fontSize: 14 }}>
+        <li>Installa <b>MacroDroid</b> dal Play Store e concedigli l'<b>accesso alle notifiche</b>. Basta la versione gratuita (fino a 5 macro).</li>
+        <li>
+          <button className="btn primary" onClick={() => downloadFile('02 - Ledgy invia coda MD2.macro', files.send)}><Icon name="download" size={18} />Scarica «Invia coda»</button>
+          <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>Aprila con MacroDroid (oppure Esporta/Importa › Importa) e salvala <b>per prima</b>. Ha già dentro l'indirizzo di questo telefono: non cambiarle il nome.</div>
+        </li>
+        <li>
+          <button className="btn primary" onClick={() => downloadFile('01 - Ledgy salva spese MD2.macro', files.save)}><Icon name="download" size={18} />Scarica «Salva spese»</button>
+          <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>Aprila e salvala, accettando anche il blocco «Ledgy · Conserva una notifica MD2» quando MacroDroid lo propone. Ascolta Revolut, Wise, Jago, SeaBank, BCA, Grab, Gojek e Google Wallet: tieni solo le app che usi (tocca il trigger).</div>
+        </li>
+        <li>Controlla che le due macro siano attive e senza triangoli gialli, poi fai un pagamento o aspetta una notifica: deve comparire qui sotto in «Ultime richieste dal telefono».</li>
+      </ol>
       <span className="muted" style={{ fontSize: 13 }}>
-        La macro ha già dentro l'indirizzo di questo telefono. Aprila con MacroDroid (oppure MacroDroid › Esporta/Importa › Importa) e salvala.
-        Ascolta Revolut, Wise, Jago, SeaBank, BCA, Grab, Gojek e Google Wallet: aggiungi o togli app toccando il trigger. Prova nuova: se l'importazione non va, segui i passi qui sotto.
+        Ogni notifica si salva prima nel telefono e parte subito; senza rete resta lì e parte da sola quando la rete torna (o entro 15 minuti), con la sua ora.
+        Non usare «Cancella dati» di MacroDroid mentre ci sono spese in attesa.
       </span>
-      <span className="muted" style={{ fontSize: 13 }}>Batteria: togli MacroDroid dall'ottimizzazione batteria (Xiaomi: Avvio automatico e “Nessuna restrizione”; Samsung: “App mai in sospensione”).</span>
+      <span className="muted" style={{ fontSize: 13 }}><b>Avevi già la macro «Ledgy spese»?</b> Disattivala o eliminala dopo aver installato le due nuove: con tutte e tre attive ogni spesa arriverebbe due volte.</span>
+      <span className="muted" style={{ fontSize: 13 }}>Batteria: togli MacroDroid dall'ottimizzazione batteria (Xiaomi: Avvio automatico e «Nessuna restrizione»; Samsung: «App mai in sospensione»). Se Android chiude MacroDroid, le notifiche arrivate in quel momento non si possono recuperare.</span>
       <details>
-        <summary className="muted" style={{ fontSize: 14, cursor: 'pointer' }}>Passi a mano</summary>
-        <AndroidManual url={url} />
+        <summary className="muted" style={{ fontSize: 14, cursor: 'pointer' }}>Il blocco non compare o la macro segna un errore</summary>
+        <ol style={{ margin: '8px 0 0', paddingLeft: 20, display: 'grid', gap: 8, fontSize: 14 }}>
+          <li>Guarda in MacroDroid › Blocchi di azioni se c'è «Ledgy · Conserva una notifica MD2». Se manca, <a href="#" onClick={(e) => { e.preventDefault(); downloadFile('Ledgy - Conserva una notifica MD2.ablock', files.block); }}>scarica il blocco</a>, aprilo con MacroDroid, controlla i quattro ingressi (pacchetto, titolo, testo, istante) e salvalo.</li>
+          <li>Poi <a href="#" onClick={(e) => { e.preventDefault(); downloadFile('01b - Ledgy salva spese MD2 (blocco separato).macro', files.saveSeparate); }}>scarica «Salva spese» senza blocco incluso</a> e importala al posto dell'altra. Tieni attiva una sola «Ledgy • Salva spese MD2».</li>
+          <li>Nella macro apri le due azioni: in «Blocco di azioni» scegli «Ledgy · Conserva una notifica MD2», in «Esegui macro» scegli «Ledgy • Invia coda MD2», e salva.</li>
+        </ol>
       </details>
     </div>
-  );
-}
-
-function AndroidManual({ url }: { url: string }) {
-  return (
-    <ol style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 8, fontSize: 14 }}>
-      <li>Installa <b>MacroDroid</b> dal Play Store e concedigli l'accesso alle notifiche.</li>
-      <li>Nuova macro “Ledgy spese”. Trigger: <b>Notifica → Notifica ricevuta</b>, seleziona le app di banca, contenuto qualsiasi.</li>
-      <li>Azione: <b>Web → Richiesta HTTP</b>. Metodo POST, URL: l'indirizzo copiato. Corpo come <b>parametri di modulo</b> (form): <code>app</code> = nome pacchetto app, <code>title</code> = titolo notifica, <code>text</code> = testo notifica (inseriscili con il pulsante “…” del testo magico). Attiva “Blocca azioni successive fino al completamento”.</li>
-      <li>Seconda macro “Ledgy segnale”: trigger <b>Giorno/ora</b> ogni giorno alle 09:00, azione Richiesta HTTP POST a <code>{url.slice(0, 30)}…/ping</code>.</li>
-      <li>Batteria: togli MacroDroid dall'ottimizzazione batteria. Xiaomi: Avvio automatico attivo e “Nessuna restrizione”. Samsung: aggiungilo alle “App mai in sospensione”. Bloccalo nelle app recenti.</li>
-    </ol>
   );
 }
 

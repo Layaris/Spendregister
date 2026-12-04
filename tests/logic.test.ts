@@ -468,18 +468,26 @@ describe('paese di ogni giorno = dove eri', () => {
 });
 
 describe('macro per MacroDroid', () => {
-  it('il file ha trigger notifica e richiesta HTTP con il corpo a righe, che il server rilegge', async () => {
-    const { buildMacro, parseMacroBody } = await import('../shared/macrodroid');
-    const m = JSON.parse(buildMacro('https://ledgy.example/api/in/abc'));
-    expect(m.macroExportVersion).toBe(1);
-    expect(m.macro.m_triggerList[0].m_classType).toBe('NotificationTrigger');
-    expect(m.macro.m_triggerList[0].m_packageNameList).toContain('com.revolut.revolut');
-    expect(m.macro.m_triggerList[0].m_packageNameList).not.toContain('com.apple.Passbook');
-    const req = m.macro.m_actionList[0].requestConfig;
-    expect(req).toMatchObject({ requestType: 1, urlToOpen: 'https://ledgy.example/api/in/abc', contentType: 'text/plain' });
-    const body = req.contentBodyText.replace('{not_app_package}', 'com.revolut.revolut').replace('{not_title}', 'Revolut').replace('{notification}', 'Paid 50,000 IDR at "Pepito" & co\nsecond line');
-    expect(parseMacroBody(body)).toEqual({ app: 'com.revolut.revolut', title: 'Revolut', text: 'Paid 50,000 IDR at "Pepito" & co\nsecond line', source: 'macrodroid' });
-    expect(parseMacroBody('Paid 5 EUR')).toBeNull();
+  it('le due macro MD2: indirizzo nella macro di invio, collegamenti per nome, codice Java invariato', async () => {
+    const { buildMacros, MD2_SEND_NAME, MD2_BLOCK_NAME } = await import('../shared/macrodroid');
+    const url = 'https://ledgy.example/api/in/abc';
+    const f = buildMacros(url);
+    const send = JSON.parse(f.send).macro, save = JSON.parse(f.save).macro, block = JSON.parse(f.block).macro, sep = JSON.parse(f.saveSeparate).macro;
+    expect(send.m_name).toBe(MD2_SEND_NAME);
+    expect(send.localVariables.find((v: { m_name: string }) => v.m_name === 'indirizzo').m_stringValue).toBe(url);
+    expect(f.send + f.save + f.block + f.saveSeparate).not.toContain('INSERISCI_TOKEN');
+    expect(f.save + f.block + f.saveSeparate).not.toContain(url); // l'indirizzo sta solo nella macro di invio
+    const [blockCall, run] = save.m_actionList;
+    expect(run).toMatchObject({ m_classType: 'ForceMacroRunAction', getByName: true, m_macroName: MD2_SEND_NAME });
+    expect(blockCall).toMatchObject({ m_classType: 'ActionBlockAction', actionBlockName: MD2_BLOCK_NAME });
+    expect(blockCall.inputVarsMap).toEqual({ pacchetto: '{not_app_package}', titolo: '{not_title}', testo: '{notification}', istante: '{not_timestamp}' });
+    expect(block).toMatchObject({ m_name: MD2_BLOCK_NAME, isActionBlock: true });
+    expect(save.exportedActionBlocks[0]).toEqual(block);
+    expect(sep.exportedActionBlocks).toBeUndefined();
+    expect(sep.m_actionList).toEqual(save.m_actionList);
+    expect(save.m_triggerList[0].m_packageNameList).not.toContain('com.android.shell');
+    expect(block.m_actionList[0].scriptText).toContain('"ledgy-md2\\n" + pkg');
+    expect(() => buildMacros('https://ledgy.example/altro')).toThrow();
   });
 });
 

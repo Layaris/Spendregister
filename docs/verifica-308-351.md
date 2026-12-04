@@ -112,7 +112,7 @@ Dopo le prove: firma con HubSign la variante scelta, sostituisci `public/ledgy.s
 
 **Server.** `parseMacroBody` legge anche il formato 2 (`ledgy-md2`), che ha in più codice e ora dopo il titolo. Così i reinvii di MacroDroid non duplicano, come la v8. Un testo magico non sostituito (`{…}` o `[…]`) si ignora, quindi una macro sbagliata si comporta come il formato 1 e non usa mai lo stesso codice per tutte le spese. Prova: logic «macro formato 2».
 
-**Macro distribuita.** Resta al formato 1: i nomi dei testi magici per ora e numero casuale vanno letti nel menu «…» di MacroDroid sul telefono prima di cambiarla.
+**Macro distribuita (4 dic 2026).** Dopo la prova di Codex sull'emulatore (report del 3 dic, A1-A11) Altro › Cattura genera le sue due macro MD2 al posto della macro unica del formato 1 (`buildMacros`, modelli in `shared/macrodroid-md2/`). Analisi dei punti aperti: A5, la notifica da 11 € non è mai arrivata al listener (MacroDroid bloccato e chiuso da Android alle 17:34:12), non è un difetto delle macro; A9, l'ordine 7, 1-6, 8 è giusto, perché la 7 è arrivata al Worker prima che l'8 fosse pubblicata e il file 8 è comparso dopo l'invio della 6. Restano da provare su un telefono vero installazione, primo invio e chiusura di MacroDroid da parte di Android.
 
 ### Piano di prova Android
 
