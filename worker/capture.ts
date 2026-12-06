@@ -789,7 +789,7 @@ captureAdminApi.get('/summary', async (c) => {
 
 captureAdminApi.get('/captures', async (c) => {
   const status = c.req.query('status');
-  const limit = Math.min(Number(c.req.query('limit')) || 50, 200);
+  const limit = Math.min(Math.max(Math.floor(Number(c.req.query('limit'))) || 50, 1), 200);
   const stmt = status
     ? c.env.DB.prepare('SELECT * FROM captures WHERE user_id = ? AND status = ? ORDER BY received_at DESC LIMIT ?').bind(uid(c), status, limit)
     : c.env.DB.prepare('SELECT c.*, t.card AS card FROM captures c LEFT JOIN transactions t ON t.id = c.transaction_id WHERE c.user_id = ? ORDER BY c.received_at DESC LIMIT ?').bind(uid(c), limit);

@@ -266,8 +266,8 @@ export class LocalDb {
       return true;
     });
     rows.sort((a, b) => cmp(b.occurred_utc, a.occurred_utc) || cmp(b.created_at, a.created_at) || cmp(b.id, a.id));
-    const limit = Math.min(Number(q.limit) || 100, 500);
-    const offset = Number(q.offset) || 0;
+    const limit = Math.min(Math.max(Math.floor(Number(q.limit)) || 100, 1), 500);
+    const offset = Math.max(Math.floor(Number(q.offset)) || 0, 0);
     const page = rows.slice(offset, offset + limit);
     const items = page.map((t) => this.shape(t));
     const out: Row = { items, limit, offset, currency: base ?? 'EUR' };

@@ -81,7 +81,7 @@ backupApi.get('/export', async (c) => {
     ], next: null });
   }
   const after = Number(c.req.query('after')) || 0;
-  const limit = Math.min(Number(c.req.query('limit')) || 500, 1000);
+  const limit = Math.min(Math.max(Math.floor(Number(c.req.query('limit'))) || 500, 1), 1000);
   const owner = table === 'transaction_labels' ? 'transaction_id IN (SELECT id FROM transactions WHERE user_id = ?)' : 'user_id = ?';
   const { results } = await c.env.DB
     .prepare(`SELECT rowid AS _rowid, ${cols.join(', ')} FROM ${table} WHERE ${owner} AND rowid > ? ORDER BY rowid LIMIT ?`)

@@ -2,7 +2,7 @@
 // con la stessa causa stanno nello stesso test. Worker e D1 locali, cambi fissi dei test. I casi solo dell'interfaccia
 // (318, 323-327, 330, 340, 344, 350, 351) sono provati nel browser dal fascicolo (riproduci.sh), non qui.
 import { describe, expect, it } from 'vitest';
-import { BASE, balances, Client, exportFile, addFile, guest, items, own, phone } from './helpers';
+import { BASE, balances, Client, exportFile, addFile, guest, items, own, phone, same } from './helpers';
 
 const acc = async (c: Client, name: string, currency: string, initial: number) => (await c.post('/api/accounts', { name, currency, initial_balance: initial })).json.id as string;
 const local = (n = 0) => new Date(Date.now() + 8 * 3600_000 + n * 86400_000).toISOString().slice(0, 10);
@@ -259,5 +259,21 @@ describe('verifica 3 dic (6) · unione di archivi (315, 333)', () => {
     await addFile(a, intero);
     await addFile(a, diviso);
     expect((await live(a)).reduce((s, x) => s + x.amount_eur, 0)).toBe(-100_000);
+  });
+});
+
+describe('revisione del 6 dic · valori non validi mandati all’API', () => {
+  it('valori non validi dal browser: errore chiaro, mai tutto lo storico né una spesa diventata spostamento', async () => {
+    const c = await guest();
+    const ids: string[] = [];
+    for (const m of ['Uno', 'Due', 'Tre']) ids.push((await c.post('/api/transactions', { amount: 5, merchant: m })).json.id);
+    // «LIMIT -1» per SQLite vuol dire tutte le righe: un limite negativo vale il minimo, sul server e sulla copia.
+    expect((await c.get('/api/transactions?limit=-1')).json.items).toHaveLength(1);
+    await same(c, '/transactions?limit=-1&offset=-2');
+    for (const bad of [{ type: 'transfer' }, { type: 'boh' }, { nature: 'boh' }, { labels: 'Cena' }, { note: { a: 1 } }]) {
+      expect((await c.put(`/api/transactions/${ids[0]}`, bad)).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect((await c.post('/api/transactions', { amount: 5, merchant: 'Quattro', labels: [1] })).status).toBe(400);
+    expect((await c.get(`/api/transactions/${ids[0]}`)).json.type).toBe('expense');
   });
 });

@@ -391,8 +391,9 @@ transactionsApi.get('/', async (c) => {
       OR t.id IN (SELECT transaction_id FROM trip_items WHERE trip_id = ? AND mode = 'in' AND user_id = t.user_id))`);
     args.push(q.trip, q.trip, q.trip, q.trip);
   }
-  const limit = Math.min(Number(q.limit) || 100, 500);
-  const offset = Number(q.offset) || 0;
+  // Mai negativi: per SQLite «LIMIT -1» vuol dire tutte le righe (tutto lo storico letto in una richiesta).
+  const limit = Math.min(Math.max(Math.floor(Number(q.limit)) || 100, 1), 500);
+  const offset = Math.max(Math.floor(Number(q.offset)) || 0, 0);
   const sql = where.join(' AND ');
   // Con una data d'inizio si legge solo quel periodo (senza, l'ordine per data porterebbe a scorrere dal più recente in giù).
   const by = q.from ? ' INDEXED BY tx_user_occurred' : '';
@@ -459,12 +460,22 @@ interface TxInput {
   client_id?: string;
 }
 
+const NATURES = ['must', 'need', 'want'];
+/** Campi scritti dal browser: un valore del tipo sbagliato è un errore chiaro (400), non un errore interno del database. */
+function checkInput(b: TxInput) {
+  if (b.type !== undefined && !['expense', 'income', 'transfer'].includes(b.type)) bad('Tipo non valido');
+  if (b.nature != null && !NATURES.includes(b.nature)) bad('Natura non valida');
+  if (b.labels !== undefined && (!Array.isArray(b.labels) || b.labels.some((l) => typeof l !== 'string'))) bad('Etichette non valide');
+  for (const k of ['merchant', 'note', 'place', 'card'] as const) if (b[k] != null && typeof b[k] !== 'string') bad('Testo non valido');
+}
+
 /** Prefisso delle spese in coda scartate da «Svuota il bilancio» (in capture_claims). */
 export const WIPED_CLIENT = 'app-svuotata|';
 
 const testFailed = new Set<string>();
 transactionsApi.post('/', async (c) => {
   const b = await body<TxInput>(c);
+  checkInput(b);
   if (!b.amount || !(b.amount > 0)) bad('Importo mancante');
   const type = b.type ?? 'expense';
   if (type === 'transfer') bad('I trasferimenti non si creano da qui');
@@ -567,8 +578,12 @@ transactionsApi.put('/:id', async (c) => {
   const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, userId).first<TxRow>();
   if (!row) notFound();
   const b = await body<TxInput>(c);
+  checkInput(b);
   await checkOwned(db, 'categories', b.category_id, userId);
   await checkOwned(db, 'accounts', b.account_id, userId);
+  // Come alla creazione: uno spostamento ha due lati, una spesa non lo diventa cambiando il tipo (resterebbe senza arrivo
+  // e sparirebbe da statistiche e budget).
+  if (row.type !== 'transfer' && b.type === 'transfer') bad('Una spesa o un’entrata non diventa uno spostamento tra conti');
   if (row.type === 'transfer' && b.type && b.type !== 'transfer') bad('Uno spostamento tra conti non diventa spesa o entrata: eliminalo e registra la spesa');
   const type = row.type === 'transfer' ? 'transfer' : b.type ?? row.type;
   const currency = (b.currency ?? row.currency).toUpperCase();
