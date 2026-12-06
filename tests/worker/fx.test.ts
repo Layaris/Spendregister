@@ -15,6 +15,18 @@ describe('cambi (audit 30 nov)', () => {
     expect(await getEurRate(db, 'SGD', '2026-11-07')).toMatchObject({ eurPerUnit: 0.65, date: '2026-11-06' });
   });
 
+  it.each([['SGD', '2026-12-05.esempio.test/x?'], ['SGD', '2026-02-31'], ['SG/D', '2026-11-07']])(
+    'valuta «%s» e giorno «%s» non validi: nessuna richiesta ai fornitori e niente nella tabella dei cambi', async (currency, date) => {
+      const db = memoryD1();
+      // Il giorno finisce nel nome del server della riserva: con un testo qualunque il Worker chiamava l'indirizzo scelto
+      // da chi chiedeva e salvava la risposta come cambio di tutti.
+      const fetched = vi.fn(async () => new Response(JSON.stringify({ rate: 0.5, date: '2026-11-06', eur: { sgd: 2 } })));
+      vi.stubGlobal('fetch', fetched);
+      expect(await getEurRate(db, currency, date)).toBeNull();
+      expect(fetched).not.toHaveBeenCalled();
+      expect((await db.prepare('SELECT COUNT(*) AS n FROM fx_rates').first<{ n: number }>())?.n).toBe(0);
+    });
+
   it('41 · senza fornitori vale l’ultimo cambio non successivo alla data; senza quotazioni precedenti il cambio manca', async () => {
     const db = memoryD1();
     await db.prepare("INSERT INTO fx_rates (date, currency, eur_per_unit, source) VALUES ('2026-10-30', 'SGD', 0.62, 'prova'), ('2026-11-20', 'SGD', 0.78, 'prova')").run();

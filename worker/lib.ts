@@ -68,11 +68,29 @@ export function notFound(message = 'Non trovato'): never {
 }
 
 export async function body<T>(c: AppContext): Promise<T> {
+  let v: unknown;
   try {
-    return (await c.req.json()) as T;
+    v = await c.req.json();
   } catch {
     bad('Il corpo della richiesta deve essere JSON');
   }
+  // Ogni richiesta manda un oggetto: «null», un elenco o un numero davano un errore interno al primo campo letto.
+  if (!v || typeof v !== 'object' || Array.isArray(v)) bad('Il corpo della richiesta deve essere un oggetto JSON');
+  return v as T;
+}
+
+/** Testo obbligatorio scritto dal browser, senza spazi ai bordi e tagliato a `max`: vuoto o di un altro tipo è un errore chiaro (400). */
+export function text(v: unknown, max: number, missing: string): string {
+  if (typeof v !== 'string' || !v.trim()) bad(missing);
+  return v.trim().slice(0, max);
+}
+
+/** Testo facoltativo: non indicato resta `undefined`, vuoto o null diventa null; un valore di un altro tipo è un errore (400). */
+export function optText(v: unknown, max: number, what: string): string | null | undefined {
+  if (v === undefined) return undefined;
+  if (v === null) return null;
+  if (typeof v !== 'string') bad(`${what} non valido`);
+  return v.trim().slice(0, max) || null;
 }
 
 export function parseJson<T>(s: string | null | undefined, fallback: T): T {

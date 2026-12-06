@@ -6,18 +6,17 @@ import { cardFxAll, fxFeeEstimate } from './cards';
 import { bad, uid, type AppEnv } from './lib';
 import { countriesView, isCountryCode, placeView } from '../shared/countries';
 import { countryFilter, loadPlaces } from './places';
-import { civilToday, periodForecast, previousPeriod } from '../shared/time';
+import { civilToday, isDay, periodForecast, previousPeriod } from '../shared/time';
 
 export const statsApi = new Hono<AppEnv>();
 
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 
 /** Riepilogo di un periodo: date locali YYYY-MM-DD, `to` escluso. I trasferimenti non contano. */
 statsApi.get('/', async (c) => {
   const from = c.req.query('from');
   const to = c.req.query('to');
-  if (!from || !to) bad('Servono from e to');
+  if (!isDay(from) || !isDay(to)) bad('Servono from e to');
   const db = c.env.DB;
   const u = uid(c);
   // Solo le spese in una valuta (`currency=THB`, app di prima) o in un paese (`country=TH`: dove eri quel giorno,
@@ -149,7 +148,7 @@ statsApi.get('/balance', async (c) => {
 statsApi.get('/fees', async (c) => {
   const from = c.req.query('from');
   const to = c.req.query('to');
-  if (!from || !to) bad('Servono from e to');
+  if (!isDay(from) || !isDay(to)) bad('Servono from e to');
   const u = uid(c);
   const fees = seedId('cat_fin_fees', u);
   const atm = seedId('cat_fin_atm', u);
@@ -189,7 +188,7 @@ statsApi.get('/fees', async (c) => {
 statsApi.get('/countries', async (c) => {
   const from = c.req.query('from');
   const to = c.req.query('to');
-  if (!from || !to || !DAY.test(from) || !DAY.test(to)) bad('Servono from e to');
+  if (!isDay(from) || !isDay(to)) bad('Servono from e to');
   const { rows, trips } = await loadPlaces(c.env.DB, uid(c), from, to);
   return c.json(countriesView(rows, trips, from, to));
 });
@@ -197,7 +196,7 @@ statsApi.get('/countries', async (c) => {
 /** Dove eri un giorno e perché (dettaglio di una spesa). */
 statsApi.get('/place', async (c) => {
   const day = c.req.query('day');
-  if (!day || !DAY.test(day)) bad('Serve il giorno');
+  if (!isDay(day)) bad('Serve il giorno');
   const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86400_000).toISOString().slice(0, 10);
   const { rows, trips } = await loadPlaces(c.env.DB, uid(c), day, next);
   return c.json(placeView(rows, trips, day));
@@ -205,7 +204,7 @@ statsApi.get('/place', async (c) => {
 
 /** Mese per mese: spesa di ogni categoria principale negli ultimi N mesi interi più quello in corso (al massimo 12). */
 statsApi.get('/months', async (c) => {
-  const today = /^\d{4}-\d{2}-\d{2}$/.test(c.req.query('today') ?? '') ? c.req.query('today')! : new Date().toISOString().slice(0, 10);
+  const today = civilToday(c.req.query('today'));
   const n = Math.min(Math.max(Number(c.req.query('months')) || 6, 2), 12);
   const [y, m] = today.split('-').map(Number);
   const months = Array.from({ length: n }, (_, i) => new Date(Date.UTC(y, m - 1 - (n - 1 - i), 1)).toISOString().slice(0, 7));

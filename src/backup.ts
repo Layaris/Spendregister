@@ -1,6 +1,7 @@
 // Backup locali: il file si compone e si legge qui nel browser, il server lavora a pagine.
 import { backupProblem, missingRefs, rollbackTarget, runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
 import { api, ApiError } from './api';
+import { localDay } from './util';
 import { outboxOwner, pending, pendingEdits } from './outbox';
 
 export const TABLE_ORDER = ['settings', 'accounts', 'categories', 'labels', 'rules', 'parsers', 'devices', 'transactions', 'transaction_labels', 'captures', 'favorites', 'capture_sources', 'budgets', 'trips', 'trip_items', 'recurring', 'card_settings', 'merchant_aliases'] as const;
@@ -165,7 +166,7 @@ export async function importBackup(b: Backup, mode: 'merge' | 'replace', onProgr
   if (waiting) throw new Error(`Import non iniziato, i tuoi dati non sono stati toccati. Ci ${waiting === 1 ? 'è una modifica' : `sono ${waiting} modifiche`} fatte senza rete ancora da inviare: aspetta che il server le riceva, poi riprova.`);
   onProgress('Copia di sicurezza dei dati attuali…');
   const before = await exportBackup(onProgress);
-  const safety = () => downloadFile(`ledgy-copia-di-sicurezza-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(before), 'application/json');
+  const safety = () => downloadFile(`ledgy-copia-di-sicurezza-${localDay()}.json`, JSON.stringify(before), 'application/json');
   try {
     const r = await runRestore(b, before, post, onProgress, () => exportBackup(() => {}));
     return { inserted: r.inserted, skipped: 0, updated: r.updated, removed: r.removed, unchanged: r.unchanged };

@@ -38,6 +38,21 @@ export interface RuleDefinition {
   soft?: boolean;
 }
 
+export const NATURES: Nature[] = ['must', 'need', 'want'];
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * La definizione di una regola se ha la forma che il motore si aspetta (condizioni, azioni, fasce), altrimenti null.
+ * Una definizione rovinata (file di backup scritto a mano) faceva fallire ogni spesa nuova dell'account al primo confronto.
+ */
+export function usableDefinition(d: unknown): RuleDefinition | null {
+  if (!isObj(d) || !Array.isArray(d.conditions) || !isObj(d.actions)) return null;
+  if (!d.conditions.every((c) => isObj(c) && typeof c.field === 'string' && typeof c.op === 'string')) return null;
+  if (d.bands != null && !(Array.isArray(d.bands) && d.bands.every((b) => isObj(b) && (b.actions == null || isObj(b.actions))))) return null;
+  return d as unknown as RuleDefinition;
+}
+
 export interface Rule {
   id: string;
   name: string;

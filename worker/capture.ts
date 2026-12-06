@@ -9,7 +9,7 @@ import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
 import { cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
 import { hasZoneOffset, normalizePostedAt } from '../shared/time';
-import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, randomToken, uid, type AppEnv, type Env } from './lib';
+import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, randomToken, text, uid, type AppEnv, type Env } from './lib';
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource } from './cards';
 import { accountInfo } from './auth';
@@ -756,11 +756,11 @@ async function issueToken(db: D1Database, deviceId: string, origin: string) {
 
 captureAdminApi.post('/devices', async (c) => {
   const b = await body<{ name?: string; platform?: string; method?: string }>(c);
-  if (!b.name?.trim()) bad('Dai un nome al telefono');
+  const name = text(b.name, 80, 'Dai un nome al telefono');
   const id = newId('dev');
   await c.env.DB
     .prepare('INSERT INTO devices (id, user_id, name, platform, method, token_hash, token_hint, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(id, uid(c), b.name.trim().slice(0, 80), b.platform ?? 'ios', b.method ?? 'shortcut', `pending-${id}`, '', nowIso())
+    .bind(id, uid(c), name, optText(b.platform, 20, 'Telefono') ?? 'ios', optText(b.method, 20, 'Metodo') ?? 'shortcut', `pending-${id}`, '', nowIso())
     .run();
   const issued = await issueToken(c.env.DB, id, new URL(c.req.url).origin);
   return c.json({ id, ...issued }, 201);
@@ -845,7 +845,8 @@ interface ParserInput {
   enabled?: boolean;
 }
 
-function validatePattern(pattern: string) {
+function validatePattern(pattern: unknown): asserts pattern is string {
+  if (typeof pattern !== 'string') bad('Modello non valido');
   try {
     new RegExp(pattern);
   } catch (e) {
@@ -854,38 +855,55 @@ function validatePattern(pattern: string) {
   if (!pattern.includes('(?<amount>')) bad('Il lettore deve avere il gruppo (?<amount>…)');
 }
 
+/** I campi di un lettore mandati dal browser, controllati: solo quelli presenti (gli altri restano come sono). */
+function parserFields(b: ParserInput) {
+  if (b.pattern !== undefined) validatePattern(b.pattern);
+  if (b.direction != null && b.direction !== 'expense' && b.direction !== 'income') bad('Verso non valido: spesa o entrata');
+  const currency = b.default_currency == null || b.default_currency === '' ? b.default_currency === undefined ? undefined : null : String(b.default_currency).toUpperCase();
+  if (currency && !/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
+  return {
+    name: b.name === undefined ? undefined : text(b.name, 60, 'Servono nome, app e modello'),
+    app: b.app === undefined ? undefined : text(b.app, 120, 'Servono nome, app e modello'),
+    pattern: b.pattern as string | undefined,
+    flags: b.flags == null ? undefined : String(b.flags).includes('i') ? 'i' : '',
+    direction: b.direction ?? undefined,
+    default_currency: currency,
+    sample: b.sample === undefined ? undefined : typeof b.sample === 'string' ? b.sample.slice(0, 2000) : null,
+  };
+}
+
 captureAdminApi.post('/parsers', async (c) => {
   const b = await body<ParserInput>(c);
   if (!b.name || !b.app || !b.pattern) bad('Servono nome, app e modello');
-  validatePattern(b.pattern);
+  const f = parserFields(b);
   const id = newId('prs');
   await c.env.DB
     .prepare('INSERT INTO parsers (id, user_id, name, app, pattern, flags, direction, default_currency, sample, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(id, uid(c), b.name.trim(), b.app.trim(), b.pattern, b.flags ?? 'i', b.direction ?? 'expense', b.default_currency ?? null, b.sample ?? null, b.enabled === false ? 0 : 1, nowIso())
+    .bind(id, uid(c), f.name!, f.app!, f.pattern!, f.flags ?? 'i', f.direction ?? 'expense', f.default_currency ?? null, f.sample ?? null, b.enabled === false ? 0 : 1, nowIso())
     .run();
   // Le spese già arrivate da quella fonte e senza carta prendono il nome del lettore.
   const applied = await c.env.DB
     .prepare(`UPDATE transactions SET card = ? WHERE user_id = ? AND card IS NULL AND capture_id IN (
                 SELECT id FROM captures WHERE user_id = ? AND instr(lower(COALESCE(title, '') || ' ' || COALESCE(app, '')), lower(?)) > 0) RETURNING 1`)
-    .bind(b.name.trim(), uid(c), uid(c), b.app.trim())
+    .bind(f.name!, uid(c), uid(c), f.app!)
     .all();
   return c.json({ id, applied: applied.results.length }, 201);
 });
 
 captureAdminApi.put('/parsers/:id', async (c) => {
   const b = await body<ParserInput>(c);
-  if (b.pattern) validatePattern(b.pattern);
+  const f = parserFields(b);
   const cur = await c.env.DB.prepare('SELECT * FROM parsers WHERE id = ? AND user_id = ?').bind(c.req.param('id'), uid(c)).first<Record<string, unknown>>();
   if (!cur) notFound();
   await c.env.DB
     .prepare('UPDATE parsers SET name = ?, app = ?, pattern = ?, flags = ?, direction = ?, default_currency = ?, sample = ?, enabled = ? WHERE id = ? AND user_id = ?')
-    .bind(b.name ?? cur.name, b.app ?? cur.app, b.pattern ?? cur.pattern, b.flags ?? cur.flags, b.direction ?? cur.direction,
-      b.default_currency !== undefined ? b.default_currency : cur.default_currency, b.sample !== undefined ? b.sample : cur.sample,
+    .bind(f.name ?? cur.name, f.app ?? cur.app, f.pattern ?? cur.pattern, f.flags ?? cur.flags, f.direction ?? cur.direction,
+      f.default_currency !== undefined ? f.default_currency : cur.default_currency, f.sample !== undefined ? f.sample : cur.sample,
       b.enabled === undefined ? cur.enabled : b.enabled ? 1 : 0, c.req.param('id'), uid(c))
     .run();
   // Lettore rinominato: anche la carta delle spese che portavano il vecchio nome.
-  if (b.name && b.name.trim() !== cur.name) {
-    await c.env.DB.prepare('UPDATE transactions SET card = ? WHERE user_id = ? AND card = ?').bind(b.name.trim(), uid(c), cur.name).run();
+  if (f.name && f.name !== cur.name) {
+    await c.env.DB.prepare('UPDATE transactions SET card = ? WHERE user_id = ? AND card = ?').bind(f.name, uid(c), cur.name).run();
   }
   return c.json({ ok: true });
 });
@@ -897,8 +915,8 @@ captureAdminApi.delete('/parsers/:id', async (c) => {
 
 captureAdminApi.post('/parsers/test', async (c) => {
   const b = await body<ParserInput & { text?: string }>(c);
-  if (!b.pattern || !b.text) bad('Servono modello e testo');
-  validatePattern(b.pattern);
-  const r = parseWithParser({ id: 'test', name: b.name ?? 'prova', app: b.app ?? '', pattern: b.pattern, flags: b.flags ?? 'i', direction: b.direction ?? 'expense', default_currency: b.default_currency ?? null }, b.text);
+  if (!b.pattern || typeof b.text !== 'string' || !b.text) bad('Servono modello e testo');
+  const f = parserFields(b);
+  const r = parseWithParser({ id: 'test', name: f.name ?? 'prova', app: f.app ?? '', pattern: f.pattern!, flags: f.flags ?? 'i', direction: f.direction ?? 'expense', default_currency: f.default_currency ?? null }, b.text);
   return c.json({ parsed: r });
 });

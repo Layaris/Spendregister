@@ -4,6 +4,7 @@
 // - "image": scontrino o screenshot di un'app bancaria → uno o più movimenti da confermare. La foto non si salva.
 import { Hono } from 'hono';
 import { parseAmount } from '../shared/money';
+import { isDay } from '../shared/time';
 import { everyLabel } from '../shared/recurring';
 import { aiMessage, askAi, jsonFrom } from './ai';
 import { accountInfo } from './auth';
@@ -14,7 +15,6 @@ import { bad, body, HttpError, uid, type AppEnv } from './lib';
 
 export const assistantApi = new Hono<AppEnv>();
 
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const LIVE = 't.user_id = ?1 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL';
 const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 const WEEKDAYS = ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato'];
@@ -100,7 +100,7 @@ function cleanDrafts(raw: unknown, today: string, cats: Set<string>, fallbackCur
     // Numero o testo con i separatori locali ("185.000" in rupie = 185000).
     const amount = Math.abs(typeof x.amount === 'number' ? x.amount : parseAmount(String(x.amount ?? ''), cur)?.value ?? NaN);
     if (!Number.isFinite(amount) || amount <= 0 || amount > 1e12) continue;
-    let date = typeof x.date === 'string' && DAY.test(x.date) ? x.date : today;
+    let date = isDay(x.date) ? x.date : today;
     if (date > shift(today, 1)) date = today;
     const time = typeof x.time === 'string' && /^\d{1,2}:\d{2}$/.test(x.time) ? x.time.padStart(5, '0') : null;
     const str = (v: unknown, n: number) => (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null' ? v.trim().slice(0, n) : null);
@@ -116,14 +116,14 @@ assistantApi.post('/', async (c) => {
   const b = await body<{ mode?: 'ask' | 'parse' | 'image'; text?: string; image?: string; history?: Array<{ role: string; text: string }>; today?: string }>(c);
   const db = c.env.DB;
   const u = uid(c);
-  const today = typeof b.today === 'string' && DAY.test(b.today) ? b.today : new Date().toISOString().slice(0, 10);
+  const today = isDay(b.today) ? b.today : new Date().toISOString().slice(0, 10);
   const info = await accountInfo(db, u);
   try {
     if (b.mode === 'ask') {
       const q = String(b.text ?? '').trim().slice(0, 1000);
       if (!q) bad('Scrivi una domanda');
       const ctx = await contextFor(db, u, today, info.display_currency);
-      const history = (b.history ?? []).slice(-6).map((h) => `${h.role === 'user' ? 'Utente' : 'Assistente'}: ${String(h.text).slice(0, 600)}`).join('\n');
+      const history = (Array.isArray(b.history) ? b.history : []).slice(-6).map((h) => `${h?.role === 'user' ? 'Utente' : 'Assistente'}: ${String(h?.text ?? '').slice(0, 600)}`).join('\n');
       const prompt = [
         'ASSISTENTE_LEDGY. Sei l’assistente di Ledgy, l’app con cui questa persona registra le sue spese. Vive a Bali e viaggia.',
         `Oggi è ${WEEKDAYS[new Date(`${today}T12:00:00Z`).getUTCDay()]} ${today}. Rispondi in italiano, breve e chiaro (al massimo 8 righe), importi in ${ctx.valuta}.`,

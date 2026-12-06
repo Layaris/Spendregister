@@ -4,14 +4,13 @@ import { Hono } from 'hono';
 import { accountInfo } from './auth';
 import { budgetView } from './budgets';
 import { getTimeZone, uid, type AppEnv } from './lib';
-import { zonedIso } from '../shared/time';
+import { isDay, zonedIso } from '../shared/time';
 import { seedId } from './seed';
 import { budgetAlert, findDuplicates, hideDismissed, silentDevices, type Alert } from '../shared/insights';
 export { findDuplicates, type Alert };
 
 export const insightsApi = new Hono<AppEnv>();
 
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 const monthStart = (day: string, add = 0) => {
   const [y, m] = day.split('-').map(Number);
@@ -23,7 +22,7 @@ const LIVE = "t.user_id = ?1 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL
 insightsApi.get('/', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
-  const today = DAY.test(c.req.query('today') ?? '') ? c.req.query('today')! : zonedIso(new Date(), await getTimeZone(c.env.DB, uid(c))).slice(0, 10);
+  const today = isDay(c.req.query('today')) ? c.req.query('today')! : zonedIso(new Date(), await getTimeZone(c.env.DB, uid(c))).slice(0, 10);
   const { features, dismissed_alerts } = await accountInfo(db, u);
   const out: { alerts: Alert[]; forecast: unknown; week: unknown } = { alerts: [], forecast: null, week: null };
 

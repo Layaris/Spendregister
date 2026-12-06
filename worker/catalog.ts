@@ -1,14 +1,14 @@
 import { Hono } from 'hono';
 import { drainInbound, pendingHints } from './capture';
 import { roundMilli, toMilli } from '../shared/money';
-import { evaluateRules, type RuleActions, type RuleDefinition } from '../shared/rules';
-import { isValidTimeZone } from '../shared/time';
+import { evaluateRules, NATURES, usableDefinition, type Nature, type RuleActions, type RuleDefinition } from '../shared/rules';
+import { isDay, isValidTimeZone } from '../shared/time';
 import { accountInfo, FEATURE_DEFAULTS } from './auth';
 import { addDismissed } from '../shared/insights';
 import { getEurRate } from './fx';
 import { upgradeCatalog } from './seed';
 import { addWrites, checkWrites } from './quota';
-import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, parseJson, runBatch, uid, type AppEnv } from './lib';
+import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
 import { checkOwned, convertToEur, insertTransaction, loadRules, ruleInputFromTx, usableCategory, type TxRow } from './transactions';
 import { foldSearch, foldSql } from '../shared/text';
 import { zonedIso } from '../shared/time';
@@ -89,28 +89,31 @@ catalogApi.get('/bootstrap', async (c) => {
 
 catalogApi.post('/accounts', async (c) => {
   const b = await body<{ name?: string; type?: string; currency?: string; initial_balance?: number; color?: string; client_id?: string }>(c);
-  if (!b.name?.trim()) bad('Nome del conto mancante');
-  const currency = (b.currency ?? 'EUR').toUpperCase();
+  const name = text(b.name, 80, 'Nome del conto mancante');
+  const currency = String(b.currency ?? 'EUR').toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
+  const initial = Number(b.initial_balance ?? 0);
+  if (!Number.isFinite(initial) || Math.abs(initial) > 1e13) bad('Saldo iniziale non valido');
+  const color = optText(b.color, 30, 'Colore') ?? null;
   const db = c.env.DB;
   const u = uid(c);
   const pos = (await db.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM accounts WHERE user_id = ?').bind(u).first<{ p: number }>())?.p ?? 1;
-  const fields = { name: b.name.trim().slice(0, 80), currency, initial_balance: roundMilli(toMilli(b.initial_balance ?? 0), currency), type: b.type ?? 'general' };
+  const fields = { name, currency, initial_balance: roundMilli(toMilli(initial), currency), type: optText(b.type, 30, 'Tipo di conto') ?? 'general' };
   // Codice del modulo (`client_id`): lo stesso modulo rimandato, anche dopo minuti, è lo stesso conto (caso 290: risposta
   // persa e nuovo tocco dopo 65 secondi, due conti da 1.000 €). Una sola istruzione, vale anche per due invii insieme.
-  if (b.client_id && /^[A-Za-z0-9-]{8,64}$/.test(b.client_id)) {
+  if (typeof b.client_id === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(b.client_id)) {
     const ext = `app:${b.client_id}`;
     const id = newId('acc');
     const done = await db.prepare(`INSERT INTO accounts (id, user_id, name, currency, initial_balance, type, color, position, external_id, created_at)
         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ?) RETURNING id`)
-      .bind(id, u, fields.name, fields.currency, fields.initial_balance, fields.type, b.color ?? null, pos, ext, nowIso(), u, `% ${ext} %`).all<{ id: string }>();
+      .bind(id, u, fields.name, fields.currency, fields.initial_balance, fields.type, color, pos, ext, nowIso(), u, `% ${ext} %`).all<{ id: string }>();
     if (done.results.length) return c.json({ id }, 201);
     const prev = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ?").bind(u, `% ${ext} %`).first<{ id: string }>();
     return c.json({ id: prev?.id ?? id, repeated: true }, 200);
   }
   // Senza codice (app vecchie): lo stesso conto creato da meno di un minuto è quello (caso 233). Mai uno archiviato:
   // archiviato e ricreato subito deve dare un conto attivo (caso 290).
-  const r = await createOnce(db, 'accounts', newId('acc'), u, { ...fields, archived: 0 }, { color: b.color ?? null, position: pos });
+  const r = await createOnce(db, 'accounts', newId('acc'), u, { ...fields, archived: 0 }, { color, position: pos });
   return c.json({ id: r.id, ...(r.repeated ? { repeated: true } : {}) }, r.repeated ? 200 : 201);
 });
 
@@ -210,12 +213,15 @@ catalogApi.put('/accounts/:id', async (c) => {
   const u = uid(c);
   const a = await db.prepare('SELECT * FROM accounts WHERE id = ? AND user_id = ?').bind(id, u).first<Record<string, unknown>>();
   if (!a) notFound();
-  if (b.name !== undefined && !b.name.trim()) bad('Nome del conto mancante');
-  if (b.initial_balance != null && !Number.isFinite(Number(b.initial_balance))) bad('Saldo iniziale non valido');
+  const name = b.name !== undefined ? text(b.name, 80, 'Nome del conto mancante') : undefined;
+  const kind = optText(b.type, 30, 'Tipo di conto');
+  const color = optText(b.color, 30, 'Colore');
+  if (b.initial_balance != null && !(Number.isFinite(Number(b.initial_balance)) && Math.abs(Number(b.initial_balance)) <= 1e13)) bad('Saldo iniziale non valido');
+  if (b.currency != null && typeof b.currency !== 'string') bad('Valuta non valida');
   // Valuta cambiata senza chiudere il conto: il saldo iniziale si converte al cambio di oggi.
   // I movimenti restano nella loro valuta originale.
   let currency = a.currency as string;
-  let initial = b.initial_balance != null ? toMilli(b.initial_balance) : (a.initial_balance as number);
+  let initial = b.initial_balance != null ? toMilli(Number(b.initial_balance)) : (a.initial_balance as number);
   if (b.currency && b.currency.toUpperCase() !== currency) {
     const next = b.currency.toUpperCase();
     if (!/^[A-Z]{3}$/.test(next)) bad('Valuta non valida');
@@ -240,9 +246,9 @@ catalogApi.put('/accounts/:id', async (c) => {
   const sets: string[] = [];
   const vals: unknown[] = [];
   const set = (col: string, v: unknown) => { sets.push(`${col} = ?`); vals.push(v); };
-  if (b.name !== undefined) set('name', b.name.trim().slice(0, 80));
-  if (b.type !== undefined) set('type', b.type);
-  if (b.color !== undefined) set('color', b.color);
+  if (name !== undefined) set('name', name);
+  if (kind) set('type', kind);
+  if (color !== undefined) set('color', color);
   if (b.archived != null) set('archived', b.archived ? 1 : 0);
   const money = currency !== a.currency || initial !== a.initial_balance;
   if (money) { set('currency', currency); set('initial_balance', initial); }
@@ -259,23 +265,41 @@ async function checkActiveParent(db: D1Database, u: string, parent: string | nul
   if (p?.archived) bad('Questo gruppo è spento: riaccendilo prima di metterci una categoria');
 }
 
+/** Il gruppo scelto per una categoria: dell'account, un gruppo principale (due livelli soli) e dello stesso tipo. */
+async function checkParent(db: D1Database, u: string, parent: string | null | undefined, kind: string) {
+  if (!parent) return;
+  const p = await db.prepare('SELECT parent_id, kind FROM categories WHERE id = ? AND user_id = ?').bind(parent, u).first<{ parent_id: string | null; kind: string }>();
+  if (!p) bad('Categoria non valida');
+  if (p.parent_id) bad('Scegli un gruppo principale: una sottocategoria non può contenerne altre');
+  if (p.kind !== kind) bad('Il gruppo è di un altro tipo (spese o entrate)');
+}
+
+function checkNature(v: unknown): Nature | null | undefined {
+  if (v === undefined || v === null || v === '') return v === undefined ? undefined : null;
+  if (!NATURES.includes(v as Nature)) bad('Tipo di spesa non valido');
+  return v as Nature;
+}
+
 catalogApi.post('/categories', async (c) => {
   const b = await body<{ name?: string; parent_id?: string | null; kind?: string; nature?: string | null; color?: string; icon?: string }>(c);
-  if (!b.name?.trim()) bad('Nome della categoria mancante');
-  await checkOwned(c.env.DB, 'categories', b.parent_id, uid(c));
-  await checkActiveParent(c.env.DB, uid(c), b.parent_id);
-  const id = newId('cat');
-  const name = b.name.trim().slice(0, 80);
+  const name = text(b.name, 80, 'Nome della categoria mancante');
+  const parent = optText(b.parent_id, 120, 'Gruppo') ?? null;
   const kind = b.kind === 'income' ? 'income' : 'expense';
+  const nature = checkNature(b.nature) ?? null;
+  const color = optText(b.color, 30, 'Colore') ?? null;
+  const icon = optText(b.icon, 40, 'Icona') ?? null;
+  await checkParent(c.env.DB, uid(c), parent, kind);
+  await checkActiveParent(c.env.DB, uid(c), parent);
+  const id = newId('cat');
   // Un doppio tocco su «Crea» manda due richieste uguali: la seconda trova la prima e non ne crea un'altra (caso 127).
   const made = await c.env.DB
     .prepare(`INSERT INTO categories (id, user_id, name, parent_id, kind, nature, color, icon, position)
       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT COALESCE(MAX(position), 0) + 1 FROM categories WHERE user_id = ?2)
       WHERE NOT EXISTS (SELECT 1 FROM categories WHERE user_id = ?2 AND name = ?3 AND parent_id IS ?4 AND kind = ?5 AND archived = 0) RETURNING 1`)
-    .bind(id, uid(c), name, b.parent_id ?? null, kind, b.nature ?? null, b.color ?? null, b.icon ?? null)
+    .bind(id, uid(c), name, parent, kind, nature, color, icon)
     .all();
   if (!made.results.length) {
-    const same = await c.env.DB.prepare('SELECT id FROM categories WHERE user_id = ? AND name = ? AND parent_id IS ? AND kind = ? AND archived = 0').bind(uid(c), name, b.parent_id ?? null, kind).first<{ id: string }>();
+    const same = await c.env.DB.prepare('SELECT id FROM categories WHERE user_id = ? AND name = ? AND parent_id IS ? AND kind = ? AND archived = 0').bind(uid(c), name, parent, kind).first<{ id: string }>();
     return c.json({ id: same?.id ?? id, repeated: true });
   }
   return c.json({ id }, 201);
@@ -285,17 +309,29 @@ catalogApi.put('/categories/:id', async (c) => {
   const b = await body<{ name?: string; parent_id?: string | null; nature?: string | null; color?: string; icon?: string; archived?: boolean }>(c);
   const cat = await c.env.DB.prepare('SELECT * FROM categories WHERE id = ? AND user_id = ?').bind(c.req.param('id'), uid(c)).first<Record<string, unknown>>();
   if (!cat) notFound();
-  if (b.parent_id) await checkOwned(c.env.DB, 'categories', b.parent_id, uid(c));
-  // Una sottocategoria attiva non va sotto un gruppo spento: sparirebbe dalla scelta (caso 129).
-  if (b.parent_id && b.parent_id !== cat.parent_id && !(b.archived ?? cat.archived)) await checkActiveParent(c.env.DB, uid(c), b.parent_id);
+  const name = b.name !== undefined ? text(b.name, 80, 'Nome della categoria mancante') : undefined;
+  const parent = optText(b.parent_id, 120, 'Gruppo');
+  const nature = checkNature(b.nature);
+  const color = optText(b.color, 30, 'Colore');
+  const icon = optText(b.icon, 40, 'Icona');
+  if (parent && parent !== cat.parent_id) {
+    // Un gruppo sotto sé stesso o sotto un altro gruppo spariva dalle scelte con tutte le sue sottocategorie.
+    if (parent === cat.id) bad('Una categoria non può stare sotto sé stessa');
+    await checkParent(c.env.DB, uid(c), parent, cat.kind as string);
+    if (await c.env.DB.prepare('SELECT 1 FROM categories WHERE parent_id = ? AND user_id = ? LIMIT 1').bind(cat.id, uid(c)).first()) {
+      bad('Questo gruppo ha delle sottocategorie: spostale prima di metterlo sotto un altro gruppo');
+    }
+    // Una sottocategoria attiva non va sotto un gruppo spento: sparirebbe dalla scelta (caso 129).
+    if (!(b.archived ?? cat.archived)) await checkActiveParent(c.env.DB, uid(c), parent);
+  }
   // Solo i campi mandati: rinominare in una finestra e spostare nell'altra tiene entrambe le scelte (caso 266).
   const sets: string[] = [];
   const vals: unknown[] = [];
-  if (b.name !== undefined) { sets.push('name = ?'); vals.push(b.name); }
-  if (b.parent_id !== undefined) { sets.push('parent_id = ?'); vals.push(b.parent_id); }
-  if (b.nature !== undefined) { sets.push('nature = ?'); vals.push(b.nature); }
-  if (b.color !== undefined) { sets.push('color = ?'); vals.push(b.color); }
-  if (b.icon !== undefined) { sets.push('icon = ?'); vals.push(b.icon); }
+  if (name !== undefined) { sets.push('name = ?'); vals.push(name); }
+  if (parent !== undefined) { sets.push('parent_id = ?'); vals.push(parent); }
+  if (nature !== undefined) { sets.push('nature = ?'); vals.push(nature); }
+  if (color !== undefined) { sets.push('color = ?'); vals.push(color); }
+  if (icon !== undefined) { sets.push('icon = ?'); vals.push(icon); }
   if (b.archived != null) { sets.push('archived = ?'); vals.push(b.archived ? 1 : 0); }
   if (sets.length) await c.env.DB.prepare(`UPDATE categories SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`).bind(...vals, c.req.param('id'), uid(c)).run();
   return c.json({ ok: true });
@@ -394,10 +430,13 @@ catalogApi.delete('/categories/:id', async (c) => {
 /** Unisce una categoria in un'altra spostando tutti i movimenti. */
 catalogApi.post('/categories/:id/merge', async (c) => {
   const b = await body<{ into?: string }>(c);
-  if (!b.into) bad('Categoria di destinazione mancante');
+  if (!b.into || typeof b.into !== 'string') bad('Categoria di destinazione mancante');
   const id = c.req.param('id');
   await checkOwned(c.env.DB, 'categories', id, uid(c));
-  await checkOwned(c.env.DB, 'categories', b.into, uid(c));
+  const dest = await c.env.DB.prepare('SELECT parent_id FROM categories WHERE id = ? AND user_id = ?').bind(b.into, uid(c)).first<{ parent_id: string | null }>();
+  if (!dest) bad('Categoria non valida');
+  // In sé stessa la categoria si spegneva con tutti i suoi movimenti; in una sua sottocategoria quella diventava madre di sé stessa.
+  if (b.into === id || dest.parent_id === id) bad('Scegli una categoria diversa, fuori da questo gruppo');
   await c.env.DB.batch([
     c.env.DB.prepare('UPDATE transactions SET category_id = ? WHERE category_id = ? AND user_id = ?').bind(b.into, id, uid(c)),
     c.env.DB.prepare('UPDATE categories SET parent_id = ? WHERE parent_id = ? AND user_id = ?').bind(b.into, id, uid(c)),
@@ -415,18 +454,21 @@ catalogApi.get('/favorites', async (c) => {
 
 catalogApi.post('/favorites', async (c) => {
   const b = await body<{ name?: string; type?: string; amount?: number | null; currency?: string; merchant?: string | null; category_id?: string | null; account_id?: string | null; note?: string | null }>(c);
-  const currency = (b.currency ?? 'EUR').toUpperCase();
+  const currency = String(b.currency ?? 'EUR').toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
-  const name = (b.name ?? b.merchant ?? '').trim();
-  if (!name) bad('Dai un nome al preferito');
-  await checkOwned(c.env.DB, 'categories', b.category_id, uid(c));
-  await checkOwned(c.env.DB, 'accounts', b.account_id, uid(c));
+  const merchant = optText(b.merchant, 120, 'Negozio') ?? null;
+  const note = optText(b.note, 500, 'Nota') ?? null;
+  const name = text(b.name ?? merchant, 60, 'Dai un nome al preferito');
+  const amount = b.amount != null && Number.isFinite(Number(b.amount)) && Number(b.amount) > 0 ? Number(b.amount) : null;
+  const categoryId = optText(b.category_id, 120, 'Categoria') ?? null;
+  const accountId = optText(b.account_id, 120, 'Conto') ?? null;
+  await checkOwned(c.env.DB, 'categories', categoryId, uid(c));
+  await checkOwned(c.env.DB, 'accounts', accountId, uid(c));
   const id = newId('fav');
   await c.env.DB
     .prepare(`INSERT INTO favorites (id, user_id, name, type, amount, currency, merchant, category_id, account_id, note, position, created_at)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM favorites WHERE user_id = ?), ?)`)
-    .bind(id, uid(c), name.slice(0, 60), b.type === 'income' ? 'income' : 'expense', b.amount != null && b.amount > 0 ? b.amount : null, currency,
-      b.merchant?.trim() || null, b.category_id ?? null, b.account_id ?? null, b.note?.trim() || null, uid(c), nowIso())
+    .bind(id, uid(c), name, b.type === 'income' ? 'income' : 'expense', amount, currency, merchant, categoryId, accountId, note, uid(c), nowIso())
     .run();
   return c.json({ id }, 201);
 });
@@ -441,6 +483,7 @@ catalogApi.get('/fx', async (c) => {
   const currency = (c.req.query('currency') ?? 'EUR').toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
   const date = c.req.query('date') ?? new Date().toISOString().slice(0, 10);
+  if (!isDay(date)) bad('Data non valida');
   const rate = await getEurRate(c.env.DB, currency, date);
   return c.json(rate ? { currency, ...rate } : { currency, eurPerUnit: null });
 });
@@ -450,8 +493,9 @@ catalogApi.get('/fx', async (c) => {
 catalogApi.get('/rules', async (c) => c.json({ items: await loadRules(c.env.DB, uid(c)) }));
 
 /** Controlla la regola e che categorie e conti indicati siano dell'account. */
-async function validateDefinition(db: D1Database, userId: string, d: RuleDefinition | undefined): Promise<RuleDefinition> {
-  if (!d || !Array.isArray(d.conditions) || typeof d.actions !== 'object') bad('Regola non valida');
+async function validateDefinition(db: D1Database, userId: string, raw: RuleDefinition | undefined): Promise<RuleDefinition> {
+  const d = usableDefinition(raw);
+  if (!d) bad('Regola non valida');
   // Senza condizioni una regola vale per ogni movimento, entrate comprese: creata da una spesa senza negozio riscriveva
   // tutto lo storico (caso 267). Serve almeno una condizione.
   if (!d.conditions.length) bad('Aggiungi almeno una condizione (per esempio il negozio): senza, la regola varrebbe per tutti i movimenti');
@@ -465,7 +509,12 @@ async function validateDefinition(db: D1Database, userId: string, d: RuleDefinit
     if (numeric && (!isNum(cond.value) || (cond.op === 'between' && !isNum(cond.value2)))) bad(`Soglia non valida: ${String(cond.value)}`);
   }
   const all: RuleActions[] = [d.actions, ...(d.bands ?? []).map((b) => b.actions ?? {})];
+  const isText = (v: unknown) => v == null || typeof v === 'string';
   for (const a of all) {
+    // Valori che il database rifiuterebbe a ogni spesa che la regola prende (natura sconosciuta, etichette non di testo).
+    if (a.nature != null && !NATURES.includes(a.nature)) bad('Tipo di spesa non valido nella regola');
+    if (![a.category_id, a.account_id, a.merchant].every(isText)) bad('Regola non valida');
+    for (const list of [a.labels, a.ask]) if (list != null && !(Array.isArray(list) && list.every((x) => typeof x === 'string'))) bad('Regola non valida');
     await checkOwned(db, 'categories', a.category_id, userId);
     await checkOwned(db, 'accounts', a.account_id, userId);
     for (const id of a.ask ?? []) await checkOwned(db, 'categories', id, userId);
@@ -473,13 +522,20 @@ async function validateDefinition(db: D1Database, userId: string, d: RuleDefinit
   return d;
 }
 
+function checkPriority(v: unknown): number | undefined {
+  if (v == null) return undefined;
+  if (typeof v !== 'number' || !Number.isFinite(v)) bad('Priorità non valida');
+  return Math.round(v);
+}
+
 catalogApi.post('/rules', async (c) => {
   const b = await body<{ name?: string; priority?: number; enabled?: boolean; definition?: RuleDefinition }>(c);
-  if (!b.name?.trim()) bad('Dai un nome alla regola');
+  const name = text(b.name, 80, 'Dai un nome alla regola');
+  const priority = checkPriority(b.priority) ?? 100;
   const def = await validateDefinition(c.env.DB, uid(c), b.definition);
   // Doppio tocco o risposta persa: la stessa regola salvata da meno di un minuto è quella (caso 278).
-  const r = await createOnce(c.env.DB, 'rules', newId('rule'), uid(c), { name: b.name.trim().slice(0, 80), definition: JSON.stringify(def) },
-    { enabled: b.enabled === false ? 0 : 1, priority: b.priority ?? 100, updated_at: nowIso() });
+  const r = await createOnce(c.env.DB, 'rules', newId('rule'), uid(c), { name, definition: JSON.stringify(def) },
+    { enabled: b.enabled === false ? 0 : 1, priority, updated_at: nowIso() });
   const updatedAt = (await c.env.DB.prepare('SELECT updated_at FROM rules WHERE id = ? AND user_id = ?').bind(r.id, uid(c)).first<{ updated_at: string }>())?.updated_at;
   return c.json({ id: r.id, updated_at: updatedAt, ...(r.repeated ? { repeated: true } : {}) }, r.repeated ? 200 : 201);
 });
@@ -491,8 +547,8 @@ catalogApi.put('/rules/:id', async (c) => {
   // Solo i campi mandati: rinominare in una scheda non riaccende la regola spenta nell'altra (caso 285).
   const sets: string[] = [];
   const vals: unknown[] = [];
-  if (b.name !== undefined) { if (!b.name.trim()) bad('Dai un nome alla regola'); sets.push('name = ?'); vals.push(b.name.trim().slice(0, 80)); }
-  if (b.priority !== undefined) { sets.push('priority = ?'); vals.push(b.priority); }
+  if (b.name !== undefined) { sets.push('name = ?'); vals.push(text(b.name, 80, 'Dai un nome alla regola')); }
+  if (b.priority !== undefined) { sets.push('priority = ?'); vals.push(checkPriority(b.priority) ?? 100); }
   if (b.enabled !== undefined) { sets.push('enabled = ?'); vals.push(b.enabled ? 1 : 0); }
   if (b.definition !== undefined) { sets.push('definition = ?'); vals.push(JSON.stringify(await validateDefinition(c.env.DB, uid(c), b.definition))); }
   const now = nowIso();
@@ -577,7 +633,9 @@ catalogApi.post('/rules/:id/apply', async (c) => {
   if (!r) notFound();
   // La regola salvata è cambiata (un'altra scheda) dopo la conferma: lo storico non si riscrive con una regola mai vista (caso 272).
   if (b.version && b.version !== r.updated_at) throw new HttpError(409, 'La regola è stata cambiata da un altro dispositivo: ricontrolla l’anteprima e riprova');
-  const { changes, next } = await historyPage(c.env.DB, uid(c), JSON.parse(r.definition), r.id, Number(b.after) || 0);
+  const def = usableDefinition(parseJson<unknown>(r.definition, null));
+  if (!def) bad('Regola non valida');
+  const { changes, next } = await historyPage(c.env.DB, uid(c), def, r.id, Number(b.after) || 0);
   const now = nowIso();
   await checkWrites(c.env, changes.length * 6, 'Regola sullo storico');
   await runBatch(c.env.DB, changes.map((ch) =>

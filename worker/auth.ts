@@ -68,6 +68,7 @@ export function cleanEmail(v: unknown): string | null {
 }
 
 function checkNewPassword(p: string) {
+  if (typeof p !== 'string') throw new HttpError(400, 'Password non valida');
   if (p.length < MIN_PASSWORD) throw new HttpError(400, `La password deve avere almeno ${MIN_PASSWORD} caratteri`);
   if (p.length > 200) throw new HttpError(400, 'Password troppo lunga');
 }
@@ -252,9 +253,24 @@ export async function logout(c: AppContext): Promise<void> {
 
 // ---- Password e codice di recupero (come in Multifolio) ----
 
-export async function changePassword(c: AppContext, current: string, next: string): Promise<void> {
+/**
+ * Password chiesta di nuovo dentro l'account (cambio password, codice di recupero, eliminazione): stessi limiti
+ * dell'accesso, così chi ha in mano una sessione aperta non può provare password senza fine.
+ */
+async function confirmPassword(c: AppContext, password: unknown, message: string) {
   const user = await userById(c.env.DB, c.get('userId'));
-  if (!user || !(await verifyHash(user.password_hash, current))) throw new HttpError(400, 'La password attuale non è corretta');
+  // Un ospite non ha password: niente da provare e niente da contare.
+  if (!user?.password_hash) throw new HttpError(400, message);
+  await guard(c, user.email);
+  if (typeof password !== 'string' || !(await verifyHash(user.password_hash, password))) {
+    await recordFailure(c, user.email);
+    throw new HttpError(400, message);
+  }
+  return user;
+}
+
+export async function changePassword(c: AppContext, current: string, next: string): Promise<void> {
+  const user = await confirmPassword(c, current, 'La password attuale non è corretta');
   checkNewPassword(next);
   await c.env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(await hashPassword(next), user.id).run();
   const keep = await currentSessionId(c);
@@ -275,8 +291,7 @@ function normalizeCode(code: string): string {
 
 /** Nuovo codice (il vecchio smette di valere). Serve la password attuale. Il codice si vede solo ora. */
 export async function createRecoveryCode(c: AppContext, password: string): Promise<string> {
-  const user = await userById(c.env.DB, c.get('userId'));
-  if (!user || !(await verifyHash(user.password_hash, password))) throw new HttpError(400, 'La password attuale non è corretta');
+  const user = await confirmPassword(c, password, 'La password attuale non è corretta');
   const code = newRecoveryCode();
   await c.env.DB.prepare('UPDATE users SET recovery_hash = ?, recovery_created_at = ? WHERE id = ?')
     .bind(await hashPassword(normalizeCode(code)), nowIso(), user.id).run();
@@ -336,8 +351,7 @@ export async function accountInfo(db: D1Database, userId: string) {
 export async function deleteAccount(c: AppContext, password: string): Promise<void> {
   const db = c.env.DB;
   const id = c.get('userId');
-  const user = await userById(db, id);
-  if (!user || !(await verifyHash(user.password_hash, password))) throw new HttpError(400, 'La password non è corretta');
+  await confirmPassword(c, password, 'La password non è corretta');
   await runBatch(db, deleteUserStatements(db, id));
   deleteCookie(c, COOKIE, { path: '/' });
 }

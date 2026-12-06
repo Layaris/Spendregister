@@ -4,7 +4,7 @@ import { domFor, firstDue, groupOccurrences, halfPeriodDays, lowerKey, matchWind
   similarAmount, type Occurrence, type Period, type ReplacedCopy, type SavedRecurring } from '../shared/recurring';
 import { sameMerchant } from '../shared/merchants';
 import { mergeMerchants } from './merchants';
-import { DEFAULT_TIMEZONE, normalizePostedAt, zonedIso } from '../shared/time';
+import { civilToday, DEFAULT_TIMEZONE, isDay, normalizePostedAt, zonedIso } from '../shared/time';
 import { bad, body, HttpError, newId, notFound, nowIso, uid, type AppEnv, type Env } from './lib';
 import { activeAccount, defaultAccountId, FX_MISSING, insertTransaction, splitStatements, type TxRow } from './transactions';
 import { roundMilli } from '../shared/money';
@@ -12,7 +12,6 @@ import { roundMilli } from '../shared/money';
 export const recurringApi = new Hono<AppEnv>();
 
 const PERIODS: Period[] = ['week', 'month', 'year'];
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 const OCC = `id, source, merchant, substr(occurred_at, 1, 10) AS day, amount_eur, category_id, amount, currency, account_id, COALESCE(split_group, id) AS "group",
   CASE WHEN fx_rate IS NULL AND currency <> 'EUR' AND amount <> 0 AND amount_eur = 0 THEN 1 ELSE 0 END AS fx_missing`;
@@ -20,7 +19,7 @@ const OCC = `id, source, merchant, substr(occurred_at, 1, 10) AS day, amount_eur
 recurringApi.get('/', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
-  const today = DAY.test(c.req.query('today') ?? '') ? c.req.query('today')! : new Date().toISOString().slice(0, 10);
+  const today = civilToday(c.req.query('today'));
   const since = new Date(Date.parse(`${today}T00:00:00Z`) - 800 * 86400_000).toISOString().slice(0, 10);
   const swapSince = new Date(Date.parse(`${today}T00:00:00Z`) - REPLACED_DAYS * 86400_000).toISOString().slice(0, 10);
   const [saved, rows, mine, replaced] = await Promise.all([
@@ -66,7 +65,7 @@ recurringApi.post('/', async (c) => {
   if (b.new && existing && (await db.prepare("SELECT 1 FROM recurring WHERE user_id = ? AND merchant = ? AND status = 'confirmed'").bind(u, existing.merchant).first())) {
     throw new HttpError(409, `C'è già una spesa ricorrente «${existing.merchant}»: per un secondo contratto dai un nome diverso (es. «${existing.merchant} Studio»), oppure modifica quella che c'è`);
   }
-  const anchor = typeof b.next_date === 'string' && DAY.test(b.next_date) ? b.next_date : null;
+  const anchor = isDay(b.next_date) ? b.next_date : null;
   const status = b.status === 'dismissed' ? 'dismissed' : 'confirmed';
   const amount = Math.round(Number(b.amount_eur));
   if (!Number.isFinite(amount)) bad('Importo non valido');
@@ -126,7 +125,7 @@ recurringApi.put('/:id', async (c) => {
     sets.push('account_id = ?'); args.push(b.account_id || null);
   }
   if (b.next_date != null) {
-    if (!DAY.test(b.next_date)) bad('Data non valida');
+    if (!isDay(b.next_date)) bad('Data non valida');
     // Il giorno scelto resta quello anche nei mesi più corti (caso 192).
     sets.push('last_date = ?', 'day = ?'); args.push(b.next_date, Number(b.next_date.slice(8, 10)));
   }
@@ -158,7 +157,7 @@ recurringApi.get('/of/:merchant', async (c) => {
   const r = await c.env.DB.prepare('SELECT id, merchant, period, every, status, auto_add, account_id, last_date, amount_eur, amount, currency, category_id, day FROM recurring WHERE user_id = ? AND lower(merchant) = lower(?)')
     .bind(uid(c), c.req.param('merchant')).first<SavedRecurring>();
   if (!r) return c.json({ item: null });
-  const today = DAY.test(c.req.query('today') ?? '') ? c.req.query('today')! : new Date().toISOString().slice(0, 10);
+  const today = civilToday(c.req.query('today'));
   const view = recurringView([{ ...r, status: 'confirmed' }], [], groupOccurrences((await c.env.DB.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
       WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
     .bind(uid(c), r.merchant, today).all<Occurrence & { group: string }>()).results), today).confirmed[0];

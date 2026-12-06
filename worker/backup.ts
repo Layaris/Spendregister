@@ -4,6 +4,7 @@
 // Sicurezza tra account: l'import non sovrascrive mai righe esistenti. Se un id del file appartiene
 // già a un altro account, la riga riceve un id nuovo (id~account) e i riferimenti seguono lo stesso cambio.
 import { markReceiptTwins } from './capture';
+import { DISPLAY_CURRENCIES } from './catalog';
 import { Hono } from 'hono';
 import { addDismissed } from '../shared/insights';
 import { KEY_COLUMN, PAIR_KEY, sameValue } from '../shared/restore';
@@ -384,7 +385,7 @@ async function importChunk(c: AppContext): Promise<Response> {
       const tz = get('timezone');
       if (typeof tz === 'string' && isValidTimeZone(tz)) await db.prepare('UPDATE users SET timezone = ? WHERE id = ? AND timezone IS NOT ?').bind(tz, u, tz).run();
       const cur = get('display_currency');
-      if (typeof cur === 'string' && /^[A-Z]{3}$/.test(cur)) await db.prepare('UPDATE users SET display_currency = ? WHERE id = ? AND display_currency IS NOT ?').bind(cur, u, cur).run();
+      if (typeof cur === 'string' && DISPLAY_CURRENCIES.includes(cur)) await db.prepare('UPDATE users SET display_currency = ? WHERE id = ? AND display_currency IS NOT ?').bind(cur, u, cur).run();
       const theme = get('theme');
       if (typeof theme === 'string' && ['light', 'aqua1', 'blue', 'navy', 'minimal', 'sakura', 'dark', 'system'].includes(theme)) await db.prepare('UPDATE users SET theme = ? WHERE id = ? AND theme IS NOT ?').bind(theme, u, theme).run();
       // Valore predefinito dichiarato nel file (null): si rimette il predefinito; una chiave assente non tocca niente (caso 90).

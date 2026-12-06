@@ -27,13 +27,16 @@ export function isValidTimeZone(tz: string): boolean {
   }
 }
 
+/** Un giorno che esiste davvero, scritto YYYY-MM-DD: «2026-02-31», «2026-13-01» o un testo qualunque no. */
+export function isDay(day: unknown): day is string {
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const t = Date.parse(`${day}T00:00:00Z`);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === day;
+}
+
 /** Un giorno civile indicato dal telefono, con fallback UTC per i chiamanti precedenti. */
 export function civilToday(day?: string, now = new Date()): string {
-  if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
-    const t = Date.parse(`${day}T00:00:00Z`);
-    if (Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === day) return day;
-  }
-  return now.toISOString().slice(0, 10);
+  return isDay(day) ? day : now.toISOString().slice(0, 10);
 }
 
 /** Scostamento in minuti del fuso rispetto a UTC in un dato istante. */

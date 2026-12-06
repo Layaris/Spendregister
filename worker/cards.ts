@@ -10,7 +10,7 @@ import { roundMilli, toMilli } from '../shared/money';
 import { fxFeeEstimate, type CardFx } from '../shared/cardfx';
 export { fxFeeEstimate, type CardFx };
 
-const clean = (v: string | null | undefined) => (v == null ? null : v.trim().slice(0, 60) || null);
+const clean = (v: unknown) => (typeof v !== 'string' ? null : v.trim().slice(0, 60) || null);
 
 /**
  * Ricorda carta (e conto) per una fonte di notifiche e li applica ai movimenti già arrivati da lì.

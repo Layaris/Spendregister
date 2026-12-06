@@ -4,10 +4,10 @@ import { Hono } from 'hono';
 import { createOnce } from './catalog';
 import { bad, body, newId, notFound, uid, type AppEnv } from './lib';
 import { isCountryCode } from '../shared/countries';
+import { isDay } from '../shared/time';
 
 export const tripsApi = new Hono<AppEnv>();
 
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Condizione SQL "il movimento t fa parte del viaggio ?" (4 parametri: id del viaggio ripetuto). */
 export const IN_TRIP = `((t.occurred_at >= (SELECT start_date FROM trips WHERE id = ?1 AND user_id = t.user_id) AND t.occurred_at < (SELECT date(end_date, '+1 day') FROM trips WHERE id = ?1 AND user_id = t.user_id)
@@ -18,7 +18,7 @@ const BASE = "t.user_id = ?2 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL
 function check(b: { name?: string; place?: string | null; start_date?: string; end_date?: string; country?: string | null }) {
   const name = String(b.name ?? b.place ?? '').trim().slice(0, 80);
   if (!name) bad('Dai un nome al viaggio (es. Bangkok)');
-  if (!b.start_date || !DAY.test(b.start_date) || !b.end_date || !DAY.test(b.end_date)) bad('Scegli le date del viaggio');
+  if (!isDay(b.start_date) || !isDay(b.end_date)) bad('Scegli le date del viaggio');
   if (b.end_date < b.start_date) bad('La fine del viaggio è prima dell’inizio');
   // Paese del viaggio: i suoi giorni contano lì in Statistiche › Paesi (shared/countries.ts). Facoltativo.
   if (b.country != null && b.country !== '' && !isCountryCode(b.country)) bad('Paese non valido');

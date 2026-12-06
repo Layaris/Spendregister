@@ -276,4 +276,55 @@ describe('revisione del 6 dic · valori non validi mandati all’API', () => {
     expect((await c.post('/api/transactions', { amount: 5, merchant: 'Quattro', labels: [1] })).status).toBe(400);
     expect((await c.get(`/api/transactions/${ids[0]}`)).json.type).toBe('expense');
   });
+
+  it('altri valori non validi (date impossibili, gruppi, regole, lettori, corpo non oggetto): 400 e dati come prima', async () => {
+    const c = await guest();
+    const o = await own(c);
+    const rule = (nature: unknown, actions?: unknown) => ({ name: 'Regola rotta', definition: { conditions: [{ field: 'merchant', op: 'contains', value: 'x' }], actions: actions === undefined ? { nature } : actions } });
+    const sub = (await c.post('/api/recurring', { new: true, merchant: 'Palestra rev', period: 'month', every: 1, amount_eur: -30_000, next_date: '2026-12-20' })).json;
+    const tries: Array<[string, string, unknown?]> = [
+      ['GET', '/api/fx?currency=SGD&date=2026-12-05.esempio.test'],
+      ['GET', '/api/stats?from=abc&to=def'],
+      ['GET', '/api/stats/fees?from=2026-13-40&to=2026-14-01'],
+      ['GET', '/api/stats/countries?from=2026-13-40&to=2026-14-01'],
+      ['POST', '/api/transactions', null],
+      ['POST', '/api/accounts', { name: 5 }],
+      ['POST', '/api/categories', { name: 'Con natura', nature: 'boh' }],
+      // Un gruppo sotto sé stesso, o un gruppo con sottocategorie sotto un altro: sparivano dalle scelte.
+      ['PUT', `/api/categories/${o.cat_food}`, { parent_id: o.cat_food }],
+      ['PUT', `/api/categories/${o.cat_food}`, { parent_id: o.cat_shop }],
+      ['POST', `/api/categories/${o.cat_food}/merge`, { into: o.cat_food }],
+      ['POST', `/api/categories/${o.cat_food}/merge`, { into: o.cat_food_bar }],
+      // Una natura sconosciuta nella regola faceva rifiutare al database ogni spesa che la regola prendeva.
+      ['POST', '/api/rules', rule('boh')],
+      ['POST', '/api/rules', rule(null, null)],
+      ['POST', '/api/trips', { name: 'Viaggio', start_date: '2026-02-31', end_date: '2026-03-02' }],
+      ['PUT', `/api/recurring/${sub.id}`, { next_date: '2026-02-31' }],
+      ['POST', '/api/capture/parsers', { name: 'Banca', app: 'banca', pattern: '(?<amount>\\d+)', direction: 'boh' }],
+      ['POST', '/api/merchants/merge', { into: 'A', names: 'B' }],
+      ['POST', '/api/cards/rename', { from: 5 }],
+    ];
+    for (const [method, path, json] of tries) expect((await c.req(method, path, json)).status, `${method} ${path} ${JSON.stringify(json ?? '')}`).toBe(400);
+    const cats = (await c.get('/api/categories')).json.items;
+    expect(cats.find((k: any) => k.id === o.cat_food)).toMatchObject({ parent_id: null, archived: 0 });
+    expect(cats.find((k: any) => k.id === o.cat_food_bar).parent_id).toBe(o.cat_food);
+    expect((await c.get('/api/recurring?today=2026-12-06')).status).toBe(200);
+  });
+
+  it('una regola rovinata arrivata da un backup non si applica e non blocca le spese nuove', async () => {
+    const c = await guest();
+    const now = new Date().toISOString();
+    await addFile(c, { tables: { rules: [{ id: 'rule_rotta', name: 'Rotta', enabled: 1, priority: 1, definition: '{}', created_at: now, updated_at: now }] } });
+    expect((await c.post('/api/transactions', { amount: 5, merchant: 'Dopo la regola rotta' })).status).toBe(201);
+  });
+
+  it('la password chiesta per conferma ha il limite di tentativi dell’accesso', async () => {
+    const c = await guest();
+    expect((await c.post('/api/register', { email: `rev-pw-${Date.now()}@example.com`, password: 'password-giusta-1', choice: 'keep' })).status).toBe(201);
+    for (let i = 0; i < 10; i++) expect((await c.put('/api/password', { current: `sbagliata-${i}`, next: 'password-nuova-1' })).status).toBe(400);
+    // Dopo dieci errori non si prova più per un quarto d'ora, nemmeno con quella giusta: una sessione aperta non basta
+    // a indovinare la password a tentativi (cambio password, codice di recupero, eliminazione dell'account).
+    expect((await c.put('/api/password', { current: 'password-giusta-1', next: 'password-nuova-1' })).status).toBe(429);
+    expect((await c.post('/api/recovery-code', { password: 'password-giusta-1' })).status).toBe(429);
+  });
 });

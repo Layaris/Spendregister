@@ -3,7 +3,7 @@
 // Wallet non accetta chiamate dirette dal browser (niente CORS), per questo passa da qui.
 // Tutto lavora a pagine guidate dal browser (limite di CPU): prepara → crea conti → pagine di movimenti → allinea saldi.
 import { Hono } from 'hono';
-import { zonedIso } from '../shared/time';
+import { isDay, zonedIso } from '../shared/time';
 import {
   skipWalletRecord, walletAmounts, walletCategoryCandidates,
   type WalletAccount, type WalletCategory, type WalletLabel, type WalletRecord,
@@ -59,7 +59,7 @@ async function all<T>(env: Env, token: string, path: string, key: string): Promi
 
 const nextDay = (d: string) => new Date(Date.parse(`${d}T12:00:00Z`) + 86400_000).toISOString().slice(0, 10);
 // Wallet confronta le date in UTC: si chiede fino al giorno dopo e la pagina scarta nel fuso del bilancio (caso 100).
-const range = (before?: string | null) => (before && /^\d{4}-\d{2}-\d{2}$/.test(before) ? [`gte.${SINCE}`, `lt.${nextDay(before)}`] : [`gte.${SINCE}`]);
+const range = (before?: string | null) => (isDay(before) ? [`gte.${SINCE}`, `lt.${nextDay(before)}`] : [`gte.${SINCE}`]);
 
 /** Chiave di un'etichetta: maiuscole e accenti di ogni lingua (caso 101 e 128). */
 export const labelKey = (s: string) => s.trim().toLocaleLowerCase('it');
@@ -265,7 +265,7 @@ walletApi.post('/page', async (c) => {
         r.place?.latitude ?? null, r.place?.longitude ?? null, `wallet:${r.id}`, now, now));
     isTx.push(true);
     for (const l of r.labels ?? []) {
-      const lid = labelId.get(String(l.name).trim().toLowerCase());
+      const lid = labelId.get(labelKey(String(l.name)));
       if (!lid) continue;
       stmts.push(db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM transactions WHERE id = ?)').bind(id, lid, id));
       isTx.push(false);

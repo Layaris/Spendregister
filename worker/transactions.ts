@@ -5,7 +5,7 @@ import { cleanMerchantName } from '../shared/notification';
 import { canonicalMerchant } from './merchants';
 import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
-import { evaluateRules, type Rule, type RuleDefinition, type RuleInput } from '../shared/rules';
+import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type RuleInput } from '../shared/rules';
 import { getEurRate } from './fx';
 import { civilToday, normalizePostedAt } from '../shared/time';
 import { fxFeeEstimate, type CardFx } from './cards';
@@ -119,7 +119,11 @@ export async function loadRules(db: D1Database, userId: string): Promise<Rule[]>
   const { results } = await db.prepare('SELECT id, name, enabled, priority, definition FROM rules WHERE user_id = ? ORDER BY priority').bind(userId).all<{
     id: string; name: string; enabled: number; priority: number; definition: string;
   }>();
-  return results.map((r) => ({ id: r.id, name: r.name, enabled: !!r.enabled, priority: r.priority, definition: parseJson<RuleDefinition>(r.definition, { conditions: [], actions: {} }) }));
+  // Una definizione illeggibile non si applica (regola spenta), invece di far fallire ogni spesa nuova.
+  return results.map((r) => {
+    const def = usableDefinition(parseJson<unknown>(r.definition, null));
+    return { id: r.id, name: r.name, enabled: !!r.enabled && !!def, priority: r.priority, definition: def ?? { conditions: [], actions: {} } };
+  });
 }
 
 /** Converte in euro con il tasso del giorno; se il cambio manca restituisce null. */
@@ -460,11 +464,10 @@ interface TxInput {
   client_id?: string;
 }
 
-const NATURES = ['must', 'need', 'want'];
 /** Campi scritti dal browser: un valore del tipo sbagliato è un errore chiaro (400), non un errore interno del database. */
 function checkInput(b: TxInput) {
   if (b.type !== undefined && !['expense', 'income', 'transfer'].includes(b.type)) bad('Tipo non valido');
-  if (b.nature != null && !NATURES.includes(b.nature)) bad('Natura non valida');
+  if (b.nature != null && !NATURES.includes(b.nature as Nature)) bad('Natura non valida');
   if (b.labels !== undefined && (!Array.isArray(b.labels) || b.labels.some((l) => typeof l !== 'string'))) bad('Etichette non valide');
   for (const k of ['merchant', 'note', 'place', 'card'] as const) if (b[k] != null && typeof b[k] !== 'string') bad('Testo non valido');
 }

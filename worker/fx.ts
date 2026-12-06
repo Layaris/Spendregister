@@ -1,5 +1,7 @@
 // Cambi verso l'euro: Frankfurter (banche centrali), riserva fawazahmed0, cache in D1.
 
+import { isDay } from '../shared/time';
+
 export interface FxRate {
   eurPerUnit: number;
   date: string;
@@ -45,7 +47,10 @@ export function configureFixedRates(spec: string | undefined) {
 
 /** Euro per una unità di `currency` alla data indicata (YYYY-MM-DD). */
 export async function getEurRate(db: D1Database, currency: string, date: string): Promise<FxRate | null> {
-  const cur = currency.toUpperCase();
+  const cur = String(currency).toUpperCase();
+  // Valuta e data finiscono negli indirizzi dei fornitori (anche nel nome del server della riserva) e nella tabella dei
+  // cambi condivisa: valgono solo un codice di tre lettere e un giorno vero, altrimenti il cambio non c'è.
+  if (!/^[A-Z]{3}$/.test(cur) || !isDay(date)) return null;
   if (cur === 'EUR') return { eurPerUnit: 1, date, source: 'base' };
   if (fixed) return fixed[cur] ? { eurPerUnit: fixed[cur], date, source: 'fisso (test)' } : null;
   const today = new Date().toISOString().slice(0, 10);

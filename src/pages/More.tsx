@@ -9,7 +9,7 @@ import { useApi, useStore } from '../store';
 import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
 import { ErrorBox, Loading } from '../ui';
-import { CURRENCIES, displayCurrency, formatMoney, relativeTime } from '../util';
+import { CURRENCIES, displayCurrency, formatMoney, localDay, relativeTime } from '../util';
 
 const DISPLAY_CURRENCIES: Array<[string, string]> = [
   ['EUR', 'Euro'], ['USD', 'Dollaro USA'], ['AED', 'Dirham emiratino'], ['PHP', 'Peso filippino'], ['IDR', 'Rupia indonesiana'],
@@ -254,7 +254,7 @@ function WipeBalance() {
     setBusy(true);
     try {
       const b = await exportBackup(() => {});
-      downloadFile(`ledgy-backup-prima-di-svuotare-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(b), 'application/json');
+      downloadFile(`ledgy-backup-prima-di-svuotare-${localDay()}.json`, JSON.stringify(b), 'application/json');
       setSaved(true);
     } catch (e) {
       setError((e as Error).message);
@@ -320,7 +320,8 @@ function BackupSection() {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Backup | null>(null);
   const [confirmReplace, setConfirmReplace] = useState(false);
-  const day = new Date().toISOString().slice(0, 10);
+  // Giorno del telefono, non di Londra: a Bali prima delle 8 il file portava la data di ieri.
+  const day = localDay();
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);

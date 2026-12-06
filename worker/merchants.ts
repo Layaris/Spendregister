@@ -30,7 +30,8 @@ merchantsApi.get('/', async (c) => {
 /** Unisce più nomi in uno: rinomina i movimenti (anche quelli ricorrenti) e ricorda gli alias per il futuro. */
 merchantsApi.post('/merge', async (c) => {
   const b = await body<{ into?: string; names?: string[] }>(c);
-  return c.json(await mergeMerchants(c.env.DB, uid(c), b.into ?? '', b.names ?? []));
+  if (typeof b.into !== 'string' || !Array.isArray(b.names)) bad('Scegli il nome da tenere e i nomi da unire');
+  return c.json(await mergeMerchants(c.env.DB, uid(c), b.into, b.names));
 });
 
 /**
