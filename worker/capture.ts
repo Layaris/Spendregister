@@ -861,9 +861,10 @@ function parserFields(b: ParserInput) {
   if (b.direction != null && b.direction !== 'expense' && b.direction !== 'income') bad('Verso non valido: spesa o entrata');
   const currency = b.default_currency == null || b.default_currency === '' ? b.default_currency === undefined ? undefined : null : String(b.default_currency).toUpperCase();
   if (currency && !/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
+  // Nome e app vuoti valgono «non indicati»: la prova di un modello si fa anche prima di dargli un nome.
   return {
-    name: b.name === undefined ? undefined : text(b.name, 60, 'Servono nome, app e modello'),
-    app: b.app === undefined ? undefined : text(b.app, 120, 'Servono nome, app e modello'),
+    name: optText(b.name, 60, 'Nome') || undefined,
+    app: optText(b.app, 120, 'App') || undefined,
     pattern: b.pattern as string | undefined,
     flags: b.flags == null ? undefined : String(b.flags).includes('i') ? 'i' : '',
     direction: b.direction ?? undefined,
@@ -874,18 +875,18 @@ function parserFields(b: ParserInput) {
 
 captureAdminApi.post('/parsers', async (c) => {
   const b = await body<ParserInput>(c);
-  if (!b.name || !b.app || !b.pattern) bad('Servono nome, app e modello');
   const f = parserFields(b);
+  if (!f.name || !f.app || !f.pattern) bad('Servono nome, app e modello');
   const id = newId('prs');
   await c.env.DB
     .prepare('INSERT INTO parsers (id, user_id, name, app, pattern, flags, direction, default_currency, sample, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(id, uid(c), f.name!, f.app!, f.pattern!, f.flags ?? 'i', f.direction ?? 'expense', f.default_currency ?? null, f.sample ?? null, b.enabled === false ? 0 : 1, nowIso())
+    .bind(id, uid(c), f.name, f.app, f.pattern, f.flags ?? 'i', f.direction ?? 'expense', f.default_currency ?? null, f.sample ?? null, b.enabled === false ? 0 : 1, nowIso())
     .run();
   // Le spese già arrivate da quella fonte e senza carta prendono il nome del lettore.
   const applied = await c.env.DB
     .prepare(`UPDATE transactions SET card = ? WHERE user_id = ? AND card IS NULL AND capture_id IN (
                 SELECT id FROM captures WHERE user_id = ? AND instr(lower(COALESCE(title, '') || ' ' || COALESCE(app, '')), lower(?)) > 0) RETURNING 1`)
-    .bind(f.name!, uid(c), uid(c), f.app!)
+    .bind(f.name, uid(c), uid(c), f.app)
     .all();
   return c.json({ id, applied: applied.results.length }, 201);
 });

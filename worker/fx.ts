@@ -50,8 +50,9 @@ export async function getEurRate(db: D1Database, currency: string, date: string)
   const cur = String(currency).toUpperCase();
   // Valuta e data finiscono negli indirizzi dei fornitori (anche nel nome del server della riserva) e nella tabella dei
   // cambi condivisa: valgono solo un codice di tre lettere e un giorno vero, altrimenti il cambio non c'è.
-  if (!/^[A-Z]{3}$/.test(cur) || !isDay(date)) return null;
+  if (!/^[A-Z]{3}$/.test(cur)) return null;
   if (cur === 'EUR') return { eurPerUnit: 1, date, source: 'base' };
+  if (!isDay(date)) return null;
   if (fixed) return fixed[cur] ? { eurPerUnit: fixed[cur], date, source: 'fisso (test)' } : null;
   const today = new Date().toISOString().slice(0, 10);
   const day = date > today ? today : date;

@@ -364,7 +364,8 @@ describe('lettori per banca', () => {
   });
   it('prova, salva e usa un lettore, poi rielabora una notifica non riconosciuta', async () => {
     const pattern = 'Debit (?<amount>[\\d.]+) for (?<merchant>.+?) ok';
-    const test = await me.post('/api/capture/parsers/test', { pattern, default_currency: 'IDR', text: 'Debit 70.000 for SATE MADURA ok' });
+    // Come lo manda il modulo quando si prova il modello prima di dargli un nome: nome e app vuoti.
+    const test = await me.post('/api/capture/parsers/test', { name: '', app: '', pattern, default_currency: 'IDR', text: 'Debit 70.000 for SATE MADURA ok' });
     expect(test.json.parsed).toMatchObject({ amount: 70000, merchant: 'SATE MADURA' });
     const before = await capture(deviceUrl, { title: 'MyBank', text: 'Debit 70.000 for SATE MADURA ok' });
     expect(before.json.status).toBe('unrecognized');
