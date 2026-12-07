@@ -549,8 +549,15 @@ function SettingsSection() {
   const [busy, setBusy] = useState(false);
 
   const saveTz = async (value: string) => {
+    const before = tz;
     setTz(value);
-    await api('/settings', { method: 'PUT', json: { timezone: value } });
+    try {
+      await api('/settings', { method: 'PUT', json: { timezone: value } });
+    } catch (e) {
+      setTz(before); // non salvato: la tendina torna al fuso di prima
+      store.toast(`Fuso orario non salvato: ${(e as Error).message}`);
+      return;
+    }
     await store.refresh();
     store.toast('Fuso orario salvato');
   };

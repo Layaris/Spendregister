@@ -40,6 +40,9 @@ app.onError((err, c) => {
   if (err instanceof QuotaError) return c.json({ error: err.message, quota: true }, 429);
   if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
   console.error(err);
+  // Un oggetto o un elenco dove il database vuole un testo o un numero: è la richiesta a essere sbagliata. Con un 500
+  // l'app la crederebbe un guasto del server e la rimanderebbe uguale.
+  if (err instanceof Error && err.message.includes('D1_TYPE_ERROR')) return c.json({ error: 'Valore non valido' }, 400);
   return c.json({ error: 'Errore interno del server' }, 500);
 });
 

@@ -5,7 +5,7 @@ import { domFor, firstDue, groupOccurrences, halfPeriodDays, lowerKey, matchWind
 import { sameMerchant } from '../shared/merchants';
 import { mergeMerchants } from './merchants';
 import { civilToday, DEFAULT_TIMEZONE, isDay, normalizePostedAt, zonedIso } from '../shared/time';
-import { bad, body, HttpError, newId, notFound, nowIso, uid, type AppEnv, type Env } from './lib';
+import { bad, body, HttpError, newId, notFound, nowIso, optText, uid, type AppEnv, type Env } from './lib';
 import { activeAccount, defaultAccountId, FX_MISSING, insertTransaction, splitStatements, type TxRow } from './transactions';
 import { roundMilli } from '../shared/money';
 
@@ -69,11 +69,12 @@ recurringApi.post('/', async (c) => {
   const status = b.status === 'dismissed' ? 'dismissed' : 'confirmed';
   const amount = Math.round(Number(b.amount_eur));
   if (!Number.isFinite(amount)) bad('Importo non valido');
-  let cat = b.category_id ?? null;
+  let cat = optText(b.category_id, 120, 'Categoria') ?? null;
   if (cat && !(await db.prepare('SELECT 1 FROM categories WHERE id = ? AND user_id = ?').bind(cat, u).first())) cat = null;
   // Come si paga: con una carta che Ledgy legge (aspetta la notifica) o altrove (PayPal, bonifico…: la registra Ledgy).
   const auto = b.auto_add ? 1 : 0;
-  let account = b.account_id && (await db.prepare('SELECT 1 FROM accounts WHERE id = ? AND user_id = ?').bind(b.account_id, u).first()) ? b.account_id : null;
+  const accountId = optText(b.account_id, 120, 'Conto'); // undefined = non indicato
+  let account = accountId && (await db.prepare('SELECT 1 FROM accounts WHERE id = ? AND user_id = ?').bind(accountId, u).first()) ? accountId : null;
   let currency = typeof b.currency === 'string' && /^[A-Z]{3}$/.test(b.currency) ? b.currency : null;
   let original = currency && Number.isFinite(Number(b.amount)) && Number(b.amount) !== 0 ? -Math.abs(Math.round(Number(b.amount))) : null;
   // Proposta accettata senza importo originale: se gli ultimi pagamenti concordano su valuta, importo e conto,
@@ -85,7 +86,7 @@ recurringApi.post('/', async (c) => {
     if (matches && last.every((x) => x.currency === last[0].currency && x.amount === last[0].amount)) {
       currency = last[0].currency;
       original = last[0].amount;
-      if (b.account_id === undefined && last.every((x) => x.account_id === last[0].account_id)) account = last[0].account_id;
+      if (accountId === undefined && last.every((x) => x.account_id === last[0].account_id)) account = last[0].account_id;
     }
   }
   // Registrata da Ledgy senza una data e senza pagamenti da cui ricavarla: non partirebbe mai (caso 68).
@@ -94,7 +95,7 @@ recurringApi.post('/', async (c) => {
       .bind(u, merchant).first();
     if (!any) bad('Scegli la data del prossimo addebito');
   }
-  const accountGiven = b.account_id !== undefined || account !== null;
+  const accountGiven = accountId !== undefined || account !== null;
   const now = nowIso();
   const saved = await db.prepare(`INSERT INTO recurring (id, user_id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, created_at, updated_at, day)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(substr(?9, 9, 2) AS INTEGER))
@@ -120,9 +121,10 @@ recurringApi.put('/:id', async (c) => {
   const args: unknown[] = [];
   if (b.auto_add != null) { sets.push('auto_add = ?'); args.push(b.auto_add ? 1 : 0); }
   // "Conto principale" è una scelta: azzera il conto scelto prima (caso 70).
-  if (b.account_id !== undefined) {
-    if (b.account_id && !(await c.env.DB.prepare('SELECT 1 FROM accounts WHERE id = ? AND user_id = ?').bind(b.account_id, uid(c)).first())) bad('Conto non valido');
-    sets.push('account_id = ?'); args.push(b.account_id || null);
+  const accountId = optText(b.account_id, 120, 'Conto');
+  if (accountId !== undefined) {
+    if (accountId && !(await c.env.DB.prepare('SELECT 1 FROM accounts WHERE id = ? AND user_id = ?').bind(accountId, uid(c)).first())) bad('Conto non valido');
+    sets.push('account_id = ?'); args.push(accountId);
   }
   if (b.next_date != null) {
     if (!isDay(b.next_date)) bad('Data non valida');

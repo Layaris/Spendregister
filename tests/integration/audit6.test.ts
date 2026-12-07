@@ -281,7 +281,9 @@ describe('revisione del 6 dic · valori non validi mandati all’API', () => {
     const c = await guest();
     const o = await own(c);
     const rule = (nature: unknown, actions?: unknown) => ({ name: 'Regola rotta', definition: { conditions: [{ field: 'merchant', op: 'contains', value: 'x' }], actions: actions === undefined ? { nature } : actions } });
-    const sub = (await c.post('/api/recurring', { new: true, merchant: 'Palestra rev', period: 'month', every: 1, amount_eur: -30_000, next_date: '2026-12-20' })).json;
+    await c.post('/api/recurring', { new: true, merchant: 'Palestra rev', period: 'month', every: 1, amount_eur: -30_000, next_date: '2026-12-20' });
+    const sub = (await c.get('/api/recurring?today=2026-12-06')).json.confirmed[0];
+    const tx = (await c.post('/api/transactions', { amount: 30, merchant: 'Rev da dividere', category_id: o.cat_food })).json.id;
     const tries: Array<[string, string, unknown?]> = [
       ['GET', '/api/fx?currency=SGD&date=2026-12-05.esempio.test'],
       ['GET', '/api/stats?from=abc&to=def'],
@@ -303,12 +305,50 @@ describe('revisione del 6 dic · valori non validi mandati all’API', () => {
       ['POST', '/api/capture/parsers', { name: 'Banca', app: 'banca', pattern: '(?<amount>\\d+)', direction: 'boh' }],
       ['POST', '/api/merchants/merge', { into: 'A', names: 'B' }],
       ['POST', '/api/cards/rename', { from: 5 }],
+      // Un oggetto, un numero o un elenco al posto di un codice, di una valuta o di una lista (prova a tappeto del 7 dic):
+      // il database o il codice si fermavano con un errore interno.
+      ['POST', '/api/transactions', { amount: 5, currency: 5 }],
+      ['POST', '/api/transactions', { amount: 5, account_id: {} }],
+      ['PUT', `/api/transactions/${tx}`, { category_id: [1] }],
+      ['POST', '/api/transactions/recategorize', { merchant: 5, category_id: o.cat_food }],
+      ['POST', `/api/transactions/${tx}/split`, { parts: 5 }],
+      ['POST', `/api/transactions/${tx}/split`, { parts: [null] }],
+      ['POST', `/api/transactions/${tx}/confirm`, { category_id: {} }],
+      ['PUT', '/api/budgets', { category_id: {}, amount: 100 }],
+      ['POST', `/api/accounts/${o.acc_cash}/adjust`, { balance: 10, currency: 5 }],
+      ['POST', '/api/recurring', { merchant: 'Altra rev', period: 'month', every: 1, amount_eur: -5000, category_id: {} }],
+      ['PUT', `/api/recurring/${sub.id}`, { account_id: {} }],
+      ['POST', '/api/import/wallet/start', { accounts: 5 }],
+      ['POST', '/api/backup/import/chunk', { mode: 'merge', table: 'labels', rows: [null] }],
     ];
     for (const [method, path, json] of tries) expect((await c.req(method, path, json)).status, `${method} ${path} ${JSON.stringify(json ?? '')}`).toBe(400);
     const cats = (await c.get('/api/categories')).json.items;
     expect(cats.find((k: any) => k.id === o.cat_food)).toMatchObject({ parent_id: null, archived: 0 });
     expect(cats.find((k: any) => k.id === o.cat_food_bar).parent_id).toBe(o.cat_food);
     expect((await c.get('/api/recurring?today=2026-12-06')).status).toBe(200);
+    // Conto e categoria vuoti valgono «nessuno»: la spesa si salva sul conto principale.
+    expect((await c.post('/api/transactions', { amount: 5, merchant: 'Rev conto vuoto', account_id: '', category_id: '' })).status).toBe(201);
+    expect((await c.get(`/api/transactions/${tx}`)).json).toMatchObject({ category_id: o.cat_food, split_group: null });
+  });
+
+  // D1 rifiuta i modelli LIKE oltre 50 byte: il testo dell'utente si confronta con instr o «=», mai con LIKE.
+  it('testi lunghi nei confronti: regola su un negozio dal nome lungo, codice del modulo e conto di Wallet', async () => {
+    const c = await guest();
+    const o = await own(c);
+    const name = 'PT Gojek Indonesia Tokopedia Goto Financial Services Jakarta Selatan';
+    await c.post('/api/transactions', { amount: 12, merchant: name, category_id: o.cat_shop });
+    for (const [op, value] of [['equals', name], ['starts', name.slice(0, 55)], ['contains', name.slice(3)]]) {
+      const r = await c.post('/api/rules/preview', { definition: { conditions: [{ field: 'merchant', op, value }], actions: { category_id: o.cat_food } } });
+      expect([r.status, r.json.matched], op).toEqual([200, 1]);
+    }
+    const account = { name: 'Rev conto lungo', currency: 'EUR', client_id: 'c'.repeat(64) };
+    const first = await c.post('/api/accounts', account);
+    expect(first.status).toBe(201);
+    expect((await c.post('/api/accounts', account)).json).toMatchObject({ id: first.json.id, repeated: true });
+    const wallet = { accounts: [{ id: `-Account_${'w'.repeat(36)}`, name: 'Rev Wallet lungo', currency: 'EUR', target: 'new' }] };
+    const start = await c.post('/api/import/wallet/start', wallet);
+    expect(start.status).toBe(200);
+    expect((await c.post('/api/import/wallet/start', wallet)).json.accounts).toEqual(start.json.accounts);
   });
 
   it('una regola rovinata arrivata da un backup non si applica e non blocca le spese nuove', async () => {

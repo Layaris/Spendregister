@@ -8,7 +8,7 @@ import { PeriodSheet, periodArrows } from '../PeriodSheet';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar, TxRow } from '../ui';
-import { bucketize, displayCurrency, eur, formatMoney, localDay, NATURE_LABEL, periodOf } from '../util';
+import { bucketize, displayCurrency, eur, formatMoney, localDay, NATURE_LABEL, pct, periodOf } from '../util';
 
 const NATURE_COLOR: Record<string, string> = { must: '#D9483B', need: '#F09A2E', want: '#2BB673', none: '#A9B6C7' };
 const GREY = '#A9B6C7';
@@ -69,7 +69,7 @@ function Overview() {
               {s.by_card.slice(0, 3).map((x) => (
                 <span key={x.card ?? 'none'} className="row between" style={{ fontSize: 15 }}>
                   <span>{x.card ?? <span className="muted">Senza carta</span>}</span>
-                  <b className="num money">{eur(x.total)} <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{Math.round((x.total / s.spent) * 100)}%</span></b>
+                  <b className="num money">{eur(x.total)} <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{pct(x.total, s.spent)}%</span></b>
                 </span>
               ))}
             </a>
@@ -202,9 +202,9 @@ function Spending({ s }: { s: StatsData }) {
             <div key={x.card ?? 'none'} className="stack" style={{ gap: 6 }}>
               <span className="row between" style={{ fontSize: 16, fontWeight: 600 }}>
                 <span>{x.card ?? <span className="muted" style={{ fontWeight: 400 }}>Senza carta</span>}</span>
-                <span className="num money">{eur(x.total)} <span className="muted" style={{ fontWeight: 400, fontSize: 14 }}>· {Math.round((x.total / s.spent) * 100)}%</span></span>
+                <span className="num money">{eur(x.total)} <span className="muted" style={{ fontWeight: 400, fontSize: 14 }}>· {pct(x.total, s.spent)}%</span></span>
               </span>
-              <span className="bar" style={{ height: 10, borderRadius: 5 }}><span style={{ display: 'block', height: '100%', borderRadius: 5, width: `${(x.total / s.spent) * 100}%`, background: x.card ? 'var(--accent)' : GREY }} /></span>
+              <span className="bar" style={{ height: 10, borderRadius: 5 }}><span style={{ display: 'block', height: '100%', borderRadius: 5, width: `${pct(x.total, s.spent)}%`, background: x.card ? 'var(--accent)' : GREY }} /></span>
             </div>
           ))}
         </section>
@@ -645,7 +645,7 @@ function Countries() {
 function CountryDetail({ country, from, to }: { country: string; from: string; to: string }) {
   const store = useStore();
   const r = useApi<StatsData>(`/stats?from=${from}&to=${to}&country=${country}&today=${localDay()}`, [store.review_count]);
-  if (!r.data) return <Loading />;
+  if (!r.data) return <Loading error={r.error} />;
   return (
     <div className="stack" style={{ gap: 6 }}>
       {r.data.by_category.filter((x) => x.total > 0).slice(0, 8).map((x) => (

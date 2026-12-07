@@ -105,10 +105,10 @@ catalogApi.post('/accounts', async (c) => {
     const ext = `app:${b.client_id}`;
     const id = newId('acc');
     const done = await db.prepare(`INSERT INTO accounts (id, user_id, name, currency, initial_balance, type, color, position, external_id, created_at)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ?) RETURNING id`)
-      .bind(id, u, fields.name, fields.currency, fields.initial_balance, fields.type, color, pos, ext, nowIso(), u, `% ${ext} %`).all<{ id: string }>();
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE user_id = ? AND instr(' ' || COALESCE(external_id, '') || ' ', ?) > 0) RETURNING id`)
+      .bind(id, u, fields.name, fields.currency, fields.initial_balance, fields.type, color, pos, ext, nowIso(), u, ` ${ext} `).all<{ id: string }>();
     if (done.results.length) return c.json({ id }, 201);
-    const prev = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ?").bind(u, `% ${ext} %`).first<{ id: string }>();
+    const prev = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND instr(' ' || COALESCE(external_id, '') || ' ', ?) > 0").bind(u, ` ${ext} `).first<{ id: string }>();
     return c.json({ id: prev?.id ?? id, repeated: true }, 200);
   }
   // Senza codice (app vecchie): lo stesso conto creato da meno di un minuto è quello (caso 233). Mai uno archiviato:
@@ -179,7 +179,8 @@ catalogApi.post('/accounts/:id/adjust', async (c) => {
   if (!now) notFound('Conto non trovato');
   // Il saldo scritto è nella valuta che l'app mostrava: se un altro dispositivo l'ha cambiata nel frattempo, 90 € non
   // diventano 90 Rp (caso 225). Le app vecchie non la mandano.
-  if (b.currency && b.currency.toUpperCase() !== now.currency) throw new HttpError(409, `Il conto ora è in ${now.currency}: ricontrolla il saldo e riprova`);
+  const shown = optText(b.currency, 3, 'Valuta');
+  if (shown && shown.toUpperCase() !== now.currency) throw new HttpError(409, `Il conto ora è in ${now.currency}: ricontrolla il saldo e riprova`);
   const gap = await incompleteBalance(db, accountId, u, now.currency, nowUtc);
   if (gap) bad(gap);
   const target = Number(b.balance);
@@ -573,9 +574,11 @@ function sqlPrefilter(def: RuleDefinition): { where: string[]; args: unknown[] }
     // Stesso confronto senza maiuscole del motore delle regole, anche per le lettere accentate (caso 270: «CAFFÈ LARGO»).
     const v = foldSearch(String(c.value));
     if (c.field === 'merchant' && ['contains', 'equals', 'starts'].includes(c.op)) {
-      const pattern = c.op === 'contains' ? `%${v}%` : c.op === 'starts' ? `${v}%` : v;
-      where.push(`(${foldSql("COALESCE(t.merchant, '')")} LIKE ? OR ${foldSql("COALESCE(t.merchant_raw, '')")} LIKE ?)`);
-      args.push(pattern, pattern);
+      // Mai LIKE col testo scritto dall'utente: D1 rifiuta i modelli oltre 50 byte (una regola su un negozio dal nome
+      // lungo dava un errore interno in anteprima e in «Applica al passato») e «%» e «_» farebbero da jolly.
+      const test = (col: string) => (c.op === 'contains' ? `instr(${col}, ?) > 0` : c.op === 'starts' ? `instr(${col}, ?) = 1` : `${col} = ?`);
+      where.push(`(${test(foldSql("COALESCE(t.merchant, '')"))} OR ${test(foldSql("COALESCE(t.merchant_raw, '')"))})`);
+      args.push(v, v);
     } else if (c.field === 'currency' && c.op === 'equals') {
       where.push('t.currency = ?');
       args.push(String(c.value).toUpperCase());

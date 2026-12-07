@@ -105,7 +105,7 @@ export function TripDetail({ id }: { id: string }) {
   const [editing, setEditing] = useState(false);
   const [confirm, setConfirm] = useState(false);
   if (v.error) return <div className="stack"><TopBar backTo="/viaggi" /><ErrorBox error={v.error} /></div>;
-  if (!v.data) return <Loading />;
+  if (!v.data) return <Loading error={v.error} />;
   const t = v.data;
   const diff = t.normal_per_day ? Math.round(((t.per_day - t.normal_per_day) / t.normal_per_day) * 100) : null;
   const showMovements = () => {

@@ -128,7 +128,7 @@ export function Budget() {
     }
   };
 
-  if (!b.data) return <Loading />;
+  if (!b.data) return <Loading error={b.error} />;
   const v = b.data;
   const dayPct = v.days.total ? (v.days.elapsed / v.days.total) * 100 : undefined;
   const current = offset === 0;

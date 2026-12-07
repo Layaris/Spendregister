@@ -353,6 +353,7 @@ async function importChunk(c: AppContext): Promise<Response> {
   if (!cols) bad('Tabella sconosciuta');
   if (!Array.isArray(b.rows)) bad('Righe mancanti');
   if (b.rows.length > 500) bad('Massimo 500 righe per blocco');
+  if (b.rows.some((r) => !r || typeof r !== 'object' || Array.isArray(r))) bad('Righe non valide');
   const db = c.env.DB;
   const u = uid(c);
   const merge = b.mode === 'merge';

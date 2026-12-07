@@ -414,9 +414,9 @@ export function Home() {
           <div key={x.card ?? 'none'} className="stack" style={{ gap: 6 }}>
             <span className="row between" style={{ fontSize: 14 }}>
               <span>{x.card ?? <span className="muted">Senza carta</span>}</span>
-              <span className="num money" style={{ fontWeight: 600 }}>{eur(x.total)} <span className="muted" style={{ fontWeight: 400 }}>· {Math.round((x.total / s.spent) * 100)}%</span></span>
+              <span className="num money" style={{ fontWeight: 600 }}>{eur(x.total)} <span className="muted" style={{ fontWeight: 400 }}>· {pct(x.total, s.spent)}%</span></span>
             </span>
-            <div className="bar"><div style={{ width: `${(x.total / s.spent) * 100}%`, background: x.card ? 'var(--accent)' : 'var(--line)' }} /></div>
+            <div className="bar"><div style={{ width: `${pct(x.total, s.spent)}%`, background: x.card ? 'var(--accent)' : 'var(--line)' }} /></div>
           </div>
         ))}
       </a>

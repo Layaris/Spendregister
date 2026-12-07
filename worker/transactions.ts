@@ -9,7 +9,7 @@ import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type 
 import { getEurRate } from './fx';
 import { civilToday, normalizePostedAt } from '../shared/time';
 import { fxFeeEstimate, type CardFx } from './cards';
-import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, parseJson, runBatch, uid, type AppEnv } from './lib';
+import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
 import { seedId } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
@@ -470,6 +470,10 @@ function checkInput(b: TxInput) {
   if (b.nature != null && !NATURES.includes(b.nature as Nature)) bad('Natura non valida');
   if (b.labels !== undefined && (!Array.isArray(b.labels) || b.labels.some((l) => typeof l !== 'string'))) bad('Etichette non valide');
   for (const k of ['merchant', 'note', 'place', 'card'] as const) if (b[k] != null && typeof b[k] !== 'string') bad('Testo non valido');
+  if (b.currency != null && typeof b.currency !== 'string') bad('Valuta non valida');
+  // Conto e categoria: un testo vuoto vale «nessuno» (scritto com'era, il database lo rifiutava con un errore interno).
+  if (b.account_id !== undefined) b.account_id = optText(b.account_id, 120, 'Conto');
+  if (b.category_id !== undefined) b.category_id = optText(b.category_id, 120, 'Categoria');
 }
 
 /** Prefisso delle spese in coda scartate da «Svuota il bilancio» (in capture_claims). */
@@ -796,8 +800,8 @@ transactionsApi.post('/:id/ai', async (c) => {
 
 /** Mette la stessa categoria a tutte le spese di un negozio (dopo una correzione). */
 transactionsApi.post('/recategorize', async (c) => {
-  const b = await body<{ merchant?: string; category_id?: string }>(c);
-  if (!b.merchant?.trim() || !b.category_id) bad('Negozio e categoria sono obbligatori');
+  const raw = await body<{ merchant?: unknown; category_id?: unknown }>(c);
+  const b = { merchant: text(raw.merchant, 200, 'Negozio e categoria sono obbligatori'), category_id: text(raw.category_id, 120, 'Negozio e categoria sono obbligatori') };
   const userId = uid(c);
   await checkOwned(c.env.DB, 'categories', b.category_id, userId);
   const nature = await defaultNature(c.env.DB, b.category_id);
@@ -871,6 +875,8 @@ transactionsApi.post('/:id/split', async (c) => {
   const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, userId).first<TxRow>();
   if (!row) notFound();
   const parts = b.parts ?? [];
+  if (!Array.isArray(parts) || parts.some((p) => !p || typeof p !== 'object')) bad('Parti non valide');
+  for (const p of parts) p.category_id = optText(p.category_id, 120, 'Categoria') ?? null;
   const amounts = parts.map((p) => roundMilli(toMilli(typeof p.amount === 'string' ? Number(p.amount.replace(',', '.')) : p.amount ?? 0), row.currency));
   for (const p of parts) await checkOwned(db, 'categories', p.category_id ?? null, userId);
   const ids = await splitTransaction(db, userId, row, parts.map((p, i) => ({ amount: amounts[i], category_id: p.category_id ?? null })));
@@ -1012,6 +1018,7 @@ transactionsApi.post('/:id/confirm', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
   const b = await body<{ category_id?: string | null }>(c).catch(() => ({} as { category_id?: string | null }));
+  b.category_id = optText(b.category_id, 120, 'Categoria');
   const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, u).first<TxRow>();
   if (!row) notFound();
   await checkOwned(db, 'categories', b.category_id, u);

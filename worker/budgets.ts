@@ -2,7 +2,7 @@
 // Quello che una categoria spende oltre il suo budget si toglie da "tutto il resto" (scelta del proprietario):
 // così "ti restano" = totale − speso, sempre.
 import { Hono } from 'hono';
-import { bad, body, getTimeZone, nowIso, uid, type AppEnv } from './lib';
+import { bad, body, getTimeZone, nowIso, text, uid, type AppEnv } from './lib';
 import { isDay, zonedIso } from '../shared/time';
 
 export const budgetsApi = new Hono<AppEnv>();
@@ -106,8 +106,7 @@ budgetsApi.put('/', async (c) => {
   const b = await body<{ category_id?: string; amount?: number | null; percent?: number | null }>(c);
   const db = c.env.DB;
   const u = uid(c);
-  const cat = b.category_id;
-  if (!cat) bad('Categoria mancante');
+  const cat = text(b.category_id, 120, 'Categoria mancante');
   if (cat !== '*') {
     const row = await db.prepare('SELECT kind FROM categories WHERE id = ? AND user_id = ?').bind(cat, u).first<{ kind: string }>();
     if (!row) bad('Categoria non trovata');

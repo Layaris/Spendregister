@@ -314,3 +314,17 @@ describe('ripristino con modifiche in attesa', () => {
     expect(ob.pendingEdits()).toHaveLength(1); // resta per A
   });
 });
+
+describe('modifica fallita che nessuna schermata gestisce', () => {
+  // Interruttori, «Elimina», «Rinomina»: la richiesta rifiutata restava una promessa senza gestore e il tocco non diceva niente.
+  it.each([
+    ['una modifica rifiutata si dice', 'PUT', 400, 'Non riuscito: Fuso non valido'],
+    ['una lettura fallita ha già il suo avviso', 'GET', 400, null],
+    ['con la sessione scaduta l’app porta all’accesso', 'PUT', 401, null],
+  ])('%s', async (_name, method, status, shown) => {
+    const { api, unhandledMessage } = await import('../../src/api');
+    handler = () => ({ status, body: { error: 'Fuso non valido' } });
+    const failure = await api('/settings', method === 'GET' ? { fresh: true } : { method, json: { timezone: 'x' } }).catch((e) => e);
+    expect(unhandledMessage(failure)).toBe(shown);
+  });
+});

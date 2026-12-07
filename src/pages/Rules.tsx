@@ -192,7 +192,7 @@ export function RuleEditor({ id }: { id: string }) {
     go('/regole');
   };
 
-  if (!isNew && !existing.data) return <Loading />;
+  if (!isNew && !existing.data) return <Loading error={existing.error} />;
 
   return (
     <div className="stack" style={{ gap: 14 }}>

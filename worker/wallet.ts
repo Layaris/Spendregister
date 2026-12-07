@@ -128,6 +128,7 @@ const TYPES: Record<string, string> = { Cash: 'cash', CreditCard: 'card', Curren
 walletApi.post('/start', async (c) => {
   const startedAt = nowIso();
   const b = await body<{ accounts?: Array<{ id: string; name: string; currency: string; type?: string; target: string }>; labels?: string[] }>(c);
+  if ((b.accounts != null && !Array.isArray(b.accounts)) || (b.labels != null && !Array.isArray(b.labels))) bad('Conti o etichette non validi');
   const db = c.env.DB;
   const u = uid(c);
   const map: Record<string, string> = {};
@@ -139,7 +140,7 @@ walletApi.post('/start', async (c) => {
   for (const a of (b.accounts ?? []).slice(0, 2000)) {
     if (!a?.id || a.target === 'skip') continue;
     if (a.target === 'new') {
-      const existing = await db.prepare("SELECT id, archived FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ?").bind(u, `% wallet:${a.id} %`).first<{ id: string; archived: number }>();
+      const existing = await db.prepare("SELECT id, archived FROM accounts WHERE user_id = ? AND instr(' ' || COALESCE(external_id, '') || ' ', ?) > 0").bind(u, ` wallet:${a.id} `).first<{ id: string; archived: number }>();
       if (existing && !existing.archived) { map[a.id] = existing.id; continue; }
       // «Conto nuovo» scelto esplicitamente e il conto di prima è archiviato: si crea davvero un conto attivo e il
       // collegamento con Wallet passa a lui (caso 228: le spese finivano nel conto archiviato).
@@ -148,8 +149,8 @@ walletApi.post('/start', async (c) => {
       const cur = /^[A-Z]{3}$/.test(a.currency ?? '') ? a.currency : 'EUR';
       // Due schede che importano insieme: un conto solo per lo stesso conto Wallet, controllato nella scrittura (caso 246).
       stmts.push(db.prepare(`INSERT INTO accounts (id, user_id, name, type, currency, initial_balance, position, external_id, created_at) SELECT ?, ?, ?, ?, ?, 0, ?, ?, ?
-          WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ? AND archived = 0)`)
-        .bind(id, u, String(a.name || 'Conto Wallet').slice(0, 80), TYPES[a.type ?? ''] ?? 'general', cur, pos + ++i, `wallet:${a.id}`, nowIso(), u, `% wallet:${a.id} %`));
+          WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE user_id = ? AND instr(' ' || COALESCE(external_id, '') || ' ', ?) > 0 AND archived = 0)`)
+        .bind(id, u, String(a.name || 'Conto Wallet').slice(0, 80), TYPES[a.type ?? ''] ?? 'general', cur, pos + ++i, `wallet:${a.id}`, nowIso(), u, ` wallet:${a.id} `));
       map[a.id] = id;
       created.push(a.id);
     } else {
@@ -158,8 +159,8 @@ walletApi.post('/start', async (c) => {
       map[a.id] = own.id;
       // Si ricorda l'abbinamento: la prossima importazione propone lo stesso conto invece di crearne uno nuovo (caso 200).
       // Anche se il conto ne ha già uno: due conti di Wallet nello stesso conto si ricordano entrambi (caso 294).
-      const linked = await db.prepare("SELECT id, name, archived FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ? ORDER BY archived, created_at LIMIT 1")
-        .bind(u, `% wallet:${a.id} %`).first<{ id: string; name: string; archived: number }>();
+      const linked = await db.prepare("SELECT id, name, archived FROM accounts WHERE user_id = ? AND instr(' ' || COALESCE(external_id, '') || ' ', ?) > 0 ORDER BY archived, created_at LIMIT 1")
+        .bind(u, ` wallet:${a.id} `).first<{ id: string; name: string; archived: number }>();
       // Il conto di Wallet è già importato in un altro conto attivo: spostarlo qui lascerebbe là movimenti e saldo e
       // l'allineamento conterebbe i soldi due volte (caso 312). Si chiede prima una scelta, senza toccare niente.
       if (linked && linked.id !== own.id && !linked.archived) {
@@ -180,7 +181,7 @@ walletApi.post('/start', async (c) => {
   }
   if (stmts.length) await db.batch(stmts);
   for (const wid of created) {
-    const row = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND (' ' || COALESCE(external_id, '') || ' ') LIKE ? AND archived = 0 ORDER BY created_at LIMIT 1").bind(u, `% wallet:${wid} %`).first<{ id: string }>();
+    const row = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND instr(' ' || COALESCE(external_id, '') || ' ', ?) > 0 AND archived = 0 ORDER BY created_at LIMIT 1").bind(u, ` wallet:${wid} `).first<{ id: string }>();
     if (row) map[wid] = row.id;
   }
   return c.json({ accounts: map, started_at: startedAt });

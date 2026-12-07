@@ -160,7 +160,7 @@ export function Recurring() {
   const r = useRecurring();
   const [error, setError] = useState<string | null>(null);
   if (r.error) return <div className="stack"><TopBar backTo="/altro" /><ErrorBox error={r.error} /></div>;
-  if (!r.data) return <Loading />;
+  if (!r.data) return <Loading error={r.error} />;
   const d = r.data;
   const act = async (fn: () => Promise<unknown>) => { setError(null); try { await fn(); r.reload(); } catch (e) { setError((e as Error).message); } };
   const perYear = d.per_year ?? d.per_month * 12;

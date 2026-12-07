@@ -75,7 +75,13 @@ export function Assistant() {
 
   const photo = async (file: File | undefined) => {
     if (!file) return;
-    const image = await shrink(file);
+    let image: string;
+    try {
+      image = await shrink(file);
+    } catch {
+      setMsgs((m) => [...m, { role: 'assistant', error: 'Non riesco ad aprire questa immagine. Prova con una foto o uno screenshot (JPG o PNG).' }]);
+      return;
+    }
     send({ mode: 'image', image }, { role: 'user', text: 'Scontrino o screenshot', image: true });
   };
 

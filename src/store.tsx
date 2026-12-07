@@ -1,6 +1,6 @@
 import { localSession, onLocalChange, rememberHomeAppearance } from './localcopy';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, type Bootstrap, type Category, type HomeAppearance, type Theme } from './api';
+import { api, unhandledMessage, type Bootstrap, type Category, type HomeAppearance, type Theme } from './api';
 import { setDisplayCurrency, setHiddenAmounts } from './util';
 import { DEFAULT_TIMEZONE } from '../shared/time';
 
@@ -54,6 +54,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => { refresh().catch(() => setLoaded(true)); }, [refresh]);
   // La copia sul telefono è cambiata (dati nuovi dal server): conti, categorie e impostazioni si rileggono.
   useEffect(() => onLocalChange(() => { refresh().catch(() => {}); }), [refresh]);
+
+  // Una modifica rifiutata dal server e non gestita dalla schermata si dice comunque (vedi `unhandledMessage`).
+  useEffect(() => {
+    const onRejection = (e: PromiseRejectionEvent) => {
+      const text = unhandledMessage(e.reason);
+      if (!text) return;
+      e.preventDefault();
+      setMessage(text);
+    };
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => window.removeEventListener('unhandledrejection', onRejection);
+  }, []);
 
   useEffect(() => {
     if (!message) return;

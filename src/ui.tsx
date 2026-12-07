@@ -220,6 +220,7 @@ export function ErrorBox({ error }: { error: string | null }) {
   return error ? <div className="error" role="alert">{error}</div> : null;
 }
 
-export function Loading() {
-  return <div className="empty">Caricamento…</div>;
+/** Attesa di una lettura; se la lettura è fallita si vede l'errore invece di un «Caricamento…» senza fine. */
+export function Loading({ error }: { error?: string | null }) {
+  return error ? <ErrorBox error={error} /> : <div className="empty">Caricamento…</div>;
 }

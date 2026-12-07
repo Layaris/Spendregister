@@ -3,9 +3,18 @@
 import { clearLocal, confirmedIdFor, localGet, onSyncStatus, sync } from './localcopy';
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public data?: unknown) {
+  /** `write`: era una modifica (non una lettura). */
+  constructor(public status: number, message: string, public data?: unknown, public write = false) {
     super(message);
   }
+}
+
+/**
+ * Messaggio per una modifica fallita che nessuna schermata ha gestito (interruttori, elimina, rinomina…): prima il tocco
+ * non faceva niente e non diceva niente. Le letture hanno già il loro avviso; con 401 l'app porta all'accesso.
+ */
+export function unhandledMessage(reason: unknown): string | null {
+  return reason instanceof ApiError && reason.write && reason.status !== 401 ? `Non riuscito: ${reason.message}` : null;
 }
 
 const AUTH_PATHS = ['/me', '/guest', '/login', '/register', '/password/recover'];
@@ -119,7 +128,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
       }
     }
     if (res.status >= 500) setOffline({ offline: true, since: offline.since });
-    throw new ApiError(res.status, (data as { error?: string })?.error ?? `Errore ${res.status}`, data);
+    throw new ApiError(res.status, (data as { error?: string })?.error ?? `Errore ${res.status}`, data, !isGet);
   }
   if (isGet && !fresh) cacheWrite(path, data);
   if (offline.offline) setOffline({ offline: false, since: null });

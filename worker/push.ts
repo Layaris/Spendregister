@@ -206,7 +206,7 @@ pushApi.post('/subscribe', async (c) => {
 
 pushApi.post('/unsubscribe', async (c) => {
   const b = await body<{ endpoint?: string }>(c);
-  await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?').bind(uid(c), b.endpoint ?? '').run();
+  await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?').bind(uid(c), typeof b.endpoint === 'string' ? b.endpoint : '').run();
   return c.json({ ok: true });
 });
 
@@ -226,7 +226,7 @@ export const pushPublicApi = new Hono<AppEnv>();
 pushPublicApi.post('/pending', async (c) => {
   const b = await body<{ endpoint?: string }>(c);
   const db = c.env.DB;
-  const sub = await db.prepare('SELECT id, user_id, last_ok_at FROM push_subscriptions WHERE endpoint = ?').bind(b.endpoint ?? '').first<{ id: string; user_id: string; last_ok_at: string | null }>();
+  const sub = await db.prepare('SELECT id, user_id, last_ok_at FROM push_subscriptions WHERE endpoint = ?').bind(typeof b.endpoint === 'string' ? b.endpoint : '').first<{ id: string; user_id: string; last_ok_at: string | null }>();
   if (!sub) return c.json({ items: [] });
   const since = sub.last_ok_at ?? new Date(Date.now() - 86400_000).toISOString();
   const { results } = await db.prepare('SELECT id, title, body, url, created_at FROM notify_queue WHERE user_id = ? AND created_at > ? ORDER BY created_at LIMIT 5')

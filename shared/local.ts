@@ -6,7 +6,7 @@ import { displayValue, roundMilli } from './money';
 import { foldSearch } from './text';
 import { appLabel } from './apps';
 import { balanceRange, balanceSeries } from './balance';
-import { civilToday, DEFAULT_TIMEZONE, periodForecast, previousPeriod, zonedIso } from './time';
+import { civilToday, DEFAULT_TIMEZONE, isDay, periodForecast, previousPeriod, zonedIso } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetAlert, findDuplicates, hideDismissed, silentDevices, type Alert } from './insights';
@@ -55,7 +55,6 @@ const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 // Stessa ricerca senza maiuscole del server (shared/text.ts), lettere accentate comprese (caso 37).
 const fold = foldSearch;
 const nocaseEq = (a: string | null | undefined, b: string | null | undefined) => a != null && b != null && fold(a) === fold(b);
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 const plusDay = (day: string) => shift(day, 1);
 const monthStart = (day: string, add = 0) => {
@@ -152,17 +151,17 @@ export class LocalDb {
       case '/stats': return q.from && q.to ? this.stats(q.from, q.to, q.currency, civilToday(q.today, now), q.country) : undefined;
       case '/stats/balance': return this.balance(q, now);
       case '/stats/fees': return q.from && q.to ? this.fees(q.from, q.to) : undefined;
-      case '/stats/countries': return DAY.test(q.from ?? '') && DAY.test(q.to ?? '') ? this.countries(q.from, q.to) : undefined;
-      case '/stats/place': return DAY.test(q.day ?? '') ? this.place(q.day) : undefined;
+      case '/stats/countries': return isDay(q.from) && isDay(q.to) ? this.countries(q.from, q.to) : undefined;
+      case '/stats/place': return isDay(q.day) ? this.place(q.day) : undefined;
       case '/stats/months': return this.months(q, utcToday);
       case '/budgets': {
         // Come il server: senza la data dell'app vale il giorno nel fuso del bilancio.
-        const today = DAY.test(q.today ?? '') ? q.today : zonedIso(now, this.extras.settings.timezone ?? DEFAULT_TIMEZONE).slice(0, 10);
+        const today = isDay(q.today) ? q.today : zonedIso(now, this.extras.settings.timezone ?? DEFAULT_TIMEZONE).slice(0, 10);
         const month = /^\d{4}-\d{2}$/.test(q.month ?? '') ? q.month : today.slice(0, 7);
         return this.budgetView(month, today);
       }
-      case '/insights': return this.insights(DAY.test(q.today ?? '') ? q.today : zonedIso(now, this.extras.settings.timezone ?? DEFAULT_TIMEZONE).slice(0, 10));
-      case '/recurring': return this.recurring(DAY.test(q.today ?? '') ? q.today : utcToday);
+      case '/insights': return this.insights(isDay(q.today) ? q.today : zonedIso(now, this.extras.settings.timezone ?? DEFAULT_TIMEZONE).slice(0, 10));
+      case '/recurring': return this.recurring(isDay(q.today) ? q.today : utcToday);
       case '/cards': return this.cards(now, q.month);
       case '/trips': return this.trips();
       case '/fx': {
@@ -485,7 +484,7 @@ export class LocalDb {
 
   /** Mese per mese (worker/stats.ts, /stats/months). */
   months(q: Record<string, string>, utcToday: string) {
-    const today = DAY.test(q.today ?? '') ? q.today : utcToday;
+    const today = isDay(q.today) ? q.today : utcToday;
     const n = Math.min(Math.max(Number(q.months) || 6, 2), 12);
     const [y, m] = today.split('-').map(Number);
     const months = Array.from({ length: n }, (_, i) => new Date(Date.UTC(y, m - 1 - (n - 1 - i), 1)).toISOString().slice(0, 7));
