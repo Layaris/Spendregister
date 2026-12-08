@@ -325,6 +325,8 @@ export interface TwinOptions {
   chosenCategory?: boolean;
   /** Solo test: la scrittura della sostituzione fallisce (caso 213). */
   failWrite?: boolean;
+  /** Chi chiama ha già letto se l'account ha abbonamenti automatici (insieme ad altre letture: un giro verso D1 in meno). */
+  hasAuto?: boolean;
   /**
    * Hai detto che questa spesa è il rinnovo di un abbonamento («È il rinnovo di…?»): si toglie la rata più recente di
    * quell'abbonamento nei giorni indicati, anche oltre i giorni vicini e senza riguardare nome, importo e conto.
@@ -341,7 +343,7 @@ export interface TwinOptions {
  */
 export async function replaceAutoTwin(db: D1Database, userId: string, txId: string, opts: TwinOptions = {}): Promise<{ replaced: boolean; category_id: string | null }> {
   const none = { replaced: false, category_id: null };
-  const has = opts.only || await db.prepare('SELECT 1 FROM recurring WHERE user_id = ? AND auto_add = 1 LIMIT 1').bind(userId).first();
+  const has = opts.only || (opts.hasAuto ?? await db.prepare('SELECT 1 FROM recurring WHERE user_id = ? AND auto_add = 1 LIMIT 1').bind(userId).first());
   if (!has) return none;
   const t = await db.prepare(`SELECT ${OCC}, occurred_at, duplicate_of, review_reason FROM transactions WHERE id = ? AND user_id = ? AND type = 'expense' AND deleted_at IS NULL`)
     .bind(txId, userId).first<Occurrence & { group: string; id: string; occurred_at: string; source: string; account_id: string | null; duplicate_of: string | null; review_reason: string | null }>();

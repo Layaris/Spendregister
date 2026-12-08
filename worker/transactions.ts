@@ -7,7 +7,7 @@ import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
 import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type RuleInput } from '../shared/rules';
 import { getEurRate } from './fx';
-import { civilToday, isInstant, normalizePostedAt } from '../shared/time';
+import { civilToday, DEFAULT_TIMEZONE, isInstant, normalizePostedAt } from '../shared/time';
 import { fxFeeEstimate, learnSource, type CardFx } from './cards';
 import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
 import { seedCategory } from './seed';
@@ -198,8 +198,9 @@ export interface Classified {
  * 1. regole dell'utente; 2. ultima spesa confermata dello stesso negozio (le correzioni vincono);
  * 3. regole predefinite "morbide"; 4. parole chiave; l'AI, se serve, viene dopo (in background).
  */
-export async function classify(db: D1Database, userId: string, input: RuleInput, kind: 'expense' | 'income', extraWords: Array<string | null | undefined> = []): Promise<Classified> {
-  const all = await loadRules(db, userId);
+export async function classify(db: D1Database, userId: string, input: RuleInput, kind: 'expense' | 'income', extraWords: Array<string | null | undefined> = [], rules?: Rule[]): Promise<Classified> {
+  // `rules`: già lette da chi chiama, insieme ad altre letture (un giro verso D1 in meno, «Salva spesa»).
+  const all = rules ?? await loadRules(db, userId);
   const hard = evaluateRules(all.filter((r) => !r.definition.soft), input);
   const soft = evaluateRules(all.filter((r) => r.definition.soft), { ...input, merchant: hard.merchant ?? input.merchant });
   const finalMerchant = hard.merchant ?? soft.merchant ?? input.merchant;
@@ -212,10 +213,16 @@ export async function classify(db: D1Database, userId: string, input: RuleInput,
   // accesa (una categoria spenta non si vede e non si sceglie, caso 277); se no si cerca come senza regola.
   if (hard.category_id && await usableCategory(db, userId, hard.category_id, kind)) { out.category_id = hard.category_id; out.via = 'regola'; return out; }
   if (hard.ask) return out;
-  const fromHistory = await categoryFromHistory(db, userId, finalMerchant ?? null, kind);
+  // Storico, regola predefinita e parole chiave si leggono insieme (un giro verso D1 invece di tre, ognuno una riga o
+  // poche) e si scelgono nello stesso ordine di prima: vince lo storico, poi la regola predefinita, poi le parole.
+  const [fromHistory, softOk, words] = await Promise.all([
+    categoryFromHistory(db, userId, finalMerchant ?? null, kind),
+    soft.category_id && !soft.ignore ? usableCategory(db, userId, soft.category_id, kind) : false,
+    categoryFromWords(db, userId, kind, finalMerchant, input.merchant_raw, ...extraWords),
+  ]);
   if (fromHistory) { out.category_id = fromHistory; out.via = 'storico'; return out; }
   // Anche le regole predefinite: un rimborso Spotify non va in Streaming (spesa) e un gruppo spento non riceve pagamenti (caso 348).
-  if (soft.category_id && !soft.ignore && await usableCategory(db, userId, soft.category_id, kind)) {
+  if (softOk && soft.category_id) {
     out.category_id = soft.category_id;
     out.via = 'regola predefinita';
     out.nature = out.nature ?? soft.nature ?? null;
@@ -224,7 +231,6 @@ export async function classify(db: D1Database, userId: string, input: RuleInput,
     out.matched.push(...soft.matched.filter((id) => !out.matched.includes(id)));
     return out;
   }
-  const words = await categoryFromWords(db, userId, kind, finalMerchant, input.merchant_raw, ...extraWords);
   if (words) { out.category_id = words; out.via = 'parole chiave'; }
   return out;
 }
@@ -437,7 +443,12 @@ transactionsApi.get('/', async (c) => {
 });
 
 transactionsApi.get('/:id', async (c) => {
-  const row = await c.env.DB.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(c.req.param('id'), uid(c)).first<TxRow>();
+  // Spesa salvata dal telefono e aperta dalla sua riga provvisoria (`attesa-<client_id>`, src/outbox.ts): è il movimento
+  // arrivato con quel codice, come per PUT (8 dic 2026: il dettaglio si apre prima della risposta del server).
+  const held = /^attesa-(.+)$/.exec(c.req.param('id'));
+  const row = held
+    ? await c.env.DB.prepare('SELECT * FROM transactions WHERE user_id = ? AND external_id = ? AND deleted_at IS NULL').bind(uid(c), `app:${held[1]}`).first<TxRow>()
+    : await c.env.DB.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(c.req.param('id'), uid(c)).first<TxRow>();
   if (!row) notFound();
   const [tx] = await withLabels(c.env.DB, [row]);
   const capture = row.capture_id
@@ -525,24 +536,44 @@ transactionsApi.post('/', async (c) => {
   if (typeof b.amount === 'number' && b.amount < 0) bad('Importo non valido');
   const abs = checkAmount(b.amount, currency);
   const userId = uid(c);
+  const db = c.env.DB;
   const externalId = b.client_id && /^[A-Za-z0-9-]{8,64}$/.test(b.client_id) ? `app:${b.client_id}` : null;
-  if (externalId) {
-    const seen = await c.env.DB.prepare('SELECT id FROM transactions WHERE user_id = ? AND external_id = ?').bind(userId, externalId).first<{ id: string }>();
-    if (seen) return c.json({ id: seen.id, repeated: true });
-    // Spesa che era in coda quando il bilancio è stato svuotato: l'invio arrivato dopo non la rimette (caso 314).
-    if (await c.env.DB.prepare('SELECT 1 FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, `${WIPED_CLIENT}${b.client_id}`).first()) return c.json({ discarded: true });
-  }
-  await checkOwned(c.env.DB, 'categories', b.category_id, userId);
-  await checkKind(c.env.DB, userId, b.category_id, type);
-  await checkOwned(c.env.DB, 'accounts', b.account_id, userId);
-  // Un movimento nuovo non va su un conto archiviato, che non conta nei saldi della Home (caso 119).
-  if (b.account_id && await c.env.DB.prepare('SELECT 1 FROM accounts WHERE id = ? AND user_id = ? AND archived = 1').bind(b.account_id, userId).first()) {
-    bad('Il conto scelto è archiviato: scegline un altro o riattivalo');
-  }
-  const occurred = normalizePostedAt(b.occurred_at, await getTimeZone(c.env.DB, userId));
-  const milli = abs * (type === 'income' ? 1 : -1);
   const merchantRaw = b.merchant?.trim() || null;
-  const merchant = await canonicalMerchant(c.env.DB, userId, cleanMerchantName(merchantRaw));
+  const cleaned = cleanMerchantName(merchantRaw);
+  // Il fuso dell'account serve solo per un'ora senza fuso (l'app manda sempre lo scostamento).
+  const tzFree = typeof b.occurred_at === 'string' && /[+-](0\d|1[0-4]):?[0-5]\d$/.test(b.occurred_at.trim());
+  const milli = abs * (type === 'income' ? 1 : -1);
+  // Ora e cambio del giorno: il cambio si calcola una volta sola, serve alle regole (importo in euro) e alla riga (prima si
+  // rileggeva in prepareInsert).
+  const when = async () => {
+    const at = normalizePostedAt(b.occurred_at, tzFree ? DEFAULT_TIMEZONE : await getTimeZone(db, userId));
+    return { at, fx: await convertToEur(db, milli, currency, at) };
+  };
+  // Tutte le letture che non dipendono l'una dall'altra partono insieme (8 dic 2026: «Salva spesa» ne faceva 18 in fila,
+  // ognuna un viaggio fino a D1). I controlli si valutano poi nello stesso ordine di prima, con gli stessi errori.
+  const [seen, wiped, cat, acc, { at: occurred, fx: conv }, merchant, rules, hasAuto, firstAccount] = await Promise.all([
+    externalId ? db.prepare('SELECT id FROM transactions WHERE user_id = ? AND external_id = ?').bind(userId, externalId).first<{ id: string }>() : null,
+    externalId ? db.prepare('SELECT 1 FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, `${WIPED_CLIENT}${b.client_id}`).first() : null,
+    // Categoria: dell'account (checkOwned), del tipo giusto (checkKind) e la sua natura (defaultNature), in una lettura.
+    b.category_id ? db.prepare(`SELECT c.kind, c.nature, p.nature AS parent_nature, p.parent_id AS grand_id, c.parent_id FROM categories c
+        LEFT JOIN categories p ON p.id = c.parent_id AND p.user_id = c.user_id WHERE c.id = ? AND c.user_id = ?`).bind(b.category_id, userId)
+      .first<{ kind: string; nature: string | null; parent_nature: string | null; grand_id: string | null; parent_id: string | null }>() : null,
+    // Conto: dell'account (checkOwned) e non archiviato (caso 119), in una lettura.
+    b.account_id ? db.prepare('SELECT archived FROM accounts WHERE id = ? AND user_id = ?').bind(b.account_id, userId).first<{ archived: number }>() : null,
+    when(),
+    canonicalMerchant(db, userId, cleaned),
+    cleaned ? loadRules(db, userId) : null,
+    type === 'expense' ? db.prepare('SELECT 1 FROM recurring WHERE user_id = ? AND auto_add = 1 LIMIT 1').bind(userId).first() : null,
+    b.account_id ? null : defaultAccountId(db, userId),
+  ]);
+  if (seen) return c.json({ id: seen.id, repeated: true });
+  // Spesa che era in coda quando il bilancio è stato svuotato: l'invio arrivato dopo non la rimette (caso 314).
+  if (wiped) return c.json({ discarded: true });
+  if (b.category_id && !cat) bad('Categoria non valida');
+  if (cat && cat.kind !== type) bad(type === 'income' ? 'Per un’entrata scegli una categoria di entrata' : 'Per una spesa scegli una categoria di spesa');
+  if (b.account_id && !acc) bad('Conto non valido');
+  // Un movimento nuovo non va su un conto archiviato, che non conta nei saldi della Home (caso 119).
+  if (acc?.archived === 1) bad('Il conto scelto è archiviato: scegline un altro o riattivalo');
   let category = b.category_id ?? null;
   let nature = b.nature ?? null;
   let labels = b.labels ?? [];
@@ -554,8 +585,7 @@ transactionsApi.post('/', async (c) => {
   // solo sulla categoria (caso 183).
   if (merchant) {
     const chosen = category;
-    const conv = await convertToEur(c.env.DB, milli, currency, occurred);
-    const r = await classify(c.env.DB, userId, { merchant, merchant_raw: merchantRaw, text: null, app: null, card: b.card ?? null, currency, account_id: b.account_id ?? null, amount_eur: (conv?.amount_eur ?? 0) / 1000, amount_known: currency === 'EUR' || !!conv, occurred_at: occurred, source: 'manual' }, type === 'income' ? 'income' : 'expense');
+    const r = await classify(db, userId, { merchant, merchant_raw: merchantRaw, text: null, app: null, card: b.card ?? null, currency, account_id: b.account_id ?? null, amount_eur: (conv?.amount_eur ?? 0) / 1000, amount_known: currency === 'EUR' || !!conv, occurred_at: occurred, source: 'manual' }, type === 'income' ? 'income' : 'expense', [], rules ?? undefined);
     category = chosen ?? r.category_id;
     // La natura di una regola vale anche con la categoria scelta a mano: la scelta vince solo sulla categoria (caso 274).
     nature = nature ?? (r.nature as typeof nature) ?? null;
@@ -568,15 +598,20 @@ transactionsApi.post('/', async (c) => {
     renamed = r.user_merchant ?? null;
     ruleAccount = r.account_id ?? null;
   }
-  nature = nature ?? (await defaultNature(c.env.DB, userId, category));
+  // Natura della categoria scelta già letta sopra (la sua o quella del gruppo); per una categoria trovata dalle regole si legge.
+  if (nature == null) {
+    nature = category && cat && category === b.category_id
+      ? cat.nature || cat.parent_nature || (cat.grand_id ? await defaultNature(db, userId, cat.grand_id) : null)
+      : await defaultNature(db, userId, category);
+  }
   // Conto scelto da una regola ma archiviato (es. bozza dell'Assistente): va sul conto principale, da rivedere (caso 296).
-  const ruleArchived = !b.account_id && !!ruleAccount && !(await activeAccount(c.env.DB, userId, ruleAccount));
+  const ruleArchived = !b.account_id && !!ruleAccount && !(await activeAccount(db, userId, ruleAccount));
   if (ruleArchived) ruleAccount = null;
   let id: string;
   try {
     id = await insertTransaction(c.env.DB, userId, {
       ...(ruleArchived ? { status: 'review' as const, review_reason: ARCHIVED_TARGET } : {}),
-      type, account_id: b.account_id ?? ruleAccount ?? (await defaultAccountId(c.env.DB, userId)), amount: milli, currency, occurred_at: occurred, merchant_raw: merchantRaw,
+      type, account_id: b.account_id ?? ruleAccount ?? firstAccount, amount: milli, currency, occurred_at: occurred, merchant_raw: merchantRaw, ...(conv ?? {}),
       merchant: renamed ?? merchant ?? merchantRaw, note: b.note ?? null, category_id: category, nature, source: 'manual', labels, rule_ids: ruleIds, place: b.place ?? null,
       external_id: externalId, ...(ask && !category ? { status: 'review' as const, review_reason: 'Scegli la categoria', review_choices: ask } : {}),
     });
@@ -595,7 +630,7 @@ transactionsApi.post('/', async (c) => {
       const marker = c.env.TEST_DB_DOWN?.replace('GIU', 'RICONCILIA');
       const failWrite = !!marker && !!merchantRaw?.includes(marker) && !!b.client_id && !testFailed.has(b.client_id);
       if (failWrite) testFailed.add(b.client_id!);
-      replacedAuto = (await replaceAutoTwin(c.env.DB, userId, id, { chosenCategory: !!b.category_id, failWrite })).replaced;
+      replacedAuto = (await replaceAutoTwin(c.env.DB, userId, id, { chosenCategory: !!b.category_id, failWrite, hasAuto: !!hasAuto })).replaced;
     } catch (e) {
       // Rata non sostituita: la spesa appena scritta si toglie, così l'app la rimanda e tutto si rifà (caso 213: dopo
       // il reinvio restavano spesa e rata, 50 € invece di 25 €).

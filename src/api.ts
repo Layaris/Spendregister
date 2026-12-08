@@ -122,7 +122,9 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
     const local = localGet(path);
     if (local !== undefined) return local as T;
     const real = confirmedIdFor(decodeURIComponent(held[1]));
-    if (real) return api<T>(`/transactions/${encodeURIComponent(real)}`, init);
+    // Registrata: il movimento vero è già nella copia, si apre da lì (il dettaglio passa al suo indirizzo e chiede poi
+    // al server il testo della notifica e le regole).
+    if (real) return (localDetail(`/transactions/${encodeURIComponent(real)}`) as T | undefined) ?? api<T>(`/transactions/${encodeURIComponent(real)}`, init);
   }
   if (isGet && !fresh && !SERVER_FIRST.test(path)) {
     const local = localGet(path);

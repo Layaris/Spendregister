@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { TripRowForTx } from './Trips';
 import { RecurringRowForTx } from './Recurring';
 import { api, isUnreachable, type TxDetail as Detail } from '../api';
-import { dropEditField, editFor, queueEdit } from '../outbox';
+import { dropEditField, dropPending, editFor, isSending, queueEdit, whenSent } from '../outbox';
+import { localChanged } from '../localcopy';
 import { confirmTx, deleteTx, editTx } from '../optimistic';
 import { back } from '../router';
 import { useApi, useStore } from '../store';
@@ -56,17 +57,20 @@ export function TxDetail({ id }: { id: string }) {
   const stale = !!t && t.id !== id && !id.startsWith('attesa-');
   if (!t || stale) return <div className="stack"><TopBar /><ErrorBox error={error} />{!error && <Loading />}</div>;
 
+  const sendingId = t.id.startsWith('attesa-') && isSending(t.id.slice('attesa-'.length)) ? t.id.slice('attesa-'.length) : null;
   const save = async (patch: Record<string, unknown>, msg = 'Salvato') => {
     setErr(null);
     for (const k of Object.keys(patch)) dirty.current.delete((k === 'occurred_at' ? 'when' : k) as keyof typeof form);
     try {
+      // Spesa appena salvata da Aggiungi e ancora in viaggio: la modifica parte dopo di lei, per il movimento registrato.
+      const target = sendingId ? (await whenSent(sendingId)) ?? t.id : t.id;
       // La modifica si vede subito (src/optimistic.ts); la schermata si ridisegna da sola quando cambia la copia, senza
       // aspettare qui il server né rileggere il movimento (prima: richiesta, sincronizzazione e rilettura, 1-2 secondi).
       const confirm = t.status === 'review' && !!patch.category_id;
       const category = patch.category_id as string | undefined;
-      const shown = editTx(t.id, patch, confirm);
-      const r = await api<{ others?: number; merchant?: string }>(`/transactions/${t.id}`, { method: 'PUT', json: patch, optimistic: shown, background: confirm });
-      if (confirm) await api(`/transactions/${t.id}/confirm`, { method: 'POST', json: { category_id: category }, optimistic: confirmTx(t.id, category) });
+      const shown = editTx(target, patch, confirm);
+      const r = await api<{ others?: number; merchant?: string }>(`/transactions/${target}`, { method: 'PUT', json: patch, optimistic: shown, background: confirm });
+      if (confirm) await api(`/transactions/${target}/confirm`, { method: 'POST', json: { category_id: category }, optimistic: confirmTx(target, category) });
       if (patch.category_id && r.others && r.merchant) setSuggest({ merchant: r.merchant, others: r.others, category: patch.category_id as string });
       // Il server ha risposto: si rilegge comunque il movimento (campi che calcola lui, o niente mostrato in anticipo).
       reload();
@@ -118,11 +122,18 @@ export function TxDetail({ id }: { id: string }) {
   };
 
   const remove = () => {
+    // Riga provvisoria: si elimina il movimento registrato, aspettando la risposta se la spesa è in viaggio (`whenSent`;
+    // vale anche nell'attimo in cui il server l'ha già registrata e il dettaglio non è ancora passato alla riga vera).
+    // Se il server non l'ha (in attesa, rifiutata, non arrivata) si toglie dalla coda del telefono.
+    const held = t.id.startsWith('attesa-') ? t.id.slice('attesa-'.length) : null;
+    const dropHeld = async (cid: string) => { await dropPending(cid); localChanged(); store.toast('Movimento eliminato'); };
     // Sparisce subito dall'elenco e dai saldi e si torna indietro; se il server rifiuta, il movimento ricompare e
     // l'avviso «Non riuscito» lo dice (StoreProvider).
-    const done = api(`/transactions/${t.id}`, { method: 'DELETE', optimistic: deleteTx(t.id) });
+    const done = held
+      ? whenSent(held).then((id) => (id ? api(`/transactions/${id}`, { method: 'DELETE', optimistic: deleteTx(id) }) : null))
+      : api(`/transactions/${t.id}`, { method: 'DELETE', optimistic: deleteTx(t.id) });
     back('/movimenti');
-    return done.then(() => store.toast('Movimento eliminato'));
+    return done.then((r) => (r === null && held ? dropHeld(held) : store.toast('Movimento eliminato')));
   };
 
   const hasNature = t.type === 'expense';
@@ -286,7 +297,8 @@ export function TxDetail({ id }: { id: string }) {
           <input className="lrow-input" placeholder="Es. Viaggio Bangkok" value={form.labels} onChange={(e) => edit('labels', e.target.value)}
             onBlur={() => { if (form.labels !== detailForm(t, editFor(t.id)).labels) save({ labels: form.labels.split(',').map((x) => x.trim()).filter(Boolean) }); }} />
         </label>
-        {t.type !== 'transfer' && <TripRowForTx txId={t.id} />}
+        {/* Riga provvisoria (spesa appena salvata o in attesa): il viaggio si sceglie sul movimento registrato. */}
+        {t.type !== 'transfer' && !t.id.startsWith('attesa-') && <TripRowForTx txId={t.id} />}
         {t.type === 'expense' && <CountryRowForTx t={t} onChange={(country) => save({ country },
           country ? `${countryInfo(country).name}: vale per tutte le spese di quel giorno` : 'Paese automatico: dove eri quel giorno')} />}
         {t.type === 'expense' && <RecurringRowForTx t={{ ...t, merchant: t.merchant ?? '' }} />}

@@ -22,7 +22,7 @@ async function guest(db = memoryD1()) {
   const boot = (await call('GET', '/bootstrap')).json;
   const kids = boot.categories.filter((x: any) => x.kind === 'expense' && x.parent_id);
   return {
-    db, call, boot,
+    db, call, boot, cookie,
     get: (p: string) => call('GET', p), post: (p: string, j: unknown) => call('POST', p, j), put: (p: string, j: unknown) => call('PUT', p, j), del: (p: string) => call('DELETE', p),
     expense: kids.map((x: any) => x.id) as string[],
     income: boot.categories.find((x: any) => x.kind === 'income' && x.parent_id)?.id ?? boot.categories.find((x: any) => x.kind === 'income').id as string,
@@ -293,5 +293,54 @@ describe('contabilità e dati (confronto fra quattro audit)', () => {
     const id = (await g.post('/accounts', { name: 'Rupie', currency: 'IDR', initial_balance: 1000.4 })).json.id;
     await g.put(`/accounts/${id}`, { initial_balance: 2000.6 });
     expect(await g.db.prepare('SELECT initial_balance FROM accounts WHERE id = ?').bind(id).first()).toEqual({ initial_balance: 2_001_000 });
+  });
+});
+
+/**
+ * D1 che conta le query e i «giri» in fila: ogni query aspetta un poco (come il viaggio verso D1), e un giro nuovo
+ * comincia solo quando nessuna query è in corso. Le query lanciate insieme (`Promise.all`, `batch`) fanno un giro solo.
+ */
+function countingD1(inner: D1Database) {
+  const stats = { queries: 0, rounds: 0, sql: [] as string[] };
+  let inFlight = 0;
+  const run = async <T>(sql: string, go: () => Promise<T>): Promise<T> => {
+    if (!inFlight) stats.rounds++;
+    inFlight++;
+    stats.queries++;
+    stats.sql.push(sql.replace(/\s+/g, ' ').slice(0, 60));
+    try { await new Promise((ok) => setTimeout(ok, 2)); return await go(); } finally { inFlight--; }
+  };
+  const wrap = (s: D1PreparedStatement, sql: string): D1PreparedStatement => ({
+    bind: (...a: unknown[]) => wrap(s.bind(...a), sql),
+    first: (col?: string) => run(sql, () => (col ? s.first(col) : s.first())),
+    all: () => run(sql, () => s.all()),
+    run: () => run(sql, () => s.run()),
+    inner: s,
+  }) as unknown as D1PreparedStatement;
+  const db = {
+    prepare: (sql: string) => wrap(inner.prepare(sql), sql),
+    batch: (list: Array<{ inner: D1PreparedStatement }>) => run(`BATCH x${list.length}`, () => inner.batch(list.map((s) => s.inner))),
+  } as unknown as D1Database;
+  return { db, stats };
+}
+
+describe('«Salva spesa»: poche query in fila (8 dic 2026, salvataggio lento da Bali)', () => {
+  it('spesa con negozio, categoria e conto: al massimo 5 giri verso D1 (prima 18), stessa riga salvata', async () => {
+    const g = await guest();
+    const { db, stats } = countingD1(g.db);
+    const day = new Date().toISOString().slice(0, 10);
+    // Cambio già in cache (come in produzione dopo la prima spesa del giorno): nessun fornitore esterno.
+    await g.db.prepare('INSERT INTO fx_rates (date, currency, eur_per_unit, source) VALUES (?, ?, ?, ?)').bind(`${day}`, 'IDR', 0.00005, 'prova').run();
+    const res = await worker.fetch(new Request('https://ledgy.test/api/transactions', {
+      method: 'POST',
+      headers: { cookie: g.cookie, 'content-type': 'application/json', origin: 'https://ledgy.test' },
+      body: JSON.stringify({ type: 'expense', amount: 55000, currency: 'IDR', merchant: 'Warung Sari', category_id: g.expense[0], account_id: g.account, note: null, client_id: 'abcdefgh-1234', occurred_at: `${day}T12:00:00+08:00` }),
+    }), { DB: db, GUEST_LIMITS: '1000,100000' } as never, ctx as never);
+    expect(res.status).toBe(201);
+    const t = (await g.get(`/transactions/${(await res.json() as { id: string }).id}`)).json;
+    expect(t).toMatchObject({ amount: -55_000_000, amount_eur: -2750, fx_rate: 0.00005, merchant: 'Warung Sari', category_id: g.expense[0], account_id: g.account, status: 'confirmed' });
+    expect(stats.rounds).toBeLessThanOrEqual(5);
+    // Il dettaglio aperto dalla riga provvisoria del telefono (`attesa-<client_id>`) trova il movimento registrato.
+    expect((await g.get('/transactions/attesa-abcdefgh-1234')).json.id).toBe(t.id);
   });
 });

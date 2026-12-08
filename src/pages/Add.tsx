@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { currencyDecimals, fromMilli, roundMilli, toMilli } from '../../shared/money';
 import { movedOccurredAt } from '../../shared/time';
 import { api, ApiError, isUnreachable, type Tx } from '../api';
-import { dropPending, enqueue, newClientId, pending } from '../outbox';
+import { dropPending, newClientId, pending, saveNow } from '../outbox';
 import { afterSave, type SaveResult } from '../txForm';
 import { Icon } from '../icons';
 import { back, go } from '../router';
@@ -162,24 +162,55 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     const heldWhen = held && typeof hj.occurred_at === 'string' && /[+-]\d{2}:\d{2}$|Z$/.test(hj.occurred_at) ? movedOccurredAt(hj.occurred_at, when, deviceZone) : null;
     const movement = { ...json, occurred_at: keepWhen ? String(hj.occurred_at) : heldWhen ?? localIso(new Date(when)) };
+    const favorite = star ? { ...json, name: merchant.trim() || note.trim() || store.catName(category) } : null;
+    const saved = kind === 'expense' ? 'Spesa salvata' : 'Entrata salvata';
+    const detail = `#/m/attesa-${clientId}`;
+    // La schermata successiva compare subito (8 dic 2026: si aspettava la risposta del server, poi il dettaglio lo
+    // richiedeva). La spesa entra nella coda del telefono, si vede come riga provvisoria e parte in sottofondo; quando la
+    // copia ha la riga del server il dettaglio passa a quella (TxDetail). Il seguito si dice con un avviso.
+    const shown = await saveNow({ client_id: clientId, json: movement, at: new Date().toISOString(), rate: rate ?? null }, {
+      saved: (result) => {
+        const outcome = afterSave(result, kind);
+        if (held) void store.refresh().catch(() => {});
+        // Scartata dallo svuotamento del bilancio: niente preferito, e il dettaglio provvisorio non c'è più (U36).
+        if (!outcome.saved) {
+          store.toast(outcome.message);
+          if (location.hash === detail) location.replace('#/');
+          return;
+        }
+        // Già registrata o al posto della rata di un abbonamento: lo si dice adesso, la riga vera è nella copia.
+        if (result.repeated || result.replaced_auto) store.toast(outcome.message);
+        // Il preferito non fa aspettare niente: si salva dopo la spesa, come prima, e senza attendere la sincronizzazione.
+        if (favorite) {
+          api('/favorites', { method: 'POST', json: favorite, background: true })
+            .then(() => store.toast(result.repeated ? 'Movimento già registrato e preferito salvato.' : `${outcome.message} e aggiunta ai preferiti.`))
+            .catch(() => store.toast(`${outcome.message.replace(/\.$/, '')}. Verifica il preferito nell’elenco.`));
+        }
+      },
+      // Rifiutata: resta sul telefono con l'errore; se il dettaglio provvisorio è ancora aperto si torna a correggerla.
+      rejected: (message) => {
+        if (location.hash === detail) location.replace(`#/aggiungi/attesa-${clientId}`);
+        else store.toast(`Movimento non accettato: ${message}. Correggilo dall’avviso in alto.`);
+      },
+      // Sessione scaduta (401): la spesa resta sul telefono a nome di questo account e parte quando si rientra, una volta
+      // sola con lo stesso codice (caso 11). Server non raggiungibile: parte da sola al ritorno della connessione.
+      waiting: (expired) => store.toast(expired ? 'Sessione scaduta: il movimento è sul telefono e parte quando rientri nel tuo account.'
+        : `Movimento in attesa sul telefono. Verrà inviato al ritorno della connessione.${favorite ? ' Il preferito richiede la connessione.' : ''}`),
+    });
+    if (shown) {
+      store.toast(saved);
+      go(detail.slice(1));
+      setBusy(false);
+      return;
+    }
+
+    // Il telefono non riesce a conservare la spesa (spazio pieno): si manda e si aspetta la risposta, come prima.
     let result: SaveResult;
     try {
-      // Spesa nuova: il dettaglio che si apre subito dopo viene dal server, quindi la copia si aggiorna intanto, senza
-      // aspettarla qui (un giro di rete in meno). Correggendo una spesa in attesa si aspetta: la riga provvisoria si
-      // toglie solo quando la copia ha quella vera (caso 04).
       result = await api('/transactions', { method: 'POST', json: { ...movement, client_id: clientId }, background: !held });
     } catch (error) {
-      // Sessione scaduta (401): la spesa resta sul telefono a nome di questo account e parte quando si rientra,
-      // una volta sola con lo stesso codice (caso 11: prima l'app ripartiva come ospite e la spesa si perdeva).
-      const expired = error instanceof ApiError && error.status === 401;
-      if (isUnreachable(error) || expired) {
-        if (await enqueue({ client_id: clientId, json: movement, at: new Date().toISOString(), rate: rate ?? null })) {
-          store.toast(expired ? 'Sessione scaduta: il movimento è sul telefono e parte quando rientri nel tuo account.'
-            : `Movimento in attesa sul telefono. Verrà inviato al ritorno della connessione.${star ? ' Il preferito richiede la connessione.' : ''}`);
-          go('/');
-        } else {
-          setError('Salvataggio da verificare. Il telefono non riesce a conservare una copia. Lascia aperta questa schermata e riprova quando torna la connessione.');
-        }
+      if (isUnreachable(error) || (error instanceof ApiError && error.status === 401)) {
+        setError('Salvataggio da verificare. Il telefono non riesce a conservare una copia. Lascia aperta questa schermata e riprova quando torna la connessione.');
       } else setError((error as Error).message);
       setBusy(false);
       return;
@@ -196,9 +227,9 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
       return;
     }
     let message = outcome.message;
-    if (star) {
+    if (favorite) {
       try {
-        await api('/favorites', { method: 'POST', json: { ...json, name: merchant.trim() || note.trim() || store.catName(category) } });
+        await api('/favorites', { method: 'POST', json: favorite, background: true });
         message = result.repeated ? 'Movimento già registrato e preferito salvato.' : `${message} e aggiunta ai preferiti.`;
       } catch {
         message = `${message.replace(/\.$/, '')}. Verifica il preferito nell’elenco.`;

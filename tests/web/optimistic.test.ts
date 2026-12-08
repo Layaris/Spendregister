@@ -159,3 +159,65 @@ describe('modifiche mostrate subito', () => {
     expect(s.balance()).toBe(1_000_000 - 45_000 - 7_000 - 10_000);
   });
 });
+
+describe('spesa nuova da Aggiungi, mostrata subito (saveNow)', () => {
+  const spesa = (id: string) => ({ client_id: id, at: '2026-12-08T02:00:00Z', json: { type: 'expense', amount: 7, currency: 'EUR', merchant: 'Gelato', category_id: 'cat_food', account_id: 'acc_1', note: null, occurred_at: '2026-12-08T10:00:00+08:00' } });
+  async function begin() {
+    const s = await start();
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    hold = { release() {} };
+    const seen: string[] = [];
+    const hooks = { saved: (r: any) => seen.push(`saved:${JSON.stringify(r)}`), rejected: (m: string) => seen.push(`rejected:${m}`), waiting: (e: boolean) => seen.push(`waiting:${e}`) };
+    return { s, ob, seen, hooks };
+  }
+
+  it('la riga provvisoria è nella copia prima della risposta; poi quella del server la sostituisce, contata una volta', async () => {
+    const { s, ob, seen, hooks } = await begin();
+    answer = (path, method, body) => {
+      const real = tx('tx_new', -7_000, { merchant: 'Gelato', external_id: `app:${body.client_id}`, occurred_at: body.occurred_at });
+      rows.push(real);
+      changed.push(real);
+      return { status: 201, body: { id: 'tx_new' } };
+    };
+    expect(await ob.saveNow(spesa('c1'), hooks)).toBe(true);
+    // Il server non ha ancora risposto: la spesa è già nell'elenco, nel saldo e nel dettaglio, e non è «in attesa».
+    expect(s.row('attesa-c1')).toMatchObject({ amount: -7_000, merchant: 'Gelato' });
+    expect(s.balance()).toBe(1_000_000 - 45_000 - 7_000);
+    expect(await s.api<any>('/transactions/attesa-c1')).toMatchObject({ id: 'attesa-c1', amount: -7_000 });
+    expect(ob.outboxState().waiting).toEqual([]);
+    expect(ob.isSending('c1')).toBe(true);
+    await tick();
+    hold!.release();
+    expect(await ob.whenSent('c1')).toBe('tx_new');
+    expect(seen).toEqual(['saved:{"id":"tx_new"}']);
+    expect(s.list().map((t) => t.id).filter((id) => id === 'tx_new' || id === 'attesa-c1')).toEqual(['tx_new']);
+    expect(s.balance()).toBe(1_000_000 - 45_000 - 7_000);
+    expect(ob.pending()).toEqual([]);
+    // Il dettaglio aperto sulla riga provvisoria passa al movimento vero, dalla copia, senza chiedere al server.
+    paths.length = 0;
+    expect(await s.api<any>('/transactions/attesa-c1')).toMatchObject({ id: 'tx_new' });
+    expect(paths).toEqual([]);
+  });
+
+  it.each([
+    ['rifiutata (400): resta sul telefono da correggere', 400, { error: 'Categoria non valida' }, 'rejected:Categoria non valida', true],
+    ['server giù (503): resta in coda e riparte da sola', 503, { error: 'Server non raggiungibile' }, 'waiting:false', true],
+    ['sessione scaduta (401): resta in coda', 401, { error: 'Sessione scaduta' }, 'waiting:true', true],
+    ['scartata dallo svuotamento: sparisce', 200, { discarded: true }, 'saved:{"discarded":true}', false],
+  ])('%s', async (_name, status, body, said, stays) => {
+    const { s, ob, seen, hooks } = await begin();
+    answer = () => ({ status, body });
+    expect(await ob.saveNow(spesa('c2'), hooks)).toBe(true);
+    expect(s.row('attesa-c2')).toBeTruthy();
+    await tick();
+    hold!.release();
+    expect(await ob.whenSent('c2')).toBeNull();
+    expect(seen).toEqual([said]);
+    expect(ob.pending().map((p) => p.client_id)).toEqual(stays ? ['c2'] : []);
+    // Con 401 la copia del telefono si cancella (si rientra nell'account): la spesa resta solo nella coda.
+    if (status !== 401) expect(!!s.row('attesa-c2')).toBe(stays);
+    if (status === 400) expect(ob.outboxState().rejected.map((p) => p.rejected)).toEqual(['Categoria non valida']);
+    if (status === 503) expect(ob.outboxState().waiting.map((p) => p.client_id)).toEqual(['c2']);
+  });
+});
