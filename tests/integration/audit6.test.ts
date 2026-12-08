@@ -323,6 +323,17 @@ describe('revisione del 6 dic · valori non validi mandati all’API', () => {
       ['POST', '/api/backup/import/chunk', { mode: 'merge', table: 'labels', rows: [null] }],
     ];
     for (const [method, path, json] of tries) expect((await c.req(method, path, json)).status, `${method} ${path} ${JSON.stringify(json ?? '')}`).toBe(400);
+    // Dal telefono (8 dic): un corpo che non è una notifica è un errore subito, non una richiesta in coda che si riprova;
+    // un oggetto al posto del titolo non ferma la spesa.
+    const p = await phone(c);
+    expect((await c.req('POST', p, 'null', { 'content-type': 'application/json' })).status).toBe(400);
+    expect((await c.post(p, { title: { a: 1 }, text: 'Hai pagato 15,00 EUR presso Bar Rev' })).json.transaction_id).toBeTruthy();
+    // Codice di recupero che non è un testo: «codice errato», non un errore interno.
+    const reg = new Client('10.96.0.8');
+    await reg.post('/api/guest');
+    await reg.post('/api/register', { email: 'rev8dic@example.com', password: 'password-di-prova-123' });
+    await reg.post('/api/recovery-code', { password: 'password-di-prova-123' });
+    expect((await new Client('10.96.0.9').post('/api/password/recover', { email: 'rev8dic@example.com', code: 123456, password: 'nuova-password-123' })).status).toBe(401);
     const cats = (await c.get('/api/categories')).json.items;
     expect(cats.find((k: any) => k.id === o.cat_food)).toMatchObject({ parent_id: null, archived: 0 });
     expect(cats.find((k: any) => k.id === o.cat_food_bar).parent_id).toBe(o.cat_food);
@@ -408,5 +419,17 @@ describe('revisione dell’8 dic · categorie iniziali arrivate da un altro prof
     await c.post('/api/transactions', { amount: 2, currency: 'EUR', merchant: 'Commissione bancaria' });
     expect((await same(c, '/stats/fees?from=2000-01-01&to=2100-01-01')).fees).toBe(2000);
     expect((await same(c, `/insights?today=${local()}`)).alerts.map((a: any) => a.kind)).toContain('fees');
+  });
+});
+
+describe('revisione dell’8 dic · categoria chiesta all’AI', () => {
+  it('per un’entrata senza cambio (zero euro) propone una categoria di entrata, non di spesa', async () => {
+    const c = await guest();
+    await c.put('/api/ai', { gemini_key: 'gemini-ok' });
+    const id = (await c.post('/api/transactions', { type: 'income', amount: 5000, currency: 'THB', merchant: 'Cliente Sconosciuto Xyz' })).json.id;
+    expect((await c.get(`/api/transactions/${id}`)).json).toMatchObject({ type: 'income', amount_eur: 0 });
+    const r = await c.post(`/api/transactions/${id}/ai`);
+    const kinds = Object.fromEntries((await c.get('/api/bootstrap')).json.categories.map((x: any) => [x.id, x.kind]));
+    expect(kinds[r.json.category_id]).toBe('income');
   });
 });

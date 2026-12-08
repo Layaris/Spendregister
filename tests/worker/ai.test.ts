@@ -1,0 +1,27 @@
+// Categoria trovata dopo la cattura (AI del server o Apple Intelligence): arriva dopo secondi.
+import { describe, expect, it } from 'vitest';
+import { applyCategory } from '../../worker/ai';
+import { memoryD1 } from './d1mem';
+
+describe('categoria trovata dopo la cattura', () => {
+  it('non sostituisce la categoria che l’utente ha scelto nel frattempo, né riporta il movimento «da rivedere»', async () => {
+    const db = memoryD1();
+    const now = '2026-12-08T10:00:00.000Z';
+    await db.prepare("INSERT INTO users (id, created_at) VALUES ('u', ?)").bind(now).run();
+    await db.prepare("INSERT INTO categories (id, user_id, name, kind) VALUES ('scelta', 'u', 'Ristoranti', 'expense'), ('ai', 'u', 'Massaggi e spa', 'expense')").run();
+    const tx = (id: string, category: string | null, status: string, reason: string | null) => db.prepare(`INSERT INTO transactions
+        (id, user_id, type, amount, currency, amount_eur, occurred_at, occurred_utc, source, status, review_reason, category_id, created_at, updated_at)
+        VALUES (?, 'u', 'expense', -10000, 'EUR', -10000, ?, ?, 'capture', ?, ?, ?, ?, ?)`).bind(id, now, now, status, reason, category, now, now).run();
+    await tx('senza', null, 'review', 'Categoria da scegliere');
+    await tx('scelta-a-mano', 'scelta', 'confirmed', null);
+    // Com'era il movimento quando si è chiesto all'AI: senza categoria, da rivedere con un possibile doppione.
+    const before = { review_reason: 'Categoria da scegliere · Possibile doppione', duplicate_of: null, capture_id: null };
+    await applyCategory(db, 'u', { id: 'senza', ...before, review_reason: 'Categoria da scegliere' }, 'ai', 'categoria dall’AI');
+    await applyCategory(db, 'u', { id: 'scelta-a-mano', ...before }, 'ai', 'categoria dall’AI');
+    const rows = (await db.prepare('SELECT id, category_id, status FROM transactions ORDER BY id').all<{ id: string; category_id: string; status: string }>()).results;
+    expect(rows).toEqual([
+      { id: 'scelta-a-mano', category_id: 'scelta', status: 'confirmed' },
+      { id: 'senza', category_id: 'ai', status: 'confirmed' },
+    ]);
+  });
+});

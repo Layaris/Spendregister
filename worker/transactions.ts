@@ -14,7 +14,7 @@ import { seedCategory } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
 import { learnSource } from './cards';
-import { aiCategory, aiMessage } from './ai';
+import { aiCategory, aiMessage, kindOf } from './ai';
 import { COUNTRY_FROM, COUNTRY_TO, isCountryCode } from '../shared/countries';
 import { countryFilter } from './places';
 
@@ -782,7 +782,7 @@ transactionsApi.put('/:id', async (c) => {
   return c.json({ ok: true, others, merchant, source, status, review_reason: reason });
 });
 
-/** Categoria chiesta all'AI (Gemini, poi NanoGPT), con una ricerca sul web del negozio. La applica e la conferma. */
+/** Categoria chiesta all'AI (Gemini, poi NanoGPT), con una ricerca sul web del negozio: la propone, la salva l'app. */
 transactionsApi.post('/:id/ai', async (c) => {
   const userId = uid(c);
   const row = await c.env.DB.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ?').bind(c.req.param('id'), userId).first<TxRow>();
@@ -790,7 +790,7 @@ transactionsApi.post('/:id/ai', async (c) => {
   const cap = row.capture_id ? await c.env.DB.prepare('SELECT title, text FROM captures WHERE id = ?').bind(row.capture_id).first<{ title: string | null; text: string }>() : null;
   let r;
   try {
-    r = await aiCategory(c.env, userId, { merchant: row.merchant ?? row.merchant_raw, text: cap ? `${cap.title ?? ''} ${cap.text}` : row.note, amount_eur: row.amount_eur, currency: row.currency, kind: row.amount_eur > 0 ? 'income' : 'expense' });
+    r = await aiCategory(c.env, userId, { merchant: row.merchant ?? row.merchant_raw, text: cap ? `${cap.title ?? ''} ${cap.text}` : row.note, amount_eur: row.amount_eur, currency: row.currency, kind: kindOf(row.type) });
   } catch (e) {
     throw new HttpError(400, aiMessage(e));
   }

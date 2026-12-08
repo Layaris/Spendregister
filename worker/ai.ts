@@ -1,6 +1,7 @@
 // Intelligenza artificiale: prima Gemini (gratis, con la ricerca Google), poi NanoGPT (a pagamento, il modello
 // più economico) quando Gemini ha finito le richieste gratuite o non risponde. Stesso schema di PackSnap.
-// Le chiavi stanno nella tabella ai_settings dell'account: non tornano mai all'app e non vanno nei backup.
+// Le chiavi stanno nella tabella ai_settings dell'account: non tornano mai intere all'app; sono nel backup (scelta del
+// proprietario), così passano a un'installazione nuova.
 import { Hono } from 'hono';
 import { bad, body, HttpError, nowIso, uid, type AppEnv, type Env } from './lib';
 
@@ -160,6 +161,9 @@ async function categoryList(db: D1Database, userId: string, kind: 'expense' | 'i
 
 export interface AiCategory { category_id: string; reason: string; provider: Provider }
 
+/** Tipo di categoria da proporre: dal tipo del movimento, non dal segno degli euro (senza cambio valgono zero). */
+export const kindOf = (type: string): 'expense' | 'income' => (type === 'income' ? 'income' : 'expense');
+
 /**
  * Categoria di un movimento secondo l'AI, cercando sul web che cosa è il negozio
  * (es. "Reload Sanctuary Canggu" → centro benessere). Solo categorie esistenti dell'account.
@@ -191,15 +195,15 @@ export async function aiCategory(env: Env, userId: string, tx: { merchant: strin
  */
 export async function aiCategorizeLater(env: Env, userId: string, txId: string): Promise<void> {
   const db = env.DB;
-  const t = await db.prepare('SELECT id, merchant, merchant_raw, amount_eur, currency, category_id, review_reason, review_choices, duplicate_of, capture_id, ai_tries FROM transactions WHERE id = ? AND user_id = ?')
-    .bind(txId, userId).first<{ id: string; merchant: string | null; merchant_raw: string | null; amount_eur: number; currency: string; category_id: string | null; review_reason: string | null; review_choices: string | null; duplicate_of: string | null; capture_id: string | null; ai_tries: number }>();
+  const t = await db.prepare('SELECT id, type, merchant, merchant_raw, amount_eur, currency, category_id, review_reason, review_choices, duplicate_of, capture_id, ai_tries FROM transactions WHERE id = ? AND user_id = ?')
+    .bind(txId, userId).first<{ id: string; type: string; merchant: string | null; merchant_raw: string | null; amount_eur: number; currency: string; category_id: string | null; review_reason: string | null; review_choices: string | null; duplicate_of: string | null; capture_id: string | null; ai_tries: number }>();
   if (!t || t.category_id || t.review_choices || t.ai_tries > 0) return;
   // Un solo tentativo per movimento (scelta del proprietario): se l'AI non risponde, resta "da rivedere".
   await db.prepare('UPDATE transactions SET ai_tries = ai_tries + 1 WHERE id = ? AND user_id = ?').bind(txId, userId).run();
   const cap = t.capture_id ? await db.prepare('SELECT title, text FROM captures WHERE id = ?').bind(t.capture_id).first<{ title: string | null; text: string }>() : null;
   let r: AiCategory | null = null;
   try {
-    r = await aiCategory(env, userId, { merchant: t.merchant ?? t.merchant_raw, text: cap ? `${cap.title ?? ''} ${cap.text}` : null, amount_eur: t.amount_eur, currency: t.currency, kind: t.amount_eur > 0 ? 'income' : 'expense' });
+    r = await aiCategory(env, userId, { merchant: t.merchant ?? t.merchant_raw, text: cap ? `${cap.title ?? ''} ${cap.text}` : null, amount_eur: t.amount_eur, currency: t.currency, kind: kindOf(t.type) });
   } catch {
     return; // nessuna chiave, limite, errore: resta "da rivedere"
   }
@@ -215,12 +219,13 @@ export async function applyCategory(db: D1Database, userId: string,
   t: { id: string; review_reason: string | null; duplicate_of: string | null; capture_id: string | null }, categoryId: string, note: string) {
   const reasons = (t.review_reason ?? '').split(' · ').filter((x) => x && x !== 'Categoria da scegliere');
   const done = !reasons.length && !t.duplicate_of;
-  await db.batch([
-    db.prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(nature, (SELECT COALESCE(c.nature, p.nature) FROM categories c LEFT JOIN categories p ON p.id = c.parent_id WHERE c.id = ?)),
-                  status = ?, review_reason = ?, updated_at = ? WHERE id = ? AND user_id = ?`)
-      .bind(categoryId, categoryId, done ? 'confirmed' : 'review', reasons.join(' · ') || null, nowIso(), t.id, userId),
-    ...(t.capture_id ? [db.prepare(`UPDATE captures SET detail = REPLACE(COALESCE(detail, ''), '${WAIT_HINT}', '') || ? WHERE id = ?`).bind(` · ${note}`, t.capture_id)] : []),
-  ]);
+  // Solo se il movimento è ancora senza categoria: la risposta dell'AI arriva dopo secondi e nel frattempo la categoria
+  // può averla scelta l'utente (la sua scelta veniva sovrascritta e il movimento poteva tornare «da rivedere»).
+  const set = await db.prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(nature, (SELECT COALESCE(c.nature, p.nature) FROM categories c LEFT JOIN categories p ON p.id = c.parent_id WHERE c.id = ?)),
+                  status = ?, review_reason = ?, updated_at = ? WHERE id = ? AND user_id = ? AND category_id IS NULL RETURNING 1`)
+    .bind(categoryId, categoryId, done ? 'confirmed' : 'review', reasons.join(' · ') || null, nowIso(), t.id, userId).all();
+  if (!set.results.length || !t.capture_id) return;
+  await db.prepare(`UPDATE captures SET detail = REPLACE(COALESCE(detail, ''), '${WAIT_HINT}', '') || ? WHERE id = ?`).bind(` · ${note}`, t.capture_id).run();
 }
 
 /** Segno nella notifica ricevuta: il server aspetta che il telefono chieda la categoria ad Apple Intelligence. */

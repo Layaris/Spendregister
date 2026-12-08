@@ -202,6 +202,10 @@ describe('fuso orario', () => {
     expect(normalizePostedAt(null, 'Asia/Makassar', now)).toBe('2026-11-15T07:30:00+08:00');
     expect(normalizePostedAt('ieri sera', 'Asia/Makassar', now)).toBe('2026-11-15T07:30:00+08:00');
   });
+  it.each(['2026-02-31T10:00:00+08:00', '2026-13-01T10:00:00+08:00', '2026-11-10T25:00:00+08:00', '2026-11-10T10:70:00', '2026-11-10T10:00:00+99:00'])(
+    'una data scritta bene ma impossibile (%s) vale come illeggibile: adesso', (input) => {
+      expect(normalizePostedAt(input, 'Asia/Makassar', now)).toBe('2026-11-15T07:30:00+08:00');
+    });
 });
 
 describe('nome del negozio dalla riga dell’importo', () => {

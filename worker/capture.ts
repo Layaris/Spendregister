@@ -426,9 +426,14 @@ async function readPayload(type: string, raw: string): Promise<CapturePayload> {
   let payload: CapturePayload;
   if (type.includes('application/json')) {
     try { payload = JSON.parse(raw) as CapturePayload; } catch { throw new HttpError(400, 'JSON non valido'); }
+    // `null`, un numero o un elenco non sono una notifica: niente campi, quindi «Testo della notifica mancante» subito
+    // (con `null` la richiesta finiva in coda e si riprovava cinque volte).
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) payload = {};
   } else if (type.includes('form')) {
     payload = Object.fromEntries((await new Request('https://x/', { method: 'POST', headers: { 'content-type': type }, body: raw }).formData()).entries()) as unknown as CapturePayload;
   } else payload = (parseMacroBody(raw) as CapturePayload | null) ?? { text: raw };
+  // Titolo e app sono testi: un oggetto al loro posto (automazione configurata male) non ferma la spesa.
+  for (const k of ['title', 'app'] as const) if (payload[k] != null && typeof payload[k] === 'object') payload[k] = null;
   if (typeof payload.hint === 'string') {
     try { payload.hint = JSON.parse(payload.hint); } catch { payload.hint = null; }
   }

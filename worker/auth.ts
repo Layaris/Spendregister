@@ -285,8 +285,8 @@ export function newRecoveryCode(): string {
   return [...bytes].map((b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join('').match(/.{4}/g)!.join('-');
 }
 
-function normalizeCode(code: string): string {
-  return code.toUpperCase().replace(/[^A-Z0-9]/g, '');
+function normalizeCode(code: unknown): string {
+  return typeof code === 'string' ? code.toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
 }
 
 /** Nuovo codice (il vecchio smette di valere). Serve la password attuale. Il codice si vede solo ora. */
@@ -299,7 +299,7 @@ export async function createRecoveryCode(c: AppContext, password: string): Promi
 }
 
 /** Password dimenticata: email + codice di recupero + nuova password. Chiude le altre sessioni ed entra. */
-export async function recoverWithCode(c: AppContext, emailIn: unknown, code: string, password: string, choice?: LoginChoice): Promise<void> {
+export async function recoverWithCode(c: AppContext, emailIn: unknown, code: unknown, password: string, choice?: LoginChoice): Promise<void> {
   const db = c.env.DB;
   const email = cleanEmail(emailIn);
   await guard(c, email);

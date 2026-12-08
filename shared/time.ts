@@ -65,13 +65,6 @@ export function zonedIso(at: Date, timeZone: string): string {
 }
 
 /**
- * Normalizza l'ora inviata dal telefono:
- * - con fuso esplicito (+08:00) resta com'è;
- * - in UTC (Z) o come numero (epoch) viene riscritta nel fuso scelto;
- * - senza fuso ("2026-11-15 14:32:08", tipico di MacroDroid) è già ora locale del fuso scelto;
- * - mancante o illeggibile: adesso, nel fuso scelto.
- */
-/**
  * L'ora mandata dal telefono porta il suo fuso («…+08:00», come fa il comando iPhone)? Solo allora il fuso dice dove
  * eri (shared/countries.ts). «Z», un numero o un'ora senza fuso (MacroDroid, spese a mano) usano il fuso del bilancio.
  */
@@ -80,6 +73,13 @@ export function hasZoneOffset(input: string | number | null | undefined): boolea
   return !!m;
 }
 
+/**
+ * Normalizza l'ora inviata dal telefono:
+ * - con fuso esplicito (+08:00) resta com'è;
+ * - in UTC (Z) o come numero (epoch) viene riscritta nel fuso scelto;
+ * - senza fuso ("2026-11-15 14:32:08", tipico di MacroDroid) è già ora locale del fuso scelto;
+ * - mancante, illeggibile o impossibile («2026-02-31», le 25:70, fuso +99:00): adesso, nel fuso scelto.
+ */
 export function normalizePostedAt(input: string | number | null | undefined, timeZone: string, now = new Date()): string {
   // Anche un numero (epoch) mandato da un'automazione senza virgolette: prima faceva fallire la notifica.
   const s = String(input ?? '').trim();
@@ -88,8 +88,12 @@ export function normalizePostedAt(input: string | number | null | undefined, tim
   const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(Z|[+-]\d{2}:?\d{2})?$/i);
   if (!m) return zonedIso(now, timeZone);
   const [, y, mo, d, h, mi, sec = '00', zone] = m;
+  // Una data scritta bene ma impossibile finiva salvata com'era (un giorno che non esiste nello storico) o faceva
+  // fallire la notifica, che restava in coda a riprovare.
+  if (!isDay(`${y}-${mo}-${d}`) || +h > 23 || +mi > 59 || +sec > 59) return zonedIso(now, timeZone);
   if (zone && zone.toUpperCase() !== 'Z') {
     const z = zone.includes(':') ? zone : `${zone.slice(0, 3)}:${zone.slice(3)}`;
+    if (+z.slice(1, 3) > 14 || +z.slice(4) > 59) return zonedIso(now, timeZone);
     return `${y}-${mo}-${d}T${h}:${mi}:${sec}${z}`;
   }
   if (zone) return zonedIso(new Date(`${y}-${mo}-${d}T${h}:${mi}:${sec}Z`), timeZone);
