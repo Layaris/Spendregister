@@ -23,7 +23,7 @@ const cat = (id: string) => {
   const c = WALLET.categories.find((x) => x.id === id)!;
   return { id: c.id, name: c.name, group: c.group };
 };
-// 240 spese nel supermercato dal 2024 a oggi, più casi particolari: 252 movimenti, 250 da importare.
+// 240 spese nel supermercato dal 2024 a oggi, più casi particolari: 254 movimenti, 251 da importare.
 for (let i = 0; i < 240; i++) {
   const d = new Date(Date.UTC(2024, 0, 1) + i * 3 * 86400_000);
   WALLET.records.push({ id: `wr-${i}`, accountId: 'wa-revolut', amount: { value: -(10 + (i % 7)), currencyCode: 'EUR' }, recordDate: d.toISOString(),
@@ -43,6 +43,10 @@ WALLET.records.push(
     recordType: 'income', transfer: { transferId: 'wt-1', type: 'paired' }, counterParty: null },
   // Data illeggibile: si salta questa riga, la pagina va avanti.
   { id: 'wr-nodate', accountId: 'wa-revolut', amount: { value: -1, currencyCode: 'EUR' }, recordDate: '2026-10-07T99:00:00Z', recordType: 'expense', category: cat('wc-rest'), counterParty: 'Senza data' },
+  // Giorno che non esiste: `Date.parse` lo accetta e lo sposta al 3 marzo; si salta come le date illeggibili.
+  { id: 'wr-feb31', accountId: 'wa-revolut', amount: { value: -2, currencyCode: 'EUR' }, recordDate: '2026-02-31T10:00:00Z', recordType: 'expense', category: cat('wc-rest'), counterParty: 'Trentuno febbraio' },
+  // Rimborso tenuto in Wallet nella categoria della spesa: qui è un'entrata, e una categoria di spesa non la prende.
+  { id: 'wr-refund', accountId: 'wa-revolut', amount: { value: 7, currencyCode: 'EUR' }, recordDate: '2025-06-15T09:00:00Z', recordType: 'income', category: cat('wc-rest'), counterParty: 'Rimborso ristorante' },
   { id: 'wr-void', accountId: 'wa-revolut', amount: { value: -999, currencyCode: 'EUR' }, recordDate: '2026-10-07T08:00:00Z', recordType: 'expense', recordState: 'void', category: cat('wc-rest') },
   { id: 'wr-recent', accountId: 'wa-revolut', amount: { value: -12, currencyCode: 'EUR' }, recordDate: new Date(Date.now() - 2 * 86400_000).toISOString(), recordType: 'expense',
     category: cat('wc-rest'), counterParty: 'Recente' },

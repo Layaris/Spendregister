@@ -139,7 +139,8 @@ describe('audit 30 nov · importi, cambi, saldi e revisione', () => {
     const parts = (await c.post(`/api/transactions/${id}/split`, { parts: [{ amount: 40, category_id: o.cat_home }, { amount: 60, category_id: o.cat_food }] })).json.ids;
     await c.put(`/api/transactions/${parts[1]}`, { account_id: casa });
     expect((await c.post(`/api/transactions/${id}/unsplit`)).status).toBe(400);
-    await c.put(`/api/transactions/${parts[1]}`, { account_id: o.acc_cash, type: 'income' });
+    // Come fa l'app: cambiando il tipo toglie la categoria di spesa (tenerla ora si rifiuta, caso 107).
+    await c.put(`/api/transactions/${parts[1]}`, { account_id: o.acc_cash, type: 'income', category_id: null });
     expect((await c.post(`/api/transactions/${id}/unsplit`)).status).toBe(400);
     await c.put(`/api/transactions/${parts[1]}`, { type: 'expense' });
     const before = await total(c);
@@ -1159,6 +1160,12 @@ describe('audit 30 nov · regole e revisione', () => {
     const wrong = await c.post(`/api/transactions/${t}/confirm`, { category_id: o.cat_food_restaurant });
     expect(wrong.status).toBe(400);
     expect((await c.post(`/api/transactions/${t}/confirm`, { category_id: o.cat_income_refund })).status).toBe(200);
+    // Lo stesso creando o modificando a mano (prima solo la conferma controllava): né con una categoria nuova, né
+    // cambiando il tipo e tenendo quella di prima.
+    expect((await c.post('/api/transactions', { type: 'income', amount: 5, currency: 'EUR', merchant: 'Rimborso', category_id: o.cat_food_restaurant })).status).toBe(400);
+    expect((await c.put(`/api/transactions/${t}`, { category_id: o.cat_food_restaurant })).status).toBe(400);
+    expect((await c.put(`/api/transactions/${t}`, { type: 'expense' })).status).toBe(400);
+    expect((await c.get(`/api/transactions/${t}`)).json).toMatchObject({ type: 'income', category_id: o.cat_income_refund });
   });
   it('114 · «testo della notifica» e «app o carta» danno lo stesso esito dal vivo e sullo storico', async () => {
     const c = await guest();
