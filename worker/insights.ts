@@ -5,7 +5,7 @@ import { accountInfo } from './auth';
 import { budgetView } from './budgets';
 import { getTimeZone, uid, type AppEnv } from './lib';
 import { isDay, zonedIso } from '../shared/time';
-import { seedId } from './seed';
+import { seedCategoryId } from './seed';
 import { budgetAlert, findDuplicates, hideDismissed, silentDevices, type Alert } from '../shared/insights';
 export { findDuplicates, type Alert };
 
@@ -27,6 +27,7 @@ insightsApi.get('/', async (c) => {
   const out: { alerts: Alert[]; forecast: unknown; week: unknown } = { alerts: [], forecast: null, week: null };
 
   if (features.alerts) {
+    const feeCategory = await seedCategoryId(db, u, 'cat_fin_fees');
     const [unusual, dups, fees, budget] = await Promise.all([
       // Spesa insolita: almeno il doppio della media dello stesso negozio (con almeno 3 spese prima) e almeno 10 € in più.
       db.prepare(`WITH recent AS (SELECT t.id, t.merchant, -t.amount_eur AS amount, t.occurred_at FROM transactions t INDEXED BY tx_user_occurred
@@ -43,7 +44,7 @@ insightsApi.get('/', async (c) => {
       // Commissioni bancarie del mese, per carta.
       db.prepare(`SELECT COALESCE(t.card, '') AS card, -SUM(t.amount_eur) AS total FROM transactions t INDEXED BY tx_user_occurred
         WHERE ${LIVE} AND t.type = 'expense' AND t.occurred_at >= ?2 AND t.occurred_at < date(?4, '+1 day') AND (t.category_id = ?3 OR t.category_id IN (SELECT id FROM categories WHERE parent_id = ?3 AND user_id = ?1))
-        GROUP BY t.card ORDER BY total DESC, card`).bind(u, monthStart(today), seedId('cat_fin_fees', u), today).all<{ card: string; total: number }>(),
+        GROUP BY t.card ORDER BY total DESC, card`).bind(u, monthStart(today), feeCategory, today).all<{ card: string; total: number }>(),
       budgetView(db, u, today.slice(0, 7), today),
     ]);
     // Cattura ferma: un telefono che mandava spese non ne manda da più di 2 giorni (batteria, comando rotto, permessi).

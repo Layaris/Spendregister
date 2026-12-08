@@ -96,7 +96,11 @@ walletApi.post('/prepare', async (c) => {
       db.prepare('SELECT COUNT(*) AS n, MIN(substr(occurred_at, 1, 10)) AS first FROM transactions WHERE user_id = ? AND deleted_at IS NULL').bind(u).first<{ n: number; first: string | null }>(),
     ]);
     const lower = (s: string) => s.trim().toLowerCase();
-    const active = new Set(cats.results.filter((x) => !x.archived).map((x) => x.id));
+    // Categoria iniziale attiva per nome di base: prima quella col suffisso dell'account, poi quella arrivata da un altro
+    // profilo (backup, dati dell'ospite), che ha un altro suffisso.
+    const activeIds = cats.results.filter((x) => !x.archived).map((x) => x.id).sort();
+    const active = new Set(activeIds);
+    const seedOf = (base: string) => (active.has(seedId(base, u)) ? seedId(base, u) : activeIds.find((id) => id.startsWith(`${base}~`)));
     return c.json({
       total: count.total ?? count.records?.length ?? 0,
       first: oldest.records?.[0]?.recordDate?.slice(0, 10) ?? null,
@@ -113,7 +117,7 @@ walletApi.post('/prepare', async (c) => {
         id: w.id, name: w.name, parent: w.parentName ?? null, group: w.group?.name ?? null,
         suggest: cats.results.find((x) => x.external_id === `wallet:${w.id}` && !x.archived)?.id
           ?? (w.customCategory ? cats.results.find((x) => !x.archived && lower(x.name) === lower(w.name))?.id : undefined)
-          ?? walletCategoryCandidates(w).map((base) => seedId(base, u)).find((id) => active.has(id)) ?? null,
+          ?? walletCategoryCandidates(w).map((base) => seedOf(base)).find((id): id is string => !!id) ?? null,
       })),
       labels: labels.filter((l) => !l.archived).map((l) => l.name),
     });

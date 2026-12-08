@@ -13,7 +13,7 @@ import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, ra
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource } from './cards';
 import { accountInfo } from './auth';
-import { seedId } from './seed';
+import { isSeed } from './seed';
 import { activeAccount, ARCHIVED_TARGET, categoryFromWords, DUPLICATE, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, type NewTx } from './transactions';
 
 interface CapturePayload {
@@ -313,7 +313,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
 
   // Prelievo al bancomat (o cambio valuta): i soldi passano dal conto principale ai contanti della valuta prelevata.
   // Non è una spesa: la spesa vera arriva quando si pagano i contanti. Si spegne in Funzioni (atm_transfer).
-  if (parsed.direction !== 'income' && category === seedId('cat_fin_atm', userId) && (await accountInfo(db, userId)).features.atm_transfer) {
+  if (parsed.direction !== 'income' && isSeed(category, 'cat_fin_atm') && (await accountInfo(db, userId)).features.atm_transfer) {
     const cash = await cashAccountFor(db, userId, parsed.currency);
     const wanted = rules.account_id ?? source?.account_id ?? null;
     const learned = await activeAccount(db, userId, wanted);

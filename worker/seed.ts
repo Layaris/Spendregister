@@ -281,6 +281,27 @@ export function seedId(base: string, userId: string): string {
   return `${base}~${userId}`;
 }
 
+/** Vero se `id` è la voce iniziale `base`, con il suffisso di qualunque profilo. */
+export const isSeed = (id: string | null | undefined, base: string): boolean => !!id && id.split('~')[0] === base;
+
+/**
+ * La categoria iniziale `base` com'è davvero in questo account. Di solito ha l'id `base~account`; dopo «Sostituisci» col
+ * backup di un altro profilo, o entrando in un account con i dati dell'ospite al posto dei suoi, le categorie iniziali
+ * portano il suffisso del profilo d'origine (`cat_fin_atm~usr_vecchio`, anche `…~usr_vecchio~usr_nuovo`). Cercate solo
+ * con `seedId` non si trovavano più: parole chiave, prelievi e commissioni smettevano di funzionare in silenzio
+ * (revisione dell'8 dic 2026). Prima l'id dell'account (una riga letta), poi quello con un altro suffisso.
+ */
+export async function seedCategory(db: D1Database, userId: string, base: string): Promise<{ id: string; archived: number } | null> {
+  const own = await db.prepare('SELECT id, archived FROM categories WHERE id = ? AND user_id = ?').bind(seedId(base, userId), userId).first<{ id: string; archived: number }>();
+  if (own) return own;
+  return db.prepare('SELECT id, archived FROM categories WHERE user_id = ? AND instr(id, ?) = 1 ORDER BY archived, id LIMIT 1').bind(userId, `${base}~`).first<{ id: string; archived: number }>();
+}
+
+/** Id della categoria iniziale `base` in questo account (quello predefinito se l'account non l'ha più). */
+export async function seedCategoryId(db: D1Database, userId: string, base: string): Promise<string> {
+  return (await seedCategory(db, userId, base))?.id ?? seedId(base, userId);
+}
+
 function remap(def: RuleDefinition, userId: string): RuleDefinition {
   const id = (x: string | undefined) => (x ? seedId(x, userId) : x);
   const fix = (a: RuleDefinition['actions']) => ({ ...a, category_id: id(a.category_id), ask: a.ask?.map((x) => seedId(x, userId)) });

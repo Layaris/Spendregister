@@ -10,7 +10,7 @@ import { getEurRate } from './fx';
 import { civilToday, normalizePostedAt } from '../shared/time';
 import { fxFeeEstimate, type CardFx } from './cards';
 import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
-import { seedId } from './seed';
+import { seedCategory } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
 import { learnSource } from './cards';
@@ -174,8 +174,8 @@ export async function categoryFromHistory(db: D1Database, userId: string, mercha
 export async function categoryFromWords(db: D1Database, userId: string, kind: 'expense' | 'income', ...texts: Array<string | null | undefined>): Promise<string | null> {
   const base = categoryFromKeywords(kind, ...texts);
   if (!base) return null;
-  const row = await db.prepare('SELECT id FROM categories WHERE id = ? AND user_id = ? AND archived = 0').bind(seedId(base, userId), userId).first<{ id: string }>();
-  return row?.id ?? null;
+  const row = await seedCategory(db, userId, base);
+  return row && !row.archived ? row.id : null;
 }
 
 export interface Classified {

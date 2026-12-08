@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { balanceRange, balanceSeries } from '../shared/balance';
 import { getEurRate } from './fx';
-import { seedId } from './seed';
+import { seedCategoryId } from './seed';
 import { cardFxAll, fxFeeEstimate } from './cards';
 import { bad, uid, type AppEnv } from './lib';
 import { countriesView, isCountryCode, placeView } from '../shared/countries';
@@ -150,8 +150,7 @@ statsApi.get('/fees', async (c) => {
   const to = c.req.query('to');
   if (!isDay(from) || !isDay(to)) bad('Servono from e to');
   const u = uid(c);
-  const fees = seedId('cat_fin_fees', u);
-  const atm = seedId('cat_fin_atm', u);
+  const [fees, atm] = await Promise.all([seedCategoryId(c.env.DB, u, 'cat_fin_fees'), seedCategoryId(c.env.DB, u, 'cat_fin_atm')]);
   const [{ results: rows }, cardsFx] = await Promise.all([
     c.env.DB.prepare(`SELECT COALESCE(t.card, '') AS card, t.currency,
       SUM(CASE WHEN t.type = 'expense' AND (t.category_id = ?2 OR t.category_id IN (SELECT id FROM categories WHERE parent_id = ?2 AND user_id = ?1)) THEN -t.amount_eur ELSE 0 END) AS fees,

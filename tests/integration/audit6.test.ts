@@ -2,6 +2,7 @@
 // con la stessa causa stanno nello stesso test. Worker e D1 locali, cambi fissi dei test. I casi solo dell'interfaccia
 // (318, 323-327, 330, 340, 344, 350, 351) sono provati nel browser dal fascicolo (riproduci.sh), non qui.
 import { describe, expect, it } from 'vitest';
+import { runRestore, type Post } from '../../shared/restore';
 import { BASE, balances, Client, exportFile, addFile, guest, items, own, phone, same } from './helpers';
 
 const acc = async (c: Client, name: string, currency: string, initial: number) => (await c.post('/api/accounts', { name, currency, initial_balance: initial })).json.id as string;
@@ -366,5 +367,46 @@ describe('revisione del 6 dic · valori non validi mandati all’API', () => {
     // a indovinare la password a tentativi (cambio password, codice di recupero, eliminazione dell'account).
     expect((await c.put('/api/password', { current: 'password-giusta-1', next: 'password-nuova-1' })).status).toBe(429);
     expect((await c.post('/api/recovery-code', { password: 'password-giusta-1' })).status).toBe(429);
+  });
+});
+
+describe('revisione dell’8 dic · categorie iniziali arrivate da un altro profilo', () => {
+  const poster = (c: Client): Post => (async (path: string, json: unknown) => {
+    const r = await c.post(`/api${path}`, json);
+    if (r.status !== 200) throw Object.assign(new Error(r.json?.error ?? `HTTP ${r.status}`), { status: r.status, data: r.json });
+    return r.json;
+  }) as Post;
+  // Le categorie iniziali hanno l'id col suffisso del profilo in cui sono nate: in questi due casi non è quello dell'account.
+  const fromBackup = async () => {
+    const [a, b] = [await guest(), await guest()];
+    await runRestore((await exportFile(a)) as any, (await exportFile(b)) as any, poster(b));
+    return b;
+  };
+  const fromGuest = async () => {
+    const email = `rev8-${Date.now()}@example.com`;
+    expect((await (await guest()).post('/api/register', { email, password: 'password-prova-1', choice: 'keep' })).status).toBe(201);
+    const g = await guest();
+    await g.post('/api/transactions', { amount: 7, currency: 'EUR', merchant: 'Solo questa' });
+    expect((await g.post('/api/login', { email, password: 'password-prova-1', choice: 'replace' })).status).toBe(200);
+    return g;
+  };
+
+  it.each([
+    ['«Sostituisci» col backup di un altro profilo', fromBackup],
+    ['accesso con i dati dell’ospite al posto di quelli dell’account', fromGuest],
+  ] as Array<[string, () => Promise<Client>]>)('%s: parole chiave, prelievi e commissioni funzionano ancora', async (_n, make) => {
+    const c = await make();
+    const o = await own(c);
+    expect(o.cat_fin_atm).not.toBe(`cat_fin_atm~${(await c.get('/api/me')).json.id}`);
+    // Parole chiave: la categoria si trova anche se il suo id porta un altro suffisso.
+    const kw = await c.post('/api/transactions', { amount: 30, currency: 'EUR', merchant: 'Ristorante da Mario' });
+    expect((await c.get(`/api/transactions/${kw.json.id}`)).json.category_id).toBe(o.cat_food_restaurant);
+    // Prelievo: resta uno spostamento verso i contanti, non una spesa da rivedere.
+    await c.post(await phone(c), { title: '💳 Cash withdrawal', text: '💳 Cash withdrawal\n\n1,000,000.00 IDR | ATM BCA CANGGU | Cash withdrawal' });
+    expect((await items(c)).filter((t) => t.type === 'transfer').map((t) => t.amount).sort((x, y) => x - y)).toEqual([-1_000_000_000, 1_000_000_000]);
+    // Commissioni: contate nei costi bancari e nell'avviso, dal server e dalla copia sul telefono.
+    await c.post('/api/transactions', { amount: 2, currency: 'EUR', merchant: 'Commissione bancaria' });
+    expect((await same(c, '/stats/fees?from=2000-01-01&to=2100-01-01')).fees).toBe(2000);
+    expect((await same(c, `/insights?today=${local()}`)).alerts.map((a: any) => a.kind)).toContain('fees');
   });
 });

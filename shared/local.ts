@@ -115,7 +115,13 @@ export class LocalDb {
 
   private rows(t: LocalTable): Row[] { return [...this.tables[t].values()]; }
   private get uid() { return this.extras.user_id; }
-  private seed(base: string) { return `${base}~${this.uid}`; }
+  /** Categoria iniziale `base` di questo account, anche col suffisso di un altro profilo (come seedCategoryId del server). */
+  private seed(base: string) {
+    const own = `${base}~${this.uid}`;
+    if (this.tables.categories.has(own)) return own;
+    const other = this.rows('categories').filter((c) => String(c.id).startsWith(`${base}~`)).sort((a, b) => (a.archived ? 1 : 0) - (b.archived ? 1 : 0) || cmp(a.id, b.id))[0];
+    return other ? String(other.id) : own;
+  }
   private txs(): Row[] {
     if (!this.byTime) this.byTime = this.rows('transactions').sort((a, b) => cmp(a.occurred_at, b.occurred_at));
     return this.byTime;
