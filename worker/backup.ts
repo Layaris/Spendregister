@@ -10,7 +10,7 @@ import { addDismissed } from '../shared/insights';
 import { KEY_COLUMN, PAIR_KEY, sameValue } from '../shared/restore';
 import { DEFAULT_TIMEZONE, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
-import { bad, body, nowIso, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { bad, body, nowIso, parseJson, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc } from './transactions';
 
@@ -183,29 +183,40 @@ async function translator(db: D1Database, table: Owned, ids: unknown[], userId: 
   };
 }
 
+type Actions = Record<string, unknown>;
+
+/**
+ * Le azioni dentro la definizione di una regola (quella generale e quelle delle fasce). Un file scritto a mano può
+ * avere una definizione che non è JSON o con pezzi del tipo sbagliato: non ha azioni da tradurre, si salva com'è e
+ * `usableDefinition` la tiene spenta. Prima il blocco intero del backup falliva con un errore del server.
+ */
+function ruleActions(json: unknown): { def: unknown; actions: Actions[] } {
+  const def = typeof json === 'string' ? parseJson<unknown>(json, null) : json;
+  if (!def || typeof def !== 'object' || Array.isArray(def)) return { def: null, actions: [] };
+  const d = def as { actions?: unknown; bands?: unknown };
+  const all = [d.actions, ...(Array.isArray(d.bands) ? d.bands.map((b) => (b as { actions?: unknown } | null)?.actions) : [])];
+  return { def, actions: all.filter((a): a is Actions => !!a && typeof a === 'object' && !Array.isArray(a)) };
+}
+
 /** Cambia gli id di categorie e conti dentro la definizione di una regola. */
 function remapDefinition(json: unknown, cat: (x: unknown) => string | null, acc: (x: unknown) => string | null): string {
-  const def = typeof json === 'string' ? JSON.parse(json) : json;
-  const fix = (a: Record<string, unknown> | undefined) => {
-    if (!a) return;
+  const { def, actions } = ruleActions(json);
+  if (!def) return typeof json === 'string' ? json : JSON.stringify(json ?? null);
+  for (const a of actions) {
     if (a.category_id) a.category_id = cat(a.category_id);
     if (a.account_id) a.account_id = acc(a.account_id);
     if (Array.isArray(a.ask)) a.ask = a.ask.map(cat);
-  };
-  fix(def?.actions);
-  for (const band of def?.bands ?? []) fix(band.actions);
+  }
   return JSON.stringify(def);
 }
 
-function ruleRefs(json: unknown): { cats: string[]; accs: string[] } {
-  const def = typeof json === 'string' ? JSON.parse(json) : json;
-  const cats: string[] = [];
-  const accs: string[] = [];
-  for (const a of [def?.actions, ...(def?.bands ?? []).map((b: { actions?: unknown }) => b.actions)]) {
-    if (!a) continue;
+function ruleRefs(json: unknown): { cats: unknown[]; accs: unknown[] } {
+  const cats: unknown[] = [];
+  const accs: unknown[] = [];
+  for (const a of ruleActions(json).actions) {
     if (a.category_id) cats.push(a.category_id);
     if (a.account_id) accs.push(a.account_id);
-    for (const x of a.ask ?? []) cats.push(x);
+    if (Array.isArray(a.ask)) cats.push(...a.ask);
   }
   return { cats, accs };
 }

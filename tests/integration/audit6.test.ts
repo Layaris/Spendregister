@@ -361,10 +361,11 @@ describe('revisione del 6 dic · valori non validi mandati all’API', () => {
     expect((await c.post('/api/import/wallet/start', wallet)).json.accounts).toEqual(start.json.accounts);
   });
 
-  it('una regola rovinata arrivata da un backup non si applica e non blocca le spese nuove', async () => {
+  // Vuota, non JSON, con le fasce o le scelte del tipo sbagliato: le ultime tre facevano fallire il blocco del backup (500).
+  it.each(['{}', '{non è json', '{"bands":5}', '{"actions":{"ask":7}}'])('una regola rovinata arrivata da un backup (%s) non si applica e non blocca le spese nuove', async (definition) => {
     const c = await guest();
     const now = new Date().toISOString();
-    await addFile(c, { tables: { rules: [{ id: 'rule_rotta', name: 'Rotta', enabled: 1, priority: 1, definition: '{}', created_at: now, updated_at: now }] } });
+    await addFile(c, { tables: { rules: [{ id: 'rule_rotta', name: 'Rotta', enabled: 1, priority: 1, definition, created_at: now, updated_at: now }] } });
     expect((await c.post('/api/transactions', { amount: 5, merchant: 'Dopo la regola rotta' })).status).toBe(201);
   });
 
