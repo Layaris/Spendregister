@@ -1820,6 +1820,26 @@ describe('righe lette dal database (limite gratuito: 5 milioni al giorno per tut
     expect(await rows(`/api/transactions?from=${Number(today.slice(0, 4)) - 3}-10-01&to=${Number(today.slice(0, 4)) - 3}-11-01&sum=1&limit=100`)).toBeLessThan(1000);
     expect(await rows('/api/transactions?status=review&limit=100')).toBeLessThan(200);
   });
+  it('la pagina Categorie conta i movimenti di ogni categoria senza scorrere tutto il database', async () => {
+    // Prima ogni categoria scorreva tutti i movimenti (di tutti gli account): 541.000 righe a ogni apertura.
+    expect(await rows('/api/categories')).toBeLessThan(12_000);
+  });
+  it('correggere il saldo di un conto con una sola valuta non scorre tutti i suoi movimenti', async () => {
+    const account = (await c.get('/api/bootstrap')).json.accounts[0];
+    // Stesso saldo di adesso: niente da scrivere, si misura solo la lettura (prima 10.000 righe).
+    const r = await c.post(`/api/accounts/${account.id}/adjust`, { balance: account.balance / 1000, currency: account.currency });
+    expect(r.json).toEqual({ diff: 0 });
+    expect(r.rows).toBeLessThan(500);
+  });
+  it('eliminare un movimento cerca i suoi doppioni con l’indice, senza scorrere i movimenti dell’account', async () => {
+    const g = await newGuest('10.70.0.2');
+    const made: string[] = [];
+    for (let i = 0; i < 40; i++) made.push((await g.post('/api/transactions', { amount: 1 + i, currency: 'EUR', merchant: `Negozio ${i}` })).json.id);
+    const r = await g.del(`/api/transactions/${made[20]}`);
+    expect(r.status).toBe(200);
+    expect(r.rows).toBeLessThan(20); // prima una riga per ogni movimento dell'account, a ogni eliminazione
+    expect(await count(g)).toBe(39);
+  });
   it('paesi: per sapere dove eri si leggono solo i giorni che servono (6 mesi prima e 2 settimane dopo)', async () => {
     const y = Number(today.slice(0, 4));
     const each: Record<string, number> = {};

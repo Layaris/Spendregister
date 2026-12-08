@@ -130,9 +130,10 @@ export async function accountBalance(db: D1Database, accountId: string, userId: 
   let same = a.same_cur;
   let otherEur = a.other_eur;
   if (asOf) {
+    // Per data (utente, istante): si leggono solo i movimenti futuri, non tutti quelli del conto.
     const f = await db.prepare(`SELECT COALESCE(SUM(CASE WHEN currency = ? THEN amount END), 0) AS same, COALESCE(SUM(CASE WHEN currency <> ? THEN amount_eur END), 0) AS other
-        FROM transactions INDEXED BY tx_account WHERE account_id = ? AND user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_utc > ?`)
-      .bind(a.currency, a.currency, accountId, userId, asOf).first<{ same: number; other: number }>();
+        FROM transactions INDEXED BY tx_user_time WHERE user_id = ? AND occurred_utc > ? AND account_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL`)
+      .bind(a.currency, a.currency, userId, asOf, accountId).first<{ same: number; other: number }>();
     same -= f?.same ?? 0;
     otherEur -= f?.other ?? 0;
   }
@@ -145,18 +146,15 @@ export async function accountBalance(db: D1Database, accountId: string, userId: 
 }
 
 /**
- * Correggi il saldo: "oggi ho davvero X". La differenza diventa un aggiustamento (non è una spesa né un'entrata:
- * non entra in statistiche, budget, avvisi), visibile tra i movimenti del conto. Si confronta con il saldo di adesso:
- * una spesa datata domani resta per domani (caso 58). Due correzioni simultanee verso lo stesso saldo ne scrivono una
- * sola (caso 44): l'aggiustamento si inserisce solo se i totali del conto sono ancora quelli letti.
- */
-/**
  * Il saldo di adesso è completo? Ogni movimento fino a ora deve avere il suo valore: senza il cambio di un movimento in
  * un'altra valuta (casi 179, 198) o senza il cambio della valuta del conto, che serve a riportarci gli altri movimenti
  * (caso 224), una correzione conterebbe di nuovo la spesa quando il cambio arriva. Le spese future non contano (caso 209).
  * Restituisce il messaggio da mostrare, o null.
  */
 export async function incompleteBalance(db: D1Database, accountId: string, userId: string, currency: string, asOfUtc: string): Promise<string | null> {
+  // Conto con movimenti in una sola valuta (il caso normale): niente da cercare, e non si scorre tutto il suo storico.
+  const mixed = await db.prepare('SELECT 1 FROM account_totals WHERE user_id = ? AND account_id = ? AND currency <> ? AND n > 0 LIMIT 1').bind(userId, accountId, currency).first();
+  if (!mixed) return null;
   const r = await db.prepare(`SELECT COUNT(CASE WHEN fx_rate IS NULL AND amount <> 0 AND amount_eur = 0 THEN 1 END) AS missing, COUNT(*) AS other
       FROM transactions INDEXED BY tx_account WHERE account_id = ? AND user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND currency <> ? AND occurred_utc <= ?`)
     .bind(accountId, userId, currency, asOfUtc).first<{ missing: number; other: number }>();
@@ -167,6 +165,12 @@ export async function incompleteBalance(db: D1Database, accountId: string, userI
   return null;
 }
 
+/**
+ * Correggi il saldo: "oggi ho davvero X". La differenza diventa un aggiustamento (non è una spesa né un'entrata:
+ * non entra in statistiche, budget, avvisi), visibile tra i movimenti del conto. Si confronta con il saldo di adesso:
+ * una spesa datata domani resta per domani (caso 58). Due correzioni simultanee verso lo stesso saldo ne scrivono una
+ * sola (caso 44): l'aggiustamento si inserisce solo se i totali del conto sono ancora quelli letti.
+ */
 catalogApi.post('/accounts/:id/adjust', async (c) => {
   const b = await body<{ balance?: number; currency?: string }>(c);
   const db = c.env.DB;
@@ -341,7 +345,9 @@ catalogApi.put('/categories/:id', async (c) => {
 /** Tutte le categorie, anche quelle spente (pagina Categorie), con quanti movimenti hanno. */
 catalogApi.get('/categories', async (c) => {
   const { results } = await c.env.DB
-    .prepare(`SELECT c.*, (SELECT COUNT(*) FROM transactions t WHERE t.category_id = c.id AND t.deleted_at IS NULL) AS count
+    // Il conteggio filtra anche per account: senza, l'indice (utente, categoria) non si usa e ogni categoria scorre
+    // tutti i movimenti di tutti gli account (541.000 righe lette a ogni apertura con 5.000 movimenti: 8 dic 2026).
+    .prepare(`SELECT c.*, (SELECT COUNT(*) FROM transactions t WHERE t.user_id = c.user_id AND t.category_id = c.id AND t.deleted_at IS NULL) AS count
               FROM categories c WHERE c.user_id = ? ORDER BY c.position, c.name`)
     .bind(uid(c)).all();
   return c.json({ items: results });
