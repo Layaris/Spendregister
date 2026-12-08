@@ -35,4 +35,16 @@ describe('cambi (audit 30 nov)', () => {
     expect((await getEurRate(db, 'SGD', '2026-11-01'))!.source).toContain('ultimo disponibile');
     expect(await getEurRate(db, 'SGD', '2026-10-01')).toBeNull();
   });
+  it('un fornitore che non risponde non tiene ferma la richiesta: si passa al cambio salvato', async () => {
+    const db = memoryD1();
+    await db.prepare("INSERT INTO fx_rates (date, currency, eur_per_unit, source) VALUES ('2026-10-30', 'SGD', 0.62, 'prova')").run();
+    // Il tempo massimo «scade» subito; senza segnale la richiesta resterebbe appesa per sempre (il test andrebbe in timeout).
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => AbortSignal.abort());
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_ok, fail) => {
+      if (init?.signal?.aborted) fail(init.signal.reason);
+      init?.signal?.addEventListener('abort', () => fail(init.signal!.reason));
+    })));
+    expect(await getEurRate(db, 'SGD', '2026-11-01')).toMatchObject({ eurPerUnit: 0.62, date: '2026-10-30' });
+    vi.restoreAllMocks();
+  }, 2000);
 });

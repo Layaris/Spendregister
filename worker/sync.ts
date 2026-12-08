@@ -112,7 +112,8 @@ syncApi.get('/full', async (c) => {
   const t = SYNC_TABLES[table];
   if (!t) bad('Tabella sconosciuta');
   const after = Number(c.req.query('after')) || 0;
-  const limit = Math.min(Math.max(Number(c.req.query('limit')) || 1000, 1), 2000);
+  // Numeri interi: per SQLite «LIMIT 1.5» è un errore (500, e l'app riproverebbe uguale).
+  const limit = Math.min(Math.max(Math.floor(Number(c.req.query('limit'))) || 1000, 1), 2000);
   const alias = t.from.endsWith(' t') ? 't.' : '';
   // NOT INDEXED: si scorre la tabella in ordine di rowid e ci si ferma a `limit` righe. Con l'indice per utente
   // SQLite rileggeva e riordinava tutte le righe dell'account a ogni pagina (45.000 righe lette per 5.000 movimenti).

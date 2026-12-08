@@ -8,9 +8,16 @@ export interface FxRate {
   source: string;
 }
 
+/**
+ * Tempo massimo per ogni fornitore. Senza limite un fornitore bloccato teneva ferma la richiesta: una spesa mandata
+ * dal telefono (che ha bisogno del cambio) restava appesa finché il comando non rinunciava, e la spesa non arrivava.
+ */
+export const FX_TIMEOUT_MS = 4000;
+
 async function fetchFrankfurter(currency: string, date: string): Promise<FxRate | null> {
   const res = await fetch(`https://api.frankfurter.dev/v2/rate/${currency}/EUR?date=${date}`, {
     headers: { accept: 'application/json' },
+    signal: AbortSignal.timeout(FX_TIMEOUT_MS),
   });
   if (!res.ok) return null;
   const j = (await res.json()) as { rate?: number; date?: string };
@@ -25,7 +32,7 @@ async function fetchFawaz(currency: string, date: string): Promise<FxRate | null
     `https://${date}.currency-api.pages.dev/v1/currencies/${c}.json`,
   ]) {
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(FX_TIMEOUT_MS) });
       if (!res.ok) continue;
       const j = (await res.json()) as Record<string, Record<string, number>>;
       const rate = j[c]?.eur;

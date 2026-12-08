@@ -381,6 +381,9 @@ catalogApi.delete('/categories/:id', async (c) => {
   if (into) {
     if (gone.includes(into)) bad('Scegli una categoria diversa da quella che elimini');
     await checkOwned(db, 'categories', into, u);
+    // Spese in una categoria di entrata (o il contrario) e budget su un'entrata: l'app lo impedisce, il server pure.
+    const kinds = await db.prepare('SELECT id, kind FROM categories WHERE id IN (?, ?) AND user_id = ?').bind(id, into, u).all<{ id: string; kind: string }>();
+    if (new Set(kinds.results.map((k) => k.kind)).size > 1) bad('Scegli una categoria dello stesso tipo (spese o entrate)');
   }
   const marks = gone.map(() => '?').join(', ');
   const rules = (await db.prepare('SELECT id, definition FROM rules WHERE user_id = ?').bind(u).all<{ id: string; definition: string }>()).results;
@@ -406,7 +409,11 @@ catalogApi.delete('/categories/:id', async (c) => {
   };
   for (const r of rules) {
     if (!gone.some((g) => r.definition.includes(`"${g}"`))) continue;
-    stmts.push(db.prepare('UPDATE rules SET definition = ? WHERE id = ?').bind(JSON.stringify(fix(JSON.parse(r.definition))), r.id));
+    // Una regola con la definizione rovinata (arrivata così da un backup) resta com'è: è già spenta, e il suo errore non
+    // deve bloccare l'eliminazione della categoria.
+    let def: unknown;
+    try { def = JSON.parse(r.definition); } catch { continue; }
+    stmts.push(db.prepare('UPDATE rules SET definition = ? WHERE id = ?').bind(JSON.stringify(fix(def)), r.id));
   }
   // Ogni altro riferimento segue la categoria sostitutiva (o resta senza categoria): preferiti, ricorrenti, budget e
   // scelte delle spese da rivedere non puntano più a un id cancellato (caso 123).

@@ -369,6 +369,22 @@ describe('revisione del 6 dic · valori non validi mandati all’API', () => {
     expect((await c.post('/api/transactions', { amount: 5, merchant: 'Dopo la regola rotta' })).status).toBe(201);
   });
 
+  it('regola rovinata che nomina la categoria eliminata e numeri non interi nelle richieste: mai un errore del server', async () => {
+    const c = await guest();
+    const o = await own(c);
+    const now = new Date().toISOString();
+    // Non è JSON ma contiene l'id: l'eliminazione provava a leggerla e falliva con un 500.
+    await addFile(c, { tables: { rules: [{ id: 'rule_rotta_cat', name: 'Rotta', enabled: 1, priority: 1, definition: `{"actions":{"category_id":"${o.cat_shop}"`, created_at: now, updated_at: now }] } });
+    // Mai dentro una categoria dell'altro tipo: le spese diventerebbero entrate per le statistiche.
+    expect((await c.del(`/api/categories/${o.cat_shop}?into=${o.cat_income_salary}`)).status).toBe(400);
+    expect((await c.del(`/api/categories/${o.cat_shop}`)).status).toBe(200);
+    // «LIMIT 1.5» è un errore per SQLite; «new Array(2.5)» per JavaScript.
+    expect((await c.get('/api/sync/full?table=categories&limit=1.5')).status).toBe(200);
+    expect((await same(c, '/stats/months?months=2.5')).months).toHaveLength(2);
+    const tx = await c.post('/api/transactions', { amount: 3, merchant: 'Etichetta lunga', labels: ['x'.repeat(5000)] });
+    expect((await c.get(`/api/transactions/${tx.json.id}`)).json.labels).toEqual(['x'.repeat(60)]);
+  });
+
   it('la password chiesta per conferma ha il limite di tentativi dell’accesso', async () => {
     const c = await guest();
     expect((await c.post('/api/register', { email: `rev-pw-${Date.now()}@example.com`, password: 'password-giusta-1', choice: 'keep' })).status).toBe(201);

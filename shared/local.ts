@@ -491,7 +491,7 @@ export class LocalDb {
   /** Mese per mese (worker/stats.ts, /stats/months). */
   months(q: Record<string, string>, utcToday: string) {
     const today = isDay(q.today) ? q.today : utcToday;
-    const n = Math.min(Math.max(Number(q.months) || 6, 2), 12);
+    const n = Math.min(Math.max(Math.floor(Number(q.months)) || 6, 2), 12);
     const [y, m] = today.split('-').map(Number);
     const months = Array.from({ length: n }, (_, i) => new Date(Date.UTC(y, m - 1 - (n - 1 - i), 1)).toISOString().slice(0, 7));
     const parentOf = this.parentOf();

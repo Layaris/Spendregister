@@ -236,8 +236,10 @@ export async function checkOwned(db: D1Database, table: 'categories' | 'accounts
 
 async function ensureLabels(db: D1Database, userId: string, names: string[]): Promise<string[]> {
   const ids: string[] = [];
-  for (const raw of names) {
-    const name = raw.trim();
+  // Nomi brevi e al massimo 30 etichette per movimento: ogni etichetta costa due query, e un nome lungo quanto un libro
+  // finirebbe in ogni elenco e nella copia sul telefono.
+  for (const raw of names.slice(0, 30)) {
+    const name = raw.trim().slice(0, 60).trim();
     if (!name) continue;
     // Stessa etichetta anche con maiuscole accentate: «CAFFÈ» e «caffè» sono una (caso 128; NOCASE vale solo per l'ASCII).
     // Creata solo se manca, in un'unica istruzione: due spese salvate insieme con la stessa etichetta nuova non ne creano

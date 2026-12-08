@@ -200,7 +200,7 @@ statsApi.get('/place', async (c) => {
 /** Mese per mese: spesa di ogni categoria principale negli ultimi N mesi interi più quello in corso (al massimo 12). */
 statsApi.get('/months', async (c) => {
   const today = civilToday(c.req.query('today'));
-  const n = Math.min(Math.max(Number(c.req.query('months')) || 6, 2), 12);
+  const n = Math.min(Math.max(Math.floor(Number(c.req.query('months'))) || 6, 2), 12);
   const [y, m] = today.split('-').map(Number);
   const months = Array.from({ length: n }, (_, i) => new Date(Date.UTC(y, m - 1 - (n - 1 - i), 1)).toISOString().slice(0, 7));
   const u = uid(c);
