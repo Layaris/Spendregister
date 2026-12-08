@@ -13,6 +13,14 @@ import { isCountryCode } from '../shared/countries';
 import { bad, body, nowIso, parseJson, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc } from './transactions';
+import { isMonth } from '../shared/budget';
+
+/** Riporto e periodo di un budget letti da un file: solo valori validi, il resto diventa un budget semplice. */
+const budgetExtras = (r: Record<string, unknown>) => {
+  const from = r.category_id === '*' && r.percent == null && isMonth(r.rollover_from) ? r.rollover_from : null;
+  const carry = Math.round(Number(r.rollover_carry));
+  return { rollover_from: from, rollover_carry: from && Number.isFinite(carry) && Math.abs(carry) <= 1e15 ? carry : null, period: r.category_id !== '*' && r.period === 'year' ? 'year' : null };
+};
 
 export const BACKUP_FORMAT = 'ledgy-backup';
 export const BACKUP_VERSION = 1;
@@ -33,7 +41,7 @@ export const TABLES: Record<string, string[]> = {
   captures: ['id', 'device_id', 'received_at', 'posted_at', 'app', 'title', 'text', 'hint', 'hash', 'status', 'detail', 'transaction_id'],
   favorites: ['id', 'name', 'type', 'amount', 'currency', 'merchant', 'category_id', 'account_id', 'note', 'position', 'created_at'],
   capture_sources: ['key', 'card', 'account_id', 'updated_at'],
-  budgets: ['category_id', 'amount', 'percent', 'updated_at'],
+  budgets: ['category_id', 'amount', 'percent', 'rollover_from', 'rollover_carry', 'period', 'updated_at'],
   trips: ['id', 'name', 'place', 'start_date', 'end_date', 'country', 'created_at'],
   trip_items: ['trip_id', 'transaction_id', 'mode'],
   recurring: ['id', 'merchant', 'category_id', 'amount_eur', 'period', 'every', 'status', 'last_date', 'auto_add', 'account_id', 'amount', 'currency', 'day', 'created_at', 'updated_at', 'rejected_tx'],
@@ -568,7 +576,7 @@ async function importChunk(c: AppContext): Promise<Response> {
   } else if (table === 'budgets') {
     const cat = await catTr(rows.map((r) => (r.category_id === '*' ? null : r.category_id)));
     const cats = new Set((await db.prepare('SELECT id FROM categories WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
-    out = rows.map((r) => ({ ...r, category_id: r.category_id === '*' ? '*' : cat(r.category_id), updated_at: r.updated_at ?? nowIso() }))
+    out = rows.map((r) => ({ ...r, category_id: r.category_id === '*' ? '*' : cat(r.category_id), updated_at: r.updated_at ?? nowIso(), ...budgetExtras(r) }))
       .filter((r) => r.category_id === '*' || cats.has(String(r.category_id)));
   } else if (table === 'trips') {
     const id = await translator(db, 'trips', rows.map((r) => r.id), u);

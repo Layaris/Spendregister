@@ -870,3 +870,51 @@ describe('coda del comando v8 e macro formato 2 (appendice iPhone, Android)', ()
     expect(parseMacroBody('ledgy-md2\ncom.bank\nBanca\n{system_time}\n[time]\nPaid 5 EUR')).toEqual({ app: 'com.bank', title: 'Banca', text: 'Paid 5 EUR', source: 'macrodroid' });
   });
 });
+
+describe('budget con riporto nell’anno e budget annuali di categoria (8 dic 2026)', () => {
+  const row = (extra: Record<string, unknown> = {}) => ({ category_id: '*', amount: 4_000_000, rollover_from: '2026-01', ...extra });
+  // Somme delle spese: `m` nel mese, `b` nei mesi prima dall'inizio del riporto (negative = uscite).
+  const sums = (m: number, b: number) => [{ category_id: 'c', m: -m, y: -m - b, b: -b, mm: 0, bm: 0 }];
+  it.each([
+    // mese, riga, speso nel mese, speso prima → disponibile del mese, riporto, residuo dell'anno
+    ['primo mese: solo l’importo', '2026-01', row(), 2_000_000, 0, 4_000_000, 0, 46_000_000],
+    ['l’avanzo passa al mese dopo', '2026-02', row(), 1_000_000, 2_000_000, 6_000_000, 2_000_000, 45_000_000],
+    ['lo sforamento si toglie', '2026-02', row(), 0, 5_000_000, 3_000_000, -1_000_000, 43_000_000],
+    ['il disponibile può finire sotto zero', '2026-03', row(), 500_000, 13_000_000, -1_000_000, -5_000_000, 34_500_000],
+    ['a gennaio si riparte da zero', '2027-01', row(), 0, 0, 4_000_000, 0, 48_000_000],
+    ['inizio a metà anno: l’anno è da lì a dicembre', '2026-08', row({ rollover_from: '2026-06' }), 0, 6_000_000, 6_000_000, 2_000_000, 22_000_000],
+    ['riporto iniziale salvato, solo nel primo anno', '2026-07', row({ rollover_from: '2026-06', rollover_carry: 3_000_000 }), 0, 1_000_000, 10_000_000, 6_000_000, 30_000_000],
+    ['l’anno dopo il riporto iniziale non conta più', '2027-02', row({ rollover_from: '2026-06', rollover_carry: 3_000_000 }), 0, 1_000_000, 7_000_000, 3_000_000, 47_000_000],
+  ])('%s', async (_name, month, r, spent, before, amount, carried, yearLeft) => {
+    const { computeBudget } = await import('../shared/budget');
+    const v = computeBudget(month, `${month}-10`, [r], sums(spent, before), [], null);
+    expect(v.total).toMatchObject({ amount, spent, left: amount - spent });
+    expect(v.total!.rollover).toMatchObject({ carried, year: { left: yearLeft } });
+  });
+  it('prima del mese di inizio e con la percentuale il riporto non vale', async () => {
+    const { budgetRanges, computeBudget } = await import('../shared/budget');
+    expect(computeBudget('2025-12', '2025-12-10', [row()], sums(1_000_000, 0), [], null).total).toMatchObject({ amount: 4_000_000, rollover: null });
+    const pct = [row({ amount: 0, percent: 2000 })];
+    expect(computeBudget('2026-03', '2026-03-10', pct, sums(0, 9_000_000), [], { income: 1_000_000, missing: 0 }).total).toMatchObject({ amount: 200_000, rollover: null });
+    // Le spese si leggono dal primo mese che serve: l'inizio del riporto, gennaio con un budget annuale, altrimenti il mese.
+    expect(budgetRanges('2026-08', [row({ rollover_from: '2026-06' })]).lo).toBe('2026-06-01');
+    expect(budgetRanges('2026-08', [row({ rollover_from: '2026-06' }), { category_id: 'c', amount: 1, period: 'year' }]).lo).toBe('2026-01-01');
+    expect(budgetRanges('2026-08', pct).lo).toBe('2026-08-01');
+  });
+  it('un budget annuale conta da gennaio, resta fuori dai ritagli del mese e ha il suo avviso', async () => {
+    const { computeBudget } = await import('../shared/budget');
+    const { budgetAlerts } = await import('../shared/insights');
+    const rows = [{ category_id: '*', amount: 1_000_000 }, { category_id: 'tech', amount: 2_000_000, period: 'year' }, { category_id: 'food', amount: 300_000 }];
+    const s = [{ category_id: 'tech', m: -100_000, y: -1_500_000, b: 0, mm: 0, bm: 0 }, { category_id: 'phones', m: -200_000, y: -200_000, b: 0, mm: 0, bm: 0 },
+      { category_id: 'food', m: -50_000, y: -900_000, b: 0, mm: 0, bm: 0 }];
+    const v = computeBudget('2026-12', '2026-12-08', rows, s, [{ id: 'phones', parent_id: 'tech' }], null);
+    expect(v.yearly).toEqual([{ category_id: 'tech', amount: 2_000_000, spent: 1_700_000, left: 300_000, pct: 85 }]);
+    expect(v.categories).toEqual([{ category_id: 'food', amount: 300_000, spent: 50_000, left: 250_000, pct: 17 }]);
+    // L'annuale non è un ritaglio: «tutto il resto» toglie solo il cibo, e le spese contano comunque nel mese.
+    expect(v.rest).toEqual({ amount: 700_000, spent: 300_000, left: 400_000 });
+    expect(budgetAlerts(v, '2026-12-08')).toEqual([{ id: 'budget:tech:2026:80', kind: 'budget', amount: 300_000, category_id: 'tech', pct: 85, yearly: true }]);
+    // Disponibile già finito per gli sforamenti dei mesi prima: la prima spesa del mese è oltre.
+    const over = computeBudget('2026-03', '2026-03-05', [row()], sums(10_000, 13_000_000), [], null);
+    expect(budgetAlerts(over, '2026-03-05')).toEqual([{ id: 'budget:*:2026-03:100', kind: 'budget', amount: -1_010_000, category_id: '*', pct: 100 }]);
+  });
+});

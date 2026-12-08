@@ -17,7 +17,9 @@ export function hideDismissed<T extends { id: string }>(alerts: T[], dismissed: 
 }
 
 /** Il testo lo compone l'app (valuta di visualizzazione): qui solo i dati. */
-export interface Alert { id: string; kind: 'unusual' | 'duplicate' | 'fees' | 'budget' | 'capture_silent'; days?: number; device?: string; tx?: string; amount?: number; avg?: number; merchant?: string | null; category_id?: string; pct?: number; cards?: Array<{ card: string; total: number }> }
+import type { BudgetView } from './budget';
+
+export interface Alert { id: string; kind: 'unusual' | 'duplicate' | 'fees' | 'budget' | 'capture_silent'; days?: number; device?: string; tx?: string; amount?: number; avg?: number; merchant?: string | null; category_id?: string; pct?: number; yearly?: boolean; cards?: Array<{ card: string; total: number }> }
 
 interface DupRow { id: string; merchant: string | null; amount: number; currency: string; type: string; amount_eur: number; occurred_utc: string; split_group?: string | null }
 
@@ -63,4 +65,22 @@ export function budgetAlert(categoryId: string, spent: number, amount: number, l
   const over = spent > amount;
   const pct = over ? Math.round((spent / amount) * 100) : Math.min(99, Math.round((spent / amount) * 100));
   return { id: `budget:${categoryId}:${month}:${over ? 100 : 80}`, kind: 'budget', amount: left, category_id: categoryId, pct };
+}
+
+/**
+ * Avvisi dei budget di oggi, uguali sul server e sulla copia: categorie del mese, totale, budget annuali di categoria.
+ * Con il riporto il disponibile del mese può essere zero o negativo (sforamenti dei mesi prima): ogni spesa è già oltre.
+ */
+export function budgetAlerts(b: Pick<BudgetView, 'categories' | 'yearly' | 'total'>, today: string): Alert[] {
+  const month = today.slice(0, 7);
+  const out: Alert[] = [];
+  const push = (a: Alert | null) => { if (a) out.push(a); };
+  for (const c of b.categories) push(budgetAlert(c.category_id, c.spent, c.amount, c.left, month));
+  if (b.total && b.total.amount > 0) push(budgetAlert('*', b.total.spent, b.total.amount, b.total.left, month));
+  else if (b.total?.rollover && b.total.spent > 0) out.push({ id: `budget:*:${month}:100`, kind: 'budget', amount: b.total.left, category_id: '*', pct: 100 });
+  for (const c of b.yearly) {
+    const a = budgetAlert(c.category_id, c.spent, c.amount, c.left, today.slice(0, 4));
+    if (a) out.push({ ...a, yearly: true });
+  }
+  return out;
 }

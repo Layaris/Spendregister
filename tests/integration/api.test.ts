@@ -2394,6 +2394,51 @@ describe('copia completa sul telefono', () => {
     expect(local.get(path)).toEqual(active);
   });
 
+  it('riporto nell’anno e budget annuale: server e copia uguali, salvati nel backup, spenti da un importo semplice', async () => {
+    const g = new Client('10.53.0.9');
+    await g.post('/api/guest');
+    const ids: Record<string, string> = {};
+    await loadOwn(g, ids);
+    const same = async (c2: Client, p: string) => { const server = (await c2.get(`/api${p}`)).json; expect((await download(c2)).get(p)).toEqual(server); return server; };
+    const add = (amount: number, category_id: string, when: string) => g.post('/api/transactions', { amount, currency: 'EUR', merchant: 'x', category_id, occurred_at: when });
+    await add(900, ids.cat_food_groceries, '2026-05-20T12:00:00+08:00'); // prima dell'inizio: non entra nel riporto
+    await add(1500, ids.cat_food_groceries, '2026-06-10T12:00:00+08:00');
+    await add(5000, ids.cat_transport_taxi, '2026-07-10T12:00:00+08:00');
+    await add(700, ids.cat_food_restaurant, '2026-08-10T12:00:00+08:00');
+    for (const bad of [{ rollover_from: '2026-13' }, { rollover_from: 'giugno' }, { rollover_carry: 5 }, { period: 'year' }, { rollover_from: '2026-06', rollover_carry: 'x' }]) {
+      expect((await g.put('/api/budgets', { category_id: '*', amount: 4_000_000, ...bad })).status).toBe(400);
+    }
+    expect((await g.put('/api/budgets', { category_id: ids.cat_food, amount: 1, rollover_from: '2026-06' })).status).toBe(400);
+    expect((await g.put('/api/budgets', { category_id: ids.cat_food, amount: 1, period: 'week' })).status).toBe(400);
+    await g.put('/api/budgets', { category_id: '*', amount: 4_000_000, rollover_from: '2026-06' });
+    await g.put('/api/budgets', { category_id: ids.cat_food, amount: 3_000_000, period: 'year' });
+    const path = '/budgets?month=2026-08&today=2026-08-17';
+    const v = await same(g, path);
+    // Giugno avanza 2.500, luglio sfora di 1.000: ad agosto 4.000 + 1.500.
+    expect(v.total).toMatchObject({ amount: 5_500_000, spent: 700_000, left: 4_800_000 });
+    expect(v.total.rollover).toMatchObject({ from: '2026-06', start: '2026-06', base: 4_000_000, carried: 1_500_000, spent_before: 6_500_000,
+      year: { budget: 28_000_000, spent: 7_200_000, left: 20_800_000, months_left: 4 } });
+    // L'annuale del cibo conta da gennaio (anche maggio) e non è un ritaglio del mese.
+    expect(v.yearly).toEqual([{ category_id: ids.cat_food, amount: 3_000_000, spent: 3_100_000, left: -100_000, pct: 103 }]);
+    expect(v.categories).toEqual([]);
+    expect(v.rest).toEqual({ amount: 5_500_000, spent: 700_000, left: 4_800_000 });
+    expect((await same(g, '/budgets?month=2027-01&today=2027-01-05')).total).toMatchObject({ amount: 4_000_000, rollover: { carried: 0, start: '2027-01' } });
+    expect((await same(g, '/budgets?month=2026-05&today=2026-08-17')).total).toMatchObject({ amount: 4_000_000, rollover: null });
+    expect((await same(g, '/insights?today=2026-08-17')).alerts).toEqual(expect.arrayContaining([expect.objectContaining({ id: `budget:${ids.cat_food}:2026:100`, yearly: true })]));
+    // «Da questo mese»: il riporto di oggi diventa quello iniziale e l'importo nuovo vale da agosto.
+    await g.put('/api/budgets', { category_id: '*', amount: 3_000_000, rollover_from: '2026-08', rollover_carry: 1_500_000 });
+    expect((await same(g, path)).total).toMatchObject({ amount: 4_500_000, rollover: { carried: 1_500_000, carry_base: 1_500_000, spent_before: 0 } });
+    const rows = (await g.get('/api/backup/export?table=budgets')).json.rows;
+    expect(rows.map((r: any) => [r.category_id, r.amount, r.rollover_from, r.rollover_carry, r.period]).sort()).toEqual(
+      [['*', 3_000_000, '2026-08', 1_500_000, null], [ids.cat_food, 3_000_000, null, null, 'year']].sort());
+    // Un importo semplice (anche da un'app non aggiornata) spegne riporto e periodo annuale.
+    await g.put('/api/budgets', { category_id: '*', amount: 3_000_000 });
+    await g.put('/api/budgets', { category_id: ids.cat_food, amount: 3_000_000 });
+    const plain = await same(g, path);
+    expect(plain.total).toMatchObject({ amount: 3_000_000, rollover: null });
+    expect(plain.yearly).toEqual([]);
+    expect(plain.categories).toEqual([{ category_id: ids.cat_food, amount: 3_000_000, spent: 700_000, left: 2_300_000, pct: 23 }]);
+  });
   it('Worker e copia assegnano le spese al solo ritaglio più specifico finanziato', async () => {
     const c = new Client('10.53.0.2');
     await c.post('/api/guest');

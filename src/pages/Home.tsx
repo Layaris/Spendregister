@@ -12,7 +12,7 @@ import { eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, 
 import { BudgetBar, budgetTone, type BudgetView } from './Budget';
 import { SuggestionCard, useRecurring } from './Recurring';
 
-interface Alert { id: string; kind: 'unusual' | 'duplicate' | 'fees' | 'budget' | 'capture_silent'; days?: number; device?: string; tx?: string; amount?: number; avg?: number; merchant?: string | null; category_id?: string; pct?: number; cards?: Array<{ card: string; total: number }> }
+interface Alert { id: string; kind: 'unusual' | 'duplicate' | 'fees' | 'budget' | 'capture_silent'; days?: number; device?: string; tx?: string; amount?: number; avg?: number; merchant?: string | null; category_id?: string; pct?: number; yearly?: boolean; cards?: Array<{ card: string; total: number }> }
 interface Forecast { months: number; spent: number | null; expected_spend?: number; income?: number; expected_income?: number }
 interface Insights { alerts: Alert[]; forecast: Forecast | null; week: { from: string; to: string; spent: number; count: number; previous: number; top: Array<{ category_id: string | null; total: number }> } | null }
 
@@ -22,7 +22,7 @@ function alertText(a: Alert, catName: (id: string | null | undefined) => string)
   if (a.kind === 'duplicate') return { title: `Possibile doppione${a.merchant ? `: ${a.merchant}` : ''}`, text: `Due movimenti da ${eur(a.amount ?? 0)} a meno di un’ora. Se è lo stesso, eliminane uno.`, href: `#/m/${a.tx}` };
   if (a.kind === 'capture_silent') return { title: `Nessuna spesa dal telefono da ${a.days} giorni`, text: `${a.device ?? 'Il telefono'} non manda notifiche: controlla la batteria, i permessi o il comando. Se non hai speso con la carta, ignora.`, href: '#/cattura' };
   if (a.kind === 'fees') return { title: `Commissioni bancarie: ${eur(a.amount ?? 0)} questo mese`, text: a.cards?.length ? a.cards.map((c) => `${c.card} ${eur(c.total)}`).join(' · ') : 'Guarda quali carte le addebitano', href: '#/statistiche/spese' };
-  const name = a.category_id === '*' ? 'Budget del mese' : `Budget ${catName(a.category_id)}`;
+  const name = a.category_id === '*' ? 'Budget del mese' : `Budget ${a.yearly ? 'annuale ' : ''}${catName(a.category_id)}`;
   const left = a.amount ?? 0;
   return { title: `${name}: ${(a.pct ?? 0) >= 100 ? 'superato' : `al ${a.pct}%`}`, text: left >= 0 ? `Ti restano ${eur(left)}` : `Sei oltre di ${eur(-left)}`, href: '#/budget' };
 }
@@ -199,7 +199,7 @@ export function Home() {
                 </div>
                 <BudgetBar spent={bud.spent} amount={bud.amount} dayPct={dayPct} />
                 <span className="budget-caption">
-                  <Icon name="calendar" size={15} /><span>Budget: <b className="num money" style={{ color: 'var(--ink)' }}>{eur(bud.amount)}</b></span>{s && dayPct != null ? <span>Giorno {s.days.elapsed} di {s.days.total}</span> : null}
+                  <Icon name="calendar" size={15} /><span>{bud.rollover ? 'Questo mese' : 'Budget'}: <b className="num money" style={{ color: 'var(--ink)' }}>{eur(bud.amount)}</b>{bud.rollover && bud.rollover.carried !== 0 ? ` (${eur(bud.rollover.base)} ${bud.rollover.carried > 0 ? '+' : '−'} ${eur(Math.abs(bud.rollover.carried))} riportati)` : ''}</span>{s && dayPct != null ? <span>Giorno {s.days.elapsed} di {s.days.total}</span> : null}
                 </span>
               </div>
             </div>
