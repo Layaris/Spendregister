@@ -71,9 +71,12 @@ syncApi.get('/', async (c) => {
   await upgradeCatalog(db, u);
   startup(c.env, c.executionCtx, u);
   // Il numero più alto PRIMA di leggere i cambi: quello che arriva nel frattempo si rilegge la volta dopo.
-  const cursor = (await db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM sync_log').first<{ s: number }>())?.s ?? 0;
+  const top = (await db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM sync_log').first<{ s: number }>())?.s ?? 0;
   const since = Number(c.req.query('since')) || 0;
   const floor = Number(await getSetting(db, 'sync_floor')) || 0;
+  // Mai sotto il pavimento: con il registro svuotato dalla pulizia il cursore tornava 0 e ogni /sync riscaricava tutto
+  // (audit dell'8 dic sera, B6).
+  const cursor = Math.max(top, floor);
   const more = await extras(db, u);
   if (!since || since < floor || since > cursor) return c.json({ reset: true, cursor, ...more });
   const { results: log } = await db.prepare('SELECT DISTINCT tbl, row_key FROM sync_log WHERE user_id = ? AND seq > ? LIMIT ?')

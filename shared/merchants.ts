@@ -1,3 +1,4 @@
+import { isQrMerchant } from './notification';
 // Negozi con nomi diversi: la stessa catena arriva come "STARBUCKS SEMINYAK", "Starbucks Coffee", "PT Starbucks".
 // merchantKey toglie quello che cambia (maiuscole, accenti, numeri del punto vendita, sigle societarie);
 // suggestMerges propone i gruppi da unire, che l'utente conferma uno per uno.
@@ -25,7 +26,8 @@ const GENERIC = new Set([
   'cafe', 'caffe', 'coffee', 'kopi', 'restaurant', 'restoran', 'ristorante', 'trattoria', 'pizzeria', 'bakery', 'bar', 'pub', 'bistro',
   'kitchen', 'grill', 'sushi', 'pizza', 'burger', 'gelato', 'spa', 'salon', 'laundry', 'market', 'supermarket', 'minimarket', 'mart',
   'pharmacy', 'farmacia', 'bank', 'pasar', 'mini', 'super', 'new', 'grand', 'royal', 'bali', 'beach', 'little', 'big', 'happy', 'green',
-  'pt', 'cv', 'ud', 'the', 'la', 'le', 'il', 'el', 'di', 'da', 'de', 'and', 'my', 'mr', 'mrs', 'sun', 'blue', 'red', 'black', 'white', 'golden',
+  // «PAYPAL *SPOTIFY» e «PAYPAL *STEAM» non sono lo stesso negozio (audit dell'8 dic sera).
+  'paypal', 'pt', 'cv', 'ud', 'the', 'la', 'le', 'il', 'el', 'di', 'da', 'de', 'and', 'my', 'mr', 'mrs', 'sun', 'blue', 'red', 'black', 'white', 'golden',
 ]);
 
 /** Prima parola che identifica la marca ("starbucks"), se è abbastanza lunga e non è generica. */
@@ -40,6 +42,8 @@ function brandWord(key: string): string | null {
 export function suggestMerges(items: MerchantCount[], max = 30): { into: string; names: string[]; n: number }[] {
   const byKey = new Map<string, MerchantCount[]>();
   for (const it of items) {
+    // Ogni QR di WeChat o Alipay è un venditore a sé (scelta del proprietario, 28 nov 2026): mai proposti da unire.
+    if (isQrMerchant(it.merchant)) continue;
     const k = merchantKey(it.merchant);
     if (k.length < 3) continue;
     const g = brandWord(k) ?? k;
@@ -76,6 +80,8 @@ export function suggestMerges(items: MerchantCount[], max = 30): { into: string;
  * una spesa ricorrente quando arriva anche la notifica vera.
  */
 export function sameMerchant(a: string | null | undefined, b: string | null | undefined): boolean {
+  // QR di WeChat o Alipay: lo stesso venditore solo con lo stesso codice (la chiave toglie le cifre e li rendeva uguali).
+  if (isQrMerchant(a) || isQrMerchant(b)) return !!a && !!b && a.toLowerCase() === b.toLowerCase();
   const ka = merchantKey(a);
   const kb = merchantKey(b);
   if (!ka || !kb) return false;

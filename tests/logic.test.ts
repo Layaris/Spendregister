@@ -511,6 +511,21 @@ describe('stesso negozio scritto diverso', () => {
     expect(sameMerchant('Warung Made', 'Warung Babi Guling')).toBe(false);
     expect(sameMerchant('', 'Netflix')).toBe(false);
   });
+  // Audit dell'8 dic sera: la chiave toglie le cifre, quindi tutti i QR di WeChat (o di Alipay) sembravano un negozio solo;
+  // «PAYPAL *X» si raggruppava per «paypal».
+  it.each([
+    ['WeChat QR wxp7731', 'WeChat QR wxp2290', false],
+    ['Alipay QR 2088123', 'Alipay QR 2088777', false],
+    ['WeChat QR wxp7731', 'wechat qr WXP7731', true],
+  ])('QR: %s e %s stesso venditore → %s', async (a, b, want) => {
+    const { sameMerchant } = await import('../shared/merchants');
+    expect(sameMerchant(a, b)).toBe(want);
+  });
+  it('i QR e i pagamenti PayPal di negozi diversi non si propongono da unire', async () => {
+    const { suggestMerges } = await import('../shared/merchants');
+    const names = ['WeChat QR wxp7731', 'WeChat QR wxp2290', 'Alipay QR 2088123', 'Alipay QR 2088777', 'PAYPAL *SPOTIFY', 'PAYPAL *STEAM'];
+    expect(suggestMerges(names.map((merchant) => ({ merchant, n: 3 })))).toEqual([]);
+  });
 });
 
 describe('prossimo addebito di una ricorrente', () => {

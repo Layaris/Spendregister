@@ -160,6 +160,49 @@ describe('audit Opus medio dell’8 dic (sera)', () => {
     // Stesso testo del ritocco sul telefono (src/optimistic.ts, deleteTx).
     expect(row?.r).toBe('Separatore ambiguo · Il movimento di cui sembrava un doppione è stato eliminato');
   });
+  // B6: registro dei cambi vuoto dopo la pulizia (nessuna scrittura per 45 giorni): il cursore tornava 0 e ogni /sync
+  // diventava un riscaricamento completo, ogni minuto.
+  it('B6 con il registro vuoto il cursore non torna indietro e /sync non riscarica tutto', async () => {
+    const g = await guest();
+    const cursor = (await g.get('/sync')).json.cursor;
+    expect(cursor).toBeGreaterThan(0);
+    await g.db.prepare('DELETE FROM sync_log').run();
+    await g.db.prepare(`INSERT INTO settings (key, value) VALUES ('sync_floor', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(String(cursor)).run();
+    const r = (await g.get(`/sync?since=${cursor}`)).json;
+    expect(r.reset).toBeFalsy();
+    expect(r.cursor).toBe(cursor);
+  });
+  // B1: le scelte di «Chiedimi» passano dagli stessi controlli della categoria di una regola: del tipo giusto e accese.
+  it('B1 «Chiedimi» non propone categorie di un altro tipo o spente', async () => {
+    const g = await guest();
+    const [a, b] = g.expense;
+    await g.post('/rules', { name: 'Chiedi', definition: { conditions: [{ field: 'merchant', op: 'contains', value: 'tokoz' }], actions: { ask: [a, b] } } });
+    // Un rimborso: le due scelte sono spese, quindi niente pulsanti (toccarli dava 400).
+    const inc = (await g.post('/transactions', { amount: 9, currency: 'EUR', merchant: 'Tokoz rimborso', type: 'income' })).json;
+    expect((await g.get(`/transactions/${inc.id ?? inc.transaction?.id}`)).json.review_choices).toEqual([]);
+    // Una delle due spenta: resta l'altra, che diventa la categoria.
+    expect((await g.put(`/categories/${a}`, { archived: true })).status).toBe(200);
+    const exp = (await g.post('/transactions', { amount: 9, currency: 'EUR', merchant: 'Tokoz' })).json;
+    expect((await g.get(`/transactions/${exp.id ?? exp.transaction?.id}`)).json).toMatchObject({ category_id: b, review_choices: [] });
+  });
+  // B2 B4: eliminando una categoria dentro un'altra, «Chiedimi» con una sola scelta rimasta diventa quella categoria
+  // (prima la regola e la spesa perdevano tutto) e i movimenti spostati prendono la natura della categoria nuova.
+  it('B2 B4 eliminare una categoria: «Chiedimi» ridotto a una scelta diventa la categoria, la natura segue', async () => {
+    const g = await guest();
+    const kids = g.boot.categories.filter((x: any) => x.kind === 'expense' && x.parent_id);
+    const want = kids.find((x: any) => x.nature === 'want').id, need = kids.find((x: any) => x.nature === 'need').id;
+    const rule = (await g.post('/rules', { name: 'Chiedi', definition: { conditions: [{ field: 'merchant', op: 'contains', value: 'scelta' }], actions: { ask: [want, need] } } })).json.id;
+    const asked = (await g.post('/transactions', { amount: 9, currency: 'EUR', merchant: 'scelta B2' })).json;
+    const askedId = asked.id ?? asked.transaction?.id;
+    expect((await g.get(`/transactions/${askedId}`)).json.review_choices).toEqual([want, need]);
+    const moved = (await g.post('/transactions', { amount: 7, currency: 'EUR', merchant: 'Altro B4', category_id: want })).json;
+    const movedId = moved.id ?? moved.transaction?.id;
+    expect((await g.del(`/categories/${want}?into=${need}`)).status).toBe(200);
+    const def = JSON.parse((await g.db.prepare('SELECT definition FROM rules WHERE id = ?').bind(rule).first<{ definition: string }>())!.definition);
+    expect(def.actions).toEqual({ category_id: need });
+    expect((await g.get(`/transactions/${askedId}`)).json).toMatchObject({ category_id: need, review_choices: [], status: 'confirmed', nature: 'need' });
+    expect((await g.get(`/transactions/${movedId}`)).json).toMatchObject({ category_id: need, nature: 'need' });
+  });
   // A5: una spesa senza cambio vale «sconosciuto», non 0 €: non abbassa la media del negozio per la «spesa insolita».
   it('A5 la spesa insolita non conta le spese senza cambio nella media', async () => {
     const g = await guest();

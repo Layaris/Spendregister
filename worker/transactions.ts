@@ -224,7 +224,14 @@ export async function classify(db: D1Database, userId: string, input: RuleInput,
   // La categoria di una regola vale solo se è del tipo giusto (una spesa non va in una categoria di entrata, caso 276) e
   // accesa (una categoria spenta non si vede e non si sceglie, caso 277); se no si cerca come senza regola.
   if (hard.category_id && await usableCategory(db, userId, hard.category_id, kind)) { out.category_id = hard.category_id; out.via = 'regola'; return out; }
-  if (hard.ask) return out;
+  // Le scelte di «Chiedimi» con gli stessi controlli (audit dell'8 dic sera, B1): una scelta di un altro tipo o spenta
+  // non si propone (toccarla dava 400). Una sola rimasta è la categoria; nessuna: si cerca come senza regola.
+  if (hard.ask) {
+    const ok = (await Promise.all(hard.ask.map(async (id) => (await usableCategory(db, userId, id, kind)) ? id : null))).filter((x): x is string => !!x);
+    if (ok.length > 1) { out.ask = ok; return out; }
+    out.ask = null;
+    if (ok.length === 1) { out.category_id = ok[0]; out.via = 'regola'; return out; }
+  }
   // Storico, regola predefinita e parole chiave si leggono insieme (un giro verso D1 invece di tre, ognuno una riga o
   // poche) e si scelgono nello stesso ordine di prima: vince lo storico, poi la regola predefinita, poi le parole.
   const [fromHistory, softOk, words] = await Promise.all([

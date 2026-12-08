@@ -9,7 +9,7 @@ import { getEurRate } from './fx';
 import { upgradeCatalog } from './seed';
 import { addWrites, checkWrites } from './quota';
 import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
-import { checkOwned, convertToEur, defaultNature, insertTransaction, loadRules, ruleInputFromTx, usableCategory, type TxRow } from './transactions';
+import { checkOwned, convertToEur, defaultNature, insertTransaction, loadRules, reasonList, ruleInputFromTx, SOLVED_BY_CATEGORY, usableCategory, type TxRow } from './transactions';
 import { foldSearch, foldSql, foldsLikeSql } from '../shared/text';
 import { zonedIso } from '../shared/time';
 
@@ -390,8 +390,11 @@ catalogApi.delete('/categories/:id', async (c) => {
   }
   const marks = gone.map(() => '?').join(', ');
   const rules = (await db.prepare('SELECT id, definition FROM rules WHERE user_id = ?').bind(u).all<{ id: string; definition: string }>()).results;
+  // I movimenti spostati prendono la natura della categoria nuova, come «Applica al passato» e le rate (audit dell'8 dic sera, B4).
+  const intoNature = await defaultNature(db, u, into);
   const stmts: D1PreparedStatement[] = [
-    db.prepare(`UPDATE transactions SET category_id = ?, updated_at = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, nowIso(), u, ...gone),
+    db.prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(?, nature), updated_at = ? WHERE user_id = ? AND category_id IN (${marks})`)
+      .bind(into, intoNature, nowIso(), u, ...gone),
   ];
   const goneSet = new Set(gone);
   const fix = (v: unknown): unknown => {
@@ -405,7 +408,11 @@ catalogApi.delete('/categories/:id', async (c) => {
     if (Array.isArray(o.ask)) {
       const ask = [...new Set((o.ask as string[]).map((x) => (goneSet.has(x) ? into : x)).filter((x): x is string => !!x))];
       if (ask.length > 1) o.ask = ask;
-      else delete o.ask;
+      else {
+        delete o.ask;
+        // Una sola scelta rimasta: è la categoria della regola, non «nessuna» (audit dell'8 dic sera, B2).
+        if (ask.length === 1 && typeof o.category_id !== 'string') o.category_id = ask[0];
+      }
     }
     for (const k of ['actions', 'bands']) if (o[k]) o[k] = fix(o[k]);
     return o;
@@ -438,11 +445,20 @@ catalogApi.delete('/categories/:id', async (c) => {
         WHERE COALESCE(budgets.period, 'month') = COALESCE(excluded.period, 'month')`).bind(u, into, add.s, p === 'year' ? 'year' : null, now));
   }
   stmts.push(db.prepare(`DELETE FROM budgets WHERE user_id = ? AND category_id IN (${marks})`).bind(u, ...gone));
-  const choices = (await db.prepare(`SELECT id, review_choices FROM transactions WHERE user_id = ? AND review_choices IS NOT NULL AND deleted_at IS NULL`).bind(u).all<{ id: string; review_choices: string }>()).results;
+  const choices = (await db.prepare(`SELECT id, review_choices, review_reason, duplicate_of, category_id FROM transactions WHERE user_id = ? AND review_choices IS NOT NULL AND deleted_at IS NULL`)
+    .bind(u).all<{ id: string; review_choices: string; review_reason: string | null; duplicate_of: string | null; category_id: string | null }>()).results;
   for (const t of choices) {
     const list = parseJson<string[]>(t.review_choices, []);
     if (!list.some((x) => goneSet.has(x))) continue;
     const next = [...new Set(list.map((x) => (goneSet.has(x) ? into : x)).filter((x): x is string => !!x))];
+    if (next.length === 1 && !t.category_id) {
+      // Una sola scelta rimasta: la spesa la prende, come toccando quel pulsante (audit dell'8 dic sera, B2). Restano solo
+      // i motivi che la categoria non risolve (cambio, doppione, conto…).
+      const left = reasonList(t.review_reason).filter((r) => !SOLVED_BY_CATEGORY(r));
+      stmts.push(db.prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(nature, ?), review_choices = NULL, review_reason = ?, status = ?, updated_at = ?
+          WHERE id = ? AND user_id = ?`).bind(next[0], await defaultNature(db, u, next[0]), left.join(' · ') || null, left.length || t.duplicate_of ? 'review' : 'confirmed', now, t.id, u));
+      continue;
+    }
     stmts.push(db.prepare('UPDATE transactions SET review_choices = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(next.length > 1 ? JSON.stringify(next) : null, now, t.id, u));
   }
   stmts.push(db.prepare(`DELETE FROM categories WHERE user_id = ? AND parent_id = ?`).bind(u, id));
