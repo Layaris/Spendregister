@@ -9,7 +9,8 @@ import { balanceRange, balanceSeries } from './balance';
 import { civilToday, DEFAULT_TIMEZONE, isDay, periodForecast, previousPeriod, zonedIso } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
-import { budgetAlert, findDuplicates, hideDismissed, silentDevices, type Alert } from './insights';
+import { budgetRanges, computeBudget, type BudgetRow, type SpendSums } from './budget';
+import { budgetAlerts, findDuplicates, hideDismissed, silentDevices, type Alert } from './insights';
 import { groupOccurrences, recurringView, REPLACED_DAYS, REPLACED_NOTE, type Period } from './recurring';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -518,41 +519,22 @@ export class LocalDb {
 
   // ---- /budgets (worker/budgets.ts) ----
   budgetView(month: string, today: string) {
-    const [yy, mm] = month.split('-').map(Number);
-    const from = `${month}-01`;
-    const to = `${mm === 12 ? `${yy + 1}-01` : `${yy}-${String(mm + 1).padStart(2, '0')}`}-01`;
-    const totalDays = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000);
-    const elapsed = today < from ? 0 : today >= to ? totalDays : Number(today.slice(8, 10));
-    const exp = this.period(from, to).filter((t) => live(t) && t.type === 'expense');
-    const budgets = this.rows('budgets').sort((a, b) => cmp(a.category_id, b.category_id));
-    const spent = Math.max(0, -sumBy(exp, (t) => t.amount_eur));
-    const totalRow = budgets.find((r) => r.category_id === '*');
-    const funded = new Set(budgets.map((r) => r.category_id));
-    const cats = budgets.filter((r) => r.category_id !== '*').map((r) => {
-      const children = this.withChildren(r.category_id);
-      const s = Math.max(0, -sumBy(exp.filter((t) => t.category_id === r.category_id || (children.has(t.category_id) && !funded.has(t.category_id))), (t) => t.amount_eur));
-      return { category_id: r.category_id as string, amount: r.amount as number, spent: s, left: r.amount - s, pct: r.amount > 0 ? Math.round((s / r.amount) * 100) : 0 };
-    }).sort((a, b) => b.pct - a.pct);
-    const daysLeft = today < from ? totalDays : today >= to ? 1 : totalDays - elapsed + 1;
-    let total: { amount: number; spent: number; left: number; per_day: number; percent: number | null; base_month: string | null; base_income: number | null; base_missing: number } | null = null;
-    let rest: { amount: number; spent: number; left: number } | null = null;
-    if (totalRow) {
-      // Budget in percentuale delle entrate del mese prima (worker/budgets.ts, caso 31).
-      const pct = (totalRow.percent ?? null) as number | null;
-      const baseMonth = mm === 1 ? `${yy - 1}-12` : `${yy}-${String(mm - 1).padStart(2, '0')}`;
-      const inc = pct != null ? this.period(`${baseMonth}-01`, from).filter((t) => live(t) && t.type === 'income') : [];
-      const income = pct != null ? Math.max(0, sumBy(inc, (t) => t.amount_eur)) : null;
-      const amount = pct != null ? Math.max(0, Math.round((income! * pct) / 10_000 / 10) * 10) : totalRow.amount;
-      const left = amount - spent;
-      total = { amount, spent, left, per_day: Math.max(0, Math.floor(left / daysLeft / 10) * 10), percent: pct, base_month: pct != null ? baseMonth : null, base_income: income, base_missing: pct != null ? inc.filter(fxMissingRow).length : 0 };
-      const carved = sumBy(cats, (c) => c.amount);
-      const inCats = sumBy(cats, (c) => c.spent);
-      const over = sumBy(cats, (c) => Math.max(0, c.spent - c.amount));
-      const restAmount = amount - carved;
-      const restSpent = spent - inCats;
-      rest = { amount: restAmount, spent: restSpent, left: restAmount - restSpent - over };
+    const budgets = this.rows('budgets') as unknown as BudgetRow[];
+    const r = budgetRanges(month, budgets);
+    const sums = new Map<string | null, SpendSums>();
+    for (const t of this.period(r.lo, r.to)) {
+      if (!live(t) || t.type !== 'expense') continue;
+      const key = (t.category_id ?? null) as string | null;
+      const s = sums.get(key) ?? { category_id: key, m: 0, y: 0, b: 0, mm: 0, bm: 0 };
+      const missing = fxMissingRow(t) ? 1 : 0;
+      if (t.occurred_at >= r.from) { s.m += t.amount_eur; s.mm += missing; }
+      if (t.occurred_at >= r.yearStart) s.y += t.amount_eur;
+      if (t.occurred_at >= r.before && t.occurred_at < r.from) { s.b += t.amount_eur; s.bm += missing; }
+      sums.set(key, s);
     }
-    return { month, days: { total: totalDays, elapsed }, total, categories: cats, rest, spent, missing_fx: exp.filter(fxMissingRow).length };
+    const inc = r.needsIncome ? this.period(`${r.base}-01`, r.from).filter((t) => live(t) && t.type === 'income') : null;
+    return computeBudget(month, today, budgets, [...sums.values()], this.rows('categories') as unknown as Array<{ id: string; parent_id: string | null }>,
+      inc ? { income: sumBy(inc, (t) => t.amount_eur), missing: inc.filter(fxMissingRow).length } : null);
   }
 
   // ---- /insights (worker/insights.ts) ----
@@ -593,14 +575,7 @@ export class LocalDb {
       const feeTotal = sumBy(fees, (f) => f.total);
       if (feeTotal >= 1000) out.alerts.push({ id: `fees:${today.slice(0, 7)}`, kind: 'fees', amount: feeTotal, cards: fees.filter((f) => f.card) });
       const budget = this.budgetView(today.slice(0, 7), today);
-      for (const b of budget.categories) {
-        const a = budgetAlert(b.category_id, b.spent, b.amount, b.left, today.slice(0, 7));
-        if (a) out.alerts.push(a);
-      }
-      if (budget.total && budget.total.amount > 0) {
-        const a = budgetAlert('*', budget.total.spent, budget.total.amount, budget.total.left, today.slice(0, 7));
-        if (a) out.alerts.push(a);
-      }
+      out.alerts.push(...budgetAlerts(budget, today));
       out.alerts = hideDismissed(out.alerts, this.extras.settings.dismissed_alerts);
     }
     if (features.forecast) {

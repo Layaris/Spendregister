@@ -106,21 +106,22 @@ export async function budgetPush(env: Env, userId: string): Promise<void> {
   const today = zonedIso(new Date(), u.timezone ?? (await getTimeZone(db, userId))).slice(0, 10);
   const month = today.slice(0, 7);
   const v = await budgetView(db, userId, month, today);
-  if (v.total && v.total.amount > 0) {
-    const pct = v.total.spent / v.total.amount;
-    if (pct >= 1) {
-      await notify(env, userId, { kind: 'budget', dedupe: `budget:${month}:100`, title: 'Budget del mese superato',
-        body: `Hai speso ${await money(db, v.total.spent, u.display_currency, today)} su ${await money(db, v.total.amount, u.display_currency, today)}.`, url: '/#/budget' });
-    } else if (pct >= 0.8) {
-      await notify(env, userId, { kind: 'budget', dedupe: `budget:${month}:80`, title: "Budget del mese all'80%",
-        body: `Restano ${await money(db, v.total.left, u.display_currency, today)} per ${v.days.total - v.days.elapsed + 1} giorni.`, url: '/#/budget' });
-    }
+  const cash = (n: number) => money(db, n, u.display_currency, today);
+  // Con il riporto il disponibile del mese può essere già finito (sforamenti dei mesi prima): ogni spesa è oltre.
+  const pct = !v.total ? 0 : v.total.amount > 0 ? v.total.spent / v.total.amount : v.total.rollover && v.total.spent > 0 ? 1 : 0;
+  if (v.total && pct >= 1) {
+    await notify(env, userId, { kind: 'budget', dedupe: `budget:${month}:100`, title: 'Budget del mese superato',
+      body: `Hai speso ${await cash(v.total.spent)} su ${await cash(v.total.amount)}.`, url: '/#/budget' });
+  } else if (v.total && pct >= 0.8) {
+    await notify(env, userId, { kind: 'budget', dedupe: `budget:${month}:80`, title: "Budget del mese all'80%",
+      body: `Restano ${await cash(v.total.left)} per ${v.days.total - v.days.elapsed + 1} giorni.`, url: '/#/budget' });
   }
-  for (const c of v.categories) {
+  const over = [...v.categories.map((c) => ({ c, yearly: false })), ...v.yearly.map((c) => ({ c, yearly: true }))];
+  for (const { c, yearly } of over) {
     if (c.amount > 0 && c.spent >= c.amount) {
       const name = (await db.prepare('SELECT name FROM categories WHERE id = ? AND user_id = ?').bind(c.category_id, userId).first<{ name: string }>())?.name ?? 'Categoria';
-      await notify(env, userId, { kind: 'budget', dedupe: `budget:${month}:${c.category_id}`, title: `Budget di ${name} superato`,
-        body: `${await money(db, c.spent, u.display_currency, today)} su ${await money(db, c.amount, u.display_currency, today)} questo mese.`, url: '/#/budget' });
+      await notify(env, userId, { kind: 'budget', dedupe: yearly ? `budget:${month.slice(0, 4)}:anno:${c.category_id}` : `budget:${month}:${c.category_id}`,
+        title: `Budget ${yearly ? 'annuale ' : ''}di ${name} superato`, body: `${await cash(c.spent)} su ${await cash(c.amount)} ${yearly ? "quest'anno" : 'questo mese'}.`, url: '/#/budget' });
     }
   }
 }

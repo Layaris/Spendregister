@@ -6,7 +6,7 @@ import { budgetView } from './budgets';
 import { getTimeZone, uid, type AppEnv } from './lib';
 import { isDay, zonedIso } from '../shared/time';
 import { seedCategoryId } from './seed';
-import { budgetAlert, findDuplicates, hideDismissed, silentDevices, type Alert } from '../shared/insights';
+import { budgetAlerts, findDuplicates, hideDismissed, silentDevices, type Alert } from '../shared/insights';
 export { findDuplicates, type Alert };
 
 export const insightsApi = new Hono<AppEnv>();
@@ -61,14 +61,7 @@ insightsApi.get('/', async (c) => {
     if (feeTotal >= 1000) {
       out.alerts.push({ id: `fees:${today.slice(0, 7)}`, kind: 'fees', amount: feeTotal, cards: fees.results.filter((f) => f.card) });
     }
-    for (const b of budget.categories) {
-      const a = budgetAlert(b.category_id, b.spent, b.amount, b.left, today.slice(0, 7));
-      if (a) out.alerts.push(a);
-    }
-    if (budget.total && budget.total.amount > 0) {
-      const a = budgetAlert('*', budget.total.spent, budget.total.amount, budget.total.left, today.slice(0, 7));
-      if (a) out.alerts.push(a);
-    }
+    out.alerts.push(...budgetAlerts(budget, today));
     // Chiusi con la X su qualunque telefono: non tornano (1 dic 2026, prima restavano solo nel browser).
     out.alerts = hideDismissed(out.alerts, dismissed_alerts);
   }
