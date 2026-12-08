@@ -3,6 +3,7 @@ import { TripRowForTx } from './Trips';
 import { RecurringRowForTx } from './Recurring';
 import { api, isUnreachable, type TxDetail as Detail } from '../api';
 import { dropEditField, editFor, queueEdit } from '../outbox';
+import { confirmTx, deleteTx, editTx } from '../optimistic';
 import { back } from '../router';
 import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
@@ -59,11 +60,16 @@ export function TxDetail({ id }: { id: string }) {
     setErr(null);
     for (const k of Object.keys(patch)) dirty.current.delete((k === 'occurred_at' ? 'when' : k) as keyof typeof form);
     try {
-      const r = await api<{ others?: number; merchant?: string }>(`/transactions/${t.id}`, { method: 'PUT', json: patch });
-      if (t.status === 'review' && patch.category_id) await api(`/transactions/${t.id}/confirm`, { method: 'POST', json: { category_id: patch.category_id } });
+      // La modifica si vede subito (src/optimistic.ts); la schermata si ridisegna da sola quando cambia la copia, senza
+      // aspettare qui il server né rileggere il movimento (prima: richiesta, sincronizzazione e rilettura, 1-2 secondi).
+      const confirm = t.status === 'review' && !!patch.category_id;
+      const category = patch.category_id as string | undefined;
+      const shown = editTx(t.id, patch, confirm);
+      const r = await api<{ others?: number; merchant?: string }>(`/transactions/${t.id}`, { method: 'PUT', json: patch, optimistic: shown, background: confirm });
+      if (confirm) await api(`/transactions/${t.id}/confirm`, { method: 'POST', json: { category_id: category }, optimistic: confirmTx(t.id, category) });
       if (patch.category_id && r.others && r.merchant) setSuggest({ merchant: r.merchant, others: r.others, category: patch.category_id as string });
+      // Il server ha risposto: si rilegge comunque il movimento (campi che calcola lui, o niente mostrato in anticipo).
       reload();
-      await store.refresh();
       store.toast(msg);
     } catch (e) {
       // Senza rete le modifiche di testo restano sul telefono e partono da sole (caso 96).
@@ -111,11 +117,12 @@ export function TxDetail({ id }: { id: string }) {
     }
   };
 
-  const remove = async () => {
-    await api(`/transactions/${t.id}`, { method: 'DELETE' });
-    await store.refresh();
-    store.toast('Movimento eliminato');
+  const remove = () => {
+    // Sparisce subito dall'elenco e dai saldi e si torna indietro; se il server rifiuta, il movimento ricompare e
+    // l'avviso «Non riuscito» lo dice (StoreProvider).
+    const done = api(`/transactions/${t.id}`, { method: 'DELETE', optimistic: deleteTx(t.id) });
     back('/movimenti');
+    return done.then(() => store.toast('Movimento eliminato'));
   };
 
   const hasNature = t.type === 'expense';
@@ -291,7 +298,7 @@ export function TxDetail({ id }: { id: string }) {
       </div>
 
       {t.status === 'review' && t.category_id && (
-        <button className="btn primary block" onClick={async () => { await api(`/transactions/${t.id}/confirm`, { method: 'POST', json: {} }); reload(); await store.refresh(); }}>Conferma</button>
+        <button className="btn primary block" onClick={async () => { await api(`/transactions/${t.id}/confirm`, { method: 'POST', json: {}, optimistic: confirmTx(t.id) }); reload(); }}>Conferma</button>
       )}
 
       {(t.capture || t.rules.length > 0) && (

@@ -1,6 +1,7 @@
 // Accesso all'API del Worker. In caso di 401 (sessione persa) l'app riparte, come ospite se serve.
 // Le letture che la copia completa sul telefono sa fare (src/localcopy.ts) non vanno al server.
-import { clearLocal, confirmedIdFor, localGet, onSyncStatus, sync } from './localcopy';
+import { clearLocal, confirmedIdFor, localGet, onSyncStatus, optimistic, sync, touched } from './localcopy';
+import type { Change } from './optimistic';
 
 export class ApiError extends Error {
   /** `write`: era una modifica (non una lettura). */
@@ -76,6 +77,28 @@ const SERVER_FIRST = /^\/transactions\/[^/?]+(\?|$)/;
 /** Operazioni a pagine (import, regole sullo storico): la copia si aggiorna dopo, senza aspettarla a ogni pagina. */
 const BULK = /^\/(backup\/import|import\/wallet|rules\/[^/]+\/apply)/;
 
+// Quello che del dettaglio sa solo il server (testo della notifica, regole applicate): si ricorda dall'ultima risposta,
+// così il dettaglio letto dalla copia non lo perde.
+const serverOnly = new Map<string, { capture: unknown; rules: unknown }>();
+function rememberDetail(data: unknown) {
+  const d = data as { id?: unknown; capture?: unknown; rules?: unknown } | null;
+  if (!d || typeof d.id !== 'string') return;
+  if (serverOnly.size > 200) serverOnly.clear();
+  serverOnly.set(d.id, { capture: d.capture ?? null, rules: d.rules ?? [] });
+}
+/**
+ * Dettaglio di un movimento dalla copia sul telefono, o `undefined`. Si apre subito con questo e poi arriva quello del
+ * server (`useDetail` in src/store.tsx). `onlyTouched`: solo se ha una modifica mostrata e non ancora sincronizzata.
+ */
+export function localDetail(path: string, onlyTouched = false): unknown | undefined {
+  const m = SERVER_FIRST.exec(path);
+  if (!m || path.includes('?')) return undefined;
+  const id = decodeURIComponent(path.slice('/transactions/'.length));
+  if (onlyTouched && !touched(id)) return undefined;
+  const local = localGet(path) as Record<string, unknown> | undefined;
+  return local === undefined ? undefined : { ...local, ...(serverOnly.get(id) ?? {}) };
+}
+
 // Se la copia non riesce ad aggiornarsi, l'avviso in alto dice da quando sono i dati mostrati.
 onSyncStatus((ok, since) => {
   if (ok) { if (offline.offline) setOffline({ offline: false, since: null }); }
@@ -87,9 +110,11 @@ onSyncStatus((ok, since) => {
  * vecchia farebbe un file incompleto dichiarato riuscito o un ripristino su dati sbagliati (casi 06 e 07); se il server
  * non risponde l'operazione si ferma con l'errore.
  */
-export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown; fresh?: boolean } = {}): Promise<T> {
-  const { json, fresh, ...rest } = init;
+export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown; fresh?: boolean; optimistic?: Change | null; background?: boolean } = {}): Promise<T> {
+  const { json, fresh, optimistic: change, background, ...rest } = init;
   const isGet = !rest.method || rest.method === 'GET';
+  // `optimistic`: la modifica si vede subito nella copia e si toglie se il server la rifiuta (src/optimistic.ts).
+  const shown = !isGet && change ? optimistic(change) : null;
   // Riga provvisoria di una spesa in attesa: esiste solo sul telefono. Appena il server la registra, il dettaglio
   // passa al movimento confermato (caso 03: prima il server rispondeva «Non trovato»).
   const held = isGet ? path.match(/^\/transactions\/attesa-([^/?]+)$/) : null;
@@ -102,6 +127,12 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   if (isGet && !fresh && !SERVER_FIRST.test(path)) {
     const local = localGet(path);
     if (local !== undefined) return local as T;
+  }
+  // Una modifica appena fatta e non ancora arrivata dal server: il dettaglio viene dalla copia, che la mostra già
+  // (il server risponderebbe ancora col valore di prima).
+  if (isGet && !fresh) {
+    const shownNow = localDetail(path, true);
+    if (shownNow !== undefined) return shownNow as T;
   }
   let res: Response;
   try {
@@ -118,6 +149,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   if (res.status === 401 && !AUTH_PATHS.includes(path)) { clearCache(); void clearLocal(); onUnauthorized(); }
   const data = res.headers.get('content-type')?.includes('json') ? await res.json().catch(() => ({})) : await res.text();
   if (!res.ok) {
+    shown?.rollback();
     if (isGet && !fresh && res.status >= 500) {
       const local = localGet(path);
       if (local !== undefined) { setOffline({ offline: true, since: offline.since }); return local as T; }
@@ -131,12 +163,14 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
     throw new ApiError(res.status, (data as { error?: string })?.error ?? `Errore ${res.status}`, data, !isGet);
   }
   if (isGet && !fresh) cacheWrite(path, data);
+  if (isGet && SERVER_FIRST.test(path)) rememberDetail(data);
   if (offline.offline) setOffline({ offline: false, since: null });
+  shown?.commit();
   if (!isGet) {
     // Accesso, uscita, cambio di account: la copia ricomincia da capo. Ogni altra modifica: la copia si aggiorna
     // prima di rispondere, così la schermata che si ridisegna subito dopo vede già il cambiamento.
     if (AUTH_PATHS.includes(path) || path === '/logout') { await clearLocal(); void sync(); }
-    else if (BULK.test(path)) void sync();
+    else if (BULK.test(path) || background) void sync();
     // Al massimo 4 secondi: con la rete lenta la modifica è già salvata sul server, la copia si aggiorna dopo.
     else await Promise.race([sync().catch(() => {}), new Promise((ok) => setTimeout(ok, 4000))]);
   }

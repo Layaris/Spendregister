@@ -18,6 +18,7 @@ import { checkAudit161 } from './audit-161.mjs';
 import { checkAudit196 } from './audit-196.mjs';
 import { checkAudit233 } from './audit-233.mjs';
 import { checkAudit287 } from './audit-287.mjs';
+import { checkInstant } from './instant.mjs';
 import { checkAssistantClear } from './assistant-clear.mjs';
 import { checkPlacesAndSubscriptions } from './places-subs.mjs';
 
@@ -347,6 +348,8 @@ await checkAudit233(browser, BASE, await page.context().storageState());
 check(true, 'quarta verifica: spesa in attesa corretta dopo un viaggio, primo di due viaggi sovrapposti, budget di categoria senza totale, categoria senza movimenti, fascia «2,5» (casi 250, 260, 261, 263, 271)');
 await checkAudit287(browser, BASE, await page.context().storageState());
 check(true, 'quinta verifica: la quota aperta su rete lenta non riscrive quella di prima (caso 307)');
+await checkInstant(browser, BASE, await page.context().storageState());
+check(true, 'modifiche mostrate subito: natura ed eliminazione prima della risposta del server, rifiuto che torna indietro');
 await checkAssistantClear(browser, BASE, await page.context().storageState());
 check(true, 'assistente: «Svuota la chat» con conferma e avviso delle bozze non salvate');
 await checkPlacesAndSubscriptions(browser, BASE, await page.context().storageState());
