@@ -163,7 +163,10 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     const movement = { ...json, occurred_at: keepWhen ? String(hj.occurred_at) : heldWhen ?? localIso(new Date(when)) };
     let result: { id: string; repeated?: boolean; replaced_auto?: boolean };
     try {
-      result = await api('/transactions', { method: 'POST', json: { ...movement, client_id: clientId } });
+      // Spesa nuova: il dettaglio che si apre subito dopo viene dal server, quindi la copia si aggiorna intanto, senza
+      // aspettarla qui (un giro di rete in meno). Correggendo una spesa in attesa si aspetta: la riga provvisoria si
+      // toglie solo quando la copia ha quella vera (caso 04).
+      result = await api('/transactions', { method: 'POST', json: { ...movement, client_id: clientId }, background: !held });
     } catch (error) {
       // Sessione scaduta (401): la spesa resta sul telefono a nome di questo account e parte quando si rientra,
       // una volta sola con lo stesso codice (caso 11: prima l'app ripartiva come ospite e la spesa si perdeva).
@@ -193,7 +196,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
         message = `${message.replace(/\.$/, '')}. Verifica il preferito nell’elenco.`;
       }
     }
-    await store.refresh().catch(() => {});
+    if (held) await store.refresh().catch(() => {});
     store.toast(message);
     go(`/m/${result.id}`);
     setBusy(false);

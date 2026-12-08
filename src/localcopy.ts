@@ -7,6 +7,7 @@ import { pending } from './outbox';
 import { provisionalRows } from './pendingRows';
 import { missingRefs } from '../shared/restore';
 import type { HomeAppearance } from './api';
+import type { Change } from './optimistic';
 
 const IDB = 'ledgy-copy';
 const STORE = 'copy';
@@ -70,6 +71,7 @@ function save() {
 /** All'uscita o al cambio di account: la copia si cancella. */
 export async function clearLocal() {
   gen++;
+  touches.length = 0;
   confirmedAppearance.clear();
   db = null;
   lastSync = 0;
@@ -97,6 +99,32 @@ function provisional(): Row[] {
   if (!db) return [];
   return provisionalRows(pending(), db.extras.rates, db.tables.transactions.values());
 }
+// ---- Modifiche mostrate subito (src/optimistic.ts) ----
+// Un ritocco sta sopra la copia finché il server non ha risposto e una sincronizzazione partita dopo la risposta ha
+// portato la riga vera. La copia salvata e il cursore non cambiano mai per un ritocco.
+interface Touch { change: Change; /** Numero dell'ultima sincronizzazione partita quando il server ha risposto. */ settled: number | null }
+const touches: Touch[] = [];
+let syncSeq = 0;
+
+/** Mostra subito una modifica. `commit`: il server l'ha accettata (resta finché arriva la riga vera); `rollback`: rifiutata. */
+export function optimistic(change: Change): { commit: () => void; rollback: () => void } {
+  const touch: Touch = { change, settled: null };
+  if (!db) return { commit() {}, rollback() {} };
+  touches.push(touch);
+  emit();
+  return {
+    commit() { touch.settled = syncSeq; },
+    rollback() {
+      const i = touches.indexOf(touch);
+      if (i < 0) return;
+      touches.splice(i, 1);
+      emit();
+    },
+  };
+}
+/** Il movimento ha una modifica mostrata e non ancora arrivata dal server: il dettaglio si legge dalla copia. */
+export const touched = (id: string) => touches.some((t) => t.change.ids.includes(id));
+
 // La copia con le spese in attesa si ricostruisce solo quando cambiano copia o spese in attesa (prima a ogni lettura:
 // con qualche spesa offline e 8 riquadri nella Home erano 8 copie da migliaia di righe a ogni disegno).
 let pendingKey = '';
@@ -104,12 +132,14 @@ let pendingDb: LocalDb | null = null;
 function withPending(): LocalDb | null {
   if (!db) return null;
   const extra = provisional();
-  if (!extra.length) return db;
+  if (!extra.length && !touches.length) return db;
   const key = `${db.cursor}|${version}|${JSON.stringify(extra.map((r) => [r.id, r.amount, r.occurred_at]))}`;
   if (key !== pendingKey || !pendingDb) {
     const snap = db.snapshot();
     snap.tables.transactions = [...snap.tables.transactions, ...extra];
     pendingDb = new LocalDb(snap);
+    // Ogni ritocco nell'ordine in cui è stato fatto: un errore in uno non ferma le letture.
+    for (const t of touches) { try { t.change.apply(pendingDb.tables.transactions, pendingDb.tables.categories); } catch { /* resta la riga della copia */ } }
     pendingKey = key;
   }
   return pendingDb;
@@ -160,6 +190,7 @@ async function downloadAll(first: SyncResponse): Promise<LocalDb> {
 async function runSync(): Promise<void> {
   lastSync = Date.now();
   const mine = gen;
+  const seq = ++syncSeq;
   const appearanceAtStart = appearanceVersion;
   try {
     const r = await getJson<SyncResponse>(`/sync?since=${db?.cursor ?? 0}`);
@@ -188,6 +219,8 @@ async function runSync(): Promise<void> {
         changed = true;
       }
     }
+    // Questa sincronizzazione è partita dopo la risposta del server a quelle modifiche: la copia ha le righe vere.
+    for (let i = touches.length - 1; i >= 0; i--) if (touches[i].settled != null && touches[i].settled! < seq) { touches.splice(i, 1); changed = true; }
     lastOk = new Date().toISOString();
     status(true);
     if (changed) { save(); emit(); }

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api, type Tx } from '../api';
+import { confirmTx, deleteTx, keepTx, mergeTx } from '../optimistic';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, CategorySelect, ErrorBox, Loading, Money, TopBar } from '../ui';
@@ -13,9 +14,9 @@ export function Review() {
   const act = async (fn: () => Promise<unknown>, msg: string) => {
     setError(null);
     try {
+      // La scheda sparisce subito (src/optimistic.ts); elenco e contatore si rileggono da soli quando cambia la copia.
       await fn();
       store.toast(msg);
-      await store.refresh();
       list.reload();
     } catch (e) {
       setError((e as Error).message);
@@ -50,10 +51,10 @@ export function Review() {
       <ErrorBox error={error ?? list.error} />
       {!list.data ? <Loading /> : list.data.items.map((t) => (
         <ReviewCard key={t.id} t={t}
-          onConfirm={(category) => act(() => api(`/transactions/${t.id}/confirm`, { method: 'POST', json: { category_id: category } }), `${t.merchant ?? 'Spesa'}: ${store.catName(category)}`)}
-          onMerge={() => act(() => api(`/transactions/${t.id}/merge`, { method: 'POST' }), 'Doppione unito')}
-          onKeep={() => act(() => api(`/transactions/${t.id}/not-duplicate`, { method: 'POST' }), 'Tenute come due spese')}
-          onDelete={() => act(() => api(`/transactions/${t.id}`, { method: 'DELETE' }), 'Movimento scartato')} />
+          onConfirm={(category) => act(() => api(`/transactions/${t.id}/confirm`, { method: 'POST', json: { category_id: category }, optimistic: confirmTx(t.id, category) }), `${t.merchant ?? 'Spesa'}: ${store.catName(category)}`)}
+          onMerge={() => act(() => api(`/transactions/${t.id}/merge`, { method: 'POST', optimistic: mergeTx(t.id) }), 'Doppione unito')}
+          onKeep={() => act(() => api(`/transactions/${t.id}/not-duplicate`, { method: 'POST', optimistic: keepTx(t.id) }), 'Tenute come due spese')}
+          onDelete={() => act(() => api(`/transactions/${t.id}`, { method: 'DELETE', optimistic: deleteTx(t.id) }), 'Movimento scartato')} />
       ))}
     </div>
   );

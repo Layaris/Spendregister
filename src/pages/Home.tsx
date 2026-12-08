@@ -6,6 +6,7 @@ import { setPeriod, usePeriodSpec } from '../period';
 import { PeriodSheet, periodArrows } from '../PeriodSheet';
 import { useApi, useStore } from '../store';
 import { outboxOwner } from '../outbox';
+import { confirmTx } from '../optimistic';
 import { ThemePicker } from '../ThemePicker';
 import { CategoryIcon, TxRow } from '../ui';
 import { eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, movementAmount } from '../util';
@@ -154,9 +155,8 @@ export function Home() {
   const title = spec.kind === 'month' ? monthPeriod(spec.offset).label : spec.kind === 'year' ? String(year) : spec.kind === 'ytd' ? `Da inizio ${year}` : period.label;
 
   const resolve = async (t: Tx, category: string) => {
-    await api(`/transactions/${t.id}/confirm`, { method: 'POST', json: { category_id: category } });
+    await api(`/transactions/${t.id}/confirm`, { method: 'POST', json: { category_id: category }, optimistic: confirmTx(t.id, category) });
     store.toast(`${t.merchant ?? 'Spesa'}: ${store.catName(category)}`);
-    await store.refresh();
   };
 
   const widgets: Record<string, ReactNode> = {

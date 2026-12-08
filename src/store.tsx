@@ -1,6 +1,6 @@
 import { localSession, onLocalChange, rememberHomeAppearance } from './localcopy';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, unhandledMessage, type Bootstrap, type Category, type HomeAppearance, type Theme } from './api';
+import { api, localDetail, unhandledMessage, type Bootstrap, type Category, type HomeAppearance, type Theme } from './api';
 import { setDisplayCurrency, setHiddenAmounts } from './util';
 import { DEFAULT_TIMEZONE } from '../shared/time';
 
@@ -142,6 +142,9 @@ export function useApi<T>(path: string | null, deps: unknown[] = []) {
     if (!path) return;
     let alive = true;
     setError(null);
+    // Il dettaglio di un movimento si apre subito dalla copia sul telefono; quello del server arriva dopo e lo sostituisce.
+    const quick = localDetail(path);
+    if (quick !== undefined) setData(quick as T);
     api<T>(path).then((d) => alive && setData(d)).catch((e: Error) => alive && setError(e.message));
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
