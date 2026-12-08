@@ -3,6 +3,7 @@ import { api, ApiError, clearCache, getOffline, onOffline, setUnauthorizedHandle
 import { clearLocal, sync } from './localcopy';
 import { adoptPending, dropPending, flushEdits, flushOutbox, pendingEdits, onOutbox, outboxState, pending, setOutboxOwner, waitingLabel } from './outbox';
 import { Icon } from './icons';
+import { BrandMark } from './Brand';
 import { Add } from './pages/Add';
 import { Capture } from './pages/Capture';
 import { Merchants } from './pages/Merchants';
@@ -141,6 +142,7 @@ function ConnectionBanner() {
 function Shell({ onAuthChange }: { onAuthChange: () => void }) {
   const [page, a] = useRoute();
   const { review_count } = useStore();
+  const wide = useWide();
 
   let content;
   switch (page ?? '') {
@@ -170,6 +172,7 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
 
   return (
     <>
+      {wide && <SideNav page={page ?? ''} />}
       <main className="app"><ConnectionBanner />{content}</main>
       {!hideTabs && (
         <nav className="tabbar" aria-label="Sezioni">
@@ -183,5 +186,65 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
         </nav>
       )}
     </>
+  );
+}
+
+/** Schermo da computer: stessa soglia di `.sidenav` in styles.css. Sul telefono la barra laterale non esiste nemmeno nella pagina. */
+const WIDE = '(min-width: 1024px)';
+function useWide() {
+  const [wide, setWide] = useState(() => typeof matchMedia === 'function' && matchMedia(WIDE).matches);
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const m = matchMedia(WIDE);
+    const on = () => setWide(m.matches);
+    m.addEventListener('change', on);
+    return () => m.removeEventListener('change', on);
+  }, []);
+  return wide;
+}
+
+/** Pagine raggiungibili dalla barra laterale del computer: [indirizzo, icona, nome, pagine che la tengono accesa]. */
+const SIDE_MAIN: Array<[string, string, string, string[]]> = [
+  ['', 'home', 'Home', ['']],
+  ['movimenti', 'list', 'Movimenti', ['movimenti', 'm']],
+  ['statistiche', 'chart', 'Statistiche', ['statistiche']],
+  ['budget', 'wallet', 'Budget', ['budget']],
+  ['ricorrenti', 'repeat', 'Abbonamenti', ['ricorrenti']],
+  ['viaggi', 'plane', 'Viaggi', ['viaggi']],
+];
+const SIDE_TOOLS: Array<[string, string, string, string[]]> = [
+  ['rivedere', 'inbox', 'Da rivedere', ['rivedere']],
+  ['assistente', 'sparkle', 'Assistente AI', ['assistente']],
+  ['cattura', 'bolt', 'Cattura automatica', ['cattura']],
+  ['carte', 'card', 'Carte e banche', ['carte']],
+  ['negozi', 'store', 'Negozi', ['negozi']],
+  ['categorie', 'tag', 'Categorie', ['categorie']],
+  ['regole', 'rules', 'Regole', ['regole']],
+  ['altro', 'gear', 'Altro e impostazioni', ['altro', 'account', 'importa-wallet']],
+];
+
+/**
+ * Barra laterale per lo schermo del computer (dal 8 dic 2026). Sul telefono resta nascosta dal CSS e la barra in
+ * basso è quella di sempre: sopra i 1024 px di larghezza succede il contrario (`.sidenav` in fondo a styles.css).
+ */
+function SideNav({ page }: { page: string }) {
+  const { review_count } = useStore();
+  const item = ([href, icon, label, pages]: [string, string, string, string[]]) => (
+    <a key={href} href={`#/${href}`} className="side-item" aria-current={pages.includes(page) ? 'page' : undefined}>
+      <Icon name={icon} size={20} /><span className="grow">{label}</span>
+      {(href === 'movimenti' || href === 'rivedere') && review_count > 0 && <span className="side-badge" aria-label={`${review_count} da rivedere`}>{review_count}</span>}
+    </a>
+  );
+  return (
+    <nav className="sidenav" aria-label="Sezioni">
+      <a href="#/" className="side-brand"><span className="logo" aria-hidden="true"><BrandMark /></span><b>Ledgy</b></a>
+      <div className="side-add">
+        <a href="#/aggiungi" className="btn primary" aria-label="Nuova spesa"><Icon name="plus" size={18} />Spesa</a>
+        <a href="#/aggiungi/entrata" className="btn" aria-label="Nuova entrata"><Icon name="plus" size={18} />Entrata</a>
+      </div>
+      <div className="side-group">{SIDE_MAIN.map(item)}</div>
+      <span className="side-label">Strumenti</span>
+      <div className="side-group">{SIDE_TOOLS.map(item)}</div>
+    </nav>
   );
 }
