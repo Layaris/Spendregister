@@ -1393,7 +1393,7 @@ describe('import da Wallet (API ufficiale)', () => {
     const raw = await c.post('/api/import/wallet/prepare', { token: 'wallet-ok' });
     if (raw.status !== 200) throw new Error(JSON.stringify(raw));
     prep = raw.json;
-    expect(prep.total).toBe(250); // tutta la storia, non solo gli ultimi 3 mesi
+    expect(prep.total).toBe(252); // tutta la storia, non solo gli ultimi 3 mesi
     expect(prep.first).toBe('2024-01-01');
     expect(prep.accounts.map((a) => [a.name, a.currency, a.suggest])).toEqual([['Revolut EUR', 'EUR', 'new'], ['Contanti IDR', 'IDR', 'new']]);
     const s = catMap(prep);
@@ -1412,18 +1412,21 @@ describe('import da Wallet (API ufficiale)', () => {
     if (first.status !== 200) throw new Error('page ' + JSON.stringify(first));
     const sum = await run(c, 'wallet-ok', start.accounts, catMap(prep));
     sum.imported += first.json.imported; sum.already -= first.json.imported;
-    expect(sum).toMatchObject({ imported: 248, already: 0, skipped: 2 }); // quello annullato non entra; quello con la data illeggibile si salta senza fermare la pagina
+    expect(sum).toMatchObject({ imported: 249, already: 0, skipped: 3 }); // quello annullato non entra; quelli con la data illeggibile o impossibile (31 febbraio) si saltano senza fermare la pagina
     const items = (await c.get('/api/transactions?limit=500')).json.items as any[];
     const by = (m: string) => items.find((t) => t.merchant === m);
     expect(by('Warung Made')).toMatchObject({ amount: -150_000_000, currency: 'IDR', amount_eur: -8700, category_id: own.cat_food_restaurant,
       account_id: start.accounts['wa-cash'], note: 'pranzo', occurred_at: '2026-10-05T12:30:00+08:00', source: 'wallet' });
     expect(by('Cliente SRL')).toMatchObject({ type: 'income', amount: 2_500_000, category_id: own.cat_income_salary });
+    // Un rimborso che in Wallet stava nella categoria della spesa resta un'entrata senza categoria; il 31 febbraio non diventa il 3 marzo.
+    expect(by('Rimborso ristorante')).toMatchObject({ type: 'income', amount: 7000, category_id: null });
+    expect(by('Trentuno febbraio')).toBeUndefined();
     expect(by('Som Tam Nua')).toMatchObject({ labels: ['Viaggio Bangkok'], place: 'Siam Square' });
     const transfers = items.filter((t) => t.type === 'transfer');
     expect(transfers.map((t) => t.transfer_group)).toEqual(['wt-1', 'wt-1']);
     expect(items.some((t) => t.amount === -999_000)).toBe(false);
     // Di nuovo: niente doppioni.
-    expect(await run(c, 'wallet-ok', start.accounts, catMap(prep))).toMatchObject({ imported: 0, already: 248 });
+    expect(await run(c, 'wallet-ok', start.accounts, catMap(prep))).toMatchObject({ imported: 0, already: 249 });
     expect((await c.post('/api/import/wallet/finish', { token: 'wallet-ok', align: start.accounts })).json.aligned).toBe(2);
     const accs = (await c.get('/api/bootstrap')).json.accounts as any[];
     expect(accs.find((a) => a.id === start.accounts['wa-revolut']).balance).toBe(1_234_500);

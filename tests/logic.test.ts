@@ -164,7 +164,7 @@ describe('doppioni', () => {
   });
 });
 
-import { normalizePostedAt, zonedIso } from '../shared/time';
+import { isInstant, normalizePostedAt, zonedIso } from '../shared/time';
 
 describe('lettori senza app (iPhone)', () => {
   const parser = { id: 'p', name: 'Jago', app: 'com.jago.digitalBanking', flags: 'i', direction: 'expense' as const, default_currency: 'IDR', pattern: 'Pembayaran (?<amount>[\\d.]+) ke (?<merchant>.+?) berhasil' };
@@ -205,6 +205,14 @@ describe('fuso orario', () => {
   it.each(['2026-02-31T10:00:00+08:00', '2026-13-01T10:00:00+08:00', '2026-11-10T25:00:00+08:00', '2026-11-10T10:70:00', '2026-11-10T10:00:00+99:00'])(
     'una data scritta bene ma impossibile (%s) vale come illeggibile: adesso', (input) => {
       expect(normalizePostedAt(input, 'Asia/Makassar', now)).toBe('2026-11-15T07:30:00+08:00');
+    });
+});
+
+describe('istante ISO che esiste davvero (date degli import)', () => {
+  it.each([['2026-02-28T10:00:00Z', true], ['2026-10-05T04:30:00.000Z', true], ['2024-02-29T23:59:59+08:00', true], ['2026-10-05', true],
+    ['2026-02-31T10:00:00Z', false], ['2025-02-29T10:00:00Z', false], ['2026-10-07T99:00:00Z', false], ['2026-13-01T10:00:00Z', false], ['boh', false], [null, false]])(
+    '%s → %s (Date.parse da solo sposta il 31 febbraio al 3 marzo)', (input, ok) => {
+      expect(isInstant(input)).toBe(ok);
     });
 });
 

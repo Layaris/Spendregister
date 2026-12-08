@@ -159,8 +159,10 @@ export async function defaultAccountId(db: D1Database, userId: string): Promise<
 export async function categoryFromHistory(db: D1Database, userId: string, merchant: string | null, kind: 'expense' | 'income' = 'expense'): Promise<string | null> {
   if (!merchant) return null;
   // Solo movimenti dello stesso tipo (caso 116: un rimborso non eredita la categoria di un acquisto).
+  // E solo categorie di quel tipo: un'entrata finita in una categoria di spesa (quando l'AI leggeva come spesa le entrate
+  // senza cambio) la passava a tutte le entrate successive dello stesso negozio.
   const row = await db
-    .prepare(`SELECT t.category_id FROM transactions t JOIN categories c ON c.id = t.category_id AND c.archived = 0
+    .prepare(`SELECT t.category_id FROM transactions t JOIN categories c ON c.id = t.category_id AND c.user_id = t.user_id AND c.archived = 0 AND c.kind = t.type
               WHERE t.user_id = ? AND t.merchant = ? COLLATE NOCASE AND t.status = 'confirmed' AND t.deleted_at IS NULL AND t.split_group IS NULL AND t.type = ?
               ORDER BY t.updated_at DESC LIMIT 1`)
     .bind(userId, merchant, kind)
@@ -228,6 +230,13 @@ export async function classify(db: D1Database, userId: string, input: RuleInput,
 }
 
 /** Una categoria o un conto indicato dal browser deve essere dell'account. */
+/** Un'entrata prende solo categorie di entrata e una spesa solo di spesa (caso 107), anche creando o modificando a mano. */
+async function checkKind(db: D1Database, userId: string, categoryId: string | null | undefined, type: string) {
+  if (!categoryId || (type !== 'expense' && type !== 'income')) return;
+  const k = await db.prepare('SELECT kind FROM categories WHERE id = ? AND user_id = ?').bind(categoryId, userId).first<{ kind: string }>();
+  if (k && k.kind !== type) bad(type === 'income' ? 'Per un’entrata scegli una categoria di entrata' : 'Per una spesa scegli una categoria di spesa');
+}
+
 export async function checkOwned(db: D1Database, table: 'categories' | 'accounts', id: string | null | undefined, userId: string) {
   if (!id) return;
   const row = await db.prepare(`SELECT 1 FROM ${table} WHERE id = ? AND user_id = ?`).bind(id, userId).first();
@@ -497,6 +506,7 @@ transactionsApi.post('/', async (c) => {
     if (await c.env.DB.prepare('SELECT 1 FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, `${WIPED_CLIENT}${b.client_id}`).first()) return c.json({ discarded: true });
   }
   await checkOwned(c.env.DB, 'categories', b.category_id, userId);
+  await checkKind(c.env.DB, userId, b.category_id, type);
   await checkOwned(c.env.DB, 'accounts', b.account_id, userId);
   // Un movimento nuovo non va su un conto archiviato, che non conta nei saldi della Home (caso 119).
   if (b.account_id && await c.env.DB.prepare('SELECT 1 FROM accounts WHERE id = ? AND user_id = ? AND archived = 1').bind(b.account_id, userId).first()) {
@@ -593,6 +603,8 @@ transactionsApi.put('/:id', async (c) => {
   if (row.type !== 'transfer' && b.type === 'transfer') bad('Una spesa o un’entrata non diventa uno spostamento tra conti');
   if (row.type === 'transfer' && b.type && b.type !== 'transfer') bad('Uno spostamento tra conti non diventa spesa o entrata: eliminalo e registra la spesa');
   const type = row.type === 'transfer' ? 'transfer' : b.type ?? row.type;
+  // Categoria nuova, o tipo cambiato tenendo la categoria di prima: devono andare d'accordo (l'app toglie la categoria da sola).
+  if (b.category_id !== undefined || type !== row.type) await checkKind(db, userId, b.category_id !== undefined ? b.category_id : row.category_id, type);
   const currency = (b.currency ?? row.currency).toUpperCase();
   const occurred = b.occurred_at ? normalizePostedAt(b.occurred_at, await getTimeZone(db, userId)) : row.occurred_at;
   if (!/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
@@ -1023,10 +1035,7 @@ transactionsApi.post('/:id/confirm', async (c) => {
   await checkOwned(db, 'categories', b.category_id, u);
   const category = b.category_id ?? row.category_id;
   // Un'entrata prende solo categorie di entrata e una spesa solo di spesa (caso 107).
-  if (b.category_id && (row.type === 'expense' || row.type === 'income')) {
-    const k = await db.prepare('SELECT kind FROM categories WHERE id = ? AND user_id = ?').bind(b.category_id, u).first<{ kind: string }>();
-    if (k && k.kind !== row.type) bad(row.type === 'income' ? 'Per un’entrata scegli una categoria di entrata' : 'Per una spesa scegli una categoria di spesa');
-  }
+  await checkKind(db, u, b.category_id, row.type);
   const nature = row.nature ?? (await defaultNature(db, category));
   let reasons = reasonList(row.review_reason).filter((r) => !SOLVED_BY_CATEGORY(r));
   // Un prelievo senza il conto da cui esce non si conferma scegliendo una categoria (caso 170).

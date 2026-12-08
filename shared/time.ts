@@ -34,6 +34,17 @@ export function isDay(day: unknown): day is string {
   return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === day;
 }
 
+/**
+ * Un istante ISO con data e ora che esistono davvero («2026-02-28T10:00:00Z», anche con millisecondi o fuso). `Date.parse`
+ * da solo non basta: accetta «2026-02-31T10:00:00Z» e lo fa diventare il 3 marzo, un giorno valido ma sbagliato.
+ */
+export function isInstant(s: unknown): s is string {
+  if (typeof s !== 'string') return false;
+  const m = s.trim().match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i);
+  if (!m || !isDay(m[1]) || +(m[2] ?? 0) > 23 || +(m[3] ?? 0) > 59 || +(m[4] ?? 0) > 59) return false;
+  return Number.isFinite(Date.parse(s.trim()));
+}
+
 /** Un giorno civile indicato dal telefono, con fallback UTC per i chiamanti precedenti. */
 export function civilToday(day?: string, now = new Date()): string {
   return isDay(day) ? day : now.toISOString().slice(0, 10);
