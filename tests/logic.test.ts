@@ -926,3 +926,60 @@ describe('budget con riporto nell’anno e budget annuali di categoria (8 dic 20
     expect(budgetAlerts(over, '2026-03-05')).toEqual([{ id: 'budget:*:2026-03:100', kind: 'budget', amount: -1_010_000, category_id: '*', pct: 100 }]);
   });
 });
+
+describe('lettura generica: confronto fra quattro audit (8 dic 2026)', () => {
+  const read = (t: string) => { const p = parseGeneric(t); return p && [p.direction, p.amount, p.currency, p.merchant]; };
+  it.each([
+    // U01a: «di» davanti all'importo non introduce il negozio.
+    ['U01a «Pagamento di … presso»', 'Pagamento di 12,50 EUR con carta *1234 presso BAR ROMA', ['expense', 12.5, 'EUR', 'BAR ROMA']],
+    ['U01a valuta prima', 'Autorizzato pagamento di EUR 45,00 presso AMAZON IT', ['expense', 45, 'EUR', 'AMAZON IT']],
+    ['U01a «Acquisto di»', 'Acquisto di 8,90 EUR presso LIDL', ['expense', 8.9, 'EUR', 'LIDL']],
+    ['U01a «Addebito di … da»', 'Addebito di 23,40 EUR da ENEL ENERGIA', ['expense', 23.4, 'EUR', 'ENEL ENERGIA']],
+    ['U01a «Bonifico di … a»', 'Bonifico di 100,00 EUR a Mario Rossi eseguito', ['expense', 100, 'EUR', 'Mario Rossi']],
+    ['U01a controllo: «di» indonesiano', 'Transaksi berhasil Rp 480.300 di TOKOPEDIA pada 15/11', ['expense', 480300, 'IDR', 'TOKOPEDIA']],
+    // U01b: la parola di esito in fondo non fa parte del nome.
+    ['U01b berhasil', 'Pembayaran Rp 55.000 ke WARUNG MADE berhasil', ['expense', 55000, 'IDR', 'WARUNG MADE']],
+    ['U01b successful', 'Payment of IDR 20.000 to GOJEK successful', ['expense', 20000, 'IDR', 'GOJEK']],
+    ['U01b was successful', 'Payment of USD 12.50 at STARBUCKS was successful', ['expense', 12.5, 'USD', 'STARBUCKS']],
+    ['U01b approved', 'Payment of €12,50 at Bar Roma approved', ['expense', 12.5, 'EUR', 'Bar Roma']],
+    // U02: suffissi indonesiani attaccati o subito dopo il numero.
+    ['U02 rb', 'Bayar Rp50rb ke Warung Bu Sri', ['expense', 50000, 'IDR', 'Warung Bu Sri']],
+    ['U02 jt', 'Transfer Rp 1,2jt ke Budi', ['expense', 1200000, 'IDR', 'Budi']],
+    ['U02 k', 'Kamu bayar Rp 15k di Kopi', ['expense', 15000, 'IDR', 'Kopi']],
+    ['U02 ribu', 'Bayar Rp 20 ribu ke Pak Made', ['expense', 20000, 'IDR', 'Pak Made']],
+    ['U02 controllo: «k» di una parola', 'You spent 12 USD at Kfc', ['expense', 12, 'USD', 'Kfc']],
+    // U03: «Saldo Anda Rp X» è il saldo.
+    ['U03 saldo anda', 'Saldo Anda Rp 5.000.000. Pembayaran Rp 50.000 ke Indomaret', ['expense', 50000, 'IDR', 'Indomaret']],
+    ['U03 balance is', 'Your balance is EUR 900,00. Payment of EUR 12,00 at Coop', ['expense', 12, 'EUR', 'Coop']],
+    // U10: storni e «terima» sono entrate.
+    ['U10 storno', 'Storno di 15,00 EUR da Amazon', ['income', 15, 'EUR', 'Amazon']],
+    ['U10 terima', 'Kamu terima Rp 20.000 dari Sari', ['income', 20000, 'IDR', 'Sari']],
+    // U11: «+» davanti all'importo vale entrata, «dari» introduce chi manda.
+    ['U11 + e dari', '+Rp 50.000 dari BUDI', ['income', 50000, 'IDR', 'BUDI']],
+    ['U11 + inglese', 'Revolut: +€25.00 from John', ['income', 25, 'EUR', 'John']],
+    ['U11 controllo: «dari» è il conto di partenza', 'Pembayaran Rp 75.000 dari rekening 1234 ke TOKO ABC berhasil', ['expense', 75000, 'IDR', 'TOKO ABC']],
+    // U12: la commissione scritta prima non è l'importo.
+    ['U12 biaya admin', 'Biaya admin Rp 6.500 untuk transfer Rp 500.000 ke BUDI', ['expense', 500000, 'IDR', 'BUDI']],
+    ['U12 fee', 'Fee EUR 1,50 for payment of EUR 40,00 at Coop', ['expense', 40, 'EUR', 'Coop']],
+    ['U12 controllo: «fee» dentro «Coffee»', 'Coffee Rp 25.000 at Kopi Kenangan, tip Rp 5.000', ['expense', 25000, 'IDR', 'Kopi Kenangan']],
+    ['U01b controllo: «is» fa parte del nome', 'Paid USD 9.00 at THIS IS', ['expense', 9, 'USD', 'THIS IS']],
+  ] as Array<[string, string, unknown]>)('%s', (_n, text, want) => {
+    expect(read(text)).toEqual(want);
+  });
+});
+
+describe('copia sul telefono: stessi controlli del server (U19, U09)', () => {
+  it.each([
+    ['CAFFE ROMA', 'caffe roma', true],
+    ['CAFFÈ ROMA', 'Caffè Roma', false],
+    ['Caffè Roma', 'CAFFè ROMA', true],
+  ])('U09 negozi confrontati come COLLATE NOCASE: %s = %s → %s', async (a, b, want) => {
+    const { nocaseEq } = await import('../shared/local');
+    expect(nocaseEq(a, b)).toBe(want);
+  });
+  it.each(['2026-13', '2026-00', '1999-12'])('budget con il mese %s: vale il mese di oggi, come sul server', async (month) => {
+    const { LocalDb } = await import('../shared/local');
+    const db = new LocalDb({ cursor: 0, tables: {}, extras: { user_id: 'u', today: '2026-12-08', rates: {}, devices: [], settings: { timezone: 'Asia/Makassar' }, account: { email: null } } });
+    expect((db.get(`/budgets?month=${month}&today=2026-12-08`) as { month: string }).month).toBe('2026-12');
+  });
+});

@@ -9,7 +9,7 @@ import { balanceRange, balanceSeries } from './balance';
 import { civilToday, DEFAULT_TIMEZONE, isDay, periodForecast, previousPeriod, zonedIso } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
-import { budgetRanges, computeBudget, type BudgetRow, type SpendSums } from './budget';
+import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
 import { budgetAlerts, findDuplicates, hideDismissed, silentDevices, type Alert } from './insights';
 import { groupOccurrences, recurringView, REPLACED_DAYS, REPLACED_NOTE, type Period } from './recurring';
 
@@ -52,10 +52,14 @@ export interface LocalSnapshot { cursor: number; extras: SyncExtras; tables: Rec
 
 // ---- piccoli aiuti uguali a SQLite ----
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-/** COLLATE NOCASE di SQLite: solo le lettere A-Z diventano minuscole. */
 // Stessa ricerca senza maiuscole del server (shared/text.ts), lettere accentate comprese (caso 37).
 const fold = foldSearch;
-const nocaseEq = (a: string | null | undefined, b: string | null | undefined) => a != null && b != null && fold(a) === fold(b);
+/**
+ * `= … COLLATE NOCASE` di SQLite, usato dal server per i negozi di «spesa insolita» e delle ricorrenti: solo le lettere
+ * A-Z diventano minuscole, «CAFFÈ» e «Caffè» restano diversi (U09: la copia li univa e le risposte cambiavano).
+ */
+export const nocaseEq = (a: string | null | undefined, b: string | null | undefined) =>
+  a != null && b != null && a.replace(/[A-Z]/g, (c) => c.toLowerCase()) === b.replace(/[A-Z]/g, (c) => c.toLowerCase());
 const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 const plusDay = (day: string) => shift(day, 1);
 const monthStart = (day: string, add = 0) => {
@@ -164,7 +168,8 @@ export class LocalDb {
       case '/budgets': {
         // Come il server: senza la data dell'app vale il giorno nel fuso del bilancio.
         const today = isDay(q.today) ? q.today : zonedIso(now, this.extras.settings.timezone ?? DEFAULT_TIMEZONE).slice(0, 10);
-        const month = /^\d{4}-\d{2}$/.test(q.month ?? '') ? q.month : today.slice(0, 7);
+        // Stesso controllo del mese del server (`isMonth`): «2026-13» dava giorni NaN (U19).
+        const month = isMonth(q.month) ? q.month : today.slice(0, 7);
         return this.budgetView(month, today);
       }
       case '/insights': return this.insights(isDay(q.today) ? q.today : zonedIso(now, this.extras.settings.timezone ?? DEFAULT_TIMEZONE).slice(0, 10));
@@ -222,8 +227,9 @@ export class LocalDb {
   }
 
   // ---- /transactions (worker/transactions.ts) ----
-  private shape(t: Row) {
-    const names = new Map(this.rows('labels').map((l) => [l.id, l.name]));
+  private labelNames(): Map<string, string> { return new Map(this.rows('labels').map((l) => [l.id, l.name])); }
+  /** Un movimento come lo restituisce il server. `names`: id → nome delle etichette, costruita una volta per lettura. */
+  private shape(t: Row, names = this.labelNames()) {
     const { label_ids, ...rest } = t;
     const labels = String(label_ids ?? '').split(',').filter(Boolean).map((id) => names.get(id)).filter((x): x is string => !!x);
     return { ...rest, labels, review_choices: parseJson<string[]>(t.review_choices, []), rule_ids: parseJson<string[]>(t.rule_ids, []) };
@@ -275,7 +281,8 @@ export class LocalDb {
     const limit = Math.min(Math.max(Math.floor(Number(q.limit)) || 100, 1), 500);
     const offset = Math.max(Math.floor(Number(q.offset)) || 0, 0);
     const page = rows.slice(offset, offset + limit);
-    const items = page.map((t) => this.shape(t));
+    const names = this.labelNames();
+    const items = page.map((t) => this.shape(t, names));
     const out: Row = { items, limit, offset, currency: base ?? 'EUR' };
     if (q.day_net === '1') {
       const net = new Map<string, number>(page.map((t) => [t.occurred_at.slice(0, 10), 0]));
@@ -306,7 +313,7 @@ export class LocalDb {
         .sort((a, b) => cmp(a.created_at, b.created_at) || cmp(a.id, b.id))
         .map((x) => ({ id: x.id, amount: x.amount, currency: x.currency, amount_eur: x.amount_eur, category_id: x.category_id }))
       : null;
-    return { ...this.shape(t), capture: null, rules: [], card_fx: fx ? { ...fx } : null, fx_fee: fxFeeEstimate(fx, t.currency, t.amount_eur), split };
+    return { ...this.shape(t), capture: null, rules: [], card_fx: fx ? { ...fx } : null, fx_fee: fxFeeEstimate(fx, t.currency, t.amount_eur, fxMissingRow(t)), split };
   }
 
   // ---- /stats (worker/stats.ts) ----
@@ -431,29 +438,32 @@ export class LocalDb {
     const fees = this.withChildren(this.seed('cat_fin_fees'));
     const atm = this.seed('cat_fin_atm');
     const cash = (t: Row) => (t.type === 'expense' && t.category_id === atm) || (t.type === 'transfer' && t.transfer_group != null && t.source === 'capture' && t.amount < 0);
-    const groups = new Map<string, { card: string; currency: string; fees: number; fees_n: number; cash: number; cash_n: number; paid: number }>();
+    const groups = new Map<string, { card: string; currency: string; fees: number; fees_n: number; cash: number; cash_n: number; paid: number; paid_missing: number }>();
     for (const t of this.period(from, to)) {
       if (!live(t)) continue;
       const card = t.card ?? '';
       const k = `${card}\u0000${t.currency}`;
-      const g = groups.get(k) ?? { card, currency: t.currency, fees: 0, fees_n: 0, cash: 0, cash_n: 0, paid: 0 };
+      const g = groups.get(k) ?? { card, currency: t.currency, fees: 0, fees_n: 0, cash: 0, cash_n: 0, paid: 0, paid_missing: 0 };
       if (t.type === 'expense' && fees.has(t.category_id)) { g.fees += -t.amount_eur; g.fees_n += 1; }
       if (cash(t)) { g.cash += Math.abs(t.amount_eur); g.cash_n += 1; }
-      if (t.type === 'expense' || (t.type === 'transfer' && t.transfer_group != null && t.source === 'capture' && t.amount < 0)) g.paid += Math.abs(t.amount_eur);
+      if (t.type === 'expense' || (t.type === 'transfer' && t.transfer_group != null && t.source === 'capture' && t.amount < 0)) {
+        g.paid += Math.abs(t.amount_eur);
+        if (fxMissingRow(t)) g.paid_missing += 1;
+      }
       groups.set(k, g);
     }
     const fxBy = new Map(this.rows('card_settings').map((f) => [f.card, f as CardFx]));
-    const by = new Map<string, { card: string; fees: number; fees_n: number; cash: number; cash_n: number; fx: number; fx_pct: number | null }>();
+    const by = new Map<string, { card: string; fees: number; fees_n: number; cash: number; cash_n: number; fx: number; fx_pct: number | null; fx_missing: number }>();
     for (const r of [...groups.values()].sort((a, b) => cmp(a.card, b.card) || cmp(a.currency, b.currency))) {
-      const x = by.get(r.card) ?? { card: r.card, fees: 0, fees_n: 0, cash: 0, cash_n: 0, fx: 0, fx_pct: null };
+      const x = by.get(r.card) ?? { card: r.card, fees: 0, fees_n: 0, cash: 0, cash_n: 0, fx: 0, fx_pct: null, fx_missing: 0 };
       x.fees += r.fees; x.fees_n += r.fees_n; x.cash += r.cash; x.cash_n += r.cash_n;
       const f = fxBy.get(r.card);
       const est = fxFeeEstimate(f, r.currency, r.paid);
-      if (est != null) { x.fx += est; x.fx_pct = (f!.markup_bp ?? 0) / 100; }
+      if (est != null) { x.fx += est; x.fx_pct = (f!.markup_bp ?? 0) / 100; x.fx_missing += r.paid_missing; }
       by.set(r.card, x);
     }
-    const results = [...by.values()].filter((x) => x.fees > 0 || x.cash > 0 || x.fx > 0).sort((p, q) => q.fees + q.fx - (p.fees + p.fx));
-    return { cards: results, fees: sumBy(results, (r) => r.fees), cash: sumBy(results, (r) => r.cash), fx: sumBy(results, (r) => r.fx) };
+    const results = [...by.values()].filter((x) => x.fees > 0 || x.cash > 0 || x.fx > 0 || x.fx_missing > 0).sort((p, q) => q.fees + q.fx - (p.fees + p.fx));
+    return { cards: results, fees: sumBy(results, (r) => r.fees), cash: sumBy(results, (r) => r.cash), fx: sumBy(results, (r) => r.fx), fx_missing: sumBy(results, (r) => r.fx_missing) };
   }
 
   /** Movimenti, viaggi e abbonamenti per sapere dove eri dal giorno `from` a `to` (worker/places.ts, loadPlaces). */

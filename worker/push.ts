@@ -107,18 +107,21 @@ export async function budgetPush(env: Env, userId: string): Promise<void> {
   const month = today.slice(0, 7);
   const v = await budgetView(db, userId, month, today);
   const cash = (n: number) => money(db, n, u.display_currency, today);
+  // Stesse soglie dell'avviso nell'app (`budgetAlert`, caso 259): «superato» solo oltre l'importo, non uguale (U14: la
+  // notifica diceva «superato» a speso = budget e la chiave usata non lasciava partire quella vera dopo).
   // Con il riporto il disponibile del mese può essere già finito (sforamenti dei mesi prima): ogni spesa è oltre.
-  const pct = !v.total ? 0 : v.total.amount > 0 ? v.total.spent / v.total.amount : v.total.rollover && v.total.spent > 0 ? 1 : 0;
-  if (v.total && pct >= 1) {
+  const level = (spent: number, amount: number) => (spent > amount ? 100 : spent * 100 >= amount * 80 ? 80 : 0);
+  const pct = !v.total ? 0 : v.total.amount > 0 ? level(v.total.spent, v.total.amount) : v.total.rollover && v.total.spent > 0 ? 100 : 0;
+  if (v.total && pct === 100) {
     await notify(env, userId, { kind: 'budget', dedupe: `budget:${month}:100`, title: 'Budget del mese superato',
       body: `Hai speso ${await cash(v.total.spent)} su ${await cash(v.total.amount)}.`, url: '/#/budget' });
-  } else if (v.total && pct >= 0.8) {
+  } else if (v.total && pct === 80) {
     await notify(env, userId, { kind: 'budget', dedupe: `budget:${month}:80`, title: "Budget del mese all'80%",
       body: `Restano ${await cash(v.total.left)} per ${v.days.total - v.days.elapsed + 1} giorni.`, url: '/#/budget' });
   }
   const over = [...v.categories.map((c) => ({ c, yearly: false })), ...v.yearly.map((c) => ({ c, yearly: true }))];
   for (const { c, yearly } of over) {
-    if (c.amount > 0 && c.spent >= c.amount) {
+    if (c.amount > 0 && level(c.spent, c.amount) === 100) {
       const name = (await db.prepare('SELECT name FROM categories WHERE id = ? AND user_id = ?').bind(c.category_id, userId).first<{ name: string }>())?.name ?? 'Categoria';
       await notify(env, userId, { kind: 'budget', dedupe: yearly ? `budget:${month.slice(0, 4)}:anno:${c.category_id}` : `budget:${month}:${c.category_id}`,
         title: `Budget ${yearly ? 'annuale ' : ''}di ${name} superato`, body: `${await cash(c.spent)} su ${await cash(c.amount)} ${yearly ? "quest'anno" : 'questo mese'}.`, url: '/#/budget' });

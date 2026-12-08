@@ -42,3 +42,31 @@ describe('categoria dallo storico del negozio', () => {
     expect(await categoryFromHistory(db, 'u', 'ACME Payroll', 'expense')).toBeNull();
   });
 });
+
+describe('una sola chiamata all’AI per movimento (U23)', () => {
+  it('due richieste insieme (cron e sincronizzazione) chiamano l’AI una volta sola', async () => {
+    const { vi } = await import('vitest');
+    const { aiCategorizeLater } = await import('../../worker/ai');
+    let calls = 0;
+    vi.stubGlobal('fetch', async () => { calls++; return new Response('{}', { status: 500 }); });
+    try {
+      const db = memoryD1();
+      const now = '2026-12-08T10:00:00.000Z';
+      await db.prepare("INSERT INTO users (id, created_at) VALUES ('u', ?)").bind(now).run();
+      await db.prepare("INSERT INTO ai_settings (user_id, enabled, gemini_key, updated_at) VALUES ('u', 1, 'chiave', ?)").bind(now).run();
+      await db.prepare("INSERT INTO categories (id, user_id, name, kind) VALUES ('c', 'u', 'Ristoranti', 'expense')").run();
+      const tx = (id: string) => db.prepare(`INSERT INTO transactions (id, user_id, type, amount, currency, amount_eur, occurred_at, occurred_utc, merchant, source, status, review_reason, created_at, updated_at)
+          VALUES (?, 'u', 'expense', -10000, 'EUR', -10000, ?, ?, 'Warung', 'capture', 'review', 'Categoria da scegliere', ?, ?)`).bind(id, now, now, now, now).run();
+      await tx('uno');
+      await aiCategorizeLater({ DB: db } as never, 'u', 'uno');
+      const once = calls;
+      expect(once).toBeGreaterThan(0);
+      await tx('due');
+      calls = 0;
+      await Promise.all([aiCategorizeLater({ DB: db } as never, 'u', 'due'), aiCategorizeLater({ DB: db } as never, 'u', 'due')]);
+      expect(calls).toBe(once);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

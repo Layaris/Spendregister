@@ -51,10 +51,13 @@ async function contextFor(db: D1Database, u: string, today: string, display: str
   const planned = await db.prepare(`SELECT substr(t.occurred_at, 1, 10) AS day, t.type, t.merchant, t.amount, t.currency, t.amount_eur FROM transactions t
     WHERE ${LIVE} AND t.type <> 'transfer' AND t.occurred_at >= date(?2, '+1 day') ORDER BY t.occurred_at LIMIT 20`).bind(u, today)
     .all<{ day: string; type: string; merchant: string | null; amount: number; currency: string; amount_eur: number }>();
+  // Nomi delle categorie con budget in una lettura sola (a gruppi di 90: D1 accetta al massimo 100 valori), non una per categoria.
   const names = new Map<string, string>();
-  for (const b of budget.categories) {
-    const r = await db.prepare('SELECT name FROM categories WHERE id = ? AND user_id = ?').bind(b.category_id, u).first<{ name: string }>();
-    names.set(b.category_id, r?.name ?? '?');
+  const ids = budget.categories.map((b) => b.category_id);
+  for (let i = 0; i < ids.length; i += 90) {
+    const part = ids.slice(i, i + 90);
+    const { results } = await db.prepare(`SELECT id, name FROM categories WHERE user_id = ? AND id IN (${part.map(() => '?').join(',')})`).bind(u, ...part).all<{ id: string; name: string }>();
+    for (const r of results) names.set(r.id, r.name);
   }
   return {
     valuta: cur,
@@ -70,7 +73,7 @@ async function contextFor(db: D1Database, u: string, today: string, display: str
     spese_ricorrenti: recurring.results.map((r) => ({ negozio: r.merchant, importo: conv(-r.amount_eur), frequenza: everyLabel(r.period, r.every) })),
     viaggi: trips.results,
     budget: budget.total ? { totale: conv(budget.total.amount), speso: conv(budget.total.spent), restano: conv(budget.total.left),
-      categorie: budget.categories.map((b) => ({ categoria: names.get(b.category_id), budget: conv(b.amount), speso: conv(b.spent) })),
+      categorie: budget.categories.map((b) => ({ categoria: names.get(b.category_id) ?? '?', budget: conv(b.amount), speso: conv(b.spent) })),
       // Spese senza cambio escluse: lo si dice, così il residuo non sembra definitivo (caso 247).
       ...(budget.missing_fx ? { attenzione: `${budget.missing_fx} ${budget.missing_fx === 1 ? 'spesa' : 'spese'} senza cambio non ${budget.missing_fx === 1 ? 'contata' : 'contate'}: speso e restano sono parziali` } : {}) } : null,
   };
@@ -92,7 +95,8 @@ async function usualCurrency(db: D1Database, u: string, today: string, fallback:
 
 export interface Draft { type: 'expense' | 'income'; amount: number; currency: string; merchant: string | null; date: string; time: string | null; note: string | null; category_id: string | null }
 
-function cleanDrafts(raw: unknown, today: string, cats: Set<string>, fallbackCur: string): Draft[] {
+/** Bozze lette dall'AI, ripulite. `cats`: id → tipo delle categorie accese. */
+export function cleanDrafts(raw: unknown, today: string, cats: Map<string, string>, fallbackCur: string): Draft[] {
   const list = Array.isArray((raw as { transactions?: unknown[] })?.transactions) ? (raw as { transactions: unknown[] }).transactions : [];
   const out: Draft[] = [];
   for (const x of list.slice(0, 20) as Array<Record<string, unknown>>) {
@@ -102,11 +106,15 @@ function cleanDrafts(raw: unknown, today: string, cats: Set<string>, fallbackCur
     if (!Number.isFinite(amount) || amount <= 0 || amount > 1e12) continue;
     let date = isDay(x.date) ? x.date : today;
     if (date > shift(today, 1)) date = today;
-    const time = typeof x.time === 'string' && /^\d{1,2}:\d{2}$/.test(x.time) ? x.time.padStart(5, '0') : null;
+    // Solo un'ora che esiste: «24:00» faceva rifiutare la spesa al salvataggio (data non valida, U04).
+    const hm = typeof x.time === 'string' ? /^(\d{1,2}):(\d{2})$/.exec(x.time) : null;
+    const time = hm && +hm[1] <= 23 && +hm[2] <= 59 ? x.time!.toString().padStart(5, '0') : null;
+    const type = x.type === 'income' ? 'income' : 'expense';
     const str = (v: unknown, n: number) => (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null' ? v.trim().slice(0, n) : null);
     out.push({
-      type: x.type === 'income' ? 'income' : 'expense', amount: Math.round(amount * 1000) / 1000, currency: cur, merchant: str(x.merchant, 120), date, time,
-      note: str(x.note, 300), category_id: typeof x.category_id === 'string' && cats.has(x.category_id) ? x.category_id : null,
+      type, amount: Math.round(amount * 1000) / 1000, currency: cur, merchant: str(x.merchant, 120), date, time,
+      // Solo una categoria del tipo della bozza: un rimborso in «Ristoranti» faceva rifiutare il salvataggio (U38).
+      note: str(x.note, 300), category_id: typeof x.category_id === 'string' && cats.get(x.category_id) === type ? x.category_id : null,
     });
   }
   return out;
@@ -159,7 +167,7 @@ assistantApi.post('/', async (c) => {
         ...cats.map((x) => `${x.id}: ${x.kind === 'income' ? 'Entrate › ' : ''}${x.parent ? `${x.parent} › ` : ''}${x.name}`),
       ].join('\n');
       const r = await askAi(c.env, u, prompt, { maxTokens: 1500, image });
-      const drafts = cleanDrafts(jsonFrom(r.text), today, new Set(cats.map((x) => x.id)), cur);
+      const drafts = cleanDrafts(jsonFrom(r.text), today, new Map(cats.map((x) => [x.id, x.kind])), cur);
       return c.json({ drafts, provider: r.provider });
     }
     bad('Modalità sconosciuta');

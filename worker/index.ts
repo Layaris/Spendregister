@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import {
   ChoiceNeeded, changePassword, createRecoveryCode, deleteAccount, login, logout, me, recoverWithCode, register, requireSession, startGuest,
 } from './auth';
-import type { LoginChoice, RegisterChoice } from './guest';
+import { guestHasDataSql, type LoginChoice, type RegisterChoice } from './guest';
 import { backupApi } from './backup';
 import { captureAdminApi, drainInbound, inboundApi, pendingHints } from './capture';
 import { aiApi } from './ai';
@@ -178,15 +178,23 @@ export default {
       env.DB.prepare('DELETE FROM write_quota WHERE day < ?').bind(week.slice(0, 10)),
     ]);
     // Ospiti da togliere: senza più nessuna sessione (nessuno può più vedere i dati), oppure vuoti da una settimana.
-    const doomed = `SELECT u.id FROM users u WHERE u.email IS NULL AND (
+    // «Vuoto» come per l'accesso a un account (`localData`): anche conti, budget, viaggi… sono dati (U07).
+    // Gli id si cercano una volta sola e poi si usano nelle cancellazioni: la condizione «ha dati» legge categorie e
+    // regole dell'ospite (centinaia di righe) e ripeterla in ognuna delle cancellazioni costava 25 volte tanto. Al massimo
+    // 40 per notte (D1 accetta 100 valori per istruzione): gli altri la notte dopo.
+    const { results: doomed } = await env.DB.prepare(`SELECT u.id FROM users u WHERE u.email IS NULL AND (
       (u.created_at < ?1 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = u.id))
-      OR (u.created_at < ?2 AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.user_id = u.id)
-          AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.user_id = u.id AND d.revoked_at IS NULL)))`;
+      OR (u.created_at < ?2 AND NOT (${guestHasDataSql('u.id')}))) LIMIT 40`).bind(day, week).all<{ id: string }>();
+    const ids = doomed.map((d) => d.id);
+    // Solo se è ancora un ospite: fra la lettura e la cancellazione potrebbe aver creato l'account.
+    const marks = `${ids.map(() => '?').join(',')}) AND user_id IN (SELECT id FROM users WHERE email IS NULL`;
     const tables = ['ai_settings', 'card_settings', 'merchant_aliases', 'push_subscriptions', 'notify_queue', 'trip_items', 'trips', 'recurring', 'budgets', 'capture_sources', 'favorites', 'captures', 'transactions', 'rules', 'parsers', 'devices', 'labels', 'categories', 'accounts', 'sessions', 'sync_log', 'capture_claims', 'inbound_log'];
     await env.DB.batch([
-      env.DB.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id IN (${doomed}))`).bind(day, week),
-      ...tables.map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE user_id IN (${doomed})`).bind(day, week)),
-      env.DB.prepare(`DELETE FROM users WHERE id IN (${doomed})`).bind(day, week),
+      ...(ids.length ? [
+        env.DB.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id IN (${marks}))`).bind(...ids),
+        ...tables.map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE user_id IN (${marks})`).bind(...ids)),
+        env.DB.prepare(`DELETE FROM users WHERE id IN (${ids.map(() => '?').join(',')}) AND email IS NULL`).bind(...ids),
+      ] : []),
       env.DB.prepare('DELETE FROM account_totals WHERE user_id NOT IN (SELECT id FROM users)'),
     ]);
   },

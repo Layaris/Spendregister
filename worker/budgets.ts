@@ -4,12 +4,9 @@
 import { Hono } from 'hono';
 import { bad, body, getTimeZone, nowIso, text, uid, type AppEnv } from './lib';
 import { isDay, zonedIso } from '../shared/time';
-import { budgetRanges, computeBudget, isMonth, perDay, percentBudget, type BudgetRow, type BudgetView, type SpendSums } from '../shared/budget';
+import { budgetRanges, computeBudget, isMonth, type BudgetRow, type BudgetView, type SpendSums } from '../shared/budget';
 
 export const budgetsApi = new Hono<AppEnv>();
-
-export type { BudgetView };
-export { perDay, percentBudget };
 
 const monthOf = (q: string | undefined) => (isMonth(q) ? q : null);
 const MISSING = `currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0`;

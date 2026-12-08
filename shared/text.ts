@@ -9,6 +9,14 @@ export function foldSearch(s: string): string {
   return s.replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(new RegExp(`[${UPPER}]`, 'g'), (c) => LOWER[UPPER.indexOf(c)]);
 }
 
+/**
+ * Vero se `foldSearch` e `foldSql` piegano questo testo come `toLowerCase` (motore delle regole): solo ASCII e lettere
+ * dell'elenco. «PHỞ» no: in SQL resta «phỞ» e un confronto nel database lo perderebbe (U08).
+ */
+export function foldsLikeSql(s: string): boolean {
+  return [...s].every((c) => c.charCodeAt(0) < 128 || UPPER.includes(c) || LOWER.includes(c));
+}
+
 /** La stessa trasformazione in SQL per una colonna. */
 export function foldSql(column: string): string {
   let e = column;

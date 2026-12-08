@@ -8,7 +8,7 @@ import type { Pending } from './outbox';
  * - Se la copia ha già il movimento confermato (`external_id = app:<client_id>`), la riga provvisoria non si aggiunge:
  *   durante il reinvio la stessa spesa non si conta due volte (caso 04).
  * - Il cambio è quello della copia o, se manca, quello visto al salvataggio (caso 09), con lo stesso arrotondamento
- *   del server (`Math.round(importo × cambio)` sui millesimi).
+ *   del server (`roundMilli(importo × cambio, 'EUR')`, al centesimo come `convertToEur`).
  */
 export function provisionalRows(list: Pending[], rates: Record<string, number | null | undefined>, transactions: Iterable<Row>): Row[] {
   if (!list.length) return [];
@@ -22,7 +22,7 @@ export function provisionalRows(list: Pending[], rates: Record<string, number | 
     const rate = currency === 'EUR' ? 1 : rates[currency] ?? p.rate ?? null;
     const at = String(j.occurred_at ?? p.at);
     return {
-      id: `attesa-${p.client_id}`, type: j.type ?? 'expense', account_id: j.account_id ?? null, amount, currency, amount_eur: rate ? Math.round(amount * rate) : 0, fx_rate: rate,
+      id: `attesa-${p.client_id}`, type: j.type ?? 'expense', account_id: j.account_id ?? null, amount, currency, amount_eur: rate ? roundMilli(amount * rate, 'EUR') : 0, fx_rate: rate,
       occurred_at: at, occurred_utc: new Date(Date.parse(at) || Date.now()).toISOString(), merchant: j.merchant ?? null, merchant_raw: j.merchant ?? null,
       note: j.note ?? null, category_id: j.category_id ?? null, nature: null, card: null, source: 'manual', status: 'confirmed', created_at: p.at, updated_at: p.at,
       deleted_at: null, duplicate_of: null, label_ids: null, review_choices: null, rule_ids: null, split_group: null, pending: true, external_id: `app:${p.client_id}`,

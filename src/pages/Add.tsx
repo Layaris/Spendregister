@@ -3,6 +3,7 @@ import { currencyDecimals, fromMilli, roundMilli, toMilli } from '../../shared/m
 import { movedOccurredAt } from '../../shared/time';
 import { api, ApiError, isUnreachable, type Tx } from '../api';
 import { dropPending, enqueue, newClientId, pending } from '../outbox';
+import { afterSave, type SaveResult } from '../txForm';
 import { Icon } from '../icons';
 import { back, go } from '../router';
 import { useApi, useStore } from '../store';
@@ -161,7 +162,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     const heldWhen = held && typeof hj.occurred_at === 'string' && /[+-]\d{2}:\d{2}$|Z$/.test(hj.occurred_at) ? movedOccurredAt(hj.occurred_at, when, deviceZone) : null;
     const movement = { ...json, occurred_at: keepWhen ? String(hj.occurred_at) : heldWhen ?? localIso(new Date(when)) };
-    let result: { id: string; repeated?: boolean; replaced_auto?: boolean };
+    let result: SaveResult;
     try {
       // Spesa nuova: il dettaglio che si apre subito dopo viene dal server, quindi la copia si aggiorna intanto, senza
       // aspettarla qui (un giro di rete in meno). Correggendo una spesa in attesa si aspetta: la riga provvisoria si
@@ -185,9 +186,16 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     }
 
     if (held) await dropPending(clientId);
-    let message = result.repeated ? 'Movimento già registrato. Puoi verificarlo nel dettaglio.' : (kind === 'expense' ? 'Spesa salvata' : 'Entrata salvata');
-    // Era il pagamento di un abbonamento che Ledgy aveva già registrato da solo: la sua copia è stata tolta.
-    if (result.replaced_auto) message = 'Spesa salvata: era l’abbonamento che Ledgy aveva già registrato, la sua copia è stata tolta';
+    const outcome = afterSave(result, kind);
+    // Scartata dallo svuotamento del bilancio: niente preferito né dettaglio, si torna alla Home (U36).
+    if (!outcome.saved) {
+      if (held) await store.refresh().catch(() => {});
+      store.toast(outcome.message);
+      go(outcome.path);
+      setBusy(false);
+      return;
+    }
+    let message = outcome.message;
     if (star) {
       try {
         await api('/favorites', { method: 'POST', json: { ...json, name: merchant.trim() || note.trim() || store.catName(category) } });
@@ -198,7 +206,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     }
     if (held) await store.refresh().catch(() => {});
     store.toast(message);
-    go(`/m/${result.id}`);
+    go(outcome.path);
     setBusy(false);
   };
 
