@@ -3,7 +3,7 @@
 // Wallet non accetta chiamate dirette dal browser (niente CORS), per questo passa da qui.
 // Tutto lavora a pagine guidate dal browser (limite di CPU): prepara → crea conti → pagine di movimenti → allinea saldi.
 import { Hono } from 'hono';
-import { isDay, zonedIso } from '../shared/time';
+import { isDay, isInstant, zonedIso } from '../shared/time';
 import {
   skipWalletRecord, walletAmounts, walletCategoryCandidates,
   type WalletAccount, type WalletCategory, type WalletLabel, type WalletRecord,
@@ -210,11 +210,13 @@ walletApi.post('/page', async (c) => {
   // Solo id che appartengono all'account.
   const [ownAcc, ownCat, labs] = await Promise.all([
     db.prepare('SELECT id FROM accounts WHERE user_id = ?').bind(u).all<{ id: string }>(),
-    db.prepare('SELECT id FROM categories WHERE user_id = ?').bind(u).all<{ id: string }>(),
+    db.prepare('SELECT id, kind FROM categories WHERE user_id = ?').bind(u).all<{ id: string; kind: string }>(),
     db.prepare('SELECT id, name FROM labels WHERE user_id = ?').bind(u).all<{ id: string; name: string }>(),
   ]);
   const accOk = new Set(ownAcc.results.map((r) => r.id));
-  const catOk = new Set(ownCat.results.map((r) => r.id));
+  // Categoria dell'account e del tipo del movimento: in Wallet un rimborso può stare nella categoria della spesa, qui
+  // un'entrata in una categoria di spesa no (resta senza categoria, e non la insegna alle entrate dopo).
+  const catKind = new Map(ownCat.results.map((r) => [r.id, r.kind]));
   const labelId = new Map(labs.results.map((l) => [labelKey(l.name), l.id]));
   // Già importati (stesso id di Wallet): si riconoscono prima di stimare le scritture (caso 103).
   const ext = (page.records ?? []).map((r) => `wallet:${r.id}`);
@@ -243,8 +245,9 @@ walletApi.post('/page', async (c) => {
     const reread = offset > 0 && i < OVERLAP;
     const acc = r.accountId ? accounts[r.accountId] : undefined;
 
-    // Una data che non si legge salta la riga, non l'intera pagina (prima `toISOString` falliva: errore del server).
-    if (skipWalletRecord(r) || acc === 'skip' || !r.amount || !r.recordDate || Number.isNaN(Date.parse(r.recordDate))) { skipped++; continue; }
+    // Una data che non si legge salta la riga, non l'intera pagina (prima `toISOString` falliva: errore del server). Anche
+    // un giorno che non esiste («31 febbraio»): `Date.parse` lo accettava e la spesa finiva al 3 marzo.
+    if (skipWalletRecord(r) || acc === 'skip' || !r.amount || !isInstant(r.recordDate)) { skipped++; continue; }
     // Un conto di Wallet senza corrispondenza: la spesa non diventa "senza conto" in silenzio, si salta e si dice.
     if (r.accountId && !acc) { unmapped++; continue; }
     const occurred = zonedIso(new Date(r.recordDate), tz);
@@ -266,7 +269,7 @@ walletApi.post('/page', async (c) => {
         merchant_raw, merchant, note, category_id, source, status, review_reason, transfer_group, place, lat, lng, external_id, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'wallet', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .bind(id, u, amt.type, acc && accOk.has(acc) ? acc : null, amt.amount, amt.currency, fx?.amount_eur ?? 0, fx?.fx_rate ?? null, fx?.fx_date ?? null,
-        occurred, new Date(r.recordDate).toISOString(), merchant, merchant, r.note?.trim().slice(0, 2000) || null, cat && catOk.has(cat) ? cat : null,
+        occurred, new Date(r.recordDate).toISOString(), merchant, merchant, r.note?.trim().slice(0, 2000) || null, cat && catKind.get(cat) === amt.type ? cat : null,
         fx ? 'confirmed' : 'review', fx ? null : 'Cambio non disponibile', r.transfer?.transferId ?? null, r.place?.name ?? null,
         r.place?.latitude ?? null, r.place?.longitude ?? null, `wallet:${r.id}`, now, now));
     isTx.push(true);
