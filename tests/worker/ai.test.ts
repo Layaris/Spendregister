@@ -1,6 +1,7 @@
 // Categoria trovata dopo la cattura (AI del server o Apple Intelligence): arriva dopo secondi.
 import { describe, expect, it } from 'vitest';
 import { applyCategory } from '../../worker/ai';
+import { categoryFromHistory } from '../../worker/transactions';
 import { memoryD1 } from './d1mem';
 
 describe('categoria trovata dopo la cattura', () => {
@@ -23,5 +24,21 @@ describe('categoria trovata dopo la cattura', () => {
       { id: 'scelta-a-mano', category_id: 'scelta', status: 'confirmed' },
       { id: 'senza', category_id: 'ai', status: 'confirmed' },
     ]);
+  });
+});
+
+describe('categoria dallo storico del negozio', () => {
+  it('un’entrata rimasta in una categoria di spesa (vecchio errore dell’AI) non la passa alle entrate dopo', async () => {
+    const db = memoryD1();
+    const at = (d: number) => `2026-11-${String(d).padStart(2, '0')}T10:00:00.000Z`;
+    await db.prepare("INSERT INTO users (id, created_at) VALUES ('u', ?)").bind(at(1)).run();
+    await db.prepare("INSERT INTO categories (id, user_id, name, kind) VALUES ('spesa', 'u', 'Ristoranti', 'expense'), ('entrata', 'u', 'Stipendio', 'income')").run();
+    const tx = (id: string, category: string, day: number) => db.prepare(`INSERT INTO transactions
+        (id, user_id, type, amount, currency, amount_eur, occurred_at, occurred_utc, merchant, source, status, category_id, created_at, updated_at)
+        VALUES (?, 'u', 'income', 10000, 'EUR', 10000, ?, ?, 'ACME Payroll', 'capture', 'confirmed', ?, ?, ?)`).bind(id, at(day), at(day), category, at(day), at(day)).run();
+    await tx('giusta', 'entrata', 2);
+    await tx('sbagliata', 'spesa', 3); // la più recente: prima vinceva lei
+    expect(await categoryFromHistory(db, 'u', 'ACME Payroll', 'income')).toBe('entrata');
+    expect(await categoryFromHistory(db, 'u', 'ACME Payroll', 'expense')).toBeNull();
   });
 });
