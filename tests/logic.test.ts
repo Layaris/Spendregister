@@ -366,9 +366,7 @@ describe('negozi con nomi diversi', () => {
 
 describe('paesi dalla valuta', () => {
   it('trova i soggiorni e ignora un abbonamento isolato', async () => {
-    const { countryOf, staysOf } = await import('../shared/countries');
-    expect(countryOf('THB')).toEqual({ name: 'Thailandia', flag: '🇹🇭' });
-    expect(countryOf('xyz').name).toBe('XYZ');
+    const { staysOf } = await import('../shared/countries');
     const days = [
       { currency: 'THB', day: '2026-10-01', spent: 10_000, count: 3 }, { currency: 'THB', day: '2026-10-03', spent: 5_000, count: 2 },
       { currency: 'THB', day: '2026-10-20', spent: 2_000, count: 1 },
@@ -520,15 +518,17 @@ describe('prossimo addebito di una ricorrente', () => {
 
 describe('coda del comando iPhone v4', () => {
   it('legge più spese dal file, anche con testo su più righe, e salta i pezzi rotti', async () => {
-    const { parseShortcutQueue } = await import('../shared/shortcutQueue');
+    const { splitShortcutQueue } = await import('../shared/shortcutQueue');
     const file = '\n=====LEDGY=====\nledgy-q1\n2026-11-28T04:05:00+08:00-123456789\n2026-11-28T04:05:00+08:00\nJago\nJago\n\nPembayaran Rp 88.000 ke WARUNG\nberhasil\n'
       + '=====LEDGY=====\nledgy-q1\n2026-11-28T09:01:00+08:00-987654321\n2026-11-28T09:01:00+08:00\nRevolut\nRevolut\n\nPaid 120,000 IDR at Pepito\n'
       + '=====LEDGY=====\nrotto\n';
-    expect(parseShortcutQueue(file)).toEqual([
+    const read = splitShortcutQueue(file);
+    expect(read.broken).toHaveLength(1);
+    expect(read.items.map(({ raw, ...x }) => { void raw; return x; })).toEqual([
       { ref: '2026-11-28T04:05:00+08:00-123456789', posted_at: '2026-11-28T04:05:00+08:00', title: 'Jago', text: 'Jago\n\nPembayaran Rp 88.000 ke WARUNG\nberhasil' },
       { ref: '2026-11-28T09:01:00+08:00-987654321', posted_at: '2026-11-28T09:01:00+08:00', title: 'Revolut', text: 'Revolut\n\nPaid 120,000 IDR at Pepito' },
     ]);
-    expect(parseShortcutQueue('')).toEqual([]);
+    expect(splitShortcutQueue('')).toEqual({ items: [], broken: [] });
   });
 });
 

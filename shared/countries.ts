@@ -82,14 +82,6 @@ export function countryInfo(code: string): Country & { code: string; currency: s
   return d ? { code, name: d[0], flag: flagOf(code), currency: d[3] } : { code, name: code, flag: '🌐', currency: code };
 }
 
-/** Paese di base di una valuta (come prima di questa versione: per il filtro per valuta dei movimenti). */
-export function countryOf(currency: string): Country {
-  const list = CURRENCIES[currency.toUpperCase()];
-  if (!list) return { name: currency.toUpperCase(), flag: '🌐' };
-  const { name, flag } = countryInfo(list[0]);
-  return { name, flag };
-}
-
 /** Paesi da scegliere a mano, in ordine di nome. */
 export const COUNTRY_CHOICES: Array<Country & { code: string }> = Object.keys(DEFS)
   .map((code) => ({ code, name: DEFS[code][0], flag: flagOf(code) }))

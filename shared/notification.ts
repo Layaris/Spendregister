@@ -54,12 +54,12 @@ const CASHBACK = /\bcashback\b/i;
 const PAYMENT_WORDS =
   /\b(card payment|payment|paid|purchase|spent|charged|debit(?:ed)?|pagamento|pagato|acquisto|addebit|speso|pembayaran|bayar|transaksi|compra|pago|paiement|zahlung)\b/i;
 
-/** Entrata o spesa dal testo della notifica. */
 // Accrediti e rimborsi in cinese (WeChat, Alipay): senza confini di parola (caso 113).
 const INCOME_CJK = /(退款|到账|收款|已收|退回|入账)/;
 
 const LOGIN_HINT = /\b(?:silakan\s+)?(?:masuk|login|log in|sign in|accedi)\s+(?:ke|di|to|into|all['’]|nell['’])\s*(?:dalam\s+)?(?:aplikasi|app|akun|account|applicazione)\b/gi;
 
+/** Entrata o spesa dal testo della notifica. */
 export function directionOf(text: string): Direction {
   // In un pagamento la frase del cashback («Hai ricevuto 0,40 EUR di cashback») non fa diventare entrata l'acquisto (caso 216).
   const parts = text.split(/(?:[.!](?=\s|$)|[\n|。])+/);
@@ -275,7 +275,6 @@ export function parseNotification(
   return generic;
 }
 
-/** Nome pulito: "Grab* A-A359GUFW36UCAV" diventa "Grab", "GOJEK RECURRING NON3DS" diventa "Gojek". */
 /**
  * WeChat e Alipay mettono il loro nome prima del negozio vero: "WEIXIN*COFFEEAROUND", "Alipay*UNIQLO".
  * Il negozio è quello dopo l'asterisco. Solo per questi due (scelta del proprietario: gli altri restano come prima).
@@ -288,6 +287,7 @@ const QR_CODE = /^(?:qr\s*-?\s*code|qrcode|qr)[\s:_-]*([a-z0-9]{3,})?$/i;
 /** Nome di un pagamento a un QR personale di WeChat o Alipay ("WeChat QR DAo3x3"): niente categoria da indovinare. */
 export const isQrMerchant = (name: string | null | undefined) => !!name && /^(WeChat|Alipay) QR\b/.test(name);
 
+/** Nome pulito: "Grab* A-A359GUFW36UCAV" diventa "Grab", "GOJEK RECURRING NON3DS" diventa "Gojek". */
 export function cleanMerchantName(raw: string | null | undefined): string | null {
   if (!raw) return null;
   let src = raw.trim();

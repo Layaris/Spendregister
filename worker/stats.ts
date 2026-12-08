@@ -10,8 +10,6 @@ import { civilToday, isDay, periodForecast, previousPeriod } from '../shared/tim
 
 export const statsApi = new Hono<AppEnv>();
 
-
-
 /** Riepilogo di un periodo: date locali YYYY-MM-DD, `to` escluso. I trasferimenti non contano. */
 statsApi.get('/', async (c) => {
   const from = c.req.query('from');
@@ -83,24 +81,23 @@ statsApi.get('/', async (c) => {
       add(incomeSum, g.category_id, g.total, g.count);
     }
   }
-  const byCategory = { results: [...catSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc) };
-  const bySub = { results: [...subSum].map(([category_id, v]) => ({ category_id, parent_id: category_id ? parentOf.get(category_id) ?? null : null, ...v })).sort(byDesc) };
-  const incomeByCategory = { results: [...incomeSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc) };
-  const byNature = { results: [...natureSum].map(([nature, v]) => ({ nature, total: v.total })) };
-  const byCard = { results: [...cardSum].map(([card, v]) => ({ card, ...v })).sort(byDesc) };
+  const byCategory = [...catSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc);
+  const bySub = [...subSum].map(([category_id, v]) => ({ category_id, parent_id: category_id ? parentOf.get(category_id) ?? null : null, ...v })).sort(byDesc);
+  const incomeByCategory = [...incomeSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc);
+  const byNature = [...natureSum].map(([nature, v]) => ({ nature, total: v.total }));
+  const byCard = [...cardSum].map(([card, v]) => ({ card, ...v })).sort(byDesc);
 
   // Previsione a fine periodo: media giornaliera finora, proiettata sui giorni rimanenti.
   const today = civilToday(c.req.query('today'));
-  const spent = totals?.spent ?? 0;
   const { totalDays, elapsed, spent_to_date, planned, forecast } = periodForecast(daily.results, from, to, today);
 
   return c.json({
-    from, to, spent, income: totals?.income ?? 0, count: totals?.count ?? 0,
+    from, to, spent: totals.spent, income: totals.income, count: totals.count,
     previous: { from: prevFrom, to: prevTo, spent: prev?.spent ?? 0, income: prev?.income ?? 0 },
     forecast, spent_to_date, planned, missing_fx: missing?.n ?? 0,
     missing_fx_by_type: { expense: missing?.e ?? 0, income: (missing?.n ?? 0) - (missing?.e ?? 0) }, days: { total: totalDays, elapsed },
-    by_category: byCategory.results, by_subcategory: bySub.results, income_by_category: incomeByCategory.results,
-    by_nature: byNature.results, by_merchant: byMerchant.results, by_card: byCard.results, daily: daily.results,
+    by_category: byCategory, by_subcategory: bySub, income_by_category: incomeByCategory,
+    by_nature: byNature, by_merchant: byMerchant.results, by_card: byCard, daily: daily.results,
   });
 });
 
@@ -132,12 +129,11 @@ statsApi.get('/balance', async (c) => {
     const rate = g.cur === g.acur && g.cur !== 'EUR' ? (await getEurRate(db, g.cur, new Date().toISOString().slice(0, 10)))?.eurPerUnit : null;
     now += rate ? Math.round(g.amount * rate) : g.eur;
   }
-  const all = { v: now };
   const { results } = await db
     .prepare(`SELECT substr(occurred_at, 1, 10) AS day, SUM(amount_eur) AS delta FROM transactions WHERE user_id = ?1 AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at >= ?2${inActive} GROUP BY day ORDER BY day`)
     .bind(u, range.start).all<{ day: string; delta: number }>();
   const after = results.reduce((sum, row) => sum + row.delta, 0);
-  return c.json({ series: balanceSeries(range, initial + (all?.v ?? 0) - after, results) });
+  return c.json({ series: balanceSeries(range, initial + now - after, results) });
 });
 
 /**

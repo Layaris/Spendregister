@@ -20,8 +20,8 @@ function stableCode(s: string): string {
 }
 
 /**
- * Come parseShortcutQueue, con il testo originale di ogni spesa (`raw`, per restituire al comando v8 quelle da tenere) e
- * i pezzi illeggibili (`broken`: segno giusto ma senza testo). Una spesa senza codice prende un codice stabile dal suo
+ * Le spese del file, ognuna con il suo testo originale (`raw`, per restituire al comando v8 quelle da tenere), e i pezzi
+ * illeggibili (`broken`: senza il segno o senza testo). Una spesa senza codice prende un codice stabile dal suo
  * testo, così i reinvii non la duplicano e il file non resta bloccato su di lei.
  */
 export function splitShortcutQueue(raw: string): { items: Array<QueuedCapture & { raw: string }>; broken: string[] } {
@@ -36,17 +36,4 @@ export function splitShortcutQueue(raw: string): { items: Array<QueuedCapture & 
     items.push({ ref: ref.slice(0, 80), posted_at: (lines[2] ?? '').trim() || null, title: (lines[3] ?? '').trim() || null, text, raw: chunk });
   }
   return { items, broken };
-}
-
-export function parseShortcutQueue(raw: string): QueuedCapture[] {
-  const out: QueuedCapture[] = [];
-  for (const chunk of raw.replace(/\r\n?/g, '\n').split(QUEUE_SEPARATOR)) {
-    const lines = chunk.replace(/^\n+/, '').split('\n');
-    if (lines[0]?.trim() !== QUEUE_MARK) continue;
-    const ref = (lines[1] ?? '').trim();
-    const text = lines.slice(4).join('\n').trim();
-    if (!ref || !text) continue;
-    out.push({ ref: ref.slice(0, 80), posted_at: (lines[2] ?? '').trim() || null, title: (lines[3] ?? '').trim() || null, text });
-  }
-  return out;
 }

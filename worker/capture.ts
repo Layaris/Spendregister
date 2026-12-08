@@ -73,10 +73,10 @@ export interface CaptureResult {
   hint?: string;
 }
 
-/** Dalla notifica al movimento: lettura, cambio, regole, doppioni. */
 /** Solo test: `failAfterInsert` fa fallire l'elaborazione dopo aver scritto il movimento (casi 190, 191). */
 export interface CaptureOptions { failAfterInsert?: boolean }
 
+/** Dalla notifica al movimento: lettura, cambio, regole, doppioni. */
 export async function processCapture(db: D1Database, userId: string, deviceId: string | null, payload: CapturePayload, existingCaptureId?: string,
   opts: CaptureOptions = {}): Promise<CaptureResult> {
   const p = { ...payload, title: payload.title ? String(payload.title).slice(0, 300) : null, app: payload.app ? String(payload.app).slice(0, 200) : guessAppFromTitle(payload.title) };
@@ -727,7 +727,6 @@ export async function markReceiptTwins(db: D1Database, userId: string): Promise<
 /** Gestione di telefoni, notifiche ricevute e lettori (richiede accesso). */
 export const captureAdminApi = new Hono<AppEnv>();
 
-/** Ultime richieste di un telefono (registro di diagnosi, al massimo 30). */
 /**
  * Spese rimaste nel file Ledgy-coda.txt di un comando v4/v5 già sostituito dalla v6: l'utente carica il file e le spese
  * si registrano come le avrebbe mandate il telefono, ognuna una volta sola grazie al suo codice (caso 229).
@@ -739,6 +738,7 @@ captureAdminApi.post('/devices/:id/queue-file', async (c) => {
   return c.json(r.json, r.status);
 });
 
+/** Ultime richieste di un telefono (registro di diagnosi, al massimo 30). */
 captureAdminApi.get('/devices/:id/log', async (c) => {
   const { results } = await c.env.DB.prepare(`SELECT at, path, version, content_type, bytes, sample, status, result FROM inbound_log
       WHERE device_id = ? AND user_id = ? ORDER BY id DESC LIMIT 30`).bind(c.req.param('id'), uid(c)).all();

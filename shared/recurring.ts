@@ -173,7 +173,6 @@ export const matchWindowDays = (period: Period, every = 1) => (period === 'week'
 /** Metà di un giro (3 giorni per le settimanali, 15 per le mensili): fin qui un pagamento in ritardo è ancora quello del giro. */
 export const halfPeriodDays = (period: Period, every = 1) => Math.floor(((period === 'week' ? 7 : period === 'month' ? 30 : 365) * every) / 2);
 
-
 /** Stesso abbonamento? Importo simile entro `tol` (nella valuta originale se è la stessa, altrimenti in euro). */
 export function similarAmount(o: { amount_eur: number; amount?: number; currency?: string; fx_missing?: number }, r: { amount_eur: number; amount: number | null; currency: string | null }, tol: number): boolean {
   if (r.currency && r.amount != null && o.currency === r.currency && o.amount != null) return Math.abs(Math.abs(o.amount) - Math.abs(r.amount)) <= Math.abs(r.amount) * tol;

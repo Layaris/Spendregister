@@ -8,12 +8,11 @@ import { replaceAutoTwin } from './recurring';
 import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type RuleInput } from '../shared/rules';
 import { getEurRate } from './fx';
 import { civilToday, normalizePostedAt } from '../shared/time';
-import { fxFeeEstimate, type CardFx } from './cards';
+import { fxFeeEstimate, learnSource, type CardFx } from './cards';
 import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
 import { seedCategory } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
-import { learnSource } from './cards';
 import { aiCategory, aiMessage, kindOf } from './ai';
 import { COUNTRY_FROM, COUNTRY_TO, isCountryCode } from '../shared/countries';
 import { countryFilter } from './places';
@@ -153,7 +152,6 @@ export async function defaultAccountId(db: D1Database, userId: string): Promise<
   return row?.id ?? null;
 }
 
-/** Categoria più usata in passato per lo stesso merchant (solo movimenti confermati). */
 /**
  * Categoria dall'ultima spesa confermata dello stesso negozio: se l'utente ha corretto la categoria,
  * dalla spesa successiva vale la correzione (è la più recente).
@@ -725,8 +723,7 @@ transactionsApi.put('/:id', async (c) => {
     }
   }
   try {
-    const res = await db.batch([ownUpdate, db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END'), ...legUpdates]);
-    void res;
+    await db.batch([ownUpdate, db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END'), ...legUpdates]);
   } catch (e) {
     if (/overflow/i.test(String(e))) throw new HttpError(409, 'Il movimento è cambiato nel frattempo: riaprilo e riprova');
     throw e;

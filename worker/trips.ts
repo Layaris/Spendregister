@@ -8,7 +8,6 @@ import { isDay } from '../shared/time';
 
 export const tripsApi = new Hono<AppEnv>();
 
-
 /** Condizione SQL "il movimento t fa parte del viaggio ?" (4 parametri: id del viaggio ripetuto). */
 export const IN_TRIP = `((t.occurred_at >= (SELECT start_date FROM trips WHERE id = ?1 AND user_id = t.user_id) AND t.occurred_at < (SELECT date(end_date, '+1 day') FROM trips WHERE id = ?1 AND user_id = t.user_id)
   AND t.id NOT IN (SELECT transaction_id FROM trip_items WHERE trip_id = ?1 AND mode = 'out'))

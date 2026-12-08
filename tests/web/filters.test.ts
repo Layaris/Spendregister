@@ -77,6 +77,5 @@ describe('moduli aperti mentre arriva il cambio (caso 286)', () => {
     u.setDisplayCurrency('SGD', 1 / 0.65); // arriva il cambio mentre il modulo è aperto
     expect(unit.currency).toBe('EUR');
     expect(u.unitToEur(1_000_000, unit)).toBe(1_000_000);
-    expect(u.fromDisplay(1_000_000)).toBe(650_000); // quello che succedeva prima
   });
 });

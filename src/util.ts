@@ -25,8 +25,6 @@ export const toDisplay = (milli: number) => Math.round(milli * display.perEur);
 /** Un importo in millesimi di euro, mostrato nella valuta scelta nelle Impostazioni. */
 export const eur = (milli: number, sign = false) => formatMoney(toDisplay(milli), display.currency, { sign });
 export const movementAmount = (t: MovementAmount) => maskAmount(formatMovementAmount(t, display.currency, display.perEur));
-/** Da un importo nella valuta di visualizzazione ai millesimi di euro. */
-export const fromDisplay = (milli: number) => Math.round(milli / display.perEur);
 /** Carattere più piccolo per gli importi lunghi, così stanno su una riga: base fino a 9 caratteri, poi scende. */
 export const fitSize = (text: string, base: number, min = Math.round(base * 0.6)) => Math.max(min, Math.min(base, Math.round(base * (10 / Math.max(text.length, 10)))));
 

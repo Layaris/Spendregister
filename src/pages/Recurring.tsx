@@ -49,7 +49,6 @@ export function subscriptionTest(confirmed: Confirmed[], rows: Tx[] = []): (t: T
   };
 }
 
-
 export function useRecurring(enabled = true) {
   const store = useStore();
   return useApi<RecurringData>(enabled ? `/recurring?today=${localDay()}` : null, [store.review_count]);

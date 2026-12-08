@@ -434,24 +434,6 @@ catalogApi.delete('/categories/:id', async (c) => {
   return c.json({ ok: true, moved_to: into });
 });
 
-/** Unisce una categoria in un'altra spostando tutti i movimenti. */
-catalogApi.post('/categories/:id/merge', async (c) => {
-  const b = await body<{ into?: string }>(c);
-  if (!b.into || typeof b.into !== 'string') bad('Categoria di destinazione mancante');
-  const id = c.req.param('id');
-  await checkOwned(c.env.DB, 'categories', id, uid(c));
-  const dest = await c.env.DB.prepare('SELECT parent_id FROM categories WHERE id = ? AND user_id = ?').bind(b.into, uid(c)).first<{ parent_id: string | null }>();
-  if (!dest) bad('Categoria non valida');
-  // In sé stessa la categoria si spegneva con tutti i suoi movimenti; in una sua sottocategoria quella diventava madre di sé stessa.
-  if (b.into === id || dest.parent_id === id) bad('Scegli una categoria diversa, fuori da questo gruppo');
-  await c.env.DB.batch([
-    c.env.DB.prepare('UPDATE transactions SET category_id = ? WHERE category_id = ? AND user_id = ?').bind(b.into, id, uid(c)),
-    c.env.DB.prepare('UPDATE categories SET parent_id = ? WHERE parent_id = ? AND user_id = ?').bind(b.into, id, uid(c)),
-    c.env.DB.prepare('UPDATE categories SET archived = 1 WHERE id = ? AND user_id = ?').bind(id, uid(c)),
-  ]);
-  return c.json({ ok: true });
-});
-
 // ---- Preferiti: movimenti che si ripetono, da riusare con un tap ----
 
 catalogApi.get('/favorites', async (c) => {

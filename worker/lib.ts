@@ -4,7 +4,6 @@ import { DEFAULT_TIMEZONE } from '../shared/time';
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
-  /** Vecchia password della versione a utente singolo: serve solo a collegare i dati esistenti a un account. */
   /** Solo per i test: tassi fissi, es. "IDR:0.00005,SGD:0.7". */
   FX_FIXED?: string;
   /** Solo per i test: indirizzi finti delle API dell'AI, JSON {"gemini": "…", "nanogpt": "…"}. */

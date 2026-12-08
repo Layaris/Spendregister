@@ -51,7 +51,6 @@ type Maps = { categories?: Record<string, string>; accounts?: Record<string, str
 
 export const backupApi = new Hono<AppEnv>();
 
-/** Una pagina di una tabella dell'account, in ordine di inserimento. */
 /**
  * Segno dell'ultima modifica dell'account (registro della copia sul telefono): l'app lo legge prima e dopo
  * l'esportazione e, se è cambiato, rilegge. Così un file non mescola righe prese prima e dopo una modifica fatta da un
@@ -64,6 +63,7 @@ backupApi.get('/stamp', async (c) => {
   return c.json({ stamp: r?.seq ?? 0 });
 });
 
+/** Una pagina di una tabella dell'account, in ordine di inserimento. */
 backupApi.get('/export', async (c) => {
   const table = c.req.query('table') ?? '';
   const cols = TABLES[table];

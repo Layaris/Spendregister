@@ -91,7 +91,6 @@ export const RETIRED: Record<string, string> = {
   cat_invest_savings: 'cat_invest', cat_invest_financial: 'cat_invest',
 };
 
-
 /** Regole predefinite "morbide" della versione 3: [id, nome, regex sul negozio, categoria, nome pulito, natura]. */
 function travel(list: Array<[string, string, string, string, string | null, Nat]>, base = 100, since = 3) {
   return list.map(([id, name, regex, cat, rename, nature], i) => ({

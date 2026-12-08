@@ -228,15 +228,17 @@ export const rejectedIds = (s: string | null | undefined): string[] => {
 };
 
 const shiftDay = (d: string, n: number) => new Date(Date.parse(`${d}T12:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
-/** Un pagamento conta per un abbonamento solo se ha un importo simile (casi 65, 66, 86: un acquisto diverso nello stesso negozio no). */
-
-/** Pagamenti (parti di una divisa sommate) di un negozio nei giorni indicati, tolti i doppioni e le rate di altri abbonamenti. */
+/**
+ * Pagamenti (parti di una divisa sommate) di un negozio nei giorni indicati, tolti i doppioni e le rate di altri abbonamenti.
+ * Niente LIKE con l'id della ricorrente: dopo due passaggi tra profili («rec_…~usr_…~usr_…») il modello supera i 50 byte
+ * che D1 accetta e la rata non si registrava più, in silenzio.
+ */
 async function paymentsNear(db: D1Database, userId: string, from: string, to: string, recId: string) {
   const { results } = await db.prepare(`SELECT ${OCC}, external_id FROM transactions INDEXED BY tx_user_occurred
       WHERE user_id = ? AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at >= ? AND occurred_at < ?
-        AND (external_id IS NULL OR external_id NOT LIKE 'rec:%' OR external_id LIKE ?
-          OR NOT EXISTS (SELECT 1 FROM recurring o WHERE o.user_id = ?1 AND o.id <> ?5 AND external_id LIKE 'rec:' || o.id || ':%'))`)
-    .bind(userId, from, to, `rec:${recId}:%`, recId).all<Occurrence & { group: string; external_id: string | null }>();
+        AND (external_id IS NULL OR instr(external_id, 'rec:') <> 1 OR instr(external_id, ?) = 1
+          OR NOT EXISTS (SELECT 1 FROM recurring o WHERE o.user_id = ?1 AND o.id <> ?5 AND instr(external_id, 'rec:' || o.id || ':') = 1))`)
+    .bind(userId, from, to, `rec:${recId}:`, recId).all<Occurrence & { group: string; external_id: string | null }>();
   return groupOccurrences(results);
 }
 
@@ -312,11 +314,6 @@ export async function runRecurring(env: Env): Promise<number> {
   return created;
 }
 
-/**
- * Arriva una spesa vera (notifica o a mano) di un negozio che Ledgy aveva già registrato da solo pochi giorni prima
- * o dopo: vale quella vera. Solo se è lo stesso abbonamento: stesso negozio e importo simile a quello della sua rata
- * (casi 65, 86); se la rata era stata divisa, si toglie tutta (caso 81). Se la vera non ha categoria, prende quella della ricorrente.
- */
 export interface TwinOptions {
   /** Categoria scelta dall'utente (inserimento a mano): vince sulla rata. Una categoria automatica no (caso 214). */
   chosenCategory?: boolean;
@@ -330,8 +327,9 @@ export interface TwinOptions {
 }
 
 /**
- * Spesa vera arrivata (notifica o a mano) per una rata che Ledgy aveva registrato da sola: la rata si toglie e la spesa
- * vera ne prende categoria e divisione. Tutto in un'unica scrittura: un errore a metà non lascia rata e spesa insieme
+ * Spesa vera arrivata (notifica o a mano) per una rata che Ledgy aveva registrato da sola pochi giorni prima o dopo: la
+ * rata si toglie e la spesa vera ne prende categoria e divisione. Solo se è lo stesso abbonamento: stesso negozio e
+ * importo simile a quello della sua rata (casi 65, 86); una rata divisa si toglie tutta (caso 81). Tutto in un'unica scrittura: un errore a metà non lascia rata e spesa insieme
  * né una divisione persa (casi 213, 214). Una copia (doppione) non sostituisce niente (caso 211); un pagamento su un altro
  * conto scelto, o con un'altra categoria scelta a mano, non è la rata (caso 219); senza cambio la spesa resta da rivedere (caso 215).
  */

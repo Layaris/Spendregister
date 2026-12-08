@@ -296,8 +296,6 @@ describe('revisione del 6 dic · valori non validi mandati all’API', () => {
       // Un gruppo sotto sé stesso, o un gruppo con sottocategorie sotto un altro: sparivano dalle scelte.
       ['PUT', `/api/categories/${o.cat_food}`, { parent_id: o.cat_food }],
       ['PUT', `/api/categories/${o.cat_food}`, { parent_id: o.cat_shop }],
-      ['POST', `/api/categories/${o.cat_food}/merge`, { into: o.cat_food }],
-      ['POST', `/api/categories/${o.cat_food}/merge`, { into: o.cat_food_bar }],
       // Una natura sconosciuta nella regola faceva rifiutare al database ogni spesa che la regola prendeva.
       ['POST', '/api/rules', rule('boh')],
       ['POST', '/api/rules', rule(null, null)],
@@ -419,6 +417,19 @@ describe('revisione dell’8 dic · categorie iniziali arrivate da un altro prof
     await c.post('/api/transactions', { amount: 2, currency: 'EUR', merchant: 'Commissione bancaria' });
     expect((await same(c, '/stats/fees?from=2000-01-01&to=2100-01-01')).fees).toBe(2000);
     expect((await same(c, `/insights?today=${local()}`)).alerts.map((a: any) => a.kind)).toContain('fees');
+  });
+
+  it('le rate automatiche passate da due profili (id con due suffissi) vengono ancora registrate alla loro data', async () => {
+    const a = await guest();
+    await rata(a, 'Palestra Due Profili', 30);
+    // Una seconda rata negli stessi giorni: registrandola si guardano le rate vicine, e lì serviva l'id lungo.
+    await rata(a, 'Rivista Due Profili', 9);
+    const [b, c] = [await guest(), await guest()];
+    await runRestore((await exportFile(a)) as any, (await exportFile(b)) as any, poster(b));
+    await runRestore((await exportFile(b)) as any, (await exportFile(c)) as any, poster(c));
+    expect((await subs(c))[0].id.split('~')).toHaveLength(3);
+    await cron();
+    expect((await live(c)).filter((t) => /Due Profili/.test(t.merchant)).map((t) => t.amount).sort((x, y) => x - y)).toEqual([-30_000, -9_000]);
   });
 });
 

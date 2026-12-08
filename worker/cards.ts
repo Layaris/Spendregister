@@ -90,12 +90,9 @@ cardsApi.post('/rename', async (c) => {
 // La notifica dice quanto hai pagato in rupie, non quanto ti ha addebitato la carta. Basta scriverlo una volta su una
 // spesa: confrontando con il cambio ufficiale di quel giorno si ricava il ricarico della carta e si stima per le altre.
 
-
 export async function cardFxAll(db: D1Database, u: string): Promise<CardFx[]> {
   return (await db.prepare('SELECT card, currency, markup_bp, sample_tx_id, sample_charged, updated_at FROM card_settings WHERE user_id = ?').bind(u).all<CardFx>()).results;
 }
-
-/** Costo del cambio stimato (millesimi di euro) di un movimento pagato con una carta di cui si conosce il ricarico. */
 
 /** Su una spesa: quanto ha addebitato la carta nella sua valuta → ricarico della carta. */
 cardsApi.post('/calibrate', async (c) => {
