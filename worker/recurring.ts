@@ -159,15 +159,28 @@ recurringApi.delete('/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+export const SAVED_COLS = 'id, merchant, period, every, status, auto_add, account_id, last_date, amount_eur, amount, currency, category_id, day, rejected_tx';
+
+/**
+ * Prossimo addebito di un abbonamento, con gli stessi pagamenti della pagina Abbonamenti (`recurringView`): stesso importo,
+ * conto della rata, niente «No». Il promemoria «Domani: …» prendeva l'ultima spesa qualsiasi con quel nome (una gift card,
+ * un altro conto) e arrivava il giorno sbagliato (audit dell'8 dic sera, A8).
+ */
+export async function nextChargeOf(db: D1Database, u: string, r: SavedRecurring, today: string, defaultAccount?: string | null) {
+  const occ = groupOccurrences((await db.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
+      WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
+    .bind(u, r.merchant, today).all<Occurrence & { group: string }>()).results);
+  const main = defaultAccount === undefined ? await defaultAccountId(db, u) : defaultAccount;
+  return recurringView([{ ...r, status: 'confirmed' }], [], occ, today, [], main).confirmed[0];
+}
+
 /** Stato di un negozio (per il dettaglio di un movimento). */
 recurringApi.get('/of/:merchant', async (c) => {
-  const r = await c.env.DB.prepare('SELECT id, merchant, period, every, status, auto_add, account_id, last_date, amount_eur, amount, currency, category_id, day FROM recurring WHERE user_id = ? AND lower(merchant) = lower(?)')
+  const r = await c.env.DB.prepare(`SELECT ${SAVED_COLS} FROM recurring WHERE user_id = ? AND lower(merchant) = lower(?)`)
     .bind(uid(c), c.req.param('merchant')).first<SavedRecurring>();
   if (!r) return c.json({ item: null });
   const today = civilToday(c.req.query('today'));
-  const view = recurringView([{ ...r, status: 'confirmed' }], [], groupOccurrences((await c.env.DB.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
-      WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
-    .bind(uid(c), r.merchant, today).all<Occurrence & { group: string }>()).results), today).confirmed[0];
+  const view = await nextChargeOf(c.env.DB, uid(c), r, today);
   return c.json({ item: { id: r.id, period: r.period, every: r.every, status: r.status, auto_add: !!r.auto_add, account_id: r.account_id, last_date: r.last_date, next_date: view.next_date } });
 });
 

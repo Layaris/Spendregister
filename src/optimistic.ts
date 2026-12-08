@@ -104,7 +104,8 @@ export function deleteTx(id: string): Change {
       const ids = new Set(gone.map((t) => t.id));
       for (const t of gone) txs.set(t.id, { ...t, deleted_at: now });
       if (row.split_group && !row.transfer_group) return;
-      for (const t of [...txs.values()]) if (t.duplicate_of && ids.has(t.duplicate_of) && t.deleted_at == null) txs.set(t.id, { ...t, duplicate_of: null, review_reason: ORPHAN });
+      // Come il server: si toglie solo «Possibile doppione», gli altri motivi restano (audit dell'8 dic sera, A10).
+      for (const t of [...txs.values()]) if (t.duplicate_of && ids.has(t.duplicate_of) && t.deleted_at == null) txs.set(t.id, { ...t, duplicate_of: null, review_reason: [...reasonList(t.review_reason).filter((r) => r !== DUPLICATE && r !== ORPHAN), ORPHAN].join(' · ') });
     },
   };
 }

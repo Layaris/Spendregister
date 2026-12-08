@@ -158,10 +158,11 @@ export class LocalDb {
     const utcToday = now.toISOString().slice(0, 10);
     switch (p) {
       case '/bootstrap': return this.bootstrap();
-      case '/transactions': return this.transactions(q);
-      case '/stats': return q.from && q.to ? this.stats(q.from, q.to, q.currency, civilToday(q.today, now), q.country) : undefined;
+      // Date illeggibili: risponde il server con 400, come fa per /stats e /stats/fees (audit dell'8 dic sera, A4 e A12).
+      case '/transactions': return (q.from && !isDay(q.from)) || (q.to && !isDay(q.to)) ? undefined : this.transactions(q);
+      case '/stats': return isDay(q.from) && isDay(q.to) ? this.stats(q.from, q.to, q.currency, civilToday(q.today, now), q.country) : undefined;
       case '/stats/balance': return this.balance(q, now);
-      case '/stats/fees': return q.from && q.to ? this.fees(q.from, q.to) : undefined;
+      case '/stats/fees': return isDay(q.from) && isDay(q.to) ? this.fees(q.from, q.to) : undefined;
       case '/stats/countries': return isDay(q.from) && isDay(q.to) ? this.countries(q.from, q.to) : undefined;
       case '/stats/place': return isDay(q.day) ? this.place(q.day) : undefined;
       case '/stats/months': return this.months(q, utcToday);
@@ -559,7 +560,7 @@ export class LocalDb {
         .sort((a, b) => cmp(b.occurred_at, a.occurred_at)).slice(0, 40).sort((a, b) => cmp(a.id, b.id));
       if (recent.length) {
         const yearAgo = shift(today, -365);
-        const pool = this.period(yearAgo, null).filter((x) => L(x) && x.type === 'expense' && x.merchant != null);
+        const pool = this.period(yearAgo, null).filter((x) => L(x) && x.type === 'expense' && x.merchant != null && !fxMissingRow(x));
         for (const r of recent) {
           const xs = pool.filter((x) => x.id !== r.id && x.occurred_at < r.occurred_at && nocaseEq(x.merchant, r.merchant));
           const n = xs.length;

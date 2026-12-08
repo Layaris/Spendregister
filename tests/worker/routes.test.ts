@@ -94,6 +94,96 @@ describe('valori del browser: 400 invece di dati sbagliati (confronto fra quattr
   });
 });
 
+describe('audit Opus medio dell’8 dic (sera)', () => {
+  // A4: con il filtro paese una data illeggibile arrivava a placeWindow e new Date(NaN) rispondeva 500.
+  it.each([['from', '?country=ID&from=abc'], ['to', '?country=ID&to=2026-02-31'], ['senza paese', '?from=boh']])('A4 GET /transactions con data non valida (%s) è 400', async (_n, qs) => {
+    const g = await guest();
+    expect((await g.get(`/transactions${qs}`)).status).toBe(400);
+  });
+  // A1: markReceiptTwins (unione dell'ospite, backup «Aggiungi») cercava le notifiche di ogni movimento senza indice:
+  // movimenti × notifiche righe lette (4.000 e 4.000: 8 s e decine di milioni di righe, oltre il limite di D1).
+  it('A1 i doppioni delle ricevute riunite si cercano con un indice, anche con migliaia di notifiche', async () => {
+    const { markReceiptTwins } = await import('../../worker/capture');
+    const g = await guest();
+    const u = g.boot.account?.id ?? (await g.get('/me')).json.id;
+    const N = 3000;
+    await g.db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+      INSERT INTO transactions (id, user_id, type, amount, currency, amount_eur, occurred_at, occurred_utc, source, status, created_at, updated_at)
+      SELECT 'tx' || i, ?1, 'expense', -1000, 'EUR', -1000, '2026-11-01 10:00', '2026-11-01T10:00:00Z', 'capture', 'confirmed', '2026-11-01T10:00:00Z', '2026-11-01T10:00:00Z' FROM n`).bind(u, N).run();
+    await g.db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+      INSERT INTO captures (id, user_id, received_at, text, hash, status, transaction_id)
+      SELECT 'cap' || i, ?1, '2026-11-01T10:00:' || printf('%02d', i % 60) || 'Z', 'x', CASE WHEN i IN (1, 2) THEN 'same' ELSE 'h' || i END, 'created', 'tx' || i FROM n`).bind(u, N).run();
+    const t0 = performance.now();
+    expect(await markReceiptTwins(g.db, u)).toBe(1);
+    expect(performance.now() - t0).toBeLessThan(1000);
+    expect((await g.db.prepare('SELECT duplicate_of FROM transactions WHERE id = ?').bind('tx2').first<{ duplicate_of: string }>())?.duplicate_of).toBe('tx1');
+  });
+  // A2: nell'anno dopo l'inizio il riporto iniziale non si vede (carry_base = 0) e «Ricalcola dall'inizio» lo rimandava a
+  // zero, perdendo quello salvato. Con lo stesso mese di inizio e senza riporto nella richiesta resta quello di prima.
+  it('A2 cambiare l’importo dello stesso budget con riporto non azzera il riporto salvato', async () => {
+    const g = await guest();
+    const carry = async () => (await g.db.prepare(`SELECT rollover_carry AS c FROM budgets WHERE category_id = '*'`).first<{ c: number }>())?.c;
+    expect((await g.put('/budgets', { category_id: '*', amount: 1_000_000, rollover_from: '2026-12', rollover_carry: 4_500_000 })).status).toBe(200);
+    expect((await g.put('/budgets', { category_id: '*', amount: 800_000, rollover_from: '2026-12' })).status).toBe(200);
+    expect(await carry()).toBe(4_500_000);
+    // Un mese di inizio nuovo senza riporto riparte da zero, come prima.
+    expect((await g.put('/budgets', { category_id: '*', amount: 800_000, rollover_from: '2027-01' })).status).toBe(200);
+    expect(await carry()).toBe(0);
+  });
+  // A8: promemoria «Domani: …» e dettaglio del movimento calcolano il prossimo addebito come la pagina Abbonamenti:
+  // un pagamento per cui hai risposto «No» (o una spesa diversa con lo stesso nome) non sposta la data.
+  it('A8 il prossimo addebito di un abbonamento ignora i pagamenti rifiutati, come la pagina', async () => {
+    const g = await guest();
+    const ids: string[] = [];
+    for (const d of ['2026-10-15', '2026-11-15', '2026-12-03']) {
+      const r = await g.post('/transactions', { amount: 10.99, currency: 'EUR', merchant: 'Spotify', occurred_at: `${d} 09:00` });
+      ids.push(r.json.id ?? r.json.transaction?.id);
+    }
+    const u = (await g.get('/me')).json.id;
+    await g.db.prepare(`INSERT INTO recurring (id, user_id, merchant, amount_eur, period, every, status, last_date, day, rejected_tx, created_at, updated_at)
+      VALUES ('rec1', ?, 'Spotify', -10990, 'month', 1, 'confirmed', '2026-11-15', 15, ?, '2026-11-15', '2026-11-15')`).bind(u, JSON.stringify([ids[2]])).run();
+    const page = (await g.get('/recurring?today=2026-12-08')).json.confirmed[0];
+    expect(page.next_date).toBe('2026-12-15');
+    expect((await g.get('/recurring/of/Spotify?today=2026-12-08')).json.item.next_date).toBe(page.next_date);
+  });
+  // A10: eliminare l'originale di un possibile doppione riscriveva tutti i motivi della copia: «Separatore ambiguo»
+  // spariva e «Conferma tutte» confermava un importo letto male. Ora si toglie solo il doppione.
+  it('A10 eliminare l’originale toglie solo il motivo «doppione» dalla copia', async () => {
+    const g = await guest();
+    const a = (await g.post('/transactions', { amount: 15, currency: 'EUR', merchant: 'Bar', category_id: g.expense[0] })).json;
+    const b = (await g.post('/transactions', { amount: 1500, currency: 'EUR', merchant: 'Bar', category_id: g.expense[0] })).json;
+    const ida = a.id ?? a.transaction?.id, idb = b.id ?? b.transaction?.id;
+    await g.db.prepare(`UPDATE transactions SET duplicate_of = ?, status = 'review', review_reason = 'Possibile doppione · Separatore ambiguo' WHERE id = ?`).bind(ida, idb).run();
+    expect((await g.del(`/transactions/${ida}`)).status).toBe(200);
+    const row = await g.db.prepare('SELECT review_reason AS r, duplicate_of AS d FROM transactions WHERE id = ?').bind(idb).first<{ r: string; d: string | null }>();
+    expect(row?.d).toBeNull();
+    // Stesso testo del ritocco sul telefono (src/optimistic.ts, deleteTx).
+    expect(row?.r).toBe('Separatore ambiguo · Il movimento di cui sembrava un doppione è stato eliminato');
+  });
+  // A5: una spesa senza cambio vale «sconosciuto», non 0 €: non abbassa la media del negozio per la «spesa insolita».
+  it('A5 la spesa insolita non conta le spese senza cambio nella media', async () => {
+    const g = await guest();
+    const day = (d: number) => new Date(Date.now() - d * 86400_000).toISOString().slice(0, 10);
+    for (const d of [40, 30]) expect((await g.post('/transactions', { amount: 20, currency: 'EUR', merchant: 'Bar Uno', occurred_at: `${day(d)} 10:00` })).status).toBe(201);
+    expect((await g.post('/transactions', { amount: 30, currency: 'SGD', merchant: 'Bar Uno', occurred_at: `${day(20)} 10:00` })).status).toBe(201);
+    const t = (await g.post('/transactions', { amount: 27, currency: 'EUR', merchant: 'Bar Uno', occurred_at: `${day(1)} 10:00` })).json;
+    const alerts = (await g.get(`/insights?today=${day(0)}`)).json.alerts;
+    expect(alerts.filter((a: any) => a.kind === 'unusual' && a.tx === (t.id ?? t.transaction?.id))).toHaveLength(0);
+  });
+  // A3: il prelievo ricostruiva i motivi da capo e perdeva separatore ambiguo, lettura incerta e regola «da controllare»:
+  // un importo letto male diventava un giroconto confermato fra due conti.
+  it('A3 un prelievo con il separatore ambiguo resta da rivedere su entrambi i lati', async () => {
+    const g = await guest();
+    const dev = (await g.post('/capture/devices', { name: 'Telefono', platform: 'android' })).json;
+    const path = new URL(dev.url).pathname.replace(/^\/api/, '');
+    const r = await g.post(path, { title: 'DBS', text: 'ATM cash withdrawal SGD 1.500 at DBS ORCHARD' });
+    expect(r.status).toBe(200);
+    const legs = (await g.get('/transactions?limit=10')).json.items.filter((t: any) => t.type === 'transfer');
+    expect(legs).toHaveLength(2);
+    for (const t of legs) { expect(t.status).toBe('review'); expect(t.review_reason).toContain('Separatore ambiguo'); }
+  });
+});
+
 describe('categoria del tipo giusto anche nelle divisioni e nelle ricorrenti (U06, U17)', () => {
   it('U06 una parte di una spesa divisa non va in una categoria di entrata', async () => {
     const g = await guest();

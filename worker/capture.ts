@@ -320,7 +320,13 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
     // Conto da cui si preleva: mai lo stesso contante in cui entrano i soldi (caso 52). Se non si sa, si chiede.
     const fallback = await defaultAccountId(db, userId);
     const from = learned && learned !== cash ? learned : fallback && fallback !== cash && !learned ? fallback : null;
-    const legReasons = [twin ? 'Possibile doppione' : null, from ? null : 'Scegli il conto da cui hai prelevato', conv ? null : 'Cambio non disponibile'].filter(Boolean) as string[];
+    // I motivi della lettura e delle regole valgono anche qui (audit dell'8 dic sera, A3): un importo letto male non
+    // diventa un giroconto confermato. La categoria no: un prelievo non ne ha. «Lettura incerta» nemmeno: vuol dire solo
+    // che manca il nome del negozio, che a un prelievo non serve.
+    const legReasons = [
+      wanted && !learned ? ARCHIVED_TARGET : null, twin ? 'Possibile doppione' : null, from ? null : 'Scegli il conto da cui hai prelevato',
+      parsed.ambiguous ? 'Separatore ambiguo' : null, conv ? null : 'Cambio non disponibile', rules.review ? 'Da controllare per regola' : null,
+    ].filter(Boolean) as string[];
     const group = newId('trf');
     const abs = Math.abs(amount);
     const absEur = conv ? Math.abs(conv.amount_eur) : 0;
@@ -716,13 +722,18 @@ inboundApi.post('/:token/ping', async (c) => {
  * possibile doppione del primo, come alla cattura: non conta nei saldi e si decide in Da rivedere (caso 329: −80 € due volte).
  */
 export async function markReceiptTwins(db: D1Database, userId: string): Promise<number> {
-  const first = `SELECT k1.transaction_id FROM captures k2 JOIN captures k1 ON k1.user_id = k2.user_id AND k1.hash = k2.hash AND k1.transaction_id <> k2.transaction_id
+  // Indici forzati (audit dell'8 dic sera, A1): da solo il pianificatore scorreva tutte le notifiche dell'account per
+  // ogni movimento (captures_user per l'ORDER BY). Si parte dalla notifica del movimento (captures_tx) e si cerca la
+  // gemella per impronta (captures_hash); e si guardano solo i movimenti la cui impronta compare più di una volta.
+  const first = `SELECT k1.transaction_id FROM captures k2 INDEXED BY captures_tx JOIN captures k1 INDEXED BY captures_hash ON k1.user_id = k2.user_id AND k1.hash = k2.hash AND k1.transaction_id <> k2.transaction_id
       AND (k1.received_at < k2.received_at OR (k1.received_at = k2.received_at AND k1.id < k2.id))
     JOIN transactions t1 ON t1.id = k1.transaction_id AND t1.user_id = k1.user_id AND t1.deleted_at IS NULL AND t1.duplicate_of IS NULL
     WHERE k2.user_id = ?1 AND k2.transaction_id = transactions.id ORDER BY k1.received_at, k1.id LIMIT 1`;
   const r = await db.prepare(`UPDATE transactions SET duplicate_of = (${first}), status = 'review',
       review_reason = CASE WHEN review_reason IS NULL OR review_reason = '' THEN ?2 WHEN instr(review_reason, ?2) > 0 THEN review_reason ELSE review_reason || ' · ' || ?2 END, updated_at = ?3
-    WHERE user_id = ?1 AND deleted_at IS NULL AND duplicate_of IS NULL AND type <> 'transfer' AND split_group IS NULL AND (${first}) IS NOT NULL RETURNING 1`)
+    WHERE user_id = ?1 AND id IN (SELECT k.transaction_id FROM captures k WHERE k.user_id = ?1 AND k.transaction_id IS NOT NULL
+        AND k.hash IN (SELECT hash FROM captures WHERE user_id = ?1 GROUP BY hash HAVING COUNT(*) > 1))
+      AND deleted_at IS NULL AND duplicate_of IS NULL AND type <> 'transfer' AND split_group IS NULL AND (${first}) IS NOT NULL RETURNING 1`)
     .bind(userId, DUPLICATE, nowIso()).all();
   return r.results.length;
 }

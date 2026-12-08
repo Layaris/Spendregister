@@ -204,7 +204,7 @@ export async function aiCategorizeLater(env: Env, userId: string, txId: string):
   const booked = await db.prepare('UPDATE transactions SET ai_tries = ai_tries + 1 WHERE id = ? AND user_id = ? AND ai_tries = 0 AND category_id IS NULL RETURNING 1')
     .bind(txId, userId).all();
   if (!booked.results.length) return;
-  const cap = t.capture_id ? await db.prepare('SELECT title, text FROM captures WHERE id = ?').bind(t.capture_id).first<{ title: string | null; text: string }>() : null;
+  const cap = t.capture_id ? await db.prepare('SELECT title, text FROM captures WHERE id = ? AND user_id = ?').bind(t.capture_id, userId).first<{ title: string | null; text: string }>() : null;
   let r: AiCategory | null = null;
   try {
     r = await aiCategory(env, userId, { merchant: t.merchant ?? t.merchant_raw, text: cap ? `${cap.title ?? ''} ${cap.text}` : null, amount_eur: t.amount_eur, currency: t.currency, kind: kindOf(t.type) });

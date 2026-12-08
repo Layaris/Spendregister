@@ -890,7 +890,6 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
   .periodbar { left: calc(50% + var(--side) / 2); bottom: 20px; }
   .padsheet, .composer { left: var(--side); }
   .composer { bottom: 0; padding-inline: max(24px, calc((100% - 760px) / 2 + 12px)); }
-  .modal-backdrop { left: var(--side); }
 
   /* Home: intestazione e invito in alto a tutta larghezza, poi le schede su due colonne nell'ordine scelto. */
   .home { display: block; columns: 2; column-gap: 18px; }

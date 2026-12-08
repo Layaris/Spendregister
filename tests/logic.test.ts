@@ -982,4 +982,10 @@ describe('copia sul telefono: stessi controlli del server (U19, U09)', () => {
     const db = new LocalDb({ cursor: 0, tables: {}, extras: { user_id: 'u', today: '2026-12-08', rates: {}, devices: [], settings: { timezone: 'Asia/Makassar' }, account: { email: null } } });
     expect((db.get(`/budgets?month=${month}&today=2026-12-08`) as { month: string }).month).toBe('2026-12');
   });
+  // A4/A12: con una data che non è un giorno la copia non risponde (decide il server, 400) invece di confrontare testi.
+  it.each(['/stats/fees?from=abc&to=2026-12-31', '/stats?from=2026-12-01&to=2026-02-31', '/transactions?country=ID&from=boh'])('copia sul telefono: %s va al server', async (path) => {
+    const { LocalDb } = await import('../shared/local');
+    const db = new LocalDb({ cursor: 0, tables: {}, extras: { user_id: 'u', today: '2026-12-08', rates: {}, devices: [], settings: { timezone: 'Asia/Makassar' }, account: { email: null } } });
+    expect(db.get(path)).toBeUndefined();
+  });
 });

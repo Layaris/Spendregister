@@ -86,7 +86,12 @@ budgetsApi.put('/', async (c) => {
     if (cat !== '*') bad('Il riporto vale solo per il budget totale');
     if (!isMonth(b.rollover_from)) bad('Mese di inizio non valido');
     from = b.rollover_from;
-    carry = b.rollover_carry == null ? 0 : Math.round(Number(b.rollover_carry));
+    // Senza riporto nella richiesta e con lo stesso mese di inizio resta quello salvato: nell'anno dopo l'inizio l'app
+    // non lo vede (carry_base = 0) e «Ricalcola dall'inizio» lo azzerava (audit dell'8 dic sera, A2).
+    const kept = b.rollover_carry === undefined
+      ? await db.prepare(`SELECT rollover_carry AS c FROM budgets WHERE user_id = ? AND category_id = '*' AND rollover_from = ?`).bind(u, from).first<{ c: number | null }>()
+      : null;
+    carry = b.rollover_carry == null ? Math.round(Number(kept?.c) || 0) : Math.round(Number(b.rollover_carry));
     if (!Number.isFinite(carry) || Math.abs(carry) > 1e15) bad('Riporto non valido');
   } else if (b.rollover_carry != null) bad('Il riporto iniziale vuole il mese di inizio');
   if (b.period != null && b.period !== 'month' && b.period !== 'year') bad('Periodo non valido: month o year');

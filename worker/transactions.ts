@@ -7,7 +7,7 @@ import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
 import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type RuleInput } from '../shared/rules';
 import { getEurRate } from './fx';
-import { civilToday, DEFAULT_TIMEZONE, isInstant, normalizePostedAt } from '../shared/time';
+import { civilToday, DEFAULT_TIMEZONE, isDay, isInstant, normalizePostedAt } from '../shared/time';
 import { fxFeeEstimate, learnSource, type CardFx } from './cards';
 import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
 import { seedCategory } from './seed';
@@ -86,6 +86,18 @@ export interface NewTx {
 export const FX_MISSING = 'Cambio non disponibile';
 export const DUPLICATE = 'Possibile doppione';
 export const PICK_SOURCE = 'Scegli il conto da cui hai prelevato';
+/** Motivo che resta alla copia quando si elimina l'originale di un possibile doppione. */
+export const ORPHAN = 'Il movimento di cui sembrava un doppione è stato eliminato';
+/**
+ * In SQL: i motivi di prima senza «Possibile doppione» (e senza un ORPHAN già presente), più ORPHAN. Gli altri motivi
+ * (separatore ambiguo, conto archiviato, conto da scegliere…) restano: prima la frase li sostituiva tutti e «Conferma
+ * tutte» confermava un importo letto male (audit dell'8 dic sera, A10).
+ */
+const orphanReason = (col = 'review_reason') => {
+  const strip = (x: string, what: string) => `replace(${x}, ' · ${what} · ', ' · ')`;
+  const rest = `trim(${strip(strip(`' · ' || COALESCE(${col}, '') || ' · '`, DUPLICATE), ORPHAN)}, ' ·')`;
+  return `CASE WHEN ${rest} = '' THEN '${ORPHAN}' ELSE ${rest} || ' · ${ORPHAN}' END`;
+};
 export const reasonList = (r: string | null | undefined) => (r ?? '').split(' · ').map((x) => x.trim()).filter(Boolean);
 /** Motivi che la scelta della categoria (o la conferma dell'utente) risolve. */
 export const AMBIGUOUS = 'Separatore ambiguo';
@@ -372,7 +384,9 @@ transactionsApi.get('/', async (c) => {
   // Senza cambio un importo non è zero: è sconosciuto (casi 24 e 25).
   const unknown = `(t.currency <> 'EUR' AND t.fx_rate IS NULL AND t.amount <> 0 AND t.amount_eur = 0${dcur && perEur ? ' AND t.currency <> ?' : ''})`;
   const unknownArgs: unknown[] = dcur && perEur ? [dcur] : [];
-  // from/to sono date locali (YYYY-MM-DD), to escluso.
+  // from/to sono date locali (YYYY-MM-DD), to escluso. Una data illeggibile è 400: col filtro paese finiva in
+  // placeWindow e new Date(NaN) rispondeva 500 (audit dell'8 dic sera, A4).
+  if ((q.from && !isDay(q.from)) || (q.to && !isDay(q.to))) bad('Data non valida');
   if (q.from) { where.push('t.occurred_at >= ?'); args.push(q.from); }
   if (q.to) { where.push('t.occurred_at < ?'); args.push(q.to); }
   if (q.status) { where.push('t.status = ?'); args.push(q.status); }
@@ -858,7 +872,7 @@ transactionsApi.post('/:id/ai', async (c) => {
   const userId = uid(c);
   const row = await c.env.DB.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ?').bind(c.req.param('id'), userId).first<TxRow>();
   if (!row) notFound();
-  const cap = row.capture_id ? await c.env.DB.prepare('SELECT title, text FROM captures WHERE id = ?').bind(row.capture_id).first<{ title: string | null; text: string }>() : null;
+  const cap = row.capture_id ? await c.env.DB.prepare('SELECT title, text FROM captures WHERE id = ? AND user_id = ?').bind(row.capture_id, userId).first<{ title: string | null; text: string }>() : null;
   let r;
   try {
     r = await aiCategory(c.env, userId, { merchant: row.merchant ?? row.merchant_raw, text: cap ? `${cap.title ?? ''} ${cap.text}` : row.note, amount_eur: row.amount_eur, currency: row.currency, kind: kindOf(row.type) });
@@ -908,7 +922,7 @@ transactionsApi.delete('/:id', async (c) => {
     await db.batch([
       db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(now, now, id, u),
       db.prepare(`UPDATE transactions SET duplicate_of = (${alive}),
-                  review_reason = CASE WHEN EXISTS (${alive}) THEN review_reason ELSE 'Il movimento di cui sembrava un doppione è stato eliminato' END,
+                  review_reason = CASE WHEN EXISTS (${alive}) THEN review_reason ELSE ${orphanReason()} END,
                   updated_at = ? WHERE user_id = ? AND deleted_at IS NULL
                   AND duplicate_of IN (SELECT id FROM transactions WHERE user_id = ? AND split_group = ? AND deleted_at IS NOT NULL)`)
         .bind(u, row.split_group, u, row.split_group, now, u, u, row.split_group),
@@ -924,9 +938,9 @@ transactionsApi.delete('/:id', async (c) => {
     // Chi era segnato come suo doppione non può più essere "unito" a lui: resta da rivedere come spesa a sé (caso 105).
     // Per un prelievo vale per entrambi i lati: la copia punta all'addebito anche se si elimina l'accredito (caso 195).
     row?.transfer_group
-      ? db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = 'Il movimento di cui sembrava un doppione è stato eliminato', updated_at = ?
+      ? db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = ${orphanReason()}, updated_at = ?
                 WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IN (SELECT id FROM transactions WHERE user_id = ? AND transfer_group = ?)`).bind(now, u, u, row.transfer_group)
-      : db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = 'Il movimento di cui sembrava un doppione è stato eliminato', updated_at = ?
+      : db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = ${orphanReason()}, updated_at = ?
                 WHERE user_id = ? AND duplicate_of = ? AND deleted_at IS NULL`).bind(now, u, id),
     db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(u, id),
   ]);

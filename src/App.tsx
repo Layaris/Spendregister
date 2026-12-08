@@ -232,7 +232,7 @@ function SideNav({ page }: { page: string }) {
   const item = ([href, icon, label, pages]: [string, string, string, string[]]) => (
     <a key={href} href={`#/${href}`} className="side-item" aria-current={pages.includes(page) ? 'page' : undefined}>
       <Icon name={icon} size={20} /><span className="grow">{label}</span>
-      {(href === 'movimenti' || href === 'rivedere') && review_count > 0 && <span className="side-badge" aria-label={`${review_count} da rivedere`}>{review_count}</span>}
+      {href === 'rivedere' && review_count > 0 && <span className="side-badge" aria-label={`${review_count} da rivedere`}>{review_count}</span>}
     </a>
   );
   return (

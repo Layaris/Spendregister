@@ -30,11 +30,13 @@ insightsApi.get('/', async (c) => {
     const feeCategory = await seedCategoryId(db, u, 'cat_fin_fees');
     const [unusual, dups, fees, budget] = await Promise.all([
       // Spesa insolita: almeno il doppio della media dello stesso negozio (con almeno 3 spese prima) e almeno 10 € in più.
+      // Le spese senza cambio sono importi sconosciuti, non 0 €: fuori dalla media e dal conteggio (audit dell'8 dic sera, A5).
       db.prepare(`WITH recent AS (SELECT t.id, t.merchant, -t.amount_eur AS amount, t.occurred_at FROM transactions t INDEXED BY tx_user_occurred
           WHERE ${LIVE} AND t.type = 'expense' AND t.merchant IS NOT NULL AND t.occurred_at >= ?2 ORDER BY t.occurred_at DESC LIMIT 40)
         SELECT r.id, r.merchant, r.amount, AVG(-x.amount_eur) AS avg, COUNT(x.id) AS n FROM recent r
         LEFT JOIN transactions x INDEXED BY tx_user_merchant ON x.user_id = ?1 AND x.merchant = r.merchant COLLATE NOCASE AND x.type = 'expense'
           AND x.deleted_at IS NULL AND x.duplicate_of IS NULL AND x.id <> r.id AND x.occurred_at < r.occurred_at AND x.occurred_at >= ?3
+          AND NOT (x.currency <> 'EUR' AND x.fx_rate IS NULL AND x.amount <> 0 AND x.amount_eur = 0)
         GROUP BY r.id`).bind(u, shift(today, -7), shift(today, -365)).all<{ id: string; merchant: string; amount: number; avg: number | null; n: number }>(),
       // Possibili doppioni: stesso importo e negozio a meno di un'ora di distanza, negli ultimi 14 giorni.
       // Si leggono solo i movimenti di quei giorni e si confrontano qui (un join sulla tabella intera leggeva tutto lo storico).

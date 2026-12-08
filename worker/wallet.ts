@@ -263,13 +263,16 @@ walletApi.post('/page', async (c) => {
       ? { amount_eur: amt.amount_eur, fx_rate: amt.currency === 'EUR' ? 1 : amt.fx_rate ?? (amt.amount ? amt.amount_eur / amt.amount : null), fx_date: occurred.slice(0, 10) as string | null }
       : await convertToEur(db, amt.amount, amt.currency, occurred);
     const cat = amt.type !== 'transfer' && r.category?.id ? categories[r.category.id] : undefined;
+    // Natura dalla categoria, come negli altri percorsi (audit dell'8 dic sera, A7: gli anni importati finivano in «Natura non assegnata»).
+    const chosen = cat && catKind.get(cat) === amt.type ? cat : null;
     const id = newId('tx');
     const merchant = r.counterParty?.trim().slice(0, 200) || null;
     stmts.push(db.prepare(`INSERT OR IGNORE INTO transactions (id, user_id, type, account_id, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc,
-        merchant_raw, merchant, note, category_id, source, status, review_reason, transfer_group, place, lat, lng, external_id, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'wallet', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        merchant_raw, merchant, note, category_id, nature, source, status, review_reason, transfer_group, place, lat, lng, external_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(c.nature, p.nature) FROM categories c LEFT JOIN categories p ON p.id = c.parent_id AND p.user_id = c.user_id
+          WHERE c.id = ? AND c.user_id = ?), 'wallet', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .bind(id, u, amt.type, acc && accOk.has(acc) ? acc : null, amt.amount, amt.currency, fx?.amount_eur ?? 0, fx?.fx_rate ?? null, fx?.fx_date ?? null,
-        occurred, new Date(r.recordDate).toISOString(), merchant, merchant, r.note?.trim().slice(0, 2000) || null, cat && catKind.get(cat) === amt.type ? cat : null,
+        occurred, new Date(r.recordDate).toISOString(), merchant, merchant, r.note?.trim().slice(0, 2000) || null, chosen, chosen, u,
         fx ? 'confirmed' : 'review', fx ? null : 'Cambio non disponibile', r.transfer?.transferId ?? null, r.place?.name ?? null,
         r.place?.latitude ?? null, r.place?.longitude ?? null, `wallet:${r.id}`, now, now));
     isTx.push(true);
