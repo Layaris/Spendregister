@@ -1393,7 +1393,7 @@ describe('import da Wallet (API ufficiale)', () => {
     const raw = await c.post('/api/import/wallet/prepare', { token: 'wallet-ok' });
     if (raw.status !== 200) throw new Error(JSON.stringify(raw));
     prep = raw.json;
-    expect(prep.total).toBe(249); // tutta la storia, non solo gli ultimi 3 mesi
+    expect(prep.total).toBe(250); // tutta la storia, non solo gli ultimi 3 mesi
     expect(prep.first).toBe('2024-01-01');
     expect(prep.accounts.map((a) => [a.name, a.currency, a.suggest])).toEqual([['Revolut EUR', 'EUR', 'new'], ['Contanti IDR', 'IDR', 'new']]);
     const s = catMap(prep);
@@ -1412,7 +1412,7 @@ describe('import da Wallet (API ufficiale)', () => {
     if (first.status !== 200) throw new Error('page ' + JSON.stringify(first));
     const sum = await run(c, 'wallet-ok', start.accounts, catMap(prep));
     sum.imported += first.json.imported; sum.already -= first.json.imported;
-    expect(sum).toMatchObject({ imported: 248, already: 0, skipped: 1 }); // quello annullato non entra
+    expect(sum).toMatchObject({ imported: 248, already: 0, skipped: 2 }); // quello annullato non entra; quello con la data illeggibile si salta senza fermare la pagina
     const items = (await c.get('/api/transactions?limit=500')).json.items as any[];
     const by = (m: string) => items.find((t) => t.merchant === m);
     expect(by('Warung Made')).toMatchObject({ amount: -150_000_000, currency: 'IDR', amount_eur: -8700, category_id: own.cat_food_restaurant,
@@ -1838,6 +1838,13 @@ describe('righe lette dal database (limite gratuito: 5 milioni al giorno per tut
     const r = await g.del(`/api/transactions/${made[20]}`);
     expect(r.status).toBe(200);
     expect(r.rows).toBeLessThan(20); // prima una riga per ogni movimento dell'account, a ogni eliminazione
+    expect(await count(g)).toBe(39);
+    // Lo stesso per i due lati di un prelievo: l'altro lato si trova con l'indice (prima più scorrimenti dell'account).
+    const atm = await g.post(await newDevice(g), { text: 'Cash withdrawal 1,000,000 IDR at ATM BCA' });
+    expect(await count(g)).toBe(41);
+    const gone = await g.del(`/api/transactions/${atm.json.transaction_id}`);
+    expect(gone.status).toBe(200);
+    expect(gone.rows).toBeLessThan(30);
     expect(await count(g)).toBe(39);
   });
   it('paesi: per sapere dove eri si leggono solo i giorni che servono (6 mesi prima e 2 settimane dopo)', async () => {

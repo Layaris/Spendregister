@@ -41,6 +41,8 @@ WALLET.records.push(
     transfer: { transferId: 'wt-1', type: 'paired' }, counterParty: null },
   { id: 'wr-tr-in', accountId: 'wa-cash', amount: { value: 1720000, currencyCode: 'IDR' }, convertedAmount: { value: 100, currencyCode: 'EUR' }, recordDate: '2026-10-06T08:00:00Z',
     recordType: 'income', transfer: { transferId: 'wt-1', type: 'paired' }, counterParty: null },
+  // Data illeggibile: si salta questa riga, la pagina va avanti.
+  { id: 'wr-nodate', accountId: 'wa-revolut', amount: { value: -1, currencyCode: 'EUR' }, recordDate: '2026-10-07T99:00:00Z', recordType: 'expense', category: cat('wc-rest'), counterParty: 'Senza data' },
   { id: 'wr-void', accountId: 'wa-revolut', amount: { value: -999, currencyCode: 'EUR' }, recordDate: '2026-10-07T08:00:00Z', recordType: 'expense', recordState: 'void', category: cat('wc-rest') },
   { id: 'wr-recent', accountId: 'wa-revolut', amount: { value: -12, currencyCode: 'EUR' }, recordDate: new Date(Date.now() - 2 * 86400_000).toISOString(), recordType: 'expense',
     category: cat('wc-rest'), counterParty: 'Recente' },

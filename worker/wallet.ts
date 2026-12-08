@@ -243,7 +243,8 @@ walletApi.post('/page', async (c) => {
     const reread = offset > 0 && i < OVERLAP;
     const acc = r.accountId ? accounts[r.accountId] : undefined;
 
-    if (skipWalletRecord(r) || acc === 'skip' || !r.amount || !r.recordDate) { skipped++; continue; }
+    // Una data che non si legge salta la riga, non l'intera pagina (prima `toISOString` falliva: errore del server).
+    if (skipWalletRecord(r) || acc === 'skip' || !r.amount || !r.recordDate || Number.isNaN(Date.parse(r.recordDate))) { skipped++; continue; }
     // Un conto di Wallet senza corrispondenza: la spesa non diventa "senza conto" in silenzio, si salta e si dice.
     if (r.accountId && !acc) { unmapped++; continue; }
     const occurred = zonedIso(new Date(r.recordDate), tz);
