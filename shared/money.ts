@@ -21,7 +21,7 @@ export const CURRENCY_TOKENS: Array<[string, string]> = [
   ['CA$', 'CAD'], ['C$', 'CAD'], ['MX$', 'MXN'], ['R$', 'BRL'], ['B$', 'BND'], ['E£', 'EGP'], ['S/', 'PEN'],
   ['Rp.', 'IDR'], ['Rp', 'IDR'], ['RM', 'MYR'], ['RMB', 'CNY'], ['Rs.', 'INR'], ['Rs', 'INR'], ['Dhs', 'AED'], ['Dh', 'AED'],
   ['د.إ', 'AED'], ['ر.س', 'SAR'], ['TL', 'TRY'], ['zł', 'PLN'], ['Kč', 'CZK'], ['Ft', 'HUF'], ['Ks', 'MMK'],
-  ['€', 'EUR'], ['£', 'GBP'], ['฿', 'THB'], ['₫', 'VND'], ['đ', 'VND'], ['₱', 'PHP'], ['¥', 'JPY'], ['円', 'JPY'], ['元', 'CNY'],
+  ['€', 'EUR'], ['£', 'GBP'], ['฿', 'THB'], ['₫', 'VND'], ['đ', 'VND'], ['₱', 'PHP'], ['¥', 'JPY'], ['￥', 'JPY'], ['円', 'JPY'], ['元', 'CNY'],
   ['₩', 'KRW'], ['원', 'KRW'], ['₹', 'INR'], ['₨', 'INR'], ['₺', 'TRY'], ['₽', 'RUB'], ['₴', 'UAH'], ['₪', 'ILS'], ['₦', 'NGN'],
   ['₸', 'KZT'], ['₾', 'GEL'], ['₼', 'AZN'], ['₡', 'CRC'], ['₲', 'PYG'], ['₭', 'LAK'], ['៛', 'KHR'], ['₮', 'MNT'], ['৳', 'BDT'],
   ['﷼', 'SAR'], ['$', 'USD'],

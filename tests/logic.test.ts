@@ -1066,6 +1066,11 @@ describe('audit Fable medio del 9 dic 2026', () => {
     ['F19 pengembalian dana', 'Pengembalian dana Rp 89.000 dari Shopee berhasil', ['income', 89000, 'IDR', 'Shopee']],
     ['F19 gaji dikreditkan', 'Gaji bulan Desember Rp 12.000.000 telah dikreditkan', ['income', 12000000, 'IDR', null]],
     ['F19 nome prima dei due punti', 'Pagamento ricevuto da Mario: 30,00 €', ['income', 30, 'EUR', 'Mario']],
+    // F20: notifiche in cinese di WeChat e Alipay: «￥» a tutta larghezza, yuan senza altre parole, «收入», «给».
+    ['F20 ￥ di WeChat', '微信支付\n支付成功：￥28.00，商户：瑞幸咖啡', ['expense', 28, 'CNY', '瑞幸咖啡']],
+    ['F20 给', '支付宝：你已成功付款128.00元给星巴克', ['expense', 128, 'CNY', '星巴克']],
+    // F21: «from your card … at X»: il negozio è dopo «at».
+    ['F21 your card', 'ADCB: AED 60.00 was debited from your card XXX1234 at ENOC 1055. Avl. Bal. AED 2,113.90', ['expense', 60, 'AED', 'ENOC 1055']],
     // F18: parole che non sono il negozio.
     ['F18 «di cui»', 'Hai pagato 12,00 € (di cui 2,00 € di mancia) presso Ristorante Roma', ['expense', 12, 'EUR', 'Ristorante Roma']],
     ['F18 saldo in fondo', 'Pembayaran Rp 35.000 berhasil. Saldo: Rp 1.215.000', ['expense', 35000, 'IDR', null]],
@@ -1073,6 +1078,14 @@ describe('audit Fable medio del 9 dic 2026', () => {
     ['F10 controllo: cashback dentro un pagamento', 'Card payment 12.00 USD at Shop\nCashback: $0.04', ['expense', 12, 'USD', 'Shop']],
   ])('lettura generica: %s', (_n, text, want) => {
     expect(read(text)).toEqual(want);
+  });
+
+  it.each([
+    ['yuan dal testo cinese', '退款成功：¥45.00已退回你的零钱', ['income', 45, 'CNY']],
+    ['收入 è un’entrata', '您尾号8899的储蓄卡12月9日收入人民币5,000.00元，余额6,024.55元。', ['income', 5000, 'CNY']],
+    ['controllo: yen in giapponese', 'お支払い ¥1,200 ファミリーマート', ['expense', 1200, 'JPY']],
+  ])('F20 verso e valuta in cinese: %s', (_n, text, want) => {
+    expect(read(text)?.slice(0, 3)).toEqual(want);
   });
 
   // F11: promemoria e pubblicità con un importo non sono pagamenti.

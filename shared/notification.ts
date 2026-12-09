@@ -60,7 +60,7 @@ const PAYMENT_WORDS =
   /\b(card payment|payment|paid|purchase|spent|charged|debit(?:ed)?|pagamento|pagato|acquisto|addebit|speso|pembayaran|bayar|transaksi|compra|pago|paiement|zahlung)\b/i;
 
 // Accrediti e rimborsi in cinese (WeChat, Alipay): senza confini di parola (caso 113).
-const INCOME_CJK = /(退款|到账|收款|已收|退回|入账)/;
+const INCOME_CJK = /(退款|到账|收款|已收|退回|入账|收入|收到了)/;
 
 const LOGIN_HINT = /\b(?:silakan\s+)?(?:masuk|login|log in|sign in|accedi)\s+(?:ke|di|to|into|all['’]|nell['’])\s*(?:dalam\s+)?(?:aplikasi|app|akun|account|applicazione)\b/gi;
 
@@ -129,7 +129,7 @@ const STATUS_TAIL = /(?:\s+(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|s
 
 // Nemmeno il numero del conto («ke rekening 1234567890 a.n. KADEK»: il nome è dopo «a.n.») né l'inizio di una frase
 // inglese con l'articolo («A transaction of SGD 5.60 … at 7-ELEVEN»).
-const NOT_A_NAME = /^(?:cui\b|(?:no\.?\s*)?(?:rekening|rek\.?|account|acct|a\/c|conto|iban)\s+[\d*x-]{4,}|[A-Za-z]{2,10}\s+\d{8,}\b|(?:transaction|payment|purchase|charge|refund|transfer|withdrawal)\s+of\b)/i;
+const NOT_A_NAME = /^(?:cui\b|(?:your|my)\s+(?:card|account)\b|(?:no\.?\s*)?(?:rekening|rek\.?|account|acct|a\/c|conto|iban)\s+[\d*x-]{4,}|[A-Za-z]{2,10}\s+\d{8,}\b|(?:transaction|payment|purchase|charge|refund|transfer|withdrawal)\s+of\b)/i;
 
 // Data e ora in fondo al nome («GRAMEDIA 09/12/26 14:32», «AMAZON MKTP IT in data 09/12/2026»).
 const DATE_TAIL = /\s+(?:in data|del|on)?\s*\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?(?:\s+\d{1,2}[:.]\d{2})?$/i;
@@ -155,7 +155,8 @@ function findMerchant(text: string): { name: string; start: number } | null {
 }
 
 // «商户：天河便利店» (ricevute cinesi con etichette).
-const MERCHANT_CJK = /(?:商户名称|商户|商家|收款方)\s*[:：]\s*([^。\n，,;；]+)/;
+// Anche senza i due punti («商户名称 北京三快») e dopo «给» («付款128.00元给星巴克», pagato a).
+const MERCHANT_CJK = /(?:(?:商户名称|商户|商家|收款方)(?:\s*[:：]\s*|[ \t]+)|[元\d]给)([^。\n，,;；]+)/;
 
 // Parole di servizio da togliere quando il nome del negozio si ricava da ciò che resta sulla riga dell'importo.
 const FILLER = new Set(('you paid spent payment purchase card debit credit transaction successful success completed approved charged ' +
@@ -205,13 +206,14 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   candidates.sort((a, b) => a.index - b.index);
   // Simbolo ambiguo seguito dal codice ISO ("¥28.50 CNY"): vale il codice (caso 112). Il solo ¥ nelle notifiche di
   // WeChat e Alipay è yuan.
-  const chinese = /weixin|wechat|alipay|微信|支付宝|人民币|元/i.test(text);
+  // Anche un testo in cinese senza quelle parole («退款成功：¥45.00»): caratteri han e niente kana giapponesi.
+  const chinese = /weixin|wechat|alipay|微信|支付宝|人民币|元/i.test(text) || (/[\u4e00-\u9fff]/.test(text) && !/[\u3040-\u30ff]/.test(text));
   for (const c of candidates) {
     const iso = text.slice(c.end).match(/^\s?([A-Z]{3})(?![A-Za-z])/);
     const code = iso ? currencyFromToken(iso[1]) : null;
     const symbol = !/^[A-Z]{3}$/i.test(c.tok.trim());
     if (symbol && code) c.cur = code;
-    else if (c.cur === 'JPY' && c.tok.includes('¥') && chinese) c.cur = 'CNY';
+    else if (c.cur === 'JPY' && /[¥￥]/.test(c.tok) && chinese) c.cur = 'CNY';
   }
   // Saldo disponibile, cashback e simili non sono l'importo dell'operazione (caso 111).
   const before = (i: number) => text.slice(Math.max(0, i - 40), i + (text.slice(i).match(/^[^\d]*/)?.[0].length ?? 0));
