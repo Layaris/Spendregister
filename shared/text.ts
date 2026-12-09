@@ -3,10 +3,12 @@
 // accentate delle lingue latine, con la stessa regola nei due posti.
 const UPPER = 'ÀÁÂÃÄÅÈÉÊËÌÍÎÏÒÓÔÕÖÙÚÛÜÇÑÝ';
 const LOWER = 'àáâãäåèéêëìíîïòóôõöùúûüçñý';
+// Costruita una volta: la ricerca sulla copia del telefono piega cinque campi per ogni movimento a ogni lettera scritta.
+const UPPER_RE = new RegExp(`[${UPPER}]`, 'g');
 
 /** Minuscole per la ricerca: ASCII e lettere accentate maiuscole. */
 export function foldSearch(s: string): string {
-  return s.replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(new RegExp(`[${UPPER}]`, 'g'), (c) => LOWER[UPPER.indexOf(c)]);
+  return s.replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(UPPER_RE, (c) => LOWER[UPPER.indexOf(c)]);
 }
 
 /**
