@@ -116,7 +116,7 @@ export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL
 // «kepada» (a) e «a.n.»/«atas nama» (intestato a) in indonesiano; il nome finisce prima del mezzo di pagamento
 // («pakai GoPay», «menggunakan Kartu Debit», «sul conto *9012») e della data («tgl 09/12»); un punto chiude il nome solo
 // a fine frase («Netflix.com», «APPLE.COM/BILL» restano interi).
-const MERCHANT_PREP = 'a favore di|c\\/o|verso|a|at|to|presso|da|di|ke|kepada|pada|from|merchant:?|a\\.n\\.?|a\\/n|atas nama';
+const MERCHANT_PREP = 'a favore di|c\\/o|verso|al|alla|allo|a|at|to|presso|da|di|ke|kepada|pada|from|merchant:?|a\\.n\\.?|a\\/n|atas nama';
 const MERCHANT_RE = new RegExp(
   `(?:\\b(?:${MERCHANT_PREP})\\s+)([A-Za-z0-9*][^\\n,;]*?)(?=\\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|tgl|pada|alle|pakai|menggunakan|melalui|sul(?:la)?\\s+(?:conto|carta)|at\\s+\\d)\\b|[,;\\n]|\\.(?:\\s|$)|$)`, 'i');
 // «dari» (da, in indonesiano) introduce chi manda («+Rp 50.000 dari BUDI», U11), ma nei pagamenti è il conto di partenza
@@ -129,7 +129,7 @@ const STATUS_TAIL = /(?:\s+(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|s
 
 // Nemmeno il numero del conto («ke rekening 1234567890 a.n. KADEK»: il nome è dopo «a.n.») né l'inizio di una frase
 // inglese con l'articolo («A transaction of SGD 5.60 … at 7-ELEVEN»).
-const NOT_A_NAME = /^(?:(?:no\.?\s*)?(?:rekening|rek\.?|account|acct|a\/c|conto|iban)\s+[\d*x-]{4,}|[A-Za-z]{2,10}\s+\d{8,}\b|(?:transaction|payment|purchase|charge|refund|transfer|withdrawal)\s+of\b)/i;
+const NOT_A_NAME = /^(?:cui\b|(?:no\.?\s*)?(?:rekening|rek\.?|account|acct|a\/c|conto|iban)\s+[\d*x-]{4,}|[A-Za-z]{2,10}\s+\d{8,}\b|(?:transaction|payment|purchase|charge|refund|transfer|withdrawal)\s+of\b)/i;
 
 // Data e ora in fondo al nome («GRAMEDIA 09/12/26 14:32», «AMAZON MKTP IT in data 09/12/2026»).
 const DATE_TAIL = /\s+(?:in data|del|on)?\s*\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?(?:\s+\d{1,2}[:.]\d{2})?$/i;
@@ -140,7 +140,9 @@ function findMerchant(text: string): { name: string; start: number } | null {
     const re = new RegExp(source.source, 'gi');
     for (let m = re.exec(text); m; m = re.exec(text)) {
       const start = m.index + m[0].length - m[1].length;
-      if (AMOUNT_NAME.test(m[1].trim()) || NOT_A_NAME.test(m[1].trim())) {
+      // Una parentesi chiusa e mai aperta: il nome è partito da dentro un inciso («(di cui 2,00 € di mancia) presso …»).
+      const inAside = m[1].includes(')') && !m[1].includes('(');
+      if (AMOUNT_NAME.test(m[1].trim()) || NOT_A_NAME.test(m[1].trim()) || inAside) {
         // Le preposizioni dentro il pezzo scartato («di 12 EUR presso BAR») restano da provare.
         re.lastIndex = start + 1;
         continue;
@@ -161,7 +163,7 @@ const FILLER = new Set(('you paid spent payment purchase card debit credit trans
   'anda membayar pembayaran transaksi berhasil sukses kartu bayar ' +
   'has pagado pago compra tarjeta vous avez payé paiement achat carte sie haben bezahlt zahlung kauf karte ' +
   'a at to for per di da ke ke: with con on via il la lo le the of de en sur bei an mit oleh untuk ok in at: from your tua il tuo ' +
-  'amount importo jumlah total totale sebesar rp cashback visa mastercard maestro amex sent').split(/\s+/));
+  'amount importo jumlah total totale sebesar rp cashback visa mastercard maestro amex sent saldo balance bal trx').split(/\s+/));
 
 /** Ciò che resta sulla riga dell'importo, se sembra un nome: "50 AED restaurant" → "restaurant". */
 function merchantFromLine(text: string, start: number, end: number): string | null {
@@ -224,8 +226,15 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   const TOTAL = /(totale|total|addebitat[oa]?|charged|importo pagato|amount paid|you paid|hai pagato|dibayar|消费金额|支付金额|付款金额|交易金额|实付金额|实付)[^\d\n]{0,30}$/i;
   const totals = candidates.filter((c) => TOTAL.test(text.slice(Math.max(0, c.index - 45), c.index + (text.slice(c.index).match(/^[^\d]*/)?.[0].length ?? 0))) && !notAmount(c.index));
   if (totals.length && candidates.length > 1) candidates.splice(0, candidates.length, ...totals, ...candidates.filter((c) => !totals.includes(c)));
+  // Una notifica che comincia con «Cashback <importo>» parla del cashback: l'acquisto citato dopo («dari pembayaran
+  // Rp 50.000 di …») ha già avuto la sua notifica e non va registrato un'altra volta.
+  const first = candidates[0];
+  if (first && /^\s*cashback\b[^\d]{0,12}$/i.test(text.slice(0, first.start))) {
+    const parsed = parseAmount(first.num.trim(), first.cur);
+    if (parsed && parsed.value > 0) best = { cur: first.cur, parsed, index: first.index, start: first.start, end: first.end };
+  }
   // Prima gli importi che non sono saldi o cashback; se c'è solo quello (es. "Cashback 2.50 USD credited") vale lui.
-  for (const pass of [true, false]) {
+  for (const pass of best ? [] : [true, false]) {
     for (const c of candidates) {
       if (pass ? notAmount(c.index) : isBalance(c.index)) continue;
       const parsed = parseAmount(c.num.trim(), c.cur);

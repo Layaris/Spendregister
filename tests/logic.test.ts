@@ -1060,6 +1060,11 @@ describe('audit Fable medio del 9 dic 2026', () => {
     ['F9 a transaction of', 'DBS: A transaction of SGD 5.60 was made with your DBS card ending 7788 on 09 Dec at 7-ELEVEN.', ['expense', 5.6, 'SGD', '7-ELEVEN']],
     // F10: un cashback che cita l'acquisto («dari transaksi di …») è un'entrata.
     ['F10 cashback da un acquisto', 'Cashback Rp 5.000 dari transaksi di Indomaret', ['income', 5000, 'IDR', 'Indomaret']],
+    ['F10 cashback con l’importo dell’acquisto', 'Cashback Rp 2.500 dari pembayaran Rp 50.000 di Alfamart', ['income', 2500, 'IDR', 'Alfamart']],
+    // F18: parole che non sono il negozio.
+    ['F18 «di cui»', 'Hai pagato 12,00 € (di cui 2,00 € di mancia) presso Ristorante Roma', ['expense', 12, 'EUR', 'Ristorante Roma']],
+    ['F18 saldo in fondo', 'Pembayaran Rp 35.000 berhasil. Saldo: Rp 1.215.000', ['expense', 35000, 'IDR', null]],
+    ['F18 «al»', 'Speso 5 euro al Bar Italia', ['expense', 5, 'EUR', 'Bar Italia']],
     ['F10 controllo: cashback dentro un pagamento', 'Card payment 12.00 USD at Shop\nCashback: $0.04', ['expense', 12, 'USD', 'Shop']],
   ])('lettura generica: %s', (_n, text, want) => {
     expect(read(text)).toEqual(want);
