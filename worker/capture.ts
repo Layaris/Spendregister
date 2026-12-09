@@ -317,8 +317,9 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   // Non è una spesa: la spesa vera arriva quando si pagano i contanti. Si spegne in Funzioni (atm_transfer).
   if (parsed.direction !== 'income' && isSeed(category, 'cat_fin_atm') && (await accountInfo(db, userId)).features.atm_transfer) {
     const cash = await cashAccountFor(db, userId, parsed.currency);
-    const wanted = rules.account_id ?? source?.account_id ?? null;
-    const learned = await activeAccount(db, userId, wanted);
+    // Lo stesso conto imparato (e la stessa lettura) di poco sopra: non si richiede al database una seconda volta.
+    const wanted = wantedAccount;
+    const learned = chosenAccount;
     // Conto da cui si preleva: mai lo stesso contante in cui entrano i soldi (caso 52). Se non si sa, si chiede.
     const fallback = await defaultAccountId(db, userId);
     const from = learned && learned !== cash ? learned : fallback && fallback !== cash && !learned ? fallback : null;
@@ -380,17 +381,16 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
 
 /** Il conto contanti di una valuta (tipo "cash"); se manca si crea "Contanti IDR", "Contanti USD"… */
 async function cashAccountFor(db: D1Database, userId: string, currency: string): Promise<string> {
-  const row = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND type = 'cash' AND currency = ? AND archived = 0 ORDER BY position, created_at LIMIT 1")
+  const find = () => db.prepare("SELECT id FROM accounts WHERE user_id = ? AND type = 'cash' AND currency = ? AND archived = 0 ORDER BY position, created_at LIMIT 1")
     .bind(userId, currency).first<{ id: string }>();
+  const row = await find();
   if (row) return row.id;
   // Creato solo se manca ancora, in un'unica istruzione: due primi prelievi in parallelo non creano due portafogli (caso 237).
   await db.prepare(`INSERT INTO accounts (id, user_id, name, type, currency, initial_balance, position, created_at)
       SELECT ?, ?, ?, 'cash', ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM accounts WHERE user_id = ?), ?
       WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE user_id = ? AND type = 'cash' AND currency = ? AND archived = 0)`)
     .bind(newId('acc'), userId, `Contanti ${currency}`, currency, userId, nowIso(), userId, currency).run();
-  const made = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND type = 'cash' AND currency = ? AND archived = 0 ORDER BY position, created_at LIMIT 1")
-    .bind(userId, currency).first<{ id: string }>();
-  return made!.id;
+  return (await find())!.id;
 }
 
 /** Ingresso pubblico per i telefoni: /api/in/<token>. Accetta JSON o testo semplice. */
