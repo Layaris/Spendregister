@@ -4,18 +4,24 @@ import { balanceRange, balanceSeries } from '../shared/balance';
 import { getEurRate } from './fx';
 import { seedCategoryId } from './seed';
 import { cardFxAll, fxFeeEstimate } from './cards';
-import { bad, fxMissingSql, intBetween, uid, type AppEnv } from './lib';
+import { bad, fxMissingSql, intBetween, uid, type AppContext, type AppEnv } from './lib';
 import { countriesView, isCountryCode, placeView } from '../shared/countries';
 import { countryFilter, loadPlaces } from './places';
 import { civilToday, isDay, periodForecast, previousPeriod, shiftDay } from '../shared/time';
 
 export const statsApi = new Hono<AppEnv>();
 
-/** Riepilogo di un periodo: date locali YYYY-MM-DD, `to` escluso. I trasferimenti non contano. */
-statsApi.get('/', async (c) => {
+/** Il periodo della richiesta: `from` incluso e `to` escluso, due giorni veri (altrimenti 400). */
+function period(c: AppContext): { from: string; to: string } {
   const from = c.req.query('from');
   const to = c.req.query('to');
   if (!isDay(from) || !isDay(to)) bad('Servono from e to');
+  return { from, to };
+}
+
+/** Riepilogo di un periodo: date locali YYYY-MM-DD, `to` escluso. I trasferimenti non contano. */
+statsApi.get('/', async (c) => {
+  const { from, to } = period(c);
   const db = c.env.DB;
   const u = uid(c);
   // Solo le spese in una valuta (`currency=THB`, app di prima) o in un paese (`country=TH`: dove eri quel giorno,
@@ -150,9 +156,7 @@ statsApi.get('/balance', async (c) => {
  * calcolare: le notifiche dicono quanto hai pagato in valuta, non quanto ti ha addebitato la banca in euro.
  */
 statsApi.get('/fees', async (c) => {
-  const from = c.req.query('from');
-  const to = c.req.query('to');
-  if (!isDay(from) || !isDay(to)) bad('Servono from e to');
+  const { from, to } = period(c);
   const u = uid(c);
   const [fees, atm] = await Promise.all([seedCategoryId(c.env.DB, u, 'cat_fin_fees'), seedCategoryId(c.env.DB, u, 'cat_fin_atm')]);
   const [{ results: rows }, cardsFx] = await Promise.all([
@@ -193,9 +197,7 @@ statsApi.get('/fees', async (c) => {
  * "Casa" è il paese con più giorni di spesa negli ultimi 6 mesi: i suoi giorni non sono soggiorni.
  */
 statsApi.get('/countries', async (c) => {
-  const from = c.req.query('from');
-  const to = c.req.query('to');
-  if (!isDay(from) || !isDay(to)) bad('Servono from e to');
+  const { from, to } = period(c);
   const { rows, trips } = await loadPlaces(c.env.DB, uid(c), from, to);
   return c.json(countriesView(rows, trips, from, to));
 });
