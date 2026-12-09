@@ -655,7 +655,7 @@ export class LocalDb {
     const occ = (t: Row) => ({
       id: t.id, source: t.source,
       merchant: t.merchant, day: t.occurred_at.slice(0, 10), amount_eur: t.amount_eur, category_id: t.category_id, amount: t.amount, currency: t.currency,
-      account_id: t.account_id, group: t.split_group ?? t.id, fx_missing: t.fx_rate == null && t.currency !== 'EUR' && t.amount !== 0 && !t.amount_eur ? 1 : 0,
+      account_id: t.account_id, group: t.split_group ?? t.id, fx_missing: fxMissingRow(t) ? 1 : 0,
     });
     const rows = this.period(since, null).filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end).map(occ);
     const confirmedNames = saved.filter((r) => r.status === 'confirmed').map((r) => r.merchant);
