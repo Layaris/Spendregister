@@ -101,6 +101,15 @@ export function parseJson<T>(s: string | null | undefined, fallback: T): T {
   }
 }
 
+/**
+ * In SQL: movimento senza cambio (né tasso né controvalore), la stessa condizione di `fxMissing` in shared/review.ts.
+ * `alias` è il nome della tabella nella query («t», «x»), se serve.
+ */
+export const fxMissingSql = (alias = ''): string => {
+  const p = alias ? `${alias}.` : '';
+  return `${p}currency <> 'EUR' AND ${p}fx_rate IS NULL AND ${p}amount <> 0 AND ${p}amount_eur = 0`;
+};
+
 /** Esegue più istruzioni in blocchi, nel limite di D1 per batch. */
 export async function runBatch(db: D1Database, stmts: D1PreparedStatement[], size = 50): Promise<void> {
   for (let i = 0; i < stmts.length; i += size) await db.batch(stmts.slice(i, i + size));
