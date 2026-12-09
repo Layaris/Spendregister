@@ -59,8 +59,8 @@ const fold = foldSearch;
  * `= … COLLATE NOCASE` di SQLite, usato dal server per i negozi di «spesa insolita» e delle ricorrenti: solo le lettere
  * A-Z diventano minuscole, «CAFFÈ» e «Caffè» restano diversi (U09: la copia li univa e le risposte cambiavano).
  */
-export const nocaseEq = (a: string | null | undefined, b: string | null | undefined) =>
-  a != null && b != null && a.replace(/[A-Z]/g, (c) => c.toLowerCase()) === b.replace(/[A-Z]/g, (c) => c.toLowerCase());
+const nocaseKey = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+export const nocaseEq = (a: string | null | undefined, b: string | null | undefined) => a != null && b != null && nocaseKey(a) === nocaseKey(b);
 const plusDay = (day: string) => shiftDay(day, 1);
 const parseJson = <T>(s: unknown, fallback: T): T => {
   if (typeof s !== 'string' || !s) return fallback;
@@ -554,8 +554,11 @@ export class LocalDb {
       if (recent.length) {
         const yearAgo = shiftDay(today, -365);
         const pool = this.period(yearAgo, null).filter((x) => L(x) && x.type === 'expense' && x.merchant != null && !fxMissingRow(x));
+        // Il nome di ogni negozio si piega una volta sola, non a ogni confronto (40 spese × un anno di movimenti).
+        const poolKeys = pool.map((x) => nocaseKey(x.merchant));
         for (const r of recent) {
-          const xs = pool.filter((x) => x.id !== r.id && x.occurred_at < r.occurred_at && nocaseEq(x.merchant, r.merchant));
+          const key = nocaseKey(r.merchant);
+          const xs = pool.filter((x, i) => x.id !== r.id && x.occurred_at < r.occurred_at && poolKeys[i] === key);
           const n = xs.length;
           const avg = n ? sumBy(xs, (x) => -x.amount_eur) / n : null;
           const amount = -r.amount_eur;
@@ -651,7 +654,8 @@ export class LocalDb {
     });
     const rows = this.period(since, null).filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end).map(occ);
     const confirmedNames = saved.filter((r) => r.status === 'confirmed').map((r) => r.merchant);
-    const mine = this.txs().filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end && confirmedNames.some((n) => nocaseEq(n, t.merchant))).map(occ);
+    const confirmedKeys = new Set(confirmedNames.filter((n) => n != null).map(nocaseKey));
+    const mine = this.txs().filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end && confirmedKeys.has(nocaseKey(t.merchant))).map(occ);
     // Rate di Ledgy tolte perché è arrivata la spesa vera (worker/recurring.ts).
     const replaced = this.period(shiftDay(today, -REPLACED_DAYS), null)
       .filter((t) => t.source === 'recurring' && t.deleted_at != null && t.note === REPLACED_NOTE)
