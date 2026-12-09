@@ -209,7 +209,9 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   }
 
   const parsed = parseNotification({ app: p.app, title: p.title, text, hint }, await loadParsers(db, userId));
-  if (!parsed) {
+  // Lo stesso tetto degli importi scritti a mano (1e13, U18): oltre è un numero letto male (un telefono, un codice) e
+  // rovinerebbe `account_totals` anche dopo l'eliminazione (audit Fable del 9 dic).
+  if (!parsed || !(parsed.amount <= 1e13)) {
     await save('unrecognized', 'Nessun importo riconosciuto');
     return { status: 'unrecognized', capture_id: captureId };
   }

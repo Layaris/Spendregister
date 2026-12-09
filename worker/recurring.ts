@@ -9,6 +9,15 @@ import { bad, body, HttpError, newId, notFound, nowIso, optText, uid, type AppEn
 import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, reasonList, SOLVED_BY_CATEGORY, splitStatements, type TxRow } from './transactions';
 import { roundMilli } from '../shared/money';
 
+/**
+ * Importo in millesimi mandato dal browser: solo un numero vero, entro lo stesso tetto dei movimenti (1e13 unità). Prima
+ * `true`, «5», `[5]` o 1e300 passavano da `Number()` e il cron li registrava come spese (audit Fable del 9 dic).
+ */
+const milli = (v: unknown) => {
+  if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > 1e16) bad('Importo non valido');
+  return v;
+};
+
 export const recurringApi = new Hono<AppEnv>();
 
 const PERIODS: Period[] = ['week', 'month', 'year'];
@@ -70,7 +79,7 @@ recurringApi.post('/', async (c) => {
   // Zero (o vuoto) non è un prezzo, come nella modifica (caso 77): il cron registrava spese da 0 € (U17). Un pagamento
   // senza cambio (0 €) vale con il suo importo originale.
   const amount = typeof b.amount_eur === 'number' ? Math.round(b.amount_eur) : NaN;
-  const givenOriginal = typeof b.currency === 'string' && typeof b.amount === 'number' && Number.isFinite(b.amount) && Math.round(b.amount) !== 0;
+  const givenOriginal = typeof b.currency === 'string' && b.amount != null && Math.round(milli(b.amount)) !== 0;
   if (!Number.isFinite(amount) || Math.abs(amount) > 1e16 || (amount === 0 && status === 'confirmed' && !givenOriginal)) bad('Importo non valido');
   let cat = optText(b.category_id, 120, 'Categoria') ?? null;
   if (cat && !(await db.prepare('SELECT 1 FROM categories WHERE id = ? AND user_id = ?').bind(cat, u).first())) cat = null;
@@ -81,7 +90,7 @@ recurringApi.post('/', async (c) => {
   const accountId = optText(b.account_id, 120, 'Conto'); // undefined = non indicato
   let account = accountId && (await db.prepare('SELECT 1 FROM accounts WHERE id = ? AND user_id = ?').bind(accountId, u).first()) ? accountId : null;
   let currency = typeof b.currency === 'string' && /^[A-Z]{3}$/.test(b.currency) ? b.currency : null;
-  let original = currency && Number.isFinite(Number(b.amount)) && Number(b.amount) !== 0 ? -Math.abs(Math.round(Number(b.amount))) : null;
+  let original = currency && givenOriginal ? -Math.abs(Math.round(milli(b.amount))) : null;
   // Proposta accettata senza importo originale: se gli ultimi pagamenti concordano su valuta, importo e conto,
   // la rata li riprende (caso 79: 120 SGD sul conto di Singapore, non 78 EUR sul conto principale).
   if (!currency && status === 'confirmed') {
@@ -138,11 +147,11 @@ recurringApi.put('/:id', async (c) => {
   }
   // Prezzo cambiato: importo in euro e, se c'è, quello originale con la sua valuta (caso 67). Zero non è un prezzo (caso 77).
   if (b.amount_eur != null) {
-    const eur = Math.round(Number(b.amount_eur));
-    if (!Number.isFinite(eur) || eur === 0) bad('Importo non valido');
+    const eur = Math.round(milli(b.amount_eur));
+    if (eur === 0) bad('Importo non valido');
     sets.push('amount_eur = ?'); args.push(-Math.abs(eur));
     const cur = typeof b.currency === 'string' && /^[A-Z]{3}$/.test(b.currency) ? b.currency : null;
-    if (cur && b.amount != null && Number(b.amount)) { sets.push('amount = ?', 'currency = ?'); args.push(-Math.abs(Math.round(Number(b.amount))), cur); }
+    if (cur && b.amount != null && b.amount !== 0) { sets.push('amount = ?', 'currency = ?'); args.push(-Math.abs(Math.round(milli(b.amount))), cur); }
     else { sets.push("amount = CASE WHEN currency IS NULL OR currency = 'EUR' THEN NULL ELSE amount END", "currency = CASE WHEN currency = 'EUR' THEN NULL ELSE currency END"); }
   }
   if (b.period) { if (!PERIODS.includes(b.period)) bad('Ogni quanto?'); sets.push('period = ?'); args.push(b.period); }

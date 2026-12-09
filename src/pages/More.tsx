@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { parseSignedAmount } from '../../shared/money';
 import { TIMEZONES } from '../../shared/time';
-import { api, clearCache } from '../api';
+import { api, clearCache, pushEndpoint } from '../api';
 import { dropPending, newClientId, outboxState, pending } from '../outbox';
 import { backupToCsv, downloadFile, exportBackup, importBackup, parseBackup, summarize, type Backup } from '../backup';
 import { Icon } from '../icons';
@@ -50,6 +50,9 @@ export function More({ onAuthChange }: { onAuthChange: () => void }) {
   const logout = async () => {
     // Le spese in attesa sono di questo account: non si esce finché non sono partite.
     if (pending().length) { store.toast('Ci sono spese in attesa di invio: esci quando il server risponde'); return; }
+    // Questo telefono smette di ricevere gli avvisi dell'account da cui esce (audit Fable del 9 dic).
+    const endpoint = await pushEndpoint();
+    if (endpoint) await api('/push/unsubscribe', { method: 'POST', json: { endpoint } }).catch(() => {});
     await api('/logout', { method: 'POST' });
     clearCache();
     onAuthChange();

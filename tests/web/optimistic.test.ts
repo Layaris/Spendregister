@@ -256,3 +256,35 @@ describe('eliminare l’originale di un possibile doppione (audit dell’8 dic s
     expect(txs.get('tx_b')).toMatchObject({ duplicate_of: null, review_reason: 'Separatore ambiguo · Il movimento di cui sembrava un doppione è stato eliminato' });
   });
 });
+
+describe('coda delle spese e notifiche: audit Fable medio del 9 dic', () => {
+  it('una spesa in attesa eliminata mentre partono le altre non parte più', async () => {
+    await start();
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    for (const id of ['c1', 'c2']) {
+      await ob.enqueue({ client_id: id, at: '2026-12-09T02:00:00Z', owner: 'usr_a', json: { type: 'expense', amount: 7, currency: 'EUR', merchant: id, occurred_at: '2026-12-09T10:00:00+08:00' } });
+    }
+    const posted: string[] = [];
+    answer = (p, m, body) => { if (m === 'POST' && p === '/transactions') posted.push(body.client_id); return { status: 201, body: { id: `tx_${body.client_id}` } }; };
+    hold = { release() {} };
+    const flushing = ob.flushOutbox();
+    await tick();
+    expect(ob.isSending('c1')).toBe(true);
+    ob.dropPending('c2'); // «Elimina» nel dettaglio provvisorio di c2, ancora solo sul telefono
+    const h = hold;
+    hold = null;
+    h.release();
+    await flushing;
+    expect(posted).toEqual(['c1']);
+  });
+  it('dopo un accesso l’iscrizione alle notifiche del browser passa all’account nuovo', async () => {
+    vi.stubGlobal('navigator', { serviceWorker: { getRegistration: async () => ({ pushManager: { getSubscription: async () => ({ endpoint: 'https://web.push.apple.com/abc' }) } }) } });
+    const { api } = await import('../../src/api');
+    answer = () => ({ status: 200, body: { ok: true } });
+    await api('/login', { method: 'POST', json: { email: 'a@b.c', password: 'x' } });
+    await tick();
+    await tick();
+    expect(paths).toContain('POST /push/subscribe');
+  });
+});

@@ -67,7 +67,7 @@ budgetsApi.put('/', async (c) => {
   if (b.percent != null) {
     if (cat !== '*') bad('La percentuale delle entrate vale solo per il budget totale');
     if (b.rollover_from != null) bad('Il riporto vale solo con un importo fisso');
-    const p = Number(b.percent);
+    const p = typeof b.percent === 'number' ? b.percent : NaN;
     if (!Number.isFinite(p) || p <= 0 || p > 100) bad('Percentuale non valida: da 0,01 a 100');
     await db.prepare(`INSERT INTO budgets (user_id, category_id, amount, percent, updated_at) VALUES (?, '*', 0, ?, ?)
       ON CONFLICT (user_id, category_id) DO UPDATE SET percent = excluded.percent, rollover_from = NULL, rollover_carry = NULL, rollover_past = NULL, updated_at = excluded.updated_at`)
@@ -78,8 +78,9 @@ budgetsApi.put('/', async (c) => {
     await db.prepare('DELETE FROM budgets WHERE user_id = ? AND category_id = ?').bind(u, cat).run();
     return c.json({ ok: true });
   }
-  const amount = Math.round(Number(b.amount));
-  if (!Number.isFinite(amount) || amount < 0 || amount > 1e15) bad('Importo non valido');
+  // Solo un numero vero (non `true`, «0», `[5]`) e almeno un millesimo: prima `true` salvava 1 e 0,4 un budget da 0 (audit Fable del 9 dic).
+  const amount = typeof b.amount === 'number' ? Math.round(b.amount) : NaN;
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1e15) bad('Importo non valido');
   let from: string | null = null;
   let carry: number | null = null;
   let past: string | null = null;

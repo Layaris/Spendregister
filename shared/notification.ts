@@ -45,13 +45,17 @@ const CURRENCY_ALT = [
 ].join('|');
 // Suffissi indonesiani e «k»: «Rp50rb», «Rp 1,2jt», «Rp 20 ribu», «Rp 15k» (U02). «k» solo attaccato al numero e mai
 // davanti a un'altra lettera, così «12 USD at Kfc» resta com'è; `parseAmount` li moltiplica.
-const NUMBER = '(?:\\d[\\d.,\\u00A0\\u202F\'’ ]*\\d|\\d)(?:(?:k|\\s?(?:rb|ribu|jt|juta))(?![A-Za-z]))?';
+// Lo spazio (anche stretto) o l'apostrofo separano le migliaia solo davanti a esattamente tre cifre non seguite da altre
+// cifre, «/», «:» o «-»: «$20 2 days» non è 202, «EUR 20,00 08/12/2026» resta leggibile, un telefono non diventa un importo
+// (audit Fable medio del 9 dic).
+const NUMBER = '\\d+(?:[.,]\\d+|[\\u00A0\\u202F\'’ ]\\d{3}(?![\\d/:-]))*(?:(?:k|\\s?(?:rb|ribu|jt|juta))(?![A-Za-z]))?';
 const PREFIX_RE = new RegExp(`(?:^|[^A-Za-z])(${CURRENCY_ALT})\\s?(${NUMBER})`, 'g');
-const SUFFIX_RE = new RegExp(`(${NUMBER})\\s?(${CURRENCY_ALT})(?![A-Za-z])`, 'g');
+// Fra numero e valuta solo uno spazio sulla stessa riga: il numero del titolo («Visa •••• 1234») non va col testo.
+const SUFFIX_RE = new RegExp(`(${NUMBER})[ \\t\\u00A0]?(${CURRENCY_ALT})(?![A-Za-z])`, 'g');
 
 // Anche storni («Storno di 15,00 EUR») e «terima/menerima» (ricevere); «terima kasih» è solo «grazie» (U10).
 const INCOME_WORDS =
-  /\b(ricevut[oi]|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary|storn|reversal|menerima|terima(?!\s*kasih))/i;
+  /\b(ricevut[oi]|in entrata|in arrivo|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary|storn|reversal|menerima|terima(?!\s*kasih))/i;
 // "Cashback" da solo è un'entrata; dentro una notifica di pagamento è solo un dettaglio ("Card payment | Cashback: +$0.04").
 const CASHBACK = /\bcashback\b/i;
 const PAYMENT_WORDS =
@@ -79,7 +83,8 @@ export function directionOf(text: string): Direction {
   return 'expense';
 }
 // Operazioni non avvenute (casi 110): anche le forme flesse italiane (rifiutato, respinta, non riuscito, negato).
-const SKIP_WORDS = /\b(declined|rejected|rifiutat[aeio]?|respint[aeio]|non riuscit[aeio]|negat[aeio]|ditolak|gagal|failed)\b/i;
+// Anche fondi insufficienti, pagamenti non riusciti o in lavorazione, scadenze e promemoria di rinnovo (audit Fable del 9 dic).
+const SKIP_WORDS = /\b(declined|rejected|rifiutat[aeio]?|respint[aeio]|non riuscit[aeio]|negat[aeio]|ditolak|gagal|failed|unsuccessful|insufficient|could not be|tidak berhasil|tidak cukup|sedang diproses|jatuh tempo|is due|renews?\s+(?:tomorrow|on|today|in)|will renew|fondi insufficienti|cashback up to)\b/i;
 // Annullati, da approvare o in attesa: non sono ancora soldi usciti o entrati (caso 297).
 const NOT_YET = /\b(cancell?ed|annullat[aeio]|not (?:been )?charged|non (?:è stat[ao] )?addebitat[aeio]|requires? your approval|awaiting (?:your )?approval|no money (?:has been|was) taken|(?:is|are|still) pending|in attesa di (?:approvazione|conferma|autorizzazione)|dibatalkan|menunggu (?:persetujuan|konfirmasi))\b/i;
 // Codici di verifica: un messaggio a sé. Il promemoria in fondo a una ricevuta («Non condividere mai il tuo OTP») non
@@ -106,14 +111,20 @@ const PRICE_ALERT_CJK = /(跌破|突破|涨破|价格提醒|行情提醒|价格�
 export const isPriceAlert = (text: string) => (PRICE_ALERT.test(text) || PRICE_ALERT_CJK.test(text)) && !PAID.test(text) && !PAYMENT_WORDS.test(text);
 export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text) || PASSWORD_ONLY(text)
   || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text)) || isPriceAlert(text);
+// Il nome finisce anche davanti a «pakai/menggunakan/melalui» (con che cosa si è pagato), «for», «in data», «was/is»,
+// «Ref», a un'ora o una data, a «·», « - », «(» e a «: » (audit Fable del 9 dic: «KOPI KENANGAN pakai Kartu Jago»).
 const MERCHANT_RE =
-  /(?:\b(?:a|at|to|presso|da|di|ke|pada|from|merchant:?)\s+)([A-Za-z0-9*][^\n,;]*?)(?=\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|pada|alle|at\s+\d)\b|[.,;\n]|$)/i;
+  /(?:\b(?:a|at|to|presso|da|di|ke|pada|from|merchant:?)\s+)([A-Za-z0-9*][^\n,;]*?)(?=\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|pada|alle|at\s+\d|pakai|menggunakan|melalui|for|in data|was|has been|ref|rif|completed|berhasil|sukses|successful|tidak|could not)\b|\s+\d{1,2}[/:.]\d|\s+[·|(]|\s*\(|\s+[-–—]\s|:\s|[.,;\n]|$)/i;
 // «dari» (da, in indonesiano) introduce chi manda («+Rp 50.000 dari BUDI», U11), ma nei pagamenti è il conto di partenza
 // («dari rekening 1234 ke TOKO»): si prova solo se le altre preposizioni non trovano un nome.
 const MERCHANT_DARI = new RegExp(MERCHANT_RE.source.replace('a|at|to|presso|da|di|ke|pada|from|merchant:?', 'dari'), 'i');
 // Un nome che è un importo («di 12,50 EUR», «di EUR 45,00») non è il negozio: «di» davanti all'importo è «del valore di» (U01a).
 const AMOUNT_NAME = new RegExp(`^(?:(?:${CURRENCY_ALT})\\s?(?:${NUMBER})|(?:${NUMBER})(?:\\s?(?:${CURRENCY_ALT})(?![A-Za-z])|$))`);
 // Parole di esito in fondo al nome («WARUNG MADE berhasil», «STARBUCKS was successful»): non sono il negozio (U01b).
+// Un nome con dentro un importo o che comincia con «purchase of», «refund of»… non è il negozio (audit Fable del 9 dic:
+// «You made a purchase of $20.00 at Target» dava «purchase of $20»).
+const AMOUNT_INSIDE = new RegExp(`(?:^|[^A-Za-z])(?:${CURRENCY_ALT})\\s?\\d|\\d\\s?(?:${CURRENCY_ALT})(?![A-Za-z])`);
+const NOT_A_NAME = /^(?:purchase|payment|charge|refund|transaction|transfer|deposit|withdrawal|new|total)\s+of\b/i;
 const STATUS_TAIL = /(?:\s+(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|approved|eseguit[oa]|riuscit[oa]|completat[oa]|effettuat[oa]))+$/i;
 
 /** Negozio dopo «a / at / presso…»: salta i nomi che sono importi e prova la preposizione dopo. */
@@ -122,7 +133,7 @@ function findMerchant(text: string): { name: string; start: number } | null {
     const re = new RegExp(source.source, 'gi');
     for (let m = re.exec(text); m; m = re.exec(text)) {
       const start = m.index + m[0].length - m[1].length;
-      if (AMOUNT_NAME.test(m[1].trim())) {
+      if (AMOUNT_NAME.test(m[1].trim()) || AMOUNT_INSIDE.test(m[1]) || NOT_A_NAME.test(m[1])) {
         // Le preposizioni dentro il pezzo scartato («di 12 EUR presso BAR») restano da provare.
         re.lastIndex = start + 1;
         continue;
@@ -161,15 +172,19 @@ function merchantFromLine(text: string, start: number, end: number): string | nu
   return cleanMerchant(words.join(' '));
 }
 
-function cleanMerchant(m: string | null | undefined): string | null {
-  if (!m) return null;
+function cleanMerchant(m: unknown): string | null {
+  // Dal telefono può arrivare qualunque cosa («merchant»: 7): solo un testo è un nome (audit Fable del 9 dic).
+  if (!m || typeof m !== 'string') return null;
   const s = m.replace(/\s+/g, ' ').trim().replace(/[.!]+$/, '');
   return s.length >= 2 ? s.slice(0, 120) : null;
 }
 
 /** Lettura generica: trova la prima coppia valuta + importo e un possibile esercente. */
 export function parseGeneric(text: string, defaultCurrency?: string | null): ParsedPayment | null {
-  if (isNotPayment(text)) return null;
+  // Una parola di rifiuto o di attesa in un'altra frase («… berhasil. Jika transaksi gagal, dana akan dikembalikan»,
+  // «You paid $20.00 at Lidl. Your cashback is pending») non toglie il pagamento se la frase dell'importo dice che è
+  // fatto; il nome del negozio non conta («Failed State Brewing»). Audit Fable del 9 dic.
+  const blocked = isNotPayment(text);
   // `start`: dove comincia l'importo scritto (valuta o numero), senza il carattere che PREFIX_RE prende davanti.
   const candidates: Array<{ index: number; start: number; end: number; cur: string; num: string; tok: string }> = [];
   for (const m of text.matchAll(PREFIX_RE)) {
@@ -182,14 +197,38 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
     const index = m.index ?? 0;
     if (cur) candidates.push({ index, start: index, end: index + m[0].length, cur, num: m[1], tok: m[2] });
   }
-  candidates.sort((a, b) => a.index - b.index);
-  // Simbolo ambiguo seguito dal codice ISO ("¥28.50 CNY"): vale il codice (caso 112). Il solo ¥ nelle notifiche di
-  // WeChat e Alipay è yuan.
+  // «N VALUTA M» dà due letture con la stessa valuta: «1234 EUR» e «EUR 20,00». Il numero prima è un'ora, una data, una
+  // carta o un codice («10:35 Rp 50.000», «Carta 1234 EUR 20,00») se viene dopo «:», «/», «*», «#» o un puntino, o se
+  // l'importo dopo ha i decimali o le migliaia e lui no; altrimenti vale lui («12,50 EUR 3 articoli»). Audit Fable del 9 dic.
+  const prefixAt = new Map(candidates.map((c) => [c.start, c]));
+  const drop = new Set<(typeof candidates)[number]>();
+  for (const c of candidates) {
+    if (c.start !== c.index) continue; // solo le letture «numero valuta»
+    const p = prefixAt.get(c.end - c.tok.length);
+    if (!p || p === c) continue;
+    const marked = /[:/*#•·.]\s?$/.test(text.slice(Math.max(0, c.index - 2), c.index)) && !/\d[.]$/.test(text.slice(0, c.index));
+    const grouped = (n: string) => /\d[.,\u00A0\u202F'’ ]\d/.test(n);
+    drop.add(marked || (grouped(p.num) && !grouped(c.num)) ? c : p);
+  }
   const chinese = /weixin|wechat|alipay|微信|支付宝|人民币|元/i.test(text);
+  // Codici che sono anche parole («TOP 10 deals», «GEL 2 pack») e PLN nelle notifiche indonesiane (la società elettrica,
+  // non lo złoty): non valgono se c'è un altro importo con un simbolo o un codice vero.
+  const indonesian = /\b(?:berhasil|pembayaran|pembelian|bayar|token|listrik|prabayar|pascabayar|tagihan|transaksi|sebesar)\b/i.test(text);
+  const wordlike = (c: (typeof candidates)[number]) => {
+    const t = c.tok.trim();
+    return /^[A-Z]{3}$/.test(t) && (WORDLIKE_CODES.has(t) || (t === 'PLN' && indonesian));
+  };
+  for (const c of candidates) if (c.tok.trim() === 'PLN' && indonesian) drop.add(c);
+  if (candidates.some((c) => !drop.has(c) && !wordlike(c))) for (const c of candidates) if (wordlike(c)) drop.add(c);
+  candidates.splice(0, candidates.length, ...candidates.filter((c) => !drop.has(c)));
+  candidates.sort((a, b) => a.index - b.index);
+  // Simbolo ambiguo seguito dal codice ISO ("¥28.50 CNY", "$12.00 SGD"): vale il codice (caso 112). Solo per i simboli usati da più valute ($, ¥, Rs, kr):
+  // dopo «Rp 100.000» o «€9.00» la parola in maiuscolo è il negozio («TOP UP», «PLN», «AMD Store»), non la valuta.
+  // Il solo ¥ nelle notifiche di WeChat e Alipay è yuan.
   for (const c of candidates) {
     const iso = text.slice(c.end).match(/^\s?([A-Z]{3})(?![A-Za-z])/);
     const code = iso ? currencyFromToken(iso[1]) : null;
-    const symbol = !/^[A-Z]{3}$/i.test(c.tok.trim());
+    const symbol = /^(?:[$¥￥]|rs\.?|kr\.?)$/i.test(c.tok.trim());
     if (symbol && code) c.cur = code;
     else if (c.cur === 'JPY' && c.tok.includes('¥') && chinese) c.cur = 'CNY';
   }
@@ -224,6 +263,14 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
     if (parsed && parsed.value > 0) best = { cur: defaultCurrency, parsed, index: m!.index ?? 0, start: m!.index ?? 0, end: (m!.index ?? 0) + m![0].length };
   }
   if (!best) return null;
+  if (blocked) {
+    const ends = [...text.matchAll(/[.!?](?=\s|$)|\n/g)].map((m) => m.index ?? 0);
+    const from = Math.max(-1, ...ends.filter((i) => i < best!.start)) + 1;
+    const to = Math.min(text.length, ...ends.filter((i) => i >= best!.end));
+    const shop = findMerchant(text)?.name;
+    const sentence = text.slice(from, to).replace(shop && shop.trim().length >= 2 ? shop : '\u0000', ' ');
+    if (isNotPayment(sentence) || !(PAID.test(sentence) || /\b(?:purchase|acquisto)\b/i.test(sentence))) return null;
+  }
   const merchant = cleanMerchant(findMerchant(text)?.name) ?? cleanMerchant(text.match(MERCHANT_CJK)?.[1]) ?? merchantFromLine(text, best.index, best.end);
   return {
     amount: best.parsed.value,
@@ -293,8 +340,9 @@ export function parseNotification(
   parsers: ParserDef[],
 ): ParsedPayment | null {
   const full = [input.title, input.text].filter(Boolean).join('\n');
-  // Un pagamento rifiutato non diventa spesa nemmeno con un lettore salvato o la lettura del telefono (casi 110, 217).
-  if (isNotPayment(full)) return null;
+  // Un pagamento rifiutato non diventa spesa nemmeno con un lettore salvato o la lettura del telefono (casi 110, 217):
+  // decide solo la lettura generica, che guarda la frase dell'importo.
+  if (isNotPayment(full)) return parseGeneric(full);
   // Su iPhone l'app non arriva: la si riconosce dal titolo. Se resta sconosciuta si provano tutti i lettori.
   const matching = parsers.filter((p) => appMatches(p.app, input.app) || appMatches(p.app, input.title));
   const candidates = matching.length || input.app ? matching : parsers;

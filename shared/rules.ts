@@ -49,7 +49,10 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 export function usableDefinition(d: unknown): RuleDefinition | null {
   if (!isObj(d) || !Array.isArray(d.conditions) || !isObj(d.actions)) return null;
   if (!d.conditions.every((c) => isObj(c) && typeof c.field === 'string' && typeof c.op === 'string')) return null;
-  if (d.bands != null && !(Array.isArray(d.bands) && d.bands.every((b) => isObj(b) && (b.actions == null || isObj(b.actions))))) return null;
+  // Etichette e scelte di «Chiedimi» sono liste di testi: `"labels": 5` faceva fallire ogni spesa (audit Fable del 9 dic).
+  const lists = (a: unknown) => isObj(a) && ['labels', 'ask'].every((k) => a[k] == null || (Array.isArray(a[k]) && (a[k] as unknown[]).every((x) => typeof x === 'string')));
+  if (!lists(d.actions)) return null;
+  if (d.bands != null && !(Array.isArray(d.bands) && d.bands.every((b) => isObj(b) && (b.actions == null || lists(b.actions))))) return null;
   return d as unknown as RuleDefinition;
 }
 

@@ -507,3 +507,68 @@ describe('«Salva spesa»: poche query in fila (8 dic 2026, salvataggio lento da
     expect((await g.get('/transactions/attesa-abcdefgh-1234')).json.id).toBe(t.id);
   });
 });
+
+describe('audit Fable medio del 9 dic 2026', () => {
+  const uidOf = async (g: Guest) => (await g.get('/me')).json.id as string;
+  it('F9 la carta scelta su un movimento catturato senza titolo né app resta sul movimento', async () => {
+    const g = await guest();
+    const u = await uidOf(g);
+    const id = (await g.post('/transactions', { amount: 5, currency: 'EUR', merchant: 'Bar' })).json.id;
+    await g.db.prepare(`INSERT INTO captures (id, user_id, received_at, text, hash, status, transaction_id) VALUES ('cap1', ?, '2026-12-09T01:00:00Z', 'Totale 5 EUR Bar', 'h', 'created', ?)`).bind(u, id).run();
+    await g.db.prepare('UPDATE transactions SET capture_id = ? WHERE id = ?').bind('cap1', id).run();
+    expect((await g.put(`/transactions/${id}`, { card: 'Visa 1234' })).status).toBe(200);
+    expect((await g.db.prepare('SELECT card FROM transactions WHERE id = ?').bind(id).first<{ card: string }>())?.card).toBe('Visa 1234');
+  });
+  it('F12 F-N3 importi che non sono numeri veri: 400 su abbonamenti e budget', async () => {
+    const g = await guest();
+    const u = await uidOf(g);
+    await g.db.prepare(`INSERT INTO recurring (id, user_id, merchant, amount_eur, period, status, created_at, updated_at) VALUES ('rec1', ?, 'Netflix', -9990, 'month', 'confirmed', 'x', 'x')`).bind(u).run();
+    for (const amount_eur of [1e300, true, '5', [5]]) expect([amount_eur, (await g.put('/recurring/rec1', { amount_eur })).status]).toEqual([amount_eur, 400]);
+    expect((await g.put('/recurring/rec1', { amount_eur: 8_000, currency: 'USD', amount: 1e300 })).status).toBe(400);
+    expect((await g.db.prepare('SELECT amount_eur FROM recurring WHERE id = ?').bind('rec1').first<{ amount_eur: number }>())?.amount_eur).toBe(-9990);
+    for (const bad of [{ amount: true }, { amount: [500_000] }, { amount: 0.4 }, { amount: '0' }, { amount: null, percent: true }]) {
+      expect([bad, (await g.put('/budgets', { category_id: '*', ...bad })).status]).toEqual([bad, 400]);
+    }
+  });
+  it('F13 una regola con etichette che non sono una lista resta spenta e non blocca le spese', async () => {
+    const g = await guest();
+    const u = await uidOf(g);
+    const def = JSON.stringify({ conditions: [{ field: 'merchant', op: 'contains', value: 'bar' }], actions: { labels: 5 } });
+    await g.db.prepare(`INSERT INTO rules (id, user_id, name, enabled, priority, definition, created_at, updated_at) VALUES ('r1', ?, 'Rotta', 1, 1, ?, 'x', 'x')`).bind(u, def).run();
+    expect((await g.post('/transactions', { amount: 5, currency: 'EUR', merchant: 'Bar' })).status).toBe(201);
+  });
+  it('F14 rinominare una carta con lo stesso nome non toglie la calibrazione del cambio', async () => {
+    const g = await guest();
+    const u = await uidOf(g);
+    await g.db.prepare(`INSERT INTO card_settings (user_id, card, currency, markup_bp, updated_at) VALUES (?, 'Visa', 'EUR', 150, 'x')`).bind(u).run();
+    expect((await g.post('/cards/rename', { from: 'Visa', to: ' Visa ' })).status).toBe(200);
+    expect((await g.db.prepare('SELECT markup_bp FROM card_settings WHERE card = ?').bind('Visa').first<{ markup_bp: number }>())?.markup_bp).toBe(150);
+  });
+  it('N5 «Disattiva» trova l’iscrizione anche se l’indirizzo è scritto in un’altra forma', async () => {
+    const g = await guest();
+    const raw = 'https://WEB.Push.Apple.com:443/abc';
+    expect((await g.post('/push/subscribe', { endpoint: raw })).status).toBe(200);
+    await g.post('/push/unsubscribe', { endpoint: raw });
+    expect((await g.db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions').first<{ n: number }>())?.n).toBe(0);
+  });
+  it('N4 la chiave di un avviso annuale o di un telefono fermo resta oltre i 30 giorni', async () => {
+    const g = await guest();
+    const u = await uidOf(g);
+    const old = new Date(Date.now() - 60 * 86400_000).toISOString();
+    for (const [id, kind, dedupe] of [['n1', 'budget', 'budget:2026:anno:cat'], ['n2', 'capture_silent', 'silent:iPhone:2026-10-01'], ['n3', 'budget', 'budget:2026-10:100']]) {
+      await g.db.prepare('INSERT INTO notify_queue (id, user_id, kind, dedupe, title, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, u, kind, dedupe, 't', 'b', old).run();
+    }
+    const { dailyPush } = await import('../../worker/push');
+    await dailyPush({ DB: g.db } as never);
+    expect((await g.db.prepare('SELECT id FROM notify_queue ORDER BY id').all<{ id: string }>()).results.map((r) => r.id)).toEqual(['n1', 'n2']);
+  });
+  it('N2 un movimento del backup con valori impossibili non si scrive', async () => {
+    const g = await guest();
+    const base = { type: 'expense', currency: 'EUR', amount: -5_000, amount_eur: -5_000, occurred_at: '2026-11-02T10:00:00+08:00', status: 'confirmed', merchant: 'Bar', source: 'manual' };
+    const rows = [{ ...base, id: 'ok1' }, { ...base, id: 'b1', occurred_at: '2026-02-31T10:00:00+08:00' }, { ...base, id: 'b2', amount: 1e300 },
+      { ...base, id: 'b3', amount: 'abc' }, { ...base, id: 'b4', type: 'foo' }, { ...base, id: 'b5', currency: 'euro' }];
+    await g.post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows });
+    const ids = (await g.db.prepare("SELECT id FROM transactions WHERE merchant = 'Bar'").all<{ id: string }>()).results.map((r) => r.id.split('~')[0]);
+    expect(ids).toEqual(['ok1']);
+  });
+});

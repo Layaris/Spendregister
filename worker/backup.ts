@@ -8,7 +8,7 @@ import { DISPLAY_CURRENCIES } from './catalog';
 import { Hono } from 'hono';
 import { addDismissed } from '../shared/insights';
 import { KEY_COLUMN, PAIR_KEY, sameValue } from '../shared/restore';
-import { DEFAULT_TIMEZONE, isValidTimeZone } from '../shared/time';
+import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
 import { bad, body, nowIso, parseJson, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
@@ -57,6 +57,11 @@ type Owned = (typeof OWNED)[number];
 
 type Row = Record<string, unknown>;
 type Maps = { categories?: Record<string, string>; accounts?: Record<string, string>; labels?: Record<string, string>; transactions?: Record<string, string> };
+
+const milliOk = (v: unknown, nullable = false) => (nullable && v == null) || (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e16);
+const validTxRow = (r: Row) => ['expense', 'income', 'transfer'].includes(String(r.type)) && (r.status == null || r.status === 'confirmed' || r.status === 'review')
+  && isInstant(r.occurred_at) && typeof r.currency === 'string' && /^[A-Z]{3}$/.test(r.currency) && milliOk(r.amount) && milliOk(r.amount_eur);
+const validRecurringRow = (r: Row) => ['week', 'month', 'year'].includes(String(r.period)) && milliOk(r.amount_eur) && milliOk(r.amount, true);
 
 export const backupApi = new Hono<AppEnv>();
 
@@ -380,7 +385,12 @@ async function importChunk(c: AppContext): Promise<Response> {
   const restore = b.mode === 'restore';
   const maps: Maps = b.maps ?? {};
   // Le categorie madri prima delle figlie, per rispettare i riferimenti.
-  const rows = table === 'categories' ? [...b.rows].sort((x, y) => (x.parent_id ? 1 : 0) - (y.parent_id ? 1 : 0)) : b.rows;
+  // Righe di un file scritto a mano o rovinato: un movimento con data impossibile, importo che non è un numero intero
+  // entro il tetto, tipo, stato o valuta sbagliati, o una ricorrente senza importo o periodo validi non si scrivono
+  // (prima finivano com'erano nel database e in `account_totals`); una categoria non è madre di sé stessa (audit Fable del 9 dic).
+  const rows = (table === 'categories' ? [...b.rows].sort((x, y) => (x.parent_id ? 1 : 0) - (y.parent_id ? 1 : 0)) : b.rows)
+    .filter((r) => (table === 'transactions' ? validTxRow(r) : table === 'recurring' ? validRecurringRow(r) : true))
+    .map((r) => (table === 'categories' && r.parent_id != null && r.parent_id === r.id ? { ...r, parent_id: null } : r));
 
   if (table === 'settings') {
     // AI: in "sostituisci" vince il backup; in "aggiungi" riempie solo ciò che manca.

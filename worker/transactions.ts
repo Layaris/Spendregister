@@ -858,8 +858,11 @@ transactionsApi.put('/:id', async (c) => {
       await db.prepare(`INSERT INTO capture_sources (user_id, key, card, account_id, updated_at) VALUES (?, ?, NULL, ?, ?)
           ON CONFLICT (user_id, key) DO UPDATE SET account_id = excluded.account_id, updated_at = excluded.updated_at`).bind(userId, ck, b.account_id ?? null, nowIso()).run();
     }
-  } else if (b.card !== undefined) {
-    await db.prepare('UPDATE transactions SET card = ? WHERE id = ? AND user_id = ?').bind(b.card?.trim().slice(0, 60) || null, id, userId).run();
+  }
+  // Il movimento stesso prende sempre la carta scelta: senza titolo né app la fonte non si può ricordare, e un titolo con
+  // spazi o lettere accentate maiuscole non corrisponde alla chiave in SQL (audit Fable del 9 dic: la scelta spariva).
+  if (b.card !== undefined) {
+    await db.prepare('UPDATE transactions SET card = ? WHERE id = ? AND user_id = ?').bind(source ? source.card : b.card?.trim().slice(0, 60) || null, id, userId).run();
   }
   const merchant = b.merchant !== undefined ? b.merchant : row.merchant;
   // Categoria cambiata: quante altre spese (o entrate) dello stesso negozio hanno una categoria diversa (caso 116: stesso tipo).
