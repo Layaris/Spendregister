@@ -5,7 +5,7 @@
 import { displayValue, fxMissing, roundMilli, type MovementAmount } from './money';
 import { foldSearch } from './text';
 import { balanceRange, balanceSeries } from './balance';
-import { civilToday, daysBetween, DEFAULT_TIMEZONE, historyDays, isDay, lastMonths, periodForecast, previousPeriod, shiftDay as shift, zonedIso } from './time';
+import { civilToday, daysBetween, DEFAULT_TIMEZONE, historyDays, isDay, lastMonths, monthStart, periodForecast, previousPeriod, shiftDay as shift, zonedIso } from './time';
 import { cardsView, feesView, fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
@@ -60,10 +60,6 @@ const fold = foldSearch;
 export const nocaseEq = (a: string | null | undefined, b: string | null | undefined) =>
   a != null && b != null && a.replace(/[A-Z]/g, (c) => c.toLowerCase()) === b.replace(/[A-Z]/g, (c) => c.toLowerCase());
 const plusDay = (day: string) => shift(day, 1);
-const monthStart = (day: string, add = 0) => {
-  const [y, m] = day.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1 + add, 1)).toISOString().slice(0, 10);
-};
 const parseJson = <T>(s: unknown, fallback: T): T => {
   if (typeof s !== 'string' || !s) return fallback;
   try { return JSON.parse(s) as T; } catch { return fallback; }

@@ -4,18 +4,13 @@ import { Hono } from 'hono';
 import { accountInfo } from './auth';
 import { budgetView } from './budgets';
 import { fxMissingSql, todayOf, uid, type AppEnv } from './lib';
-import { shiftDay as shift } from '../shared/time';
+import { monthStart, shiftDay as shift } from '../shared/time';
 import { seedCategoryId } from './seed';
 import { budgetAlerts, findDuplicates, hideDismissed, monthForecast, silentDevices, type Alert } from '../shared/insights';
 export { findDuplicates, type Alert };
 
 export const insightsApi = new Hono<AppEnv>();
 
-const monthStart = (day: string, add = 0) => {
-  const [y, m] = day.split('-').map(Number);
-  const d = new Date(Date.UTC(y, m - 1 + add, 1));
-  return d.toISOString().slice(0, 10);
-};
 const LIVE = "t.user_id = ?1 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL";
 
 insightsApi.get('/', async (c) => {

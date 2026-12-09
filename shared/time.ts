@@ -179,3 +179,9 @@ export function lastMonths(today: string, n: number): string[] {
   const [y, m] = today.split('-').map(Number);
   return Array.from({ length: n }, (_, i) => new Date(Date.UTC(y, m - 1 - (n - 1 - i), 1)).toISOString().slice(0, 7));
 }
+
+/** Il primo giorno del mese di `day`, spostato di `add` mesi. */
+export function monthStart(day: string, add = 0): string {
+  const [y, m] = day.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1 + add, 1)).toISOString().slice(0, 10);
+}
