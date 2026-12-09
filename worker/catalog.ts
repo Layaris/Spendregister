@@ -8,7 +8,7 @@ import { addDismissed } from '../shared/insights';
 import { getEurRate } from './fx';
 import { upgradeCatalog } from './seed';
 import { addWrites, checkWrites } from './quota';
-import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
+import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, utcToday, type AppEnv } from './lib';
 import { checkOwned, convertToEur, defaultNature, insertTransaction, loadRules, reasonList, ruleInputFromTx, SOLVED_BY_CATEGORY, usableCategory, type TxRow } from './transactions';
 import { foldSearch, foldSql, foldsLikeSql, stringList } from '../shared/text';
 import { zonedIso } from '../shared/time';
@@ -61,7 +61,7 @@ catalogApi.get('/bootstrap', async (c) => {
   ]);
   const bal = new Map(balances.results.map((b) => [b.id, b]));
   // Movimenti in un'altra valuta: il loro controvalore in euro, riportato nella valuta del conto al cambio di oggi.
-  const today = new Date().toISOString().slice(0, 10);
+  const today = utcToday();
   // I cambi di valute diverse non dipendono l'uno dall'altro: si chiedono insieme, non in fila (è la richiesta di ogni apertura).
   const curs = [...new Set(balances.results.filter((b) => b.currency !== 'EUR').map((b) => b.currency))];
   const found = await Promise.all(curs.map((cur) => getEurRate(db, cur, today)));
@@ -139,7 +139,7 @@ export async function accountBalance(db: D1Database, accountId: string, userId: 
   }
   let other = 0;
   if (otherEur) {
-    const rate = a.currency === 'EUR' ? 1 : (await getEurRate(db, a.currency, new Date().toISOString().slice(0, 10)))?.eurPerUnit;
+    const rate = a.currency === 'EUR' ? 1 : (await getEurRate(db, a.currency, utcToday()))?.eurPerUnit;
     other = rate ? Math.round(otherEur / rate) : 0;
   }
   return { currency: a.currency, initial: a.initial_balance, same, other, balance: roundMilli(a.initial_balance + same + other, a.currency) };
@@ -231,7 +231,7 @@ catalogApi.put('/accounts/:id', async (c) => {
   if (b.currency && b.currency.toUpperCase() !== currency) {
     const next = b.currency.toUpperCase();
     if (!isCurrencyCode(next)) bad('Valuta non valida');
-    const today = new Date().toISOString().slice(0, 10);
+    const today = utcToday();
     const [from, to] = await Promise.all([getEurRate(db, currency, today), getEurRate(db, next, today)]);
     // Senza cambio della valuta nuova i movimenti nelle altre valute sparirebbero dal saldo (caso 47): si rifiuta.
     const others = await db.prepare('SELECT 1 FROM account_totals WHERE user_id = ? AND account_id = ? AND currency <> ? AND n > 0 LIMIT 1').bind(u, id, next).first();
@@ -506,7 +506,7 @@ catalogApi.delete('/favorites/:id', async (c) => {
 catalogApi.get('/fx', async (c) => {
   const currency = (c.req.query('currency') ?? 'EUR').toUpperCase();
   if (!isCurrencyCode(currency)) bad('Valuta non valida');
-  const date = c.req.query('date') ?? new Date().toISOString().slice(0, 10);
+  const date = c.req.query('date') ?? utcToday();
   if (!isDay(date)) bad('Data non valida');
   const rate = await getEurRate(c.env.DB, currency, date);
   return c.json(rate ? { currency, ...rate } : { currency, eurPerUnit: null });

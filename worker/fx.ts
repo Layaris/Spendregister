@@ -1,5 +1,6 @@
 // Cambi verso l'euro: Frankfurter (banche centrali), riserva fawazahmed0, cache in D1.
 
+import { utcToday } from './lib';
 import { isCurrencyCode } from '../shared/money';
 import { isDay } from '../shared/time';
 
@@ -62,7 +63,7 @@ export async function getEurRate(db: D1Database, currency: string, date: string)
   if (cur === 'EUR') return { eurPerUnit: 1, date, source: 'base' };
   if (!isDay(date)) return null;
   if (fixed) return fixed[cur] ? { eurPerUnit: fixed[cur], date, source: 'fisso (test)' } : null;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = utcToday();
   const day = date > today ? today : date;
   // La data restituita è quella effettiva della quotazione (es. il venerdì per un sabato, caso 40), anche dalla cache.
   const cached = await db

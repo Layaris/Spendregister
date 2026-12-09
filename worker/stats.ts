@@ -4,7 +4,7 @@ import { balanceRange, balanceSeries } from '../shared/balance';
 import { getEurRate } from './fx';
 import { seedCategoryId } from './seed';
 import { cardFxAll, fxFeeEstimate } from './cards';
-import { bad, fxMissingSql, intBetween, uid, type AppContext, type AppEnv } from './lib';
+import { bad, fxMissingSql, intBetween, uid, utcToday, type AppContext, type AppEnv } from './lib';
 import { countriesView, isCountryCode, placeView } from '../shared/countries';
 import { countryFilter, loadPlaces } from './places';
 import { civilToday, isDay, periodForecast, previousPeriod, shiftDay } from '../shared/time';
@@ -120,7 +120,7 @@ statsApi.get('/balance', async (c) => {
   const acc = active ? ' AND archived = 0' : '';
   const { results: accounts } = await db.prepare(`SELECT currency, initial_balance FROM accounts WHERE user_id = ? AND initial_balance <> 0${acc}`).bind(u).all<{ currency: string; initial_balance: number }>();
   // Un cambio per valuta, non uno per conto: ogni `getEurRate` è una lettura (o una chiamata ai fornitori).
-  const day = new Date().toISOString().slice(0, 10);
+  const day = utcToday();
   const rates = new Map<string, Promise<number | null>>();
   const rateOf = (cur: string) => {
     if (!rates.has(cur)) rates.set(cur, getEurRate(db, cur, day).then((r) => r?.eurPerUnit ?? null));

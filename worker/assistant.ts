@@ -11,7 +11,7 @@ import { accountInfo } from './auth';
 import { budgetView } from './budgets';
 import { accountBalance } from './catalog';
 import { getEurRate } from './fx';
-import { bad, body, groupsOf, HttpError, placeholders, uid, type AppEnv } from './lib';
+import { bad, body, groupsOf, HttpError, placeholders, uid, utcToday, type AppEnv } from './lib';
 
 export const assistantApi = new Hono<AppEnv>();
 
@@ -122,7 +122,7 @@ assistantApi.post('/', async (c) => {
   const b = await body<{ mode?: 'ask' | 'parse' | 'image'; text?: string; image?: string; history?: Array<{ role: string; text: string }>; today?: string }>(c);
   const db = c.env.DB;
   const u = uid(c);
-  const today = isDay(b.today) ? b.today : new Date().toISOString().slice(0, 10);
+  const today = isDay(b.today) ? b.today : utcToday();
   const info = await accountInfo(db, u);
   try {
     if (b.mode === 'ask') {

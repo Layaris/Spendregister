@@ -47,6 +47,9 @@ export async function requestDay(c: AppContext): Promise<string> {
 
 export const nowIso = (): string => new Date().toISOString();
 
+/** Il giorno di adesso in UTC (YYYY-MM-DD): cambi di oggi, limiti giornalieri, registro. */
+export const utcToday = (): string => new Date().toISOString().slice(0, 10);
+
 /** L'istante fra `days` giorni (prima di adesso se negativo), in ISO: scadenze e soglie delle pulizie. */
 export const isoInDays = (days: number): string => new Date(Date.now() + days * 86400_000).toISOString();
 

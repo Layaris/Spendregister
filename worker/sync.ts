@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import { accountInfo } from './auth';
 import { drainInbound, pendingHints } from './capture';
 import { getEurRate } from './fx';
-import { bad, getSetting, groupsOf, intBetween, isoInDays, placeholders, parseJson, uid, type AppEnv, type Env } from './lib';
+import { bad, getSetting, groupsOf, intBetween, isoInDays, parseJson, placeholders, uid, utcToday, type AppEnv, type Env } from './lib';
 import { upgradeCatalog } from './seed';
 
 /** Tabelle copiate sul telefono: come si legge una riga dalla sua chiave del registro. */
@@ -41,7 +41,7 @@ async function extras(db: D1Database, u: string) {
     db.prepare("SELECT key, card FROM capture_sources WHERE user_id = ? AND card IS NOT NULL AND card <> ''").bind(u).all<{ key: string; card: string }>(),
     db.prepare('SELECT name, app FROM parsers WHERE user_id = ?').bind(u).all<{ name: string; app: string }>(),
   ]);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = utcToday();
   const rates: Record<string, number | null> = {};
   // Insieme, non in fila (ogni sincronizzazione passa di qui); l'ordine delle chiavi resta quello di prima.
   const wanted = [...new Set([...curs.map((x) => x.currency), info.display_currency])].filter((cur) => cur && cur !== 'EUR');
@@ -132,7 +132,7 @@ syncApi.get('/full', async (c) => {
  */
 export async function pruneSyncLog(db: D1Database): Promise<void> {
   const top = (await db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM sync_log').first<{ s: number }>())?.s ?? 0;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = utcToday();
   let marks = parseJson<Array<[string, number]>>(await getSetting(db, 'sync_marks'), []);
   if (!marks.length || marks[marks.length - 1][0] !== today) marks.push([today, top]);
   const cut = isoInDays(-45).slice(0, 10);

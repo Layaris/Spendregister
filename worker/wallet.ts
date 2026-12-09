@@ -9,7 +9,7 @@ import {
   type WalletAccount, type WalletCategory, type WalletLabel, type WalletRecord,
 } from '../shared/wallet';
 import { getEurRate } from './fx';
-import { bad, body, getTimeZone, groupsOf, HttpError, placeholders, newId, nowIso, uid, type AppContext, type AppEnv, type Env } from './lib';
+import { bad, body, getTimeZone, groupsOf, HttpError, newId, nowIso, placeholders, uid, utcToday, type AppContext, type AppEnv, type Env } from './lib';
 import { seedId } from './seed';
 import { convertToEur, FX_MISSING } from './transactions';
 import { accountBalance, incompleteBalance } from './catalog';
@@ -333,7 +333,7 @@ walletApi.post('/finish', async (c) => {
   } catch (e) {
     return fail(c, e);
   }
-  const today = new Date().toISOString().slice(0, 10);
+  const today = utcToday();
   // Più conti di Wallet nello stesso conto di Ledgy: si sommano. Valute diverse: si converte al cambio di oggi
   // (un conto Wallet in rupie dentro un conto Ledgy in dollari non deve diventare 693.454 $).
   const targets = new Map<string, number>();
