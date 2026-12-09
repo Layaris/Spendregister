@@ -2,7 +2,7 @@
 // più quelle aggiunte a mano (es. il volo comprato prima) e meno quelle tolte (es. l'affitto di casa).
 import { Hono } from 'hono';
 import { createOnce } from './catalog';
-import { bad, body, newId, notFound, uid, type AppEnv } from './lib';
+import { bad, body, fxMissingSql, newId, notFound, uid, type AppEnv } from './lib';
 import { isCountryCode } from '../shared/countries';
 import { historyDays, isDay } from '../shared/time';
 
@@ -13,6 +13,7 @@ export const IN_TRIP = `((t.occurred_at >= (SELECT start_date FROM trips WHERE i
   AND t.id NOT IN (SELECT transaction_id FROM trip_items WHERE trip_id = ?1 AND mode = 'out'))
   OR t.id IN (SELECT transaction_id FROM trip_items WHERE trip_id = ?1 AND mode = 'in' AND user_id = t.user_id))`;
 const BASE = "t.user_id = ?2 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL";
+const FX_MISSING_T = fxMissingSql('t');
 
 function check(b: { name?: string; place?: string | null; start_date?: string; end_date?: string; country?: string | null }) {
   const name = String(b.name ?? b.place ?? '').trim().slice(0, 80);
@@ -28,7 +29,7 @@ function check(b: { name?: string; place?: string | null; start_date?: string; e
 tripsApi.get('/', async (c) => {
   const { results } = await c.env.DB.prepare(`SELECT tr.id, tr.name, tr.place, tr.start_date, tr.end_date, tr.country,
       (SELECT COALESCE(-SUM(t.amount_eur), 0) FROM transactions t WHERE ${BASE.replace(/\?2/g, 'tr.user_id')} AND t.type = 'expense' AND ${IN_TRIP.replace(/\?1/g, 'tr.id')}) AS spent,
-      (SELECT COUNT(*) FROM transactions t WHERE ${BASE.replace(/\?2/g, 'tr.user_id')} AND t.type = 'expense' AND (t.currency <> 'EUR' AND t.fx_rate IS NULL AND t.amount <> 0 AND t.amount_eur = 0) AND ${IN_TRIP.replace(/\?1/g, 'tr.id')}) AS missing
+      (SELECT COUNT(*) FROM transactions t WHERE ${BASE.replace(/\?2/g, 'tr.user_id')} AND t.type = 'expense' AND ${FX_MISSING_T} AND ${IN_TRIP.replace(/\?1/g, 'tr.id')}) AS missing
     FROM trips tr WHERE tr.user_id = ? ORDER BY tr.start_date DESC`).bind(uid(c)).all();
   return c.json({ items: results });
 });
@@ -80,8 +81,8 @@ tripsApi.get('/:id', async (c) => {
     db.prepare(`SELECT t.category_id, -SUM(t.amount_eur) AS total, COUNT(*) AS count FROM transactions t WHERE ${where} AND t.type = 'expense'
         GROUP BY t.category_id ORDER BY total DESC, t.category_id`).bind(id, u).all<{ category_id: string | null; total: number; count: number }>(),
     // Per valuta, con quante spese non hanno ancora il cambio (caso 136: 50 CHF non sono 0 €).
-    db.prepare(`SELECT t.currency, -SUM(t.amount) AS amount, -SUM(t.amount_eur) AS eur, SUM(CASE WHEN (t.currency <> 'EUR' AND t.fx_rate IS NULL AND t.amount <> 0 AND t.amount_eur = 0) THEN 1 ELSE 0 END) AS missing,
-        -SUM(CASE WHEN (t.currency <> 'EUR' AND t.fx_rate IS NULL AND t.amount <> 0 AND t.amount_eur = 0) THEN t.amount ELSE 0 END) AS pending FROM transactions t WHERE ${where} AND t.type = 'expense'
+    db.prepare(`SELECT t.currency, -SUM(t.amount) AS amount, -SUM(t.amount_eur) AS eur, SUM(CASE WHEN ${FX_MISSING_T} THEN 1 ELSE 0 END) AS missing,
+        -SUM(CASE WHEN ${FX_MISSING_T} THEN t.amount ELSE 0 END) AS pending FROM transactions t WHERE ${where} AND t.type = 'expense'
         GROUP BY t.currency ORDER BY eur DESC, t.currency`).bind(id, u).all<{ currency: string; amount: number; eur: number; missing: number; pending: number }>(),
     db.prepare(`SELECT COALESCE(-SUM(t.amount_eur), 0) AS spent FROM transactions t WHERE ${BASE} AND t.type = 'expense'
         AND t.occurred_at >= ?3 AND t.occurred_at < ?4 AND NOT ${IN_TRIP}`).bind(id, u, before, trip.start_date).first<{ spent: number }>(),

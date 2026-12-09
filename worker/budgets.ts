@@ -2,14 +2,14 @@
 // Quello che una categoria spende oltre il suo budget si toglie da "tutto il resto" (scelta del proprietario):
 // così "ti restano" = totale − speso, sempre.
 import { Hono } from 'hono';
-import { bad, body, getTimeZone, nowIso, text, uid, type AppEnv } from './lib';
+import { bad, body, fxMissingSql, getTimeZone, nowIso, text, uid, type AppEnv } from './lib';
 import { isDay, zonedIso } from '../shared/time';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type BudgetView, type SpendSums } from '../shared/budget';
 
 export const budgetsApi = new Hono<AppEnv>();
 
 const monthOf = (q: string | undefined) => (isMonth(q) ? q : null);
-const MISSING = `currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0`;
+const MISSING = fxMissingSql();
 
 /**
  * Situazione dei budget in un mese (YYYY-MM), con oggi nel fuso del browser (`today`). Prima i budget (poche righe), poi

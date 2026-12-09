@@ -105,3 +105,13 @@ export function parseJson<T>(s: string | null | undefined, fallback: T): T {
 export async function runBatch(db: D1Database, stmts: D1PreparedStatement[], size = 50): Promise<void> {
   for (let i = 0; i < stmts.length; i += size) await db.batch(stmts.slice(i, i + size));
 }
+
+/**
+ * Condizione SQL «movimento senza cambio»: importo in un'altra valuta senza tasso e senza controvalore (un
+ * controvalore salvato senza tasso, come dall'import da Wallet, è un importo noto). Uguale a `missingExchangeRate`
+ * (shared/money.ts) e a `fxMissingRow` della copia sul telefono. `alias`: nome della tabella nella query, se ce n'è uno.
+ */
+export const fxMissingSql = (alias = '') => {
+  const a = alias ? `${alias}.` : '';
+  return `(${a}currency <> 'EUR' AND ${a}fx_rate IS NULL AND ${a}amount <> 0 AND ${a}amount_eur = 0)`;
+};

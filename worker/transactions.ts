@@ -9,7 +9,7 @@ import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type 
 import { getEurRate } from './fx';
 import { civilToday, DEFAULT_TIMEZONE, isDay, isInstant, normalizePostedAt } from '../shared/time';
 import { fxFeeEstimate, learnSource, type CardFx } from './cards';
-import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
+import { bad, body, fxMissingSql, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
 import { seedCategory } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
@@ -389,7 +389,7 @@ transactionsApi.get('/', async (c) => {
   const val = dcur && perEur ? '(CASE WHEN t.currency = ? THEN t.amount ELSE ROUND(t.amount_eur * ?) END)' : 't.amount_eur';
   const valArgs: unknown[] = dcur && perEur ? [dcur, perEur] : [];
   // Senza cambio un importo non è zero: è sconosciuto (casi 24 e 25).
-  const unknown = `(t.currency <> 'EUR' AND t.fx_rate IS NULL AND t.amount <> 0 AND t.amount_eur = 0${dcur && perEur ? ' AND t.currency <> ?' : ''})`;
+  const unknown = `(${fxMissingSql('t')}${dcur && perEur ? ' AND t.currency <> ?' : ''})`;
   const unknownArgs: unknown[] = dcur && perEur ? [dcur] : [];
   // from/to sono date locali (YYYY-MM-DD), to escluso. Una data illeggibile è 400: col filtro paese finiva in
   // placeWindow e new Date(NaN) rispondeva 500 (audit dell'8 dic sera, A4).
@@ -899,11 +899,11 @@ transactionsApi.post('/recategorize', async (c) => {
   // Il cambio mancante resta da rivedere (caso 39). Le quote di una spesa divisa restano come le ha divise l'utente (U37).
   const r = await c.env.DB
     .prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(?, nature), updated_at = ?,
-                status = CASE WHEN status = 'review' AND duplicate_of IS NULL AND NOT (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0)
+                status = CASE WHEN status = 'review' AND duplicate_of IS NULL AND NOT ${fxMissingSql()}
                   AND instr(COALESCE(review_reason, ''), '${AMBIGUOUS}') = 0 AND instr(COALESCE(review_reason, ''), '${ARCHIVED_TARGET}') = 0 THEN 'confirmed' ELSE status END,
                 review_reason = CASE WHEN status = 'review' AND duplicate_of IS NULL AND instr(COALESCE(review_reason, ''), '${AMBIGUOUS}') = 0
                   AND instr(COALESCE(review_reason, ''), '${ARCHIVED_TARGET}') = 0
-                  THEN (CASE WHEN (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0) THEN '${FX_MISSING}' ELSE NULL END) ELSE review_reason END,
+                  THEN (CASE WHEN ${fxMissingSql()} THEN '${FX_MISSING}' ELSE NULL END) ELSE review_reason END,
                 review_choices = CASE WHEN status = 'review' AND duplicate_of IS NULL THEN NULL ELSE review_choices END
               WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND deleted_at IS NULL AND split_group IS NULL AND (category_id IS NULL OR category_id <> ?)
                 AND type = (SELECT CASE WHEN kind = 'income' THEN 'income' ELSE 'expense' END FROM categories WHERE id = ? AND user_id = ?) RETURNING 1`)
@@ -1205,7 +1205,7 @@ transactionsApi.post('/confirm-ready', async (c) => {
   const b = await body<{ ids?: unknown[] }>(c).catch(() => ({} as { ids?: unknown[] }));
   const ids = Array.isArray(b.ids) ? b.ids.filter((x): x is string => typeof x === 'string').slice(0, 1000) : null;
   const base = `UPDATE transactions SET status = 'confirmed', review_reason = NULL, updated_at = ? WHERE user_id = ? AND status = 'review' AND category_id IS NOT NULL
-    AND duplicate_of IS NULL AND review_choices IS NULL AND deleted_at IS NULL AND NOT (currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0)
+    AND duplicate_of IS NULL AND review_choices IS NULL AND deleted_at IS NULL AND NOT ${fxMissingSql()}
     AND instr(COALESCE(review_reason, ''), '${AMBIGUOUS}') = 0 AND instr(COALESCE(review_reason, ''), '${ARCHIVED_TARGET}') = 0
     AND NOT (transfer_group IS NOT NULL AND EXISTS (SELECT 1 FROM transactions o WHERE o.user_id = transactions.user_id AND o.transfer_group = transactions.transfer_group
       AND o.amount < 0 AND o.account_id IS NULL AND o.deleted_at IS NULL))`;

@@ -3,7 +3,7 @@ import { balanceRange, balanceSeries } from '../shared/balance';
 import { getEurRate } from './fx';
 import { seedCategoryId } from './seed';
 import { cardFxAll, fxFeeEstimate } from './cards';
-import { bad, uid, type AppEnv } from './lib';
+import { bad, fxMissingSql, uid, type AppEnv } from './lib';
 import { countriesView, isCountryCode, placeView } from '../shared/countries';
 import { countryFilter, loadPlaces } from './places';
 import { civilToday, isDay, periodForecast, previousPeriod } from '../shared/time';
@@ -50,7 +50,7 @@ statsApi.get('/', async (c) => {
     db.prepare('SELECT id, parent_id FROM categories WHERE user_id = ?').bind(u).all<{ id: string; parent_id: string | null }>(),
     // Movimenti senza cambio: valgono 0 € nei totali finché il cambio non arriva (caso 23, lo si dice).
     // Per tipo, così un'entrata senza cambio non si descrive come una spesa (caso 258).
-    db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN amount < 0 THEN 1 ELSE 0 END), 0) AS e FROM transactions WHERE ${base} AND currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0`).bind(...args(from, to)).first<{ n: number; e: number }>(),
+    db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN amount < 0 THEN 1 ELSE 0 END), 0) AS e FROM transactions WHERE ${base} AND ${fxMissingSql()}`).bind(...args(from, to)).first<{ n: number; e: number }>(),
   ]);
   const parentOf = new Map(cats.results.map((c) => [c.id, c.parent_id ?? c.id]));
   type Sum = { total: number; count: number };
@@ -162,7 +162,7 @@ statsApi.get('/fees', async (c) => {
       SUM(CASE WHEN (t.type = 'expense' AND t.category_id = ?3) OR (t.type = 'transfer' AND t.transfer_group IS NOT NULL AND t.source = 'capture' AND t.amount < 0) THEN 1 ELSE 0 END) AS cash_n,
       SUM(CASE WHEN t.type = 'expense' OR (t.type = 'transfer' AND t.transfer_group IS NOT NULL AND t.source = 'capture' AND t.amount < 0) THEN abs(t.amount_eur) ELSE 0 END) AS paid,
       SUM(CASE WHEN (t.type = 'expense' OR (t.type = 'transfer' AND t.transfer_group IS NOT NULL AND t.source = 'capture' AND t.amount < 0))
-        AND t.currency <> 'EUR' AND t.fx_rate IS NULL AND t.amount <> 0 AND t.amount_eur = 0 THEN 1 ELSE 0 END) AS paid_missing
+        AND ${fxMissingSql('t')} THEN 1 ELSE 0 END) AS paid_missing
     FROM transactions t INDEXED BY tx_user_occurred
     WHERE t.user_id = ?1 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL AND t.occurred_at >= ?4 AND t.occurred_at < ?5
     GROUP BY COALESCE(t.card, ''), t.currency`)
