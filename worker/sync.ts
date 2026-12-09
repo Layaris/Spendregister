@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import { accountInfo } from './auth';
 import { drainInbound, pendingHints } from './capture';
 import { getEurRate } from './fx';
-import { bad, getSetting, uid, type AppEnv, type Env } from './lib';
+import { bad, getSetting, groupsOf, intBetween, isoInDays, parseJson, placeholders, uid, utcToday, type AppEnv, type Env } from './lib';
 import { upgradeCatalog } from './seed';
 
 /** Tabelle copiate sul telefono: come si legge una riga dalla sua chiave del registro. */
@@ -41,11 +41,12 @@ async function extras(db: D1Database, u: string) {
     db.prepare("SELECT key, card FROM capture_sources WHERE user_id = ? AND card IS NOT NULL AND card <> ''").bind(u).all<{ key: string; card: string }>(),
     db.prepare('SELECT name, app FROM parsers WHERE user_id = ?').bind(u).all<{ name: string; app: string }>(),
   ]);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = utcToday();
   const rates: Record<string, number | null> = {};
-  for (const cur of new Set([...curs.map((x) => x.currency), info.display_currency])) {
-    if (cur && cur !== 'EUR') rates[cur] = (await getEurRate(db, cur, today))?.eurPerUnit ?? null;
-  }
+  // Insieme, non in fila (ogni sincronizzazione passa di qui); l'ordine delle chiavi resta quello di prima.
+  const wanted = [...new Set([...curs.map((x) => x.currency), info.display_currency])].filter((cur) => cur && cur !== 'EUR');
+  const found = await Promise.all(wanted.map((cur) => getEurRate(db, cur, today)));
+  wanted.forEach((cur, i) => { rates[cur] = found[i]?.eurPerUnit ?? null; });
   return {
     user_id: u, today, rates, devices, card_sources: sources, parsers,
     settings: { timezone: info.timezone, recovery_created_at: info.recovery_created_at, display_currency: info.display_currency, theme: info.theme, home_layout: info.home_layout, home_layout_v: info.home_layout_v, features: info.features, dismissed_alerts: info.dismissed_alerts },
@@ -99,9 +100,8 @@ syncApi.get('/', async (c) => {
     const all = [...set];
     const found: Array<Record<string, unknown> & { _k: string }> = [];
     // D1 accetta al massimo 100 parametri per query: a gruppi di 90.
-    for (let i = 0; i < all.length; i += 90) {
-      const part = all.slice(i, i + 90);
-      const { results } = await db.prepare(`SELECT ${t.select}, ${t.key} AS _k FROM ${t.from} WHERE ${t.from.endsWith(' t') ? 't.' : ''}user_id = ? AND ${t.key} IN (${part.map(() => '?').join(',')})`)
+    for (const part of groupsOf(all)) {
+      const { results } = await db.prepare(`SELECT ${t.select}, ${t.key} AS _k FROM ${t.from} WHERE ${t.from.endsWith(' t') ? 't.' : ''}user_id = ? AND ${t.key} IN (${placeholders(part)})`)
         .bind(u, ...part).all<Record<string, unknown> & { _k: string }>();
       found.push(...results);
     }
@@ -120,7 +120,7 @@ syncApi.get('/full', async (c) => {
   if (!t) bad('Tabella sconosciuta');
   const after = Number(c.req.query('after')) || 0;
   // Numeri interi: per SQLite «LIMIT 1.5» è un errore (500, e l'app riproverebbe uguale).
-  const limit = Math.min(Math.max(Math.floor(Number(c.req.query('limit'))) || 1000, 1), 2000);
+  const limit = intBetween(c.req.query('limit'), 1000, 1, 2000);
   const alias = t.from.endsWith(' t') ? 't.' : '';
   // NOT INDEXED: si scorre la tabella in ordine di rowid e ci si ferma a `limit` righe. Con l'indice per utente
   // SQLite rileggeva e riordinava tutte le righe dell'account a ogni pagina (45.000 righe lette per 5.000 movimenti).
@@ -135,12 +135,11 @@ syncApi.get('/full', async (c) => {
  * il "pavimento": chi chiede cambi da prima riscarica tutto.
  */
 export async function pruneSyncLog(db: D1Database): Promise<void> {
-  const top = await topSeq(db);
-  const today = new Date().toISOString().slice(0, 10);
-  let marks: Array<[string, number]> = [];
-  try { marks = JSON.parse((await getSetting(db, 'sync_marks')) ?? '[]') as Array<[string, number]>; } catch { marks = []; }
+  const top = (await db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM sync_log').first<{ s: number }>())?.s ?? 0;
+  const today = utcToday();
+  let marks = parseJson<Array<[string, number]>>(await getSetting(db, 'sync_marks'), []);
   if (!marks.length || marks[marks.length - 1][0] !== today) marks.push([today, top]);
-  const cut = new Date(Date.now() - 45 * 86400_000).toISOString().slice(0, 10);
+  const cut = isoInDays(-45).slice(0, 10);
   const old = marks.filter(([d]) => d < cut);
   marks = marks.filter(([d]) => d >= cut);
   const floor = old.length ? old[old.length - 1][1] : 0;

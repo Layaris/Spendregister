@@ -1,7 +1,8 @@
 // Abbonamenti (spese ricorrenti): proposte dall'app (tu confermi o scarti) e quelli confermati, con lo stato dell'addebito
 // di adesso, la prossima data e i totali; «È il rinnovo di…?» per i pagamenti con un nome simile.
+import { fxMissing } from '../../shared/review';
 import { useState } from 'react';
-import { fxMissing, parseAmount } from '../../shared/money';
+import { parseAmount } from '../../shared/money';
 import { everyLabel, FREQUENCIES, nextDate, subscriptionMatcher, type SubscriptionState } from '../../shared/recurring';
 import { api, type Tx } from '../api';
 import { Icon } from '../icons';

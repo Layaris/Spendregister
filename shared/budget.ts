@@ -2,6 +2,8 @@
 // Ogni mese si può spendere l'importo del mese più l'avanzo dei mesi prima, meno quello che si è speso in più.
 // A gennaio si riparte da zero: l'anno è il conto intero (importo × mesi).
 
+import { dayNumber } from './time';
+
 export const isMonth = (m: unknown): m is string => typeof m === 'string' && /^(20|21)\d{2}-(0[1-9]|1[0-2])$/.test(m);
 
 export interface RolloverWindow {
@@ -153,7 +155,6 @@ export function budgetRanges(month: string, rows: BudgetRow[]) {
   return { from, to, yearStart, before, lo, needsIncome: totalOf(rows, month)?.percent != null, base: prevMonth(month) };
 }
 
-const dayNumber = (d: string) => Math.round(Date.parse(`${d}T00:00:00Z`) / 86400_000);
 
 export function computeBudget(month: string, today: string, rows: BudgetRow[], sums: SpendSums[], children: Array<{ id: string; parent_id: string | null }>,
   income: { income: number; missing: number } | null): BudgetView {

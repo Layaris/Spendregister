@@ -10,7 +10,9 @@
 // Gli acquisti online fatti sul posto (Tokopedia a Bali, Amazon a Dubai) restano del paese in cui eri.
 // Stesso codice sul server (worker/stats.ts, worker/transactions.ts) e nella copia sul telefono (shared/local.ts).
 
-import { fxMissing as missingFx } from './money';
+import { fxMissing } from './review';
+import { stripMarks } from './text';
+import { dayNumber, shiftDay } from './time';
 import { subscriptionMatcher } from './recurring';
 
 export interface Country { name: string; flag: string }
@@ -106,7 +108,7 @@ const PLACES: Record<string, string> = {
   ibiza: 'ES', lisbona: 'PT', lisbon: 'PT', amsterdam: 'NL', vienna: 'AT', atene: 'GR', zurigo: 'CH', ginevra: 'CH',
   'new york': 'US', 'los angeles': 'US', 'san francisco': 'US', miami: 'US', 'las vegas': 'US', hawaii: 'US',
 };
-const placeWords = (s: string) => ` ${s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[^a-z0-9]+/g, ' ').trim()} `;
+const placeWords = (s: string) => ` ${stripMarks(s.toLowerCase()).replace(/[^a-z0-9]+/g, ' ').trim()} `;
 const PLACE_KEYS = Object.entries(PLACES).map(([k, code]) => [placeWords(k), code] as const);
 const COUNTRY_KEYS = Object.entries(DEFS).filter(([code]) => code !== 'EU').map(([code, d]) => [placeWords(d[0]), code] as const);
 
@@ -148,9 +150,8 @@ export function currencyCountry(currency: string, offset: number | null): { code
 
 export interface Stay { from: string; to: string; days: number; spent: number; count: number }
 
-const dayNum = (d: string) => Math.round(Date.parse(`${d}T00:00:00Z`) / 86400_000);
+const dayNum = dayNumber;
 const numDay = (n: number) => new Date(n * 86400_000).toISOString().slice(0, 10);
-const shiftDay = (d: string, n: number) => numDay(dayNum(d) + n);
 
 /**
  * Soggiorni in un paese: giorni con spese nel paese, uniti se tra uno e l'altro passano al massimo `gap` giorni.
@@ -370,6 +371,7 @@ export const isPlaceSource = (t: { type: string; source: string; transfer_group?
  */
 export function placeRows(txs: PlaceSource[], subs: SubscriptionRef[]): PlaceRow[] {
   const isSubscription = subscriptionMatcher(subs);
+  const missingFx = (t: PlaceSource) => fxMissing(t);
   const groups = new Map<string, { amount_eur: number; amount: number; currency: string; fx_missing: number }>();
   for (const t of txs) {
     const g = t.split_group ?? t.id;

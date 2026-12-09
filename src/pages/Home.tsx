@@ -8,8 +8,8 @@ import { useApi, useStore } from '../store';
 import { outboxOwner } from '../outbox';
 import { confirmTx } from '../optimistic';
 import { ThemePicker } from '../ThemePicker';
-import { CategoryIcon, TxRow } from '../ui';
-import { countOf, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, movementAmount, svgPath } from '../util';
+import { CategoryIcon, RowIcon, TxRow } from '../ui';
+import { eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, movementAmount, readStored, countOf, svgPath } from '../util';
 import { BudgetBar, budgetTone, type BudgetView } from './Budget';
 import { SuggestionCard, useRecurring } from './Recurring';
 
@@ -103,7 +103,7 @@ export function Home() {
   // tiene una copia per profilo (caso 143) solo finché il server non li ha: senza rete, o chiusi prima di questa versione,
   // partono alla prossima apertura. Prima stavano solo qui e tornavano (app sulla Home e Safari separati, memoria piena).
   const dismissKey = `ledgy-dismissed:${outboxOwner() ?? 'ospite'}`;
-  const [localDismissed, setLocalDismissed] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem(dismissKey) ?? '[]') as string[]; } catch { return []; } });
+  const [localDismissed, setLocalDismissed] = useState<string[]>(() => readStored<string[]>('local', dismissKey, []));
   const serverDismissed = store.settings.dismissed_alerts;
   const dismissed = new Set([...(serverDismissed ?? []), ...localDismissed]);
   const sendDismissed = (ids: string[]) =>
@@ -237,7 +237,7 @@ export function Home() {
       </a>
     ) : null) : !budget.data.total ? (
       <a href="#/budget" className="card" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: '14px 16px', textDecoration: 'none', color: 'inherit' }}>
-        <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="wallet" size={18} /></span>
+        <RowIcon name="wallet" />
         <span className="grow stack" style={{ gap: 2 }}><b>Imposta un budget mensile</b><span className="muted" style={{ fontSize: 13 }}>Un tetto per il mese e, se vuoi, per alcune categorie</span></span>
         <Icon name="next" size={18} />
       </a>

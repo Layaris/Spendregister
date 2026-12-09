@@ -8,12 +8,12 @@ import { confirmTx, deleteTx, editTx } from '../optimistic';
 import { back } from '../router';
 import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
-import { AccountOptions, CategoryIcon, CategorySelect, CategorySheet, ErrorBox, Loading, TopBar, type CardInfo } from '../ui';
+import { CategoryIcon, CategorySelect, CategorySheet, ErrorBox, Loading, RowIcon, TopBar, type CardInfo, AccountOptions } from '../ui';
 import { parseTypedAmount } from '../../shared/money';
 import { detailForm } from '../txForm';
 import { movedOccurredAt } from '../../shared/time';
 import { COUNTRY_CHOICES, countryInfo, type PlaceHow } from '../../shared/countries';
-import { eur, fitSize, formatMoney, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL } from '../util';
+import { eur, fitSize, formatMoney, formatPercent, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL } from '../util';
 
 export function TxDetail({ id }: { id: string }) {
   const store = useStore();
@@ -396,14 +396,14 @@ function FxCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   const known = fx && fx.markup_bp != null;
   const same = known && fx!.currency === t.currency;
   const isSample = known && fx!.sample_tx_id === t.id;
-  const pct = known ? (fx!.markup_bp! / 100).toLocaleString('it-IT', { maximumFractionDigits: 2 }) : '';
+  const pct = known ? formatPercent(fx!.markup_bp! / 100) : '';
   const send = async () => {
     setErr(null);
     const v = parseTypedAmount(charged, currency);
     if (!v) { setErr("Scrivi l'importo addebitato"); return; }
     try {
       const r = await api<{ markup_bp: number }>('/cards/calibrate', { method: 'POST', json: { tx_id: t.id, charged: v, currency } });
-      store.toast(`${t.card}: ricarico sul cambio ${(r.markup_bp / 100).toLocaleString('it-IT', { maximumFractionDigits: 2 })}%`);
+      store.toast(`${t.card}: ricarico sul cambio ${formatPercent(r.markup_bp / 100)}%`);
       setOpen(false);
       onSaved();
     } catch (e) { setErr((e as Error).message); }
@@ -413,7 +413,7 @@ function FxCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
     return (
       <div className="list">
         <button className="lrow" onClick={() => setOpen(true)}>
-          <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="card" size={18} /></span>
+          <RowIcon name="card" />
           <span className="grow stack" style={{ gap: 0, textAlign: 'left', minWidth: 0 }}>
             <span style={{ fontWeight: 600 }}>Costo del cambio di {t.card}</span>
             <span className="muted" style={{ fontSize: 13 }}>Scrivi quanto ha addebitato la carta nella sua valuta</span>
@@ -537,7 +537,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
     return (
       <div className="list">
         <button className="lrow" onClick={start}>
-          <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="inout" size={18} /></span>
+          <RowIcon name="inout" />
           <span className="grow stack" style={{ gap: 0, textAlign: 'left', minWidth: 0 }}>
             <span style={{ fontWeight: 600 }}>Dividi in più categorie</span>
             <span className="muted" style={{ fontSize: 13 }}>Es. supermercato: una parte cibo, una parte casa</span>

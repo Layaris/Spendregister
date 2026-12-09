@@ -6,7 +6,7 @@ import { newClientId } from '../outbox';
 import { Icon } from '../icons';
 import { useStore } from '../store';
 import { CategorySelect } from '../ui';
-import { formatDayShort, formatMoney, localDay } from '../util';
+import { formatDayShort, formatMoney, localDay, readStored } from '../util';
 
 interface Draft { type: 'expense' | 'income'; amount: number; currency: string; merchant: string | null; date: string; time: string | null; note: string | null; category_id: string | null; cid?: string; done?: boolean }
 interface Msg { role: 'user' | 'assistant'; text?: string; image?: boolean; drafts?: Draft[]; saved?: number; error?: string }
@@ -37,7 +37,7 @@ const SpeechCtor = (): (new () => Recognition) | null => {
 
 export function Assistant() {
   const store = useStore();
-  const [msgs, setMsgs] = useState<Msg[]>(() => { try { return JSON.parse(sessionStorage.getItem('ledgy-chat') ?? '[]') as Msg[]; } catch { return []; } });
+  const [msgs, setMsgs] = useState<Msg[]>(() => readStored<Msg[]>('session', 'ledgy-chat', []));
   const [text, setText] = useState('');
   const [mode, setMode] = useState<'ask' | 'parse'>('ask');
   const [busy, setBusy] = useState(false);

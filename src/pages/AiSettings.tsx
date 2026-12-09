@@ -2,9 +2,8 @@
 // Le chiavi vanno solo al server di Ledgy: l'app non le rilegge mai (mostra le ultime 4 lettere).
 import { useState } from 'react';
 import { api } from '../api';
-import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
-import { ErrorBox, Toggle } from '../ui';
+import { ErrorBox, RowIcon, Toggle } from '../ui';
 import { relativeTime } from '../util';
 
 interface Ai {
@@ -71,7 +70,7 @@ export function AiSettings() {
       <span className="section-title">Intelligenza artificiale</span>
       <div className="list">
         <div className="lrow" style={{ cursor: 'default' }}>
-          <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="sparkle" size={18} /></span>
+          <RowIcon name="sparkle" />
           <span className="grow stack" style={{ gap: 0 }}>
             <span style={{ fontWeight: 600 }}>Categoria con l’AI</span>
             <span className="muted" style={{ fontSize: 13 }}>Quando Ledgy non riconosce un negozio, l’AI lo cerca sul web e sceglie la categoria.</span>

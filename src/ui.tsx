@@ -4,6 +4,7 @@ import { Icon } from './icons';
 import { back } from './router';
 import { useApi, useStore } from './store';
 import { displayCurrency, formatMoney, missingExchangeRate, movementAmount } from './util';
+import { stripMarks } from '../shared/text';
 
 const foodIcons = new Map([['cat_food_groceries', 'basket'], ['cat_food_bar', 'coffee']]);
 
@@ -78,16 +79,6 @@ export function AccountOptions() {
   return <>{store.accounts.map((a) => <option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</>;
 }
 
-/** Interruttore acceso/spento, lo stesso in tutte le schermate. */
-export function Toggle({ on, onChange, label }: { on: boolean; onChange: (next: boolean) => void; label: string }) {
-  return (
-    <button role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}
-      style={{ width: 51, height: 31, borderRadius: 16, border: 0, position: 'relative', flexShrink: 0, cursor: 'pointer', background: on ? 'var(--accent)' : 'var(--line)' }}>
-      <span style={{ position: 'absolute', top: 2, left: on ? 22 : 2, width: 27, height: 27, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,.2)', transition: 'left .15s' }} />
-    </button>
-  );
-}
-
 /** Scelta della categoria: un pannello dal basso con ricerca, gruppi, sottocategorie e "+ nuova" con un tap. */
 export function CategorySelect({ value, onChange, kind = 'expense', id, placeholder = 'Senza categoria' }: { value: string | null; onChange: (v: string | null) => void; kind?: 'expense' | 'income' | 'all'; id?: string; placeholder?: string }) {
   const store = useStore();
@@ -135,7 +126,7 @@ export function CategorySheet({ value, kind, onPick, onClose }: { value: string 
   const [adding, setAdding] = useState<string | null>(null); // id del gruppo, oppure 'root' per un gruppo nuovo
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const norm = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const norm = (s: string) => stripMarks(s).toLowerCase();
   const match = (s: string) => !q || norm(s).includes(norm(q));
   const groups = store.categories.filter((c) => !c.parent_id && (kind === 'all' || c.kind === kind));
   const creating = useRef(false);
@@ -210,7 +201,7 @@ export function CardSheet({ value, onPick, onClose, extra }: { value: string | n
         <div className="list" style={{ overflowY: 'auto', flexShrink: 1 }}>
           {data?.items.map((c) => (
             <button key={c.name} className="lrow" onClick={() => onPick(c.name)}>
-              <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="card" size={18} /></span>
+              <RowIcon name="card" />
               <span className="grow" style={{ fontWeight: 600 }}>{c.name}</span>
               {value === c.name ? <Icon name="check" size={20} /> : <span className="muted" style={{ fontSize: 13 }}>{c.count} spese</span>}
             </button>
@@ -239,4 +230,19 @@ export function ErrorBox({ error }: { error: string | null }) {
 /** Attesa di una lettura; se la lettura è fallita si vede l'errore invece di un «Caricamento…» senza fine. */
 export function Loading({ error }: { error?: string | null }) {
   return error ? <ErrorBox error={error} /> : <div className="empty">Caricamento…</div>;
+}
+
+/** Interruttore acceso/spento (regole, funzioni, notifiche). */
+export function Toggle({ on, onChange, label }: { on: boolean; onChange: (next: boolean) => void; label: string }) {
+  return (
+    <button role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}
+      style={{ width: 51, height: 31, borderRadius: 16, border: 0, position: 'relative', flexShrink: 0, cursor: 'pointer', background: on ? 'var(--accent)' : 'var(--line)' }}>
+      <span style={{ position: 'absolute', top: 2, left: on ? 22 : 2, width: 27, height: 27, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,.2)', transition: 'left .15s' }} />
+    </button>
+  );
+}
+
+/** Icona nel riquadro colorato all'inizio di una riga d'elenco. */
+export function RowIcon({ name }: { name: string }) {
+  return <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name={name} size={18} /></span>;
 }

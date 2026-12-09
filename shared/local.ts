@@ -2,10 +2,11 @@
 // Ogni funzione rifà la query del server che ha lo stesso percorso (worker/*.ts); i test d'integrazione confrontano
 // le due risposte sullo stesso archivio (tests/integration, "copia completa"). Se cambi una query del server,
 // cambia anche qui.
-import { displayValue, fxMissing, roundMilli, type MovementAmount } from './money';
+import { displayValue, isCurrencyCode, roundMilli } from './money';
 import { foldSearch } from './text';
+import { fxMissingRow } from './review';
 import { balanceRange, balanceSeries } from './balance';
-import { civilToday, daysBetween, DEFAULT_TIMEZONE, historyDays, isDay, lastMonths, monthStart, periodForecast, previousPeriod, shiftDay as shift, zonedIso } from './time';
+import { civilToday, daysBetween, DEFAULT_TIMEZONE, historyDays, isDay, lastMonths, monthStart, periodForecast, previousPeriod, shiftDay, zonedIso } from './time';
 import { cardsView, feesView, fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
@@ -57,15 +58,14 @@ const fold = foldSearch;
  * `= … COLLATE NOCASE` di SQLite, usato dal server per i negozi di «spesa insolita» e delle ricorrenti: solo le lettere
  * A-Z diventano minuscole, «CAFFÈ» e «Caffè» restano diversi (U09: la copia li univa e le risposte cambiavano).
  */
-export const nocaseEq = (a: string | null | undefined, b: string | null | undefined) =>
-  a != null && b != null && a.replace(/[A-Z]/g, (c) => c.toLowerCase()) === b.replace(/[A-Z]/g, (c) => c.toLowerCase());
-const plusDay = (day: string) => shift(day, 1);
+const nocaseKey = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+export const nocaseEq = (a: string | null | undefined, b: string | null | undefined) => a != null && b != null && nocaseKey(a) === nocaseKey(b);
+const plusDay = (day: string) => shiftDay(day, 1);
 const parseJson = <T>(s: unknown, fallback: T): T => {
   if (typeof s !== 'string' || !s) return fallback;
   try { return JSON.parse(s) as T; } catch { return fallback; }
 };
 const live = (t: Row) => t.deleted_at == null && t.duplicate_of == null;
-const fxMissingRow = (t: Row) => fxMissing(t as MovementAmount);
 const sumBy = <T>(xs: T[], f: (x: T) => number) => xs.reduce((a, x) => a + f(x), 0);
 
 export class LocalDb {
@@ -240,7 +240,7 @@ export class LocalDb {
   transactions(q: Record<string, string>) {
     const like = q.q ? fold(q.q) : null;
     const cats = q.category && q.category !== '-' ? (q.exact === '1' ? new Set<string | null>([q.category]) : this.withChildren(q.category)) : null;
-    const dcur = /^[A-Z]{3}$/.test(q.dcur ?? '') && q.dcur !== 'EUR' ? q.dcur : null;
+    const dcur = isCurrencyCode(q.dcur) && q.dcur !== 'EUR' ? q.dcur : null;
     const dRate = dcur ? this.extras.rates[dcur] ?? null : null;
     const perEur = dRate ? 1 / dRate : null;
     const base = dcur && perEur ? dcur : null;
@@ -250,6 +250,9 @@ export class LocalDb {
     const inCountry = isCountryCode(q.country) ? this.inCountry(q.country, q.from || COUNTRY_FROM, q.to || COUNTRY_TO) : null;
     const min = q.min && Number.isFinite(Number(q.min)) ? Number(q.min) : null;
     const max = q.max && Number.isFinite(Number(q.max)) ? Number(q.max) : null;
+    // Filtri validi decisi una volta, non per ogni movimento.
+    const currency = q.currency && isCurrencyCode(q.currency) ? q.currency : null;
+    const type = q.type && ['expense', 'income', 'transfer'].includes(q.type) ? q.type : null;
     const rows = (q.from ? this.period(q.from, q.to || null) : this.rows('transactions')).filter((t) => {
       if (t.deleted_at != null) return false;
       if (q.to && !(t.occurred_at < q.to)) return false;
@@ -258,16 +261,18 @@ export class LocalDb {
       if (q.category === '-' && t.category_id != null) return false;
       if (cats && !cats.has(t.category_id)) return false;
       if (q.merchant && t.merchant !== q.merchant) return false;
-      if (q.currency && /^[A-Z]{3}$/.test(q.currency) && t.currency !== q.currency) return false;
+      if (currency && t.currency !== currency) return false;
       if (inCountry && !inCountry(t)) return false;
-      if (like && ![t.merchant, t.merchant_raw, t.note, t.card, t.place].some((v) => v != null && fold(String(v)).includes(like))) return false;
-      if (q.type && ['expense', 'income', 'transfer'].includes(q.type) && t.type !== q.type) return false;
+      if (type && t.type !== type) return false;
       if (q.card) { if (q.card === '-' ? t.card != null : t.card !== q.card) return false; }
       if (q.label && !String(t.label_ids ?? '').split(',').includes(q.label)) return false;
       if ((min != null || max != null) && unknown(t)) return false;
       if (min != null && !(Math.abs(val(t)) >= min)) return false;
       if (max != null && !(Math.abs(val(t)) <= max)) return false;
       if (trip && !trip(t)) return false;
+      // La ricerca nel testo per ultima: è il controllo più caro (cinque campi da piegare) e così tocca solo alle righe
+      // che hanno già passato gli altri filtri. Sono tutte condizioni in «e»: l'ordine non cambia il risultato.
+      if (like && ![t.merchant, t.merchant_raw, t.note, t.card, t.place].some((v) => v != null && fold(String(v)).includes(like))) return false;
       return true;
     });
     rows.sort((a, b) => cmp(b.occurred_utc, a.occurred_utc) || cmp(b.created_at, a.created_at) || cmp(b.id, a.id));
@@ -311,7 +316,7 @@ export class LocalDb {
 
   // ---- /stats (worker/stats.ts) ----
   stats(from: string, to: string, currency: string | undefined, today: string, country?: string) {
-    const cur = /^[A-Z]{3}$/.test(currency ?? '') ? currency! : null;
+    const cur = isCurrencyCode(currency) ? currency! : null;
     const [prevFrom, prevTo] = previousPeriod(from, to);
     const inCountry = isCountryCode(country) ? this.inCountry(country, prevFrom, to) : null;
     const inBase = (t: Row) => live(t) && t.type !== 'transfer' && (!cur || t.currency === cur) && (!inCountry || inCountry(t));
@@ -536,13 +541,16 @@ export class LocalDb {
     if (features.alerts) {
       out.alerts.push(...silentDevices(this.extras.devices as Array<{ name: string; last_capture_at: string | null }>, today));
       // Spesa insolita: almeno il doppio della media dello stesso negozio (almeno 3 spese prima) e 10 € in più.
-      const recent = this.period(shift(today, -7), null).filter((t) => L(t) && t.type === 'expense' && t.merchant != null)
+      const recent = this.period(shiftDay(today, -7), null).filter((t) => L(t) && t.type === 'expense' && t.merchant != null)
         .sort((a, b) => cmp(b.occurred_at, a.occurred_at)).slice(0, 40).sort((a, b) => cmp(a.id, b.id));
       if (recent.length) {
-        const yearAgo = shift(today, -365);
+        const yearAgo = shiftDay(today, -365);
         const pool = this.period(yearAgo, null).filter((x) => L(x) && x.type === 'expense' && x.merchant != null && !fxMissingRow(x));
+        // Il nome di ogni negozio si piega una volta sola, non a ogni confronto (40 spese × un anno di movimenti).
+        const poolKeys = pool.map((x) => nocaseKey(x.merchant));
         for (const r of recent) {
-          const xs = pool.filter((x) => x.id !== r.id && x.occurred_at < r.occurred_at && nocaseEq(x.merchant, r.merchant));
+          const key = nocaseKey(r.merchant);
+          const xs = pool.filter((x, i) => x.id !== r.id && x.occurred_at < r.occurred_at && poolKeys[i] === key);
           const n = xs.length;
           const avg = n ? sumBy(xs, (x) => -x.amount_eur) / n : null;
           const amount = -r.amount_eur;
@@ -551,9 +559,9 @@ export class LocalDb {
           }
         }
       }
-      const dups = this.period(shift(today, -15), null).filter((t) => L(t) && t.type !== 'transfer').slice(0, 2000)
+      const dups = this.period(shiftDay(today, -15), null).filter((t) => L(t) && t.type !== 'transfer').slice(0, 2000)
         .map((t) => ({ id: t.id, merchant: t.merchant, amount: t.amount, currency: t.currency, type: t.type, amount_eur: t.amount_eur, occurred_utc: t.occurred_utc, split_group: t.split_group }));
-      for (const d of findDuplicates(dups, shift(today, -14))) out.alerts.push(d);
+      for (const d of findDuplicates(dups, shiftDay(today, -14))) out.alerts.push(d);
       const feeCats = this.withChildren(this.seed('cat_fin_fees'));
       const feeBy = new Map<string, number>();
       // Solo fino a oggi: una commissione con data futura non è «di questo mese» già pagata (caso 141).
@@ -591,19 +599,19 @@ export class LocalDb {
       out.forecast = monthForecast(past, nowRows);
     }
     if (features.weekly_summary) {
-      const week = this.period(shift(today, -6), plusDay(today)).filter((t) => L(t) && t.type === 'expense');
-      const prev = this.period(shift(today, -13), shift(today, -6)).filter((t) => L(t) && t.type === 'expense');
+      const week = this.period(shiftDay(today, -6), plusDay(today)).filter((t) => L(t) && t.type === 'expense');
+      const prev = this.period(shiftDay(today, -13), shiftDay(today, -6)).filter((t) => L(t) && t.type === 'expense');
       const byCat = new Map<string | null, number>();
       for (const t of week) byCat.set(t.category_id, (byCat.get(t.category_id) ?? 0) - t.amount_eur);
       const top = [...byCat].map(([category_id, total]) => ({ category_id, total })).sort((a, b) => b.total - a.total || cmpNull(a.category_id, b.category_id)).slice(0, 3);
-      out.week = { from: shift(today, -6), to: today, spent: -sumBy(week, (t) => t.amount_eur) || 0, count: week.length, previous: -sumBy(prev, (t) => t.amount_eur) || 0, top };
+      out.week = { from: shiftDay(today, -6), to: today, spent: -sumBy(week, (t) => t.amount_eur) || 0, count: week.length, previous: -sumBy(prev, (t) => t.amount_eur) || 0, top };
     }
     return out;
   }
 
   // ---- /recurring (worker/recurring.ts) ----
   recurring(today: string) {
-    const since = shift(today, -800);
+    const since = shiftDay(today, -800);
     const end = plusDay(today);
     const saved = this.rows('recurring').map((r) => ({
       id: r.id, merchant: r.merchant, category_id: r.category_id, amount_eur: r.amount_eur, period: r.period as Period, every: r.every, status: r.status,
@@ -617,9 +625,10 @@ export class LocalDb {
     });
     const rows = this.period(since, null).filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end).map(occ);
     const confirmedNames = saved.filter((r) => r.status === 'confirmed').map((r) => r.merchant);
-    const mine = this.txs().filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end && confirmedNames.some((n) => nocaseEq(n, t.merchant))).map(occ);
+    const confirmedKeys = new Set(confirmedNames.filter((n) => n != null).map(nocaseKey));
+    const mine = this.txs().filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end && confirmedKeys.has(nocaseKey(t.merchant))).map(occ);
     // Rate di Ledgy tolte perché è arrivata la spesa vera (worker/recurring.ts).
-    const replaced = this.period(shift(today, -REPLACED_DAYS), null)
+    const replaced = this.period(shiftDay(today, -REPLACED_DAYS), null)
       .filter((t) => t.source === 'recurring' && t.deleted_at != null && t.note === REPLACED_NOTE)
       .map((t) => ({ external_id: t.external_id ?? null, day: t.occurred_at.slice(0, 10) }));
     const main = this.rows('accounts').filter((a) => !a.archived).sort((a, b) => a.position - b.position || (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0))[0];
@@ -646,13 +655,15 @@ export class LocalDb {
     const trip = this.tables.trips.get(id);
     if (!trip) return undefined;
     const inTrip = this.inTrip(id);
-    const rows = this.rows('transactions').filter((t) => live(t) && inTrip(t));
+    // L'elenco dei movimenti si copia una volta per tutta la risposta, non a ogni conto.
+    const all = this.rows('transactions');
+    const rows = all.filter((t) => live(t) && inTrip(t));
     const exp = rows.filter((t) => t.type === 'expense');
     const days = daysBetween(trip.start_date, trip.end_date) + 1;
-    const before = shift(trip.start_date, -90);
+    const before = shiftDay(trip.start_date, -90);
+    const normalDays = historyDays(all.filter(live).reduce<string | null>((a, t) => (a == null || t.occurred_at < a ? t.occurred_at : a), null), trip.start_date, 90);
     const spent = -sumBy(exp, (t) => t.amount_eur) || 0;
-    const normal = -sumBy(this.rows('transactions').filter((t) => live(t) && t.type === 'expense' && t.occurred_at >= before && t.occurred_at < trip.start_date && !inTrip(t)), (t) => t.amount_eur) || 0;
-    const normalDays = historyDays(this.rows('transactions').filter(live).reduce<string | null>((a, t) => (a == null || t.occurred_at < a ? t.occurred_at : a), null), trip.start_date, 90);
+    const normal = -sumBy(all.filter((t) => live(t) && t.type === 'expense' && t.occurred_at >= before && t.occurred_at < trip.start_date && !inTrip(t)), (t) => t.amount_eur) || 0;
     const byCat = new Map<string | null, { category_id: string | null; total: number; count: number }>();
     for (const t of exp) { const x = byCat.get(t.category_id) ?? { category_id: t.category_id, total: 0, count: 0 }; x.total -= t.amount_eur; x.count++; byCat.set(t.category_id, x); }
     const byCur = new Map<string, { currency: string; amount: number; eur: number; missing: number; pending: number }>();
@@ -662,17 +673,19 @@ export class LocalDb {
       id: trip.id, name: trip.name, place: trip.place, start_date: trip.start_date, end_date: trip.end_date, country: trip.country ?? null, days, count: rows.length, spent,
       income: sumBy(rows.filter((t) => t.type === 'income'), (t) => t.amount_eur) || 0, per_day: Math.round(spent / days), normal_per_day: normal && normalDays ? Math.round(normal / normalDays) : null,
       by_category: [...byCat.values()].sort((a, b) => b.total - a.total || cmpNull(a.category_id, b.category_id)), by_currency,
-      duplicates: this.rows('transactions').filter((t) => t.deleted_at == null && t.duplicate_of != null && inTrip(t)).length,
+      duplicates: all.filter((t) => t.deleted_at == null && t.duplicate_of != null && inTrip(t)).length,
       missing: by_currency.reduce((a, r) => a + r.missing, 0),
     };
   }
 
   // ---- /trips (worker/trips.ts) ----
   trips() {
+    // Una copia sola dell'elenco dei movimenti, non una per viaggio.
+    const all = this.rows('transactions');
     return {
       items: this.rows('trips').sort((a, b) => cmp(b.start_date, a.start_date)).map((tr) => {
         const inTrip = this.inTrip(tr.id);
-        const exp = this.rows('transactions').filter((t) => live(t) && t.type === 'expense' && inTrip(t));
+        const exp = all.filter((t) => live(t) && t.type === 'expense' && inTrip(t));
         const spent = -sumBy(exp, (t) => t.amount_eur) || 0;
         return { id: tr.id, name: tr.name, place: tr.place, start_date: tr.start_date, end_date: tr.end_date, country: tr.country ?? null, spent, missing: exp.filter(fxMissingRow).length };
       }),

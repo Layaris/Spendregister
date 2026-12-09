@@ -54,6 +54,9 @@ export const WORDLIKE_CODES = new Set(['ALL', 'BAM', 'BOB', 'COP', 'CUP', 'GEL',
 /** Codici che nelle notifiche indonesiane sono altro (Bank BTN, BSD City): mai valute, neanche in maiuscolo. */
 export const NOT_CURRENCY = new Set(['BTN', 'BSD']);
 
+/** Un codice di valuta scritto bene: tre lettere maiuscole (non dice se la valuta esiste). */
+export const isCurrencyCode = (v: unknown): v is string => typeof v === 'string' && /^[A-Z]{3}$/.test(v);
+
 export function currencyFromToken(token: string): string | null {
   const t = token.trim();
   const upper = t.toUpperCase();
@@ -177,13 +180,6 @@ export function formatMoney(milli: number, currency: string, opts: { sign?: bool
 
 /** Un movimento può avere un importo originale anche se quel giorno mancava il cambio. */
 export interface MovementAmount { currency: string; amount: number; amount_eur: number; fx_rate?: number | null }
-
-/**
- * Senza cambio: valuta diversa dall'euro, nessun tasso e nessun controvalore (un controvalore senza tasso, come dall'import
- * da Wallet, è un importo noto). Lo stesso criterio di `fxMissingSql` sul server.
- */
-export const fxMissing = (t: { currency: string; amount: number; amount_eur?: number | null; fx_rate?: number | null }): boolean =>
-  t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
 
 export function missingExchangeRate(t: MovementAmount): boolean {
   return t.currency !== 'EUR' && t.amount !== 0 && t.amount_eur === 0 && t.fx_rate == null;

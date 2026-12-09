@@ -133,8 +133,23 @@ export function matchCondition(c: Condition, input: RuleInput): boolean {
   return matchOne(c, v);
 }
 
+const NUMERIC_OPS = new Set(['lt', 'lte', 'gt', 'gte', 'between']);
+
+// Espressioni delle regole già compilate (null = non valida): «Applica al passato» prova la stessa regola su migliaia di
+// movimenti e compilarla ogni volta pesa sui 10 ms di CPU. Senza il flag «g» una RegExp non ha stato fra una prova e l'altra.
+const COMPILED = new Map<string, RegExp | null>();
+function compiled(source: string): RegExp | null {
+  let re = COMPILED.get(source);
+  if (re === undefined) {
+    try { re = new RegExp(source, 'i'); } catch { re = null; }
+    if (COMPILED.size >= 200) COMPILED.clear();
+    COMPILED.set(source, re);
+  }
+  return re;
+}
+
 function matchOne(c: Condition, v: string | number): boolean {
-  if (['lt', 'lte', 'gt', 'gte', 'between'].includes(c.op)) {
+  if (NUMERIC_OPS.has(c.op)) {
     const n = Number(v);
     const a = Number(c.value);
     if (c.op === 'lt') return n < a;
@@ -150,13 +165,7 @@ function matchOne(c: Condition, v: string | number): boolean {
   if (c.op === 'not_contains') return !s.includes(target);
   if (c.op === 'equals') return s === target;
   if (c.op === 'starts') return s.startsWith(target);
-  if (c.op === 'regex') {
-    try {
-      return new RegExp(String(c.value), 'i').test(String(v));
-    } catch {
-      return false;
-    }
-  }
+  if (c.op === 'regex') return compiled(String(c.value))?.test(String(v)) ?? false;
   return false;
 }
 

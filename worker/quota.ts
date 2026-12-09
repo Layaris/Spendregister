@@ -4,7 +4,7 @@
 // un ripristino "sostituisci", ne scriverebbero circa 130.000. Le operazioni grandi stimano prima le righe che
 // scriveranno e si fermano con un messaggio chiaro se oggi Ledgy ne ha già usate troppe; il resto della giornata
 // (spese nuove, modifiche) non passa da qui.
-import { HttpError, type Env } from './lib';
+import { HttpError, utcToday, type Env } from './lib';
 
 // Righe scritte misurate su D1 (28 nov 2026, `rows_written` delle risposte): un INSERT conta la riga, ogni indice e il
 // contatore di AUTOINCREMENT; un UPDATE la riga e gli indici delle colonne cambiate; un DELETE solo la riga. I trigger
@@ -28,7 +28,7 @@ export class QuotaError extends HttpError {
   }
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = utcToday;
 /** Tetto giornaliero delle operazioni grandi. */
 export const dailyBudget = (env: Env) => Number(env.WRITE_BUDGET) || DEFAULT_BUDGET;
 const budget = dailyBudget;

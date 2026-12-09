@@ -82,23 +82,26 @@ export function relativeTime(iso: string | null): string {
   return `${Math.round(h / 24)} giorni fa`;
 }
 
-/** «1 movimento», «3 movimenti»: il numero con la parola al singolare o al plurale. */
-export const countOf = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
 /**
- * Spesa al giorno di un viaggio: a viaggio in corso conta i giorni passati fin qui, non tutti quelli previsti (al
- * secondo giorno di dieci la media sembrava un quinto del vero).
+ * Un valore JSON tenuto nel browser (`local` = localStorage, `session` = sessionStorage). Mai scritto, illeggibile o
+ * memoria non disponibile: `empty`.
  */
-export function tripPerDay(t: { spent: number; days: number; start_date: string; end_date: string; per_day: number }, today = localDay()): number {
-  if (today < t.start_date || today >= t.end_date) return t.per_day;
-  const elapsed = daysBetween(t.start_date, today) + 1;
-  return Math.round(t.spent / Math.max(1, Math.min(elapsed, t.days)));
+export function readStored<T>(where: 'local' | 'session', key: string, empty: T): T {
+  try {
+    const raw = (where === 'local' ? localStorage : sessionStorage).getItem(key);
+    return raw == null ? empty : (JSON.parse(raw) as T);
+  } catch {
+    return empty;
+  }
 }
 
 export const NATURE_LABEL: Record<string, string> = { must: 'Devo', need: 'Ho bisogno', want: 'Voglio' };
 
 // Tutte quelle scelte per i totali ci sono anche per spese e conti (caso 147: lo yuan mancava).
 export const CURRENCIES = ['EUR', 'IDR', 'USD', 'SGD', 'MYR', 'THB', 'VND', 'PHP', 'CNY', 'AED', 'HKD', 'KRW', 'INR', 'AUD', 'NZD', 'GBP', 'JPY', 'CHF', 'CAD', 'KHR', 'LAK', 'MMK', 'TWD', 'KWD'];
+
+/** Percentuale scritta all'italiana, al massimo due decimali («1,75»): ricarico sul cambio delle carte. */
+export const formatPercent = (value: number): string => value.toLocaleString('it-IT', { maximumFractionDigits: 2 });
 
 export function pct(part: number, total: number): number {
   return total > 0 ? Math.round((part / total) * 100) : 0;
@@ -110,7 +113,8 @@ export type PeriodKind = 'day' | 'week' | 'month' | 'year' | 'ytd' | 'custom';
 export interface PeriodSpec { kind: PeriodKind; offset: number; from?: string; to?: string }
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
-const addDays = (day: string, n: number) => localDay(new Date(new Date(`${day}T12:00:00`).getTime() + n * 86400_000));
+/** Il giorno `n` giorni dopo, nel calendario del telefono (mezzogiorno: il cambio dell'ora non sposta il giorno). */
+export const addDays = (day: string, n: number) => localDay(new Date(new Date(`${day}T12:00:00`).getTime() + n * 86400_000));
 
 /** Da una scelta (mese, anno, date libere…) alle date `from` incluso e `to` escluso, con un nome leggibile. */
 export function periodOf(spec: PeriodSpec, base = new Date()): Period {
@@ -176,3 +180,16 @@ export function bucketize<T extends { day: string }, K extends keyof T & string>
 
 /** Linea SVG (`d` di un `<path>`) che passa per i punti dati. */
 export const svgPath = (pts: number[][]): string => pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
+
+/** «1 movimento», «3 movimenti»: il numero con la parola al singolare o al plurale. */
+export const countOf = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * Spesa al giorno di un viaggio: a viaggio in corso conta i giorni passati fin qui, non tutti quelli previsti (al
+ * secondo giorno di dieci la media sembrava un quinto del vero).
+ */
+export function tripPerDay(t: { spent: number; days: number; start_date: string; end_date: string; per_day: number }, today = localDay()): number {
+  if (today < t.start_date || today >= t.end_date) return t.per_day;
+  const elapsed = daysBetween(t.start_date, today) + 1;
+  return Math.round(t.spent / Math.max(1, Math.min(elapsed, t.days)));
+}

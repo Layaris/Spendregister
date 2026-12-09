@@ -1,13 +1,14 @@
 // Spese ricorrenti: proposte dallo storico (shared/recurring.ts), confermate o scartate dall'utente.
 import { Hono } from 'hono';
 import { domFor, firstDue, groupOccurrences, halfPeriodDays, lowerKey, matchWindowDays, nextDate, paymentTolerance, recurringView, REPLACED_DAYS, REPLACED_NOTE, SAME_PAYMENT,
-  parseIds, similarAmount, type Occurrence, type Period, type ReplacedCopy, type SavedRecurring } from '../shared/recurring';
+  similarAmount, type Occurrence, type Period, type ReplacedCopy, type SavedRecurring } from '../shared/recurring';
 import { sameMerchant } from '../shared/merchants';
+import { stringList } from '../shared/text';
 import { mergeMerchants } from './merchants';
-import { civilToday, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
+import { civilToday, daysBetween, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
 import { bad, body, fxMissingSql, HttpError, newId, notFound, nowIso, optText, uid, type AppEnv, type Env } from './lib';
-import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, reasonList, SOLVED_BY_CATEGORY, splitStatements, type TxRow } from './transactions';
-import { roundMilli } from '../shared/money';
+import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, liveTx, reasonList, SOLVED_BY_CATEGORY, splitStatements } from './transactions';
+import { isCurrencyCode, roundMilli } from '../shared/money';
 
 /**
  * Importo in millesimi mandato dal browser: solo un numero vero, entro lo stesso tetto dei movimenti (1e13 unità). Prima
@@ -89,7 +90,7 @@ recurringApi.post('/', async (c) => {
   const auto = b.auto_add ? 1 : 0;
   const accountId = optText(b.account_id, 120, 'Conto'); // undefined = non indicato
   let account = accountId && (await db.prepare('SELECT 1 FROM accounts WHERE id = ? AND user_id = ?').bind(accountId, u).first()) ? accountId : null;
-  let currency = typeof b.currency === 'string' && /^[A-Z]{3}$/.test(b.currency) ? b.currency : null;
+  let currency = isCurrencyCode(b.currency) ? b.currency : null;
   let original = currency && givenOriginal ? -Math.abs(Math.round(milli(b.amount))) : null;
   // Proposta accettata senza importo originale: se gli ultimi pagamenti concordano su valuta, importo e conto,
   // la rata li riprende (caso 79: 120 SGD sul conto di Singapore, non 78 EUR sul conto principale).
@@ -150,7 +151,7 @@ recurringApi.put('/:id', async (c) => {
     const eur = Math.round(milli(b.amount_eur));
     if (eur === 0) bad('Importo non valido');
     sets.push('amount_eur = ?'); args.push(-Math.abs(eur));
-    const cur = typeof b.currency === 'string' && /^[A-Z]{3}$/.test(b.currency) ? b.currency : null;
+    const cur = isCurrencyCode(b.currency) ? b.currency : null;
     if (cur && b.amount != null && b.amount !== 0) { sets.push('amount = ?', 'currency = ?'); args.push(-Math.abs(Math.round(milli(b.amount))), cur); }
     else { sets.push("amount = CASE WHEN currency IS NULL OR currency = 'EUR' THEN NULL ELSE amount END", "currency = CASE WHEN currency = 'EUR' THEN NULL ELSE currency END"); }
   }
@@ -249,7 +250,7 @@ recurringApi.post('/:id/link', async (c) => {
 interface AutoRec { id: string; user_id: string; merchant: string; category_id: string | null; amount_eur: number; period: Period; every: number; last_date: string | null; account_id: string | null; amount: number | null; currency: string | null; timezone: string | null; day: number | null; rejected_tx: string | null }
 
 /** Movimenti per cui hai risposto «No» a «È il rinnovo di…?». */
-export const rejectedIds = parseIds;
+export const rejectedIds = stringList;
 
 /**
  * Pagamenti (parti di una divisa sommate) di un negozio nei giorni indicati, tolti i doppioni e le rate di altri abbonamenti.
@@ -398,7 +399,7 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
     // Il conto è quello della rata registrata (anche «Conto principale»): un pagamento da un altro conto non la sostituisce (casi 219, 336).
     if ((rec.account_id || first.account_id) && t.account_id && (first.account_id ?? rec.account_id) !== t.account_id) continue;
     if (opts.chosenCategory && t.category_id && rec.category_id && t.category_id !== rec.category_id) continue;
-    const near = Math.abs(Date.parse(`${whole.day}T00:00:00Z`) - Date.parse(`${day}T00:00:00Z`)) <= matchWindowDays(rec.period, rec.every || 1) * 86400_000;
+    const near = Math.abs(daysBetween(day, whole.day)) <= matchWindowDays(rec.period, rec.every || 1);
     if (near && sameMerchant(rec.merchant, t.merchant) && similarAmount(t, rec, SAME_PAYMENT)) { twin = first; twinRec = rec; break; }
   }
   if (!twin || !twinRec) return none;
@@ -446,7 +447,7 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
   ];
   let splitDone = false;
   if (split.length >= 2) {
-    const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(t.id, userId).first<TxRow>();
+    const row = await liveTx(db, userId, t.id);
     const total = split.reduce((a, p) => a + Math.abs(p.amount), 0);
     if (row && total > 0) {
       const abs = Math.abs(row.amount);
