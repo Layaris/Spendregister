@@ -173,3 +173,6 @@ export function bucketize<T extends { day: string }, K extends keyof T & string>
   }
   return { unit, buckets: [...out.entries()].map(([k, v]) => ({ key: k, label: labelOf(k), ...(v as Record<K, number>) })) };
 }
+
+/** Linea SVG (`d` di un `<path>`) che passa per i punti dati. */
+export const svgPath = (pts: number[][]): string => pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');

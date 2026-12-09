@@ -59,6 +59,10 @@ function startup(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, u: string) 
   ctx.waitUntil(pendingHints(env, ctx, u).catch(() => {}));
 }
 
+/** Il numero più alto del registro dei cambi (0 se è vuoto). */
+const topSeq = async (db: D1Database): Promise<number> =>
+  (await db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM sync_log').first<{ s: number }>())?.s ?? 0;
+
 export const syncApi = new Hono<AppEnv>();
 
 /**
@@ -71,7 +75,7 @@ syncApi.get('/', async (c) => {
   await upgradeCatalog(db, u);
   startup(c.env, c.executionCtx, u);
   // Il numero più alto PRIMA di leggere i cambi: quello che arriva nel frattempo si rilegge la volta dopo.
-  const top = (await db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM sync_log').first<{ s: number }>())?.s ?? 0;
+  const top = await topSeq(db);
   const since = Number(c.req.query('since')) || 0;
   const floor = Number(await getSetting(db, 'sync_floor')) || 0;
   // Mai sotto il pavimento: con il registro svuotato dalla pulizia il cursore tornava 0 e ogni /sync riscaricava tutto
@@ -131,7 +135,7 @@ syncApi.get('/full', async (c) => {
  * il "pavimento": chi chiede cambi da prima riscarica tutto.
  */
 export async function pruneSyncLog(db: D1Database): Promise<void> {
-  const top = (await db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM sync_log').first<{ s: number }>())?.s ?? 0;
+  const top = await topSeq(db);
   const today = new Date().toISOString().slice(0, 10);
   let marks: Array<[string, number]> = [];
   try { marks = JSON.parse((await getSetting(db, 'sync_marks')) ?? '[]') as Array<[string, number]>; } catch { marks = []; }

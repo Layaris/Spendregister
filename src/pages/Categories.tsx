@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { api, type Category } from '../api';
 import { useApi, useStore } from '../store';
-import { CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
+import { CategorySelect, ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
 import { countOf } from '../util';
 
 type Item = Category & { archived: number; count: number };
@@ -47,7 +47,7 @@ export function Categories() {
                 <span className="grow"><b>{g.name}</b><br /><span className="muted" style={{ fontSize: 13 }}>{kids(g.id).length} sottocategorie · {countOf(total, 'movimento', 'movimenti')}{on ? '' : ' · spenta'}</span></span>
                 <span className="muted" aria-hidden="true">{open === g.id ? '▴' : '▾'}</span>
               </button>
-              <Switch on={on} label={`${on ? 'Spegni' : 'Accendi'} ${g.name}`} onChange={(v) => run(() => api(`/categories/${g.id}/enabled`, { method: 'POST', json: { enabled: v } }), v ? `${g.name} accesa` : `${g.name} spenta`)} />
+              <Toggle on={on} label={`${on ? 'Spegni' : 'Accendi'} ${g.name}`} onChange={(v) => run(() => api(`/categories/${g.id}/enabled`, { method: 'POST', json: { enabled: v } }), v ? `${g.name} accesa` : `${g.name} spenta`)} />
             </div>
             {open === g.id && (
               <div className="stack" style={{ gap: 8 }}>
@@ -141,14 +141,5 @@ function RemoveDialog({ item, items, onClose, onConfirm }: { item: Item; items: 
         </div>
       </div>
     </SheetDialog>
-  );
-}
-
-function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
-  return (
-    <button role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}
-      style={{ width: 51, height: 31, borderRadius: 16, border: 0, position: 'relative', flexShrink: 0, cursor: 'pointer', background: on ? 'var(--accent)' : 'var(--line)' }}>
-      <span style={{ position: 'absolute', top: 2, left: on ? 22 : 2, width: 27, height: 27, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,0.25)', transition: 'left 0.15s' }} />
-    </button>
   );
 }

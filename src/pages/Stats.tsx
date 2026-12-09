@@ -8,7 +8,7 @@ import { PeriodSheet, periodArrows } from '../PeriodSheet';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar, TxRow } from '../ui';
-import { bucketize, countOf, displayCurrency, eur, formatMoney, localDay, NATURE_LABEL, pct, periodOf } from '../util';
+import { bucketize, countOf, displayCurrency, eur, formatMoney, localDay, NATURE_LABEL, pct, periodOf, svgPath } from '../util';
 import { shiftDay } from '../../shared/time';
 
 const NATURE_COLOR: Record<string, string> = { must: '#D9483B', need: '#F09A2E', want: '#2BB673', none: '#A9B6C7' };
@@ -396,7 +396,7 @@ function Line({ values, first, last }: { values: number[]; first: string; last: 
   const max = Math.max(...values);
   const span = max - min || 1;
   const pts = values.map((v, i) => [(i / (values.length - 1)) * (w - 8) + 4, h - 12 - ((v - min) / span) * (h - 24)]);
-  const line = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
+  const line = svgPath(pts);
   return (
     <div className="stack" style={{ gap: 4 }}>
       <div className="row between muted num" style={{ fontSize: 12 }}><span className="money">max {eur(max)}</span><span className="money">min {eur(min)}</span></div>

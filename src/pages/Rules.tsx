@@ -5,7 +5,7 @@ import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
-import { CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
+import { CategorySelect, ErrorBox, Loading, Toggle, TopBar } from '../ui';
 import { NATURE_LABEL } from '../util';
 
 const FIELDS: Array<[ConditionField, string]> = [
@@ -67,15 +67,6 @@ export function RulesList() {
 
 /** Regola predefinita che cambia solo il nome del negozio. */
 const onlyName = (r: { definition: RuleDefinition }) => !r.definition.actions.category_id && !r.definition.bands?.length && !r.definition.actions.ask?.length;
-
-export function Toggle({ on, onChange, label }: { on: boolean; onChange: () => void; label: string }) {
-  return (
-    <button role="switch" aria-checked={on} aria-label={label} onClick={onChange}
-      style={{ width: 51, height: 31, borderRadius: 16, border: 0, position: 'relative', flexShrink: 0, cursor: 'pointer', background: on ? 'var(--accent)' : 'var(--line)' }}>
-      <span style={{ position: 'absolute', top: 2, left: on ? 22 : 2, width: 27, height: 27, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,.2)', transition: 'left .15s' }} />
-    </button>
-  );
-}
 
 const EMPTY: RuleDefinition = { conditions: [{ field: 'merchant', op: 'contains', value: '' }], actions: {} };
 

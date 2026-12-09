@@ -9,7 +9,7 @@ import { outboxOwner } from '../outbox';
 import { confirmTx } from '../optimistic';
 import { ThemePicker } from '../ThemePicker';
 import { CategoryIcon, TxRow } from '../ui';
-import { countOf, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, movementAmount } from '../util';
+import { countOf, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, movementAmount, svgPath } from '../util';
 import { BudgetBar, budgetTone, type BudgetView } from './Budget';
 import { SuggestionCard, useRecurring } from './Recurring';
 
@@ -582,7 +582,7 @@ function BalanceCard({ series, total }: { series: Array<{ day: string; balance: 
     const max = Math.max(...values);
     const span = max - min || 1;
     const pts = series.map((p, i) => [(i / (series.length - 1)) * (w - 10) + 4, h - 6 - ((p.balance - min) / span) * (h - 16)]);
-    const line = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
+    const line = svgPath(pts);
     const end = pts[pts.length - 1];
     chart = (
       <svg viewBox={`0 0 ${w} ${h}`} width="100%" height={h} role="img" aria-label="Andamento del saldo negli ultimi 30 giorni" preserveAspectRatio="none" style={{ display: 'block' }}>

@@ -4,10 +4,9 @@
 // cambia anche qui.
 import { displayValue, fxMissing, roundMilli, type MovementAmount } from './money';
 import { foldSearch } from './text';
-import { appLabel } from './apps';
 import { balanceRange, balanceSeries } from './balance';
 import { civilToday, daysBetween, DEFAULT_TIMEZONE, historyDays, isDay, lastMonths, periodForecast, previousPeriod, shiftDay as shift, zonedIso } from './time';
-import { feesView, fxFeeEstimate, type CardFx } from './cardfx';
+import { cardsView, feesView, fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
 import { budgetAlerts, findDuplicates, hideDismissed, monthForecast, silentDevices, type Alert } from './insights';
@@ -634,23 +633,16 @@ export class LocalDb {
   // ---- /cards (worker/cards.ts) ----
   cards(now: Date, monthParam?: string) {
     const month = /^\d{4}-\d{2}$/.test(monthParam ?? '') ? monthParam! : zonedIso(now, this.extras.settings.timezone ?? DEFAULT_TIMEZONE).slice(0, 7);
-    const map = new Map<string, { name: string; count: number; month_spent: number; sources: string[] }>();
-    const get = (name: string) => {
-      if (!map.has(name)) map.set(name, { name, count: 0, month_spent: 0, sources: [] });
-      return map.get(name)!;
-    };
+    const used = new Map<string, { name: string; count: number; month_spent: number }>();
     for (const t of this.txs()) {
       if (!live(t) || t.card == null || t.card === '') continue;
-      const x = get(t.card);
+      const x = used.get(t.card) ?? { name: t.card, count: 0, month_spent: 0 };
+      used.set(t.card, x);
       if (t.type !== 'expense') continue;
       x.count += 1;
       if (t.amount_eur < 0 && t.occurred_at.slice(0, 7) === month) x.month_spent += -t.amount_eur;
     }
-    const add = (name: string, key: string) => { const x = get(name); const label = appLabel(key) ?? key; if (!x.sources.includes(label)) x.sources.push(label); };
-    for (const s of this.extras.card_sources ?? []) if (s.card) add(s.card, s.key);
-    for (const p of this.extras.parsers ?? []) add(p.name, p.app.toLowerCase());
-    const fx = new Map(this.rows('card_settings').map((f) => [f.card, f]));
-    return { items: [...map.values()].map((x) => ({ ...x, fx: fx.get(x.name) ?? null })).sort((a, b) => b.month_spent - a.month_spent || b.count - a.count || a.name.localeCompare(b.name)) };
+    return cardsView([...used.values()], (this.extras.card_sources ?? []).filter((s) => s.card), this.extras.parsers ?? [], this.rows('card_settings') as CardFx[]);
   }
 
   // ---- /trips/:id (worker/trips.ts) ----

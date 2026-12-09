@@ -1,4 +1,5 @@
 // Costo del cambio stimato per carta (ricarico calcolato da una spesa con l'addebito vero).
+import { appLabel } from './apps';
 
 export interface CardFx { card: string; currency: string | null; markup_bp: number | null; sample_tx_id: string | null; sample_charged: number | null; updated_at: string }
 
@@ -30,4 +31,27 @@ export function feesView(rows: FeeRow[], cardsFx: CardFx[]) {
   const cards = [...by.values()].filter((x) => x.fees > 0 || x.cash > 0 || x.fx > 0 || x.fx_missing > 0).sort((p, q) => q.fees + q.fx - (p.fees + p.fx));
   const sum = (f: (x: (typeof cards)[number]) => number) => cards.reduce((a, x) => a + f(x), 0);
   return { cards, fees: sum((x) => x.fees), cash: sum((x) => x.cash), fx: sum((x) => x.fx), fx_missing: sum((x) => x.fx_missing) };
+}
+
+/**
+ * Elenco di `/cards` (server e copia sul telefono): le carte viste nei movimenti (`used`), più quelle delle fonti imparate
+ * e dei lettori, con il nome leggibile della fonte («com.revolut.revolut» diventa «Revolut») e il costo del cambio.
+ */
+export function cardsView<F extends { card: string }>(
+  used: { name: string; count: number; month_spent: number }[],
+  sources: { card: string; key: string }[],
+  parsers: { name: string; app: string }[],
+  cardsFx: F[],
+) {
+  const map = new Map<string, { name: string; count: number; month_spent: number; sources: string[] }>();
+  const get = (name: string) => {
+    if (!map.has(name)) map.set(name, { name, count: 0, month_spent: 0, sources: [] });
+    return map.get(name)!;
+  };
+  for (const t of used) Object.assign(get(t.name), { count: t.count, month_spent: t.month_spent });
+  const add = (name: string, key: string) => { const x = get(name); const label = appLabel(key) ?? key; if (!x.sources.includes(label)) x.sources.push(label); };
+  for (const s of sources) add(s.card, s.key);
+  for (const p of parsers) add(p.name, p.app.toLowerCase());
+  const fx = new Map(cardsFx.map((f) => [f.card, f]));
+  return { items: [...map.values()].map((x) => ({ ...x, fx: fx.get(x.name) ?? null })).sort((a, b) => b.month_spent - a.month_spent || b.count - a.count || a.name.localeCompare(b.name)) };
 }
