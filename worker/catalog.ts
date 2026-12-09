@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { drainInbound, pendingHints } from './capture';
-import { roundMilli, toMilli } from '../shared/money';
+import { isCurrencyCode, roundMilli, toMilli } from '../shared/money';
 import { evaluateRules, NATURES, usableDefinition, type Nature, type RuleActions, type RuleDefinition } from '../shared/rules';
 import { isDay, isValidTimeZone } from '../shared/time';
 import { accountInfo, FEATURE_DEFAULTS } from './auth';
@@ -91,7 +91,7 @@ catalogApi.post('/accounts', async (c) => {
   const b = await body<{ name?: string; type?: string; currency?: string; initial_balance?: number; color?: string; client_id?: string }>(c);
   const name = text(b.name, 80, 'Nome del conto mancante');
   const currency = String(b.currency ?? 'EUR').toUpperCase();
-  if (!/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
+  if (!isCurrencyCode(currency)) bad('Valuta non valida');
   const initial = Number(b.initial_balance ?? 0);
   if (!Number.isFinite(initial) || Math.abs(initial) > 1e13) bad('Saldo iniziale non valido');
   const color = optText(b.color, 30, 'Colore') ?? null;
@@ -230,7 +230,7 @@ catalogApi.put('/accounts/:id', async (c) => {
   let initial = b.initial_balance != null ? toMilli(Number(b.initial_balance)) : (a.initial_balance as number);
   if (b.currency && b.currency.toUpperCase() !== currency) {
     const next = b.currency.toUpperCase();
-    if (!/^[A-Z]{3}$/.test(next)) bad('Valuta non valida');
+    if (!isCurrencyCode(next)) bad('Valuta non valida');
     const today = new Date().toISOString().slice(0, 10);
     const [from, to] = await Promise.all([getEurRate(db, currency, today), getEurRate(db, next, today)]);
     // Senza cambio della valuta nuova i movimenti nelle altre valute sparirebbero dal saldo (caso 47): si rifiuta.
@@ -477,7 +477,7 @@ catalogApi.get('/favorites', async (c) => {
 catalogApi.post('/favorites', async (c) => {
   const b = await body<{ name?: string; type?: string; amount?: number | null; currency?: string; merchant?: string | null; category_id?: string | null; account_id?: string | null; note?: string | null }>(c);
   const currency = String(b.currency ?? 'EUR').toUpperCase();
-  if (!/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
+  if (!isCurrencyCode(currency)) bad('Valuta non valida');
   const merchant = optText(b.merchant, 120, 'Negozio') ?? null;
   const note = optText(b.note, 500, 'Nota') ?? null;
   const name = text(b.name ?? merchant, 60, 'Dai un nome al preferito');
@@ -503,7 +503,7 @@ catalogApi.delete('/favorites/:id', async (c) => {
 /** Tasso per la conversione dal vivo nella schermata Aggiungi (i cambi sono pubblici e condivisi). */
 catalogApi.get('/fx', async (c) => {
   const currency = (c.req.query('currency') ?? 'EUR').toUpperCase();
-  if (!/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
+  if (!isCurrencyCode(currency)) bad('Valuta non valida');
   const date = c.req.query('date') ?? new Date().toISOString().slice(0, 10);
   if (!isDay(date)) bad('Data non valida');
   const rate = await getEurRate(c.env.DB, currency, date);

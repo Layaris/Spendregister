@@ -8,7 +8,7 @@ import { mergeMerchants } from './merchants';
 import { civilToday, daysBetween, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
 import { bad, body, HttpError, newId, notFound, nowIso, optText, uid, type AppEnv, type Env } from './lib';
 import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, reasonList, SOLVED_BY_CATEGORY, splitStatements, type TxRow } from './transactions';
-import { roundMilli } from '../shared/money';
+import { isCurrencyCode, roundMilli } from '../shared/money';
 
 /**
  * Importo in millesimi mandato dal browser: solo un numero vero, entro lo stesso tetto dei movimenti (1e13 unità). Prima
@@ -90,7 +90,7 @@ recurringApi.post('/', async (c) => {
   const auto = b.auto_add ? 1 : 0;
   const accountId = optText(b.account_id, 120, 'Conto'); // undefined = non indicato
   let account = accountId && (await db.prepare('SELECT 1 FROM accounts WHERE id = ? AND user_id = ?').bind(accountId, u).first()) ? accountId : null;
-  let currency = typeof b.currency === 'string' && /^[A-Z]{3}$/.test(b.currency) ? b.currency : null;
+  let currency = isCurrencyCode(b.currency) ? b.currency : null;
   let original = currency && givenOriginal ? -Math.abs(Math.round(milli(b.amount))) : null;
   // Proposta accettata senza importo originale: se gli ultimi pagamenti concordano su valuta, importo e conto,
   // la rata li riprende (caso 79: 120 SGD sul conto di Singapore, non 78 EUR sul conto principale).
@@ -151,7 +151,7 @@ recurringApi.put('/:id', async (c) => {
     const eur = Math.round(milli(b.amount_eur));
     if (eur === 0) bad('Importo non valido');
     sets.push('amount_eur = ?'); args.push(-Math.abs(eur));
-    const cur = typeof b.currency === 'string' && /^[A-Z]{3}$/.test(b.currency) ? b.currency : null;
+    const cur = isCurrencyCode(b.currency) ? b.currency : null;
     if (cur && b.amount != null && b.amount !== 0) { sets.push('amount = ?', 'currency = ?'); args.push(-Math.abs(Math.round(milli(b.amount))), cur); }
     else { sets.push("amount = CASE WHEN currency IS NULL OR currency = 'EUR' THEN NULL ELSE amount END", "currency = CASE WHEN currency = 'EUR' THEN NULL ELSE currency END"); }
   }

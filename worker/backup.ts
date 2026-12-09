@@ -10,6 +10,7 @@ import { addDismissed } from '../shared/insights';
 import { KEY_COLUMN, PAIR_KEY, sameValue } from '../shared/restore';
 import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
+import { isCurrencyCode } from '../shared/money';
 import { stringList } from '../shared/text';
 import { bad, body, nowIso, parseJson, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
@@ -61,7 +62,7 @@ type Maps = { categories?: Record<string, string>; accounts?: Record<string, str
 
 const milliOk = (v: unknown, nullable = false) => (nullable && v == null) || (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e16);
 const validTxRow = (r: Row) => ['expense', 'income', 'transfer'].includes(String(r.type)) && (r.status == null || r.status === 'confirmed' || r.status === 'review')
-  && isInstant(r.occurred_at) && typeof r.currency === 'string' && /^[A-Z]{3}$/.test(r.currency) && milliOk(r.amount) && milliOk(r.amount_eur);
+  && isInstant(r.occurred_at) && isCurrencyCode(r.currency) && milliOk(r.amount) && milliOk(r.amount_eur);
 const validRecurringRow = (r: Row) => ['week', 'month', 'year'].includes(String(r.period)) && milliOk(r.amount_eur) && milliOk(r.amount, true);
 
 export const backupApi = new Hono<AppEnv>();

@@ -2,7 +2,7 @@
 // Ogni funzione rifà la query del server che ha lo stesso percorso (worker/*.ts); i test d'integrazione confrontano
 // le due risposte sullo stesso archivio (tests/integration, "copia completa"). Se cambi una query del server,
 // cambia anche qui.
-import { displayValue, roundMilli } from './money';
+import { displayValue, isCurrencyCode, roundMilli } from './money';
 import { foldSearch } from './text';
 import { fxMissingRow } from './review';
 import { appLabel } from './apps';
@@ -241,7 +241,7 @@ export class LocalDb {
   transactions(q: Record<string, string>) {
     const like = q.q ? fold(q.q) : null;
     const cats = q.category && q.category !== '-' ? (q.exact === '1' ? new Set<string | null>([q.category]) : this.withChildren(q.category)) : null;
-    const dcur = /^[A-Z]{3}$/.test(q.dcur ?? '') && q.dcur !== 'EUR' ? q.dcur : null;
+    const dcur = isCurrencyCode(q.dcur) && q.dcur !== 'EUR' ? q.dcur : null;
     const dRate = dcur ? this.extras.rates[dcur] ?? null : null;
     const perEur = dRate ? 1 / dRate : null;
     const base = dcur && perEur ? dcur : null;
@@ -259,7 +259,7 @@ export class LocalDb {
       if (q.category === '-' && t.category_id != null) return false;
       if (cats && !cats.has(t.category_id)) return false;
       if (q.merchant && t.merchant !== q.merchant) return false;
-      if (q.currency && /^[A-Z]{3}$/.test(q.currency) && t.currency !== q.currency) return false;
+      if (q.currency && isCurrencyCode(q.currency) && t.currency !== q.currency) return false;
       if (inCountry && !inCountry(t)) return false;
       if (like && ![t.merchant, t.merchant_raw, t.note, t.card, t.place].some((v) => v != null && fold(String(v)).includes(like))) return false;
       if (q.type && ['expense', 'income', 'transfer'].includes(q.type) && t.type !== q.type) return false;
@@ -312,7 +312,7 @@ export class LocalDb {
 
   // ---- /stats (worker/stats.ts) ----
   stats(from: string, to: string, currency: string | undefined, today: string, country?: string) {
-    const cur = /^[A-Z]{3}$/.test(currency ?? '') ? currency! : null;
+    const cur = isCurrencyCode(currency) ? currency! : null;
     const [prevFrom, prevTo] = previousPeriod(from, to);
     const inCountry = isCountryCode(country) ? this.inCountry(country, prevFrom, to) : null;
     const inBase = (t: Row) => live(t) && t.type !== 'transfer' && (!cur || t.currency === cur) && (!inCountry || inCountry(t));

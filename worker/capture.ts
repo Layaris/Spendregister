@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { appLabel, cardEnding, guessAppFromTitle, sourceKey, titleKey } from '../shared/apps';
 import { bankReference, isLikelyDuplicate, sha256Hex } from '../shared/dedupe';
-import { formatMoney, roundMilli, toMilli } from '../shared/money';
+import { formatMoney, isCurrencyCode, roundMilli, toMilli } from '../shared/money';
 import { canonicalMerchant } from './merchants';
 import { parseMacroBody } from '../shared/macrodroid';
 import { QUEUE_SEPARATOR, splitShortcutQueue } from '../shared/shortcutQueue';
@@ -882,7 +882,7 @@ function parserFields(b: ParserInput) {
   if (b.pattern !== undefined) validatePattern(b.pattern);
   if (b.direction != null && b.direction !== 'expense' && b.direction !== 'income') bad('Verso non valido: spesa o entrata');
   const currency = b.default_currency == null || b.default_currency === '' ? b.default_currency === undefined ? undefined : null : String(b.default_currency).toUpperCase();
-  if (currency && !/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
+  if (currency && !isCurrencyCode(currency)) bad('Valuta non valida');
   // Nome e app vuoti valgono «non indicati»: la prova di un modello si fa anche prima di dargli un nome.
   return {
     name: optText(b.name, 60, 'Nome') || undefined,

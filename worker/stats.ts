@@ -1,3 +1,4 @@
+import { isCurrencyCode } from '../shared/money';
 import { Hono } from 'hono';
 import { balanceRange, balanceSeries } from '../shared/balance';
 import { getEurRate } from './fx';
@@ -19,7 +20,7 @@ statsApi.get('/', async (c) => {
   const u = uid(c);
   // Solo le spese in una valuta (`currency=THB`, app di prima) o in un paese (`country=TH`: dove eri quel giorno,
   // shared/countries.ts; giorni calcolati una volta per il periodo e quello prima).
-  const cur = /^[A-Z]{3}$/.test(c.req.query('currency') ?? '') ? c.req.query('currency')! : null;
+  const cur = isCurrencyCode(c.req.query('currency')) ? c.req.query('currency')! : null;
   const code = isCountryCode(c.req.query('country')) ? c.req.query('country')! : null;
   const [prevFrom, prevTo] = previousPeriod(from, to);
   const place = code ? await countryFilter(db, u, code, prevFrom, to) : null;

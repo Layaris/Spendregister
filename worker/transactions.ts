@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { foldSearch, foldSql } from '../shared/text';
-import { roundMilli, toMilli } from '../shared/money';
+import { isCurrencyCode, roundMilli, toMilli } from '../shared/money';
 import { AMBIGUOUS, ARCHIVED_TARGET, DUPLICATE, FX_MISSING, fxMissing, ORPHAN, PICK_SOURCE, reasonList, SOLVED_BY_CATEGORY } from '../shared/review';
 
 // I motivi di revisione stanno in shared/review.ts (li usa anche l'app): da qui li prendono gli altri file del Worker.
@@ -370,7 +370,7 @@ transactionsApi.get('/', async (c) => {
   const where = ['t.user_id = ?', 't.deleted_at IS NULL'];
   const args: unknown[] = [uid(c)];
   // Valuta di visualizzazione (`dcur`): riga, netto, totali e filtro per importo nella stessa base (caso 35).
-  const dcur = /^[A-Z]{3}$/.test(q.dcur ?? '') && q.dcur !== 'EUR' ? q.dcur : null;
+  const dcur = isCurrencyCode(q.dcur) && q.dcur !== 'EUR' ? q.dcur : null;
   const dRate = dcur ? (await getEurRate(c.env.DB, dcur, civilToday(q.today)))?.eurPerUnit ?? null : null;
   const perEur = dRate ? 1 / dRate : null;
   const val = dcur && perEur ? '(CASE WHEN t.currency = ? THEN t.amount ELSE ROUND(t.amount_eur * ?) END)' : 't.amount_eur';
@@ -390,7 +390,7 @@ transactionsApi.get('/', async (c) => {
   else if (q.category && q.exact === '1') { where.push('t.category_id = ?'); args.push(q.category); }
   else if (q.category) { where.push('(t.category_id = ? OR t.category_id IN (SELECT id FROM categories WHERE parent_id = ? AND user_id = ?))'); args.push(q.category, q.category, uid(c)); }
   if (q.merchant) { where.push('t.merchant = ?'); args.push(q.merchant); }
-  if (q.currency && /^[A-Z]{3}$/.test(q.currency)) { where.push('t.currency = ?'); args.push(q.currency); }
+  if (q.currency && isCurrencyCode(q.currency)) { where.push('t.currency = ?'); args.push(q.currency); }
   // Paese = dove eri quel giorno (shared/countries.ts), come in Statistiche › Paesi.
   if (isCountryCode(q.country)) {
     const f = await countryFilter(c.env.DB, uid(c), q.country, q.from || COUNTRY_FROM, q.to || COUNTRY_TO, (col) => `t.${col}`);
@@ -540,7 +540,7 @@ transactionsApi.post('/', async (c) => {
   const type = b.type ?? 'expense';
   if (type === 'transfer') bad('I trasferimenti non si creano da qui');
   const currency = (b.currency ?? 'EUR').toUpperCase();
-  if (!/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
+  if (!isCurrencyCode(currency)) bad('Valuta non valida');
   if (typeof b.amount === 'number' && b.amount < 0) bad('Importo non valido');
   const abs = checkAmount(b.amount, currency);
   const userId = uid(c);
@@ -677,7 +677,7 @@ transactionsApi.put('/:id', async (c) => {
   if (b.category_id !== undefined || type !== row.type) await checkKind(db, userId, b.category_id !== undefined ? b.category_id : row.category_id, type);
   const currency = (b.currency ?? row.currency).toUpperCase();
   const occurred = b.occurred_at ? normalizePostedAt(b.occurred_at, await getTimeZone(db, userId)) : row.occurred_at;
-  if (!/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
+  if (!isCurrencyCode(currency)) bad('Valuta non valida');
   // Verso: spesa negativa, entrata positiva; uno spostamento o una correzione del saldo tengono il loro (casi 42, 43).
   const sign = type === 'transfer' ? (row.amount < 0 ? -1 : 1) : type === 'income' ? 1 : -1;
   let amount = row.amount;
