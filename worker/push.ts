@@ -12,7 +12,7 @@ import { defaultAccountId } from './transactions';
 import { DEFAULT_TIMEZONE, shiftDay, zonedIso } from '../shared/time';
 import { budgetView } from './budgets';
 import { getEurRate } from './fx';
-import { bad, body, getTimeZone, isoInDays, newId, nowIso, parseJson, uid, type AppEnv, type Env } from './lib';
+import { bad, body, getSetting, getTimeZone, isoInDays, newId, nowIso, parseJson, uid, type AppEnv, type Env } from './lib';
 import { FEATURE_DEFAULTS } from './auth';
 
 const enc = new TextEncoder();
@@ -22,16 +22,16 @@ interface Vapid { pub: string; jwk: JsonWebKey }
 
 /** Chiavi VAPID del server: create alla prima richiesta e tenute nella tabella settings (mai mandate all'app, tranne la pubblica). */
 async function vapid(db: D1Database): Promise<{ pub: string; key: CryptoKey }> {
-  let row = await db.prepare("SELECT value FROM settings WHERE key = 'vapid'").first<{ value: string }>();
-  if (!row) {
+  let saved = await getSetting(db, 'vapid');
+  if (saved == null) {
     const pair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
     const pub = b64u(await crypto.subtle.exportKey('raw', pair.publicKey) as ArrayBuffer);
     const jwk = (await crypto.subtle.exportKey('jwk', pair.privateKey)) as JsonWebKey;
     // Se due richieste le creano insieme, resta la prima.
     await db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('vapid', ?)").bind(JSON.stringify({ pub, jwk } satisfies Vapid)).run();
-    row = await db.prepare("SELECT value FROM settings WHERE key = 'vapid'").first<{ value: string }>();
+    saved = await getSetting(db, 'vapid');
   }
-  const v = JSON.parse(row!.value) as Vapid;
+  const v = JSON.parse(saved!) as Vapid;
   const key = await crypto.subtle.importKey('jwk', v.jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
   return { pub: v.pub, key };
 }
@@ -49,7 +49,7 @@ async function pushUser(env: Env, userId: string): Promise<number> {
   const db = env.DB;
   const { results } = await db.prepare('SELECT id, endpoint FROM push_subscriptions WHERE user_id = ?').bind(userId).all<{ id: string; endpoint: string }>();
   if (!results.length) return 0;
-  const subject = (await db.prepare("SELECT value FROM settings WHERE key = 'app_origin'").first<{ value: string }>())?.value ?? 'https://ledgy.app';
+  const subject = (await getSetting(db, 'app_origin')) ?? 'https://ledgy.app';
   let sent = 0;
   for (const s of results) {
     try {
