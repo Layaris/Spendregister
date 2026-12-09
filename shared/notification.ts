@@ -1,5 +1,5 @@
 // Lettura delle notifiche di pagamento: lettori salvati per app, poi lettura generica.
-import { amountAppearsInText, CURRENCY_TOKENS, CURRENCY_WORDS, currencyFromToken, KNOWN_CURRENCIES, NOT_CURRENCY, parseAmount, WORDLIKE_CODES } from './money';
+import { amountAppearsInText, CURRENCY_TOKENS, CURRENCY_WORDS, currencyFromToken, KNOWN_CURRENCIES, MAX_AMOUNT, NOT_CURRENCY, parseAmount, WORDLIKE_CODES } from './money';
 
 export type Direction = 'expense' | 'income';
 
@@ -304,6 +304,16 @@ export function appMatches(parserApp: string, app: string | null | undefined): b
 }
 
 export function parseNotification(
+  input: { app?: string | null; title?: string | null; text: string; hint?: AiHint | null },
+  parsers: ParserDef[],
+): ParsedPayment | null {
+  // Un numero lunghissimo preso per importo (un codice dopo «Rp») non diventa un movimento: come per le spese scritte
+  // a mano, oltre il massimo i totali del conto si rovinano.
+  const r = readNotification(input, parsers);
+  return r && r.amount <= MAX_AMOUNT ? r : null;
+}
+
+function readNotification(
   input: { app?: string | null; title?: string | null; text: string; hint?: AiHint | null },
   parsers: ParserDef[],
 ): ParsedPayment | null {

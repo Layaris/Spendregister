@@ -8,7 +8,7 @@ import { PeriodSheet, periodArrows } from '../PeriodSheet';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar, TxRow } from '../ui';
-import { bucketize, displayCurrency, eur, formatMoney, localDay, NATURE_LABEL, pct, periodOf } from '../util';
+import { bucketize, countOf, displayCurrency, eur, formatMoney, localDay, NATURE_LABEL, pct, periodOf } from '../util';
 
 const NATURE_COLOR: Record<string, string> = { must: '#D9483B', need: '#F09A2E', want: '#2BB673', none: '#A9B6C7' };
 const GREY = '#A9B6C7';
@@ -603,7 +603,7 @@ function Countries() {
           <button className="row between" style={{ background: 'none', border: 0, padding: 0, color: 'inherit', textAlign: 'left' }} onClick={() => setOpen(open === c.country ? null : c.country)} aria-expanded={open === c.country}>
             <span className="stack" style={{ gap: 2 }}>
               <b style={{ fontSize: 17 }}>{c.flag} {c.name}{c.home && <span className="muted" style={{ fontWeight: 400 }}> · casa</span>}</b>
-              <span className="muted" style={{ fontSize: 13 }}>{c.days} {c.days === 1 ? 'giorno' : 'giorni'} con spese · {eur(c.per_day)} al giorno · {c.count} spese</span>
+              <span className="muted" style={{ fontSize: 13 }}>{c.days} {c.days === 1 ? 'giorno' : 'giorni'} con spese · {eur(c.per_day)} al giorno · {countOf(c.count, 'spesa', 'spese')}</span>
               {(c.subscriptions > 0 || c.estimated_days > 0) && (
                 <span className="muted" style={{ fontSize: 13 }}>
                   {c.subscriptions > 0 && <>di cui abbonamenti <span className="num money">{eur(c.subscriptions)}</span></>}

@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { api, type Category } from '../api';
 import { useApi, useStore } from '../store';
 import { CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
+import { countOf } from '../util';
 
 type Item = Category & { archived: number; count: number };
 
@@ -89,7 +90,7 @@ function Editable({ item, items, onRun, onRemove, isGroup }: { item: Item; items
         {name.trim() && name.trim() !== item.name && <button className="btn primary small" onClick={() => onRun(() => api(`/categories/${item.id}`, { method: 'PUT', json: { name: name.trim() } }), 'Nome salvato')}>Salva</button>}
       </div>
       <div className="row" style={{ gap: 6 }}>
-        <span className="muted grow" style={{ fontSize: 13 }}>{isGroup ? 'Gruppo' : 'Sottocategoria'} · {item.count} movimenti</span>
+        <span className="muted grow" style={{ fontSize: 13 }}>{isGroup ? 'Gruppo' : 'Sottocategoria'} · {countOf(item.count, 'movimento', 'movimenti')}</span>
         {!isGroup && (
           <select className="input" style={{ width: 'auto', minHeight: 36, padding: '4px 8px', fontSize: 14 }} aria-label={`Sposta ${item.name} sotto`} value={item.parent_id ?? ''}
             onChange={(e) => onRun(() => api(`/categories/${item.id}`, { method: 'PUT', json: { parent_id: e.target.value || null } }), 'Categoria spostata')}>
@@ -125,7 +126,7 @@ function RemoveDialog({ item, items, onClose, onConfirm }: { item: Item; items: 
         <h2 className="h2" id="del-title">Eliminare “{item.name}”?</h2>
         <p style={{ margin: 0 }}>
           {kids.length > 0 && <>Spariscono anche le sue {kids.length} sottocategorie. </>}
-          {total > 0 ? <>I suoi {total} movimenti non si cancellano: scegli dove spostarli.</> : 'Non ha movimenti.'}
+          {total > 0 ? <>{total === 1 ? 'Il suo movimento non si cancella: scegli dove spostarlo.' : `I suoi ${total} movimenti non si cancellano: scegli dove spostarli.`}</> : 'Non ha movimenti.'}
           {' '}Budget, preferiti e spese ricorrenti di questa categoria passano a quella che scegli (i budget si sommano); senza scelta restano senza categoria e i budget si tolgono.
         </p>
         {/* Anche senza movimenti: budget, preferiti e ricorrenti hanno bisogno di una destinazione (caso 260). */}

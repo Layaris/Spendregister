@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { foldSearch, foldSql } from '../shared/text';
-import { roundMilli, toMilli } from '../shared/money';
+import { MAX_AMOUNT, roundMilli, toMilli } from '../shared/money';
 import { cleanMerchantName } from '../shared/notification';
 import { canonicalMerchant } from './merchants';
 import { budgetPush } from './push';
@@ -506,8 +506,6 @@ interface TxInput {
   client_id?: string;
 }
 
-/** Importo massimo di un movimento, come il saldo dei conti: oltre, i millesimi non stanno più in un intero di SQLite. */
-const MAX_AMOUNT = 1e13;
 
 /**
  * Importo scritto dal browser, in unità della valuta: solo un numero vero, finito, non zero e sotto il tetto (U18).

@@ -133,7 +133,7 @@ export function TripDetail({ id }: { id: string }) {
           <span className="chip warn">Cambio non disponibile: {t.by_currency.filter((c) => c.missing).map((c) => formatMoney(c.pending ?? c.amount, c.currency)).join(' + ')} non ancora in euro</span>
         )}
         {/* I possibili doppioni non contano nei totali ma l'elenco li mostra: si dice a parte (caso 133). */}
-        <button className="btn" onClick={showMovements}>Vedi i {t.count} movimenti{t.duplicates ? ` (+${t.duplicates} da decidere se doppioni)` : ''}</button>
+        <button className="btn" onClick={showMovements}>{t.count === 1 ? 'Vedi il movimento' : `Vedi i ${t.count} movimenti`}{t.duplicates ? ` (+${t.duplicates} da decidere se doppioni)` : ''}</button>
       </section>
       {t.by_category.length > 0 && (
         <section className="card">

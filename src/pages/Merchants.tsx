@@ -136,7 +136,7 @@ function SuggestionCard({ s, busy, onMerge, onHide }: { s: Data['suggestions'][n
         <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="store" size={18} /></span>
         <span className="grow stack" style={{ gap: 2 }}>
           {s.names.map((n) => <span key={n} style={{ fontWeight: n === into ? 700 : 400 }}>{n}</span>)}
-          <span className="muted" style={{ fontSize: 13 }}>{s.n} movimenti</span>
+          <span className="muted" style={{ fontSize: 13 }}>{countOf(s.n, 'movimento', 'movimenti')}</span>
         </span>
       </div>
       <select className="input" value={into} onChange={(e) => setInto(e.target.value)} aria-label="Nome da tenere">

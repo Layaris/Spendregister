@@ -130,6 +130,9 @@ export function parseAmount(input: string, currency?: string): ParsedAmount | nu
   return { value, ambiguous };
 }
 
+/** Importo massimo di un movimento, come il saldo dei conti: oltre, i millesimi non stanno più in un intero di SQLite. */
+export const MAX_AMOUNT = 1e13;
+
 export const toMilli = (value: number): number => Math.round(value * 1000);
 export const fromMilli = (milli: number): number => milli / 1000;
 

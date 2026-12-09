@@ -1061,6 +1061,12 @@ describe('audit Fable medio del 9 dic 2026', () => {
   ])('F11 non è un pagamento: %s', (_n, text) => {
     expect(parseGeneric(text)).toBeNull();
   });
+  // F15: un numero lunghissimo dopo la valuta diventava un movimento da centomila miliardi e rovinava i totali.
+  it('F15 un importo oltre il massimo non è un pagamento', async () => {
+    const { parseNotification } = await import('../shared/notification');
+    expect(parseNotification({ text: 'Pagamento di 99999999999999 EUR presso BAR' }, [])).toBeNull();
+    expect(parseNotification({ text: 'Pagamento di 9.999.999,00 EUR presso BAR' }, [])?.amount).toBe(9999999);
+  });
   it('F11 controllo: una bolletta pagata resta un pagamento', () => {
     expect(read('Pembayaran tagihan Rp 3.450.000 ke PLN berhasil')).toEqual(['expense', 3450000, 'IDR', 'PLN']);
   });
