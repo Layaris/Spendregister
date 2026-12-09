@@ -12,6 +12,7 @@
 // - Messo via = spese nelle categorie scelte per Risparmio o Investimenti (non da un conto di destinazione: lì sono
 //   operazioni dentro il broker) + giroconti verso i conti scelti da conti normali − giroconti da quei conti verso conti
 //   normali. Da Risparmio a Investimenti = riclassifica: una quota cala e l'altra cresce, il totale no.
+// - Entrate del reddito arrivate in un conto scelto restano messe via; spese di consumo pagate da lì ne escono.
 // - Correzioni del saldo (rivalutazioni), prelievi e giroconti tra conti normali non contano.
 // - Importi in millesimi di euro (interi); obiettivi = base × quota divisa al centesimo (`splitTargets`), quote in
 //   centesimi di punto.
@@ -183,7 +184,13 @@ export interface GroupLine {
   review: number;
   cats: CatAmount[];
   /** Solo per Risparmio e Investimenti. */
-  alloc?: { configured: boolean; from_categories: number; transfers_in: number; withdrawn: number; moved_in: number; moved_out: number };
+  alloc?: {
+    configured: boolean; from_categories: number; transfers_in: number; withdrawn: number; moved_in: number; moved_out: number;
+    /** Entrate del reddito arrivate direttamente in un conto scelto (restano messe via). */
+    income_in: number;
+    /** Spese di consumo pagate da un conto scelto (escono da quanto messo via). */
+    spent_from: number;
+  };
 }
 export interface IncomeScope {
   from: string;
@@ -320,18 +327,23 @@ export function computeIncome(args: { from: string; to: string; today: string; p
     let income = 0, incomeCount = 0, incomeMissing = 0, missing = 0, review = 0;
     const unmapped = { amount: 0, count: 0, missing: 0, cats: [] as CatAmount[] };
     const out = { amount: 0, count: 0, cats: [] as CatAmount[] };
-    const raw: Record<AllocId, { transfers_in: number; withdrawn: number; moved_in: number; moved_out: number }> = {
-      save: { transfers_in: 0, withdrawn: 0, moved_in: 0, moved_out: 0 },
-      inv: { transfers_in: 0, withdrawn: 0, moved_in: 0, moved_out: 0 },
+    const raw: Record<AllocId, { transfers_in: number; withdrawn: number; moved_in: number; moved_out: number; income_in: number; spent_from: number }> = {
+      save: { transfers_in: 0, withdrawn: 0, moved_in: 0, moved_out: 0, income_in: 0, spent_from: 0 },
+      inv: { transfers_in: 0, withdrawn: 0, moved_in: 0, moved_out: 0, income_in: 0, spent_from: 0 },
     };
-    for (const r of rows) {
+    for (const r0 of rows) {
+      // Ogni riga raggruppata (mese, categoria, conto) al centesimo prima di sommare: mesi e totale tornano uguali.
+      const r = { ...r0, total: cents(r0.total) };
       const cat = r.category_id;
+      const acc = accGroup(r.account_id);
       if (r.type === 'income') {
         // Reddito: categoria di entrata che conta. Il resto (rimborsi, senza categoria…) si mostra a parte, ma un'entrata
         // da rivedere o senza cambio rende provvisoria anche la base: potrebbe essere reddito (stipendio non ancora
         // classificato) o valere di più.
         if (cat && kindOf.get(cat) === 'income' && incomeCounts(plan, parentOf, cat)) {
           income += r.total; incomeCount += r.count; incomeMissing += r.missing;
+          // Stipendio o interessi arrivati in un conto di risparmio: sono già messi via.
+          if (acc) { raw[acc].income_in += r.total; lines.get(acc)!.count += r.count; }
         } else addCat('income_out', cat && kindOf.get(cat) === 'income' ? cat : null, r.total, r.count);
         missing += r.missing; review += r.review;
         continue;
@@ -341,11 +353,15 @@ export function computeIncome(args: { from: string; to: string; today: string; p
       const g = cat && kindOf.has(cat) ? groupOf(plan, parentOf, cat) : null;
       if (g === 'save' || g === 'inv') {
         // Spesa nella categoria del risparmio da un conto di destinazione: è un'operazione dentro il broker, non conta.
-        if (accGroup(r.account_id)) continue;
+        if (acc) continue;
         const l = lines.get(g)!;
         l.count += r.count; l.missing += r.missing; l.review += r.review;
         addCat(g, cat, spent, r.count);
-      } else if (g === 'out') {
+        continue;
+      }
+      // Una spesa pagata da un conto di risparmio o investimento esce da quanto messo via (e conta come sempre).
+      if (acc) { raw[acc].spent_from += spent; lines.get(acc)!.count += r.count; }
+      if (g === 'out') {
         out.count += r.count;
         addCat('out', cat, spent, r.count);
         continue;
@@ -391,7 +407,7 @@ export function computeIncome(args: { from: string; to: string; today: string; p
       if (l.id === 'save' || l.id === 'inv') {
         const a = raw[l.id];
         const from_categories = total(l.cats);
-        l.amount = from_categories + a.transfers_in + a.moved_in - a.moved_out - a.withdrawn;
+        l.amount = from_categories + a.transfers_in + a.moved_in - a.moved_out - a.withdrawn + a.income_in - a.spent_from;
         l.alloc = { configured: configured(l.id), from_categories, ...a };
       } else {
         l.amount = total(l.cats);

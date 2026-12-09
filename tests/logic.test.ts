@@ -1406,4 +1406,24 @@ describe('ripartizione del reddito (9 dic 2026)', async () => {
     expect(computeIncome({ ...args, timezone: 'Asia/Makassar' }).plan_newer).toBe(false);
     expect(computeIncome({ ...args, from: '2026-11-30', timezone: 'Asia/Makassar' }).plan_newer).toBe(true);
   });
+  it('revisione finale: conti di risparmio usati per spendere o incassare, mesi che tornano al totale', () => {
+    // 500 versati sul conto deposito e poi spesi da lì in una categoria normale: non sono più messi via.
+    const base = [row('2026-11', 'cat_income_salary~u', 1000 * E, 'income')];
+    const spentFromSave = run('2026-11-01', '2026-12-01', '2026-12-09',
+      [...base, row('2026-11', 'cat_shopping~u', -500 * E, 'expense', { account_id: 'save' })], [tr('2026-11', 'save', 'main', 500 * E)]).total;
+    expect(line(spentFromSave, 'save').amount).toBe(0);
+    expect(line(spentFromSave, 'save').alloc).toMatchObject({ transfers_in: 500 * E, spent_from: 500 * E });
+    expect(spentFromSave.consumption).toBe(500 * E);
+    expect(spentFromSave.unassigned).toBe(500 * E);
+    // Interessi arrivati direttamente sul conto deposito: reddito e già messi via.
+    const interest = run('2026-11-01', '2026-12-01', '2026-12-09', [...base, row('2026-11', 'cat_income_salary~u', 20 * E, 'income', { account_id: 'save' })]).total;
+    expect(interest.income).toBe(1020 * E);
+    expect(line(interest, 'save')).toMatchObject({ amount: 20 * E, alloc: { income_in: 20 * E } });
+    // Millesimi: i mesi si sommano esattamente al totale.
+    const rows = [row('2026-10', 'cat_income_salary~u', 1000 * E + 4, 'income'), row('2026-11', 'cat_income_salary~u', 1000 * E + 4, 'income'),
+      row('2026-10', 'cat_shopping~u', -1004), row('2026-11', 'cat_shopping~u', -1004)];
+    const v = run('2026-10-01', '2026-12-01', '2026-12-09', rows);
+    const sum = (k: 'income' | 'consumption') => v.months.reduce((a, m) => a + m[k], 0);
+    expect([sum('income'), sum('consumption')]).toEqual([v.total.income, v.total.consumption]);
+  });
 });

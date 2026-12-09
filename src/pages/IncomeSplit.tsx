@@ -29,7 +29,9 @@ const monthName = (m: string) => `${MONTH_NAMES[Number(m.slice(5, 7)) - 1]} ${m.
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const dayLabel = (day: string) => `${Number(day.slice(8, 10))} ${MONTH_NAMES[Number(day.slice(5, 7)) - 1].slice(0, 3)}`;
 const sumOf = (lines: GroupLine[], ids: GroupId[]) => lines.filter((l) => ids.includes(l.id)).reduce((a, l) => a + l.amount, 0);
-const targetOf = (lines: GroupLine[], ids: GroupId[]) => lines.filter((l) => ids.includes(l.id)).reduce((a, l) => a + (l.target ?? 0), 0);
+/** Obiettivi sommati; le quote da mettere via senza conto né categoria («Da configurare») non contano. */
+const targetOf = (lines: GroupLine[], ids: GroupId[]) => lines.filter((l) => ids.includes(l.id) && (!l.alloc || l.alloc.configured)).reduce((a, l) => a + (l.target ?? 0), 0);
+const isUnset = (l: GroupLine) => !!l.alloc && !l.alloc.configured;
 const pctOf = (lines: GroupLine[], ids: GroupId[]) => lines.filter((l) => ids.includes(l.id)).reduce((a, l) => a + l.pct, 0);
 /** Almeno una quota da mettere via ha un conto o una categoria: altrimenti «da configurare», mai 0 €. */
 const awayConfigured = (s: IncomeScope) => s.groups.some((l) => l.alloc?.configured);
@@ -145,7 +147,8 @@ function IncomeBody({ v, title, today, onOpen }: { v: IncomeView; title: string;
           <button className="btn small" onClick={() => go('/statistiche/piano-reddito?tab=cat')}>Associa</button>
         </div>
       )}
-      <BlockHead title="Da mettere via" pct={pctOf(s.groups, ['save', 'inv'])} spent={s.saved} target={s.base_ok ? targetOf(s.groups, ['save', 'inv']) : null} open={s.open} alloc unset={!awayConfigured(s)} />
+      <BlockHead title="Da mettere via" pct={pctOf(s.groups, ['save', 'inv'])} spent={s.saved} target={s.base_ok ? targetOf(s.groups, ['save', 'inv']) : null} open={s.open} alloc unset={!awayConfigured(s)}
+        note={awayConfigured(s) ? s.groups.filter(isUnset).map((l) => `${G[l.id].name} da configurare: fuori dal subtotale`).join(' · ') : undefined} />
       <div className="list">{(['save', 'inv'] as AllocId[]).map((id) => <AllocRow key={id} l={s.groups.find((x) => x.id === id)!} s={s} onOpen={onOpen} />)}</div>
       {(moved > 0 || movedBack > 0) && (
         <div className="card" style={{ background: 'var(--blue-soft)', boxShadow: 'none', border: 0, gap: 6, padding: '14px 16px' }}>
@@ -216,11 +219,11 @@ function SummaryCard({ s, v, title, today }: { s: IncomeScope; v: IncomeView; ti
   );
 }
 
-function BlockHead({ title, pct, spent, target, open, alloc = false, unset = false }: { title: string; pct: number; spent: number; target: number | null; open: boolean; alloc?: boolean; unset?: boolean }) {
+function BlockHead({ title, pct, spent, target, open, alloc = false, unset = false, note }: { title: string; pct: number; spent: number; target: number | null; open: boolean; alloc?: boolean; unset?: boolean; note?: string }) {
   const diff = target == null ? 0 : target - spent;
   return (
     <div className="row between" style={{ padding: '0 6px', margin: '10px 0 -4px', alignItems: 'flex-end', gap: 8 }}>
-      <span className="stack" style={{ gap: 0 }}><span className="section-title" style={{ margin: 0, padding: 0 }}>{title}</span><span className="muted" style={{ fontSize: 12.5 }}>obiettivo {formatBp(pct)} · subtotale</span></span>
+      <span className="stack" style={{ gap: 0 }}><span className="section-title" style={{ margin: 0, padding: 0 }}>{title}</span><span className="muted" style={{ fontSize: 12.5 }}>obiettivo {formatBp(pct)} · subtotale</span>{note && <span style={{ fontSize: 12.5, color: 'var(--warn)' }}>{note}</span>}</span>
       <span className="muted num" style={{ fontSize: 12.5, textAlign: 'right', lineHeight: 1.35 }}>
         {unset ? <b style={{ color: 'var(--warn)' }}>da configurare</b> : target == null ? eur(spent) : <>{eur(spent)} su {eur(target)}<br />
           {alloc ? <b style={{ color: diff > 0 ? 'var(--blue-ink)' : 'var(--pos)' }}>{diff > 0 ? `mancano ${eur(diff)}` : diff < 0 ? `${eur(-diff)} in più` : 'raggiunto'}</b> : statusText(diff, open)}</>}
@@ -294,7 +297,7 @@ function AllocRow({ l, s, onOpen }: { l: GroupLine; s: IncomeScope; onOpen: (id:
         <span className="lrow-chev"><Icon name="next" size={16} /></span>
       </span>
       {t != null && t > 0 && <span className="bar" style={{ height: 10, borderRadius: 5, marginLeft: 44 }}><div style={{ width: `${Math.max(0, Math.min(100, (l.amount / t) * 100))}%`, background: g.color, borderRadius: 5 }} /></span>}
-      <span className="row" style={{ marginLeft: 44, gap: 0, justifyContent: 'space-between', fontSize: 13 }}>
+      <span className="row wrap" style={{ marginLeft: 44, gap: '4px 12px', justifyContent: 'space-between', fontSize: 13 }}>
         <span className="stack" style={{ gap: 0 }}><span className="muted">Accantonato</span><b className="num money" style={{ fontSize: 15 }}>{eur(l.amount)}</b></span>
         {t != null && <span className="stack" style={{ gap: 0, alignItems: 'center' }}><span className="muted">Obiettivo</span><b className="num money" style={{ fontSize: 15 }}>{eur(t)}</b></span>}
         {t != null && <span className="stack" style={{ gap: 0, alignItems: 'flex-end' }}><span className="muted">{left >= 0 ? 'Mancano' : 'In più'}</span><b className="num money" style={{ fontSize: 15, color: left > 0 ? 'var(--blue-ink)' : 'var(--pos)' }}>{eur(Math.abs(left))}</b></span>}
@@ -315,7 +318,7 @@ function GroupSheet({ v, id, onClose }: { v: IncomeView; id: GroupId | 'none' | 
   const catLabel = (c: string | null) => {
     if (!c) return 'Senza categoria';
     const p = store.parentOf(c);
-    return p ? `${p.name} › ${store.catName(c)}` : store.catName(c);
+    return p && p.id !== c ? `${p.name} › ${store.catName(c)}` : store.catName(c);
   };
   return (
     <SheetDialog label={name} onClose={onClose}>
@@ -334,19 +337,21 @@ function GroupSheet({ v, id, onClose }: { v: IncomeView; id: GroupId | 'none' | 
             </a>
           ))}
         </div>
-        {a && (a.transfers_in || a.withdrawn || a.moved_in || a.moved_out) ? (
+        {a && (a.transfers_in || a.withdrawn || a.moved_in || a.moved_out || a.income_in || a.spent_from) ? (
           <>
-            <span className="label">Giroconti con i conti scelti</span>
+            <span className="label">Movimenti dei conti scelti</span>
             <div className="stack" style={{ gap: 4, fontSize: 15 }}>
               {a.transfers_in > 0 && <span className="row between"><span>Versati da conti normali</span><b className="num money">{eur(a.transfers_in)}</b></span>}
               {a.moved_in > 0 && <span className="row between"><span>Arrivati da {id === 'inv' ? 'Risparmio liquido' : 'Investimenti'}</span><b className="num money">{eur(a.moved_in)}</b></span>}
               {a.moved_out > 0 && <span className="row between"><span>Passati a {id === 'inv' ? 'Risparmio liquido' : 'Investimenti'}</span><b className="num money">{eur(-a.moved_out)}</b></span>}
               {a.withdrawn > 0 && <span className="row between"><span>Ripresi verso conti normali</span><b className="num money">{eur(-a.withdrawn)}</b></span>}
+              {a.income_in !== 0 && <span className="row between"><span>Entrate arrivate qui</span><b className="num money">{eur(a.income_in)}</b></span>}
+              {a.spent_from !== 0 && <span className="row between"><span>Spese pagate da qui</span><b className="num money">{eur(-a.spent_from)}</b></span>}
             </div>
             <a className="btn" href={`#/movimenti?type=transfer&from=${s.from}&to=${shiftDay(s.to, -1)}`}>Giroconti del periodo</a>
           </>
         ) : null}
-        {cats.length === 0 && !(a && (a.transfers_in || a.withdrawn || a.moved_in || a.moved_out)) && <span className="muted">Nessun movimento in questo periodo.</span>}
+        {cats.length === 0 && !(a && (a.transfers_in || a.withdrawn || a.moved_in || a.moved_out || a.income_in || a.spent_from)) && <span className="muted">Nessun movimento in questo periodo.</span>}
         {id === 'none' && <button className="btn primary" onClick={() => { onClose(); go('/statistiche/piano-reddito?tab=cat'); }}>Associa le categorie</button>}
       </div>
     </SheetDialog>
@@ -380,7 +385,9 @@ function MonthsCard({ v, today }: { v: IncomeView; today: string }) {
               <span>Entrate <b className="num money">{eur(m.income)}</b></span>
               {m.base_ok ? <>
                 <span>Consumi <b className="num">{shareText(m.consumption, m.income)}</b></span>
-                <span>Messo via <b className="num" style={{ color: m.saved >= awayT ? 'var(--pos)' : 'var(--blue-ink)' }}>{shareText(m.saved, m.income)}</b></span>
+                {awayConfigured(m)
+                  ? <span>Messo via <b className="num" style={{ color: m.saved >= awayT ? 'var(--pos)' : 'var(--blue-ink)' }}>{shareText(m.saved, m.income)}</b></span>
+                  : <span>Messo via <b style={{ color: 'var(--warn)' }}>da configurare</b></span>}
               </> : <span>Consumi <b className="num money">{eur(m.consumption)}</b></span>}
             </span>
             <span className="muted" style={{ fontSize: 12.5 }}>
@@ -406,6 +413,14 @@ function GroupsTrend({ v }: { v: IncomeView }) {
         const alloc = g.kind === 'alloc';
         const t = l.target;
         const d = t == null ? 0 : t - l.amount;
+        if (isUnset(l)) {
+          return (
+            <div key={g.id} className="row between" style={{ gap: 8, padding: '12px 0', borderTop: '1px solid var(--line)' }}>
+              <span className="row" style={{ gap: 8 }}><span className="lrow-ic" style={{ width: 26, height: 26, background: `${g.color}22`, color: g.color }}><Icon name={g.icon} size={15} /></span><b>{g.name}</b></span>
+              <span className="chip warn">Da configurare</span>
+            </div>
+          );
+        }
         return (
           <div key={g.id} className="stack" style={{ gap: 6, padding: '12px 0', borderTop: '1px solid var(--line)' }}>
             <div className="row between"><span className="row" style={{ gap: 8 }}><span className="lrow-ic" style={{ width: 26, height: 26, background: `${g.color}22`, color: g.color }}><Icon name={g.icon} size={15} /></span><b>{g.name}</b></span><span className="muted" style={{ fontSize: 13 }}>obiettivo {formatBp(l.pct)}</span></div>
@@ -571,6 +586,7 @@ const TARGET_OPTIONS: Array<[CatTarget, string]> = [...INCOME_GROUPS.map((g) => 
 function CatsTab({ cats, setCats, view }: { cats: Record<string, CatTarget>; setCats: (c: Record<string, CatTarget>) => void; view: IncomeView }) {
   const store = useStore();
   const expense = store.categories.filter((c) => c.kind === 'expense');
+  const archived = (store.archived_categories ?? []).filter((c) => c.kind === 'expense');
   const parents = expense.filter((c) => !c.parent_id || !expense.some((p) => p.id === c.parent_id));
   const childrenOf = useMemo(() => {
     const m = new Map<string, typeof expense>();
@@ -607,7 +623,7 @@ function CatsTab({ cats, setCats, view }: { cats: Record<string, CatTarget>; set
       <div className="list">
         {parents.map((p) => (
           <div key={p.id}>
-            <CatLine id={p.id} name={p.name} value={cats[p.id] ?? ''} onChange={(v) => set(p.id, v)} empty="Da classificare" warn={!cats[p.id]} />
+            <CatLine id={p.id} name={p.name} value={cats[p.id] ?? ''} onChange={(v) => set(p.id, v)} empty={p.parent_id && cats[p.parent_id] ? 'Come la madre' : 'Da classificare'} warn={!effective(p.id, p.parent_id ?? null)} />
             {(childrenOf.get(p.id) ?? []).map((c) => (
               <CatLine key={c.id} id={c.id} name={c.name} child value={cats[c.id] ?? ''} onChange={(v) => set(c.id, v)}
                 empty="Come la madre" note={cats[c.id] ? undefined : `→ ${TARGET_OPTIONS.find(([k]) => k === cats[p.id])?.[1] ?? 'da classificare'}`} warn={!effective(c.id, p.id)} />
@@ -615,6 +631,18 @@ function CatsTab({ cats, setCats, view }: { cats: Record<string, CatTarget>; set
           </div>
         ))}
       </div>
+      {archived.length > 0 && (
+        <>
+          <span className="section-title">Categorie archiviate</span>
+          <span className="muted" style={{ fontSize: 13, padding: '0 6px' }}>Contano ancora nei periodi passati: associale se le loro spese restano in «Da classificare».</span>
+          <div className="list">
+            {archived.map((c) => (
+              <CatLine key={c.id} id={c.id} name={c.parent_id ? `${store.catName(c.parent_id)} › ${c.name}` : c.name} value={cats[c.id] ?? ''} onChange={(v) => set(c.id, v)}
+                empty={c.parent_id && cats[c.parent_id] ? 'Come la madre' : 'Da classificare'} warn={!effective(c.id, c.parent_id ?? null)} />
+            ))}
+          </div>
+        </>
+      )}
       <button className="btn" onClick={reset}>Riparti dalle nature delle categorie</button>
       <p className="muted" style={{ margin: 0, padding: '0 6px', fontSize: 13 }}>Proposta dalle nature che Ledgy ha già: Casa e Spesa e supermercato ai loro gruppi, «Risparmi e investimenti» negli Investimenti, prelievi fuori dai consumi, «Devo» e «Ho bisogno» → Altri essenziali, «Voglio» → Sfizi. Si salva solo con «Salva il piano».</p>
     </>

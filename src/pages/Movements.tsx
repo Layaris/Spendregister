@@ -123,8 +123,19 @@ export function Movements({ category }: { category?: string }) {
     }
   }, [query]);
 
+  // Filtri arrivati dall'indirizzo (giroconti della Ripartizione del reddito): valgono solo lì, non si salvano, e
+  // tornando a #/movimenti dalla barra si riprendono quelli salvati.
+  const fromUrl = useRef(!category && location.hash.includes('?'));
   useEffect(() => {
-    if (!category) try { sessionStorage.setItem('ledgy-filters', JSON.stringify(filters)); } catch { /* ignora */ }
+    if (category) return;
+    const back = () => {
+      if (fromUrl.current && !location.hash.includes('?') && /^#\/movimenti\/?$/.test(location.hash)) { fromUrl.current = false; setFilters(readSaved()); }
+    };
+    window.addEventListener('hashchange', back);
+    return () => window.removeEventListener('hashchange', back);
+  }, [category]);
+  useEffect(() => {
+    if (!category && !fromUrl.current) try { sessionStorage.setItem('ledgy-filters', JSON.stringify(filters)); } catch { /* ignora */ }
   }, [category, filters]);
   const delay = q.trim() ? 250 : 0;
   useEffect(() => {
