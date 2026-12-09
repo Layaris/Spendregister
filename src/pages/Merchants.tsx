@@ -2,9 +2,8 @@
 // in un nome solo. Le proposte vengono dal server; si può anche cercare e unire a mano.
 import { useMemo, useState } from 'react';
 import { api } from '../api';
-import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
-import { ErrorBox, Loading, TopBar } from '../ui';
+import { ErrorBox, Loading, RowIcon, TopBar } from '../ui';
 
 interface Data {
   items: { merchant: string; n: number; spent: number }[];
@@ -132,7 +131,7 @@ function SuggestionCard({ s, busy, onMerge, onHide }: { s: Data['suggestions'][n
   return (
     <div className="card stack" style={{ gap: 8 }}>
       <div className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
-        <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="store" size={18} /></span>
+        <RowIcon name="store" />
         <span className="grow stack" style={{ gap: 2 }}>
           {s.names.map((n) => <span key={n} style={{ fontWeight: n === into ? 700 : 400 }}>{n}</span>)}
           <span className="muted" style={{ fontSize: 13 }}>{s.n} movimenti</span>

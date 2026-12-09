@@ -12,7 +12,7 @@ import { dailyPush, pushApi, pushPublicApi } from './push';
 import { pruneSyncLog, syncApi } from './sync';
 import { catalogApi } from './catalog';
 import { configureFixedRates } from './fx';
-import { body, HttpError, nowIso, type AppEnv, type Env } from './lib';
+import { body, HttpError, isoInDays, placeholders, nowIso, type AppEnv, type Env } from './lib';
 import { statsApi } from './stats';
 import { transactionsApi, WIPED_CLIENT } from './transactions';
 import { walletApi } from './wallet';
@@ -166,14 +166,14 @@ export default {
     await pruneSyncLog(env.DB).catch(() => {});
     // Pulizia notturna: sessioni scadute, tentativi vecchi, notifiche scartate da oltre 90 giorni.
     const now = new Date().toISOString();
-    const day = new Date(Date.now() - 86400_000).toISOString();
-    const week = new Date(Date.now() - 7 * 86400_000).toISOString();
-    const old = new Date(Date.now() - 90 * 86400_000).toISOString();
+    const day = isoInDays(-1);
+    const week = isoInDays(-7);
+    const old = isoInDays(-90);
     await env.DB.batch([
       env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now),
       env.DB.prepare('DELETE FROM login_attempts WHERE at < ?').bind(day),
       env.DB.prepare('DELETE FROM capture_claims WHERE created_at < ?').bind(old),
-      env.DB.prepare('DELETE FROM inbound_log WHERE at < ?').bind(new Date(Date.now() - 7 * 86400_000).toISOString()),
+      env.DB.prepare('DELETE FROM inbound_log WHERE at < ?').bind(isoInDays(-7)),
       env.DB.prepare("DELETE FROM captures WHERE received_at < ? AND status IN ('duplicate', 'ignored', 'unrecognized')").bind(old),
       env.DB.prepare('DELETE FROM write_quota WHERE day < ?').bind(week.slice(0, 10)),
     ]);
@@ -187,13 +187,13 @@ export default {
       OR (u.created_at < ?2 AND NOT (${guestHasDataSql('u.id')}))) LIMIT 40`).bind(day, week).all<{ id: string }>();
     const ids = doomed.map((d) => d.id);
     // Solo se è ancora un ospite: fra la lettura e la cancellazione potrebbe aver creato l'account.
-    const marks = `${ids.map(() => '?').join(',')}) AND user_id IN (SELECT id FROM users WHERE email IS NULL`;
+    const marks = `${placeholders(ids)}) AND user_id IN (SELECT id FROM users WHERE email IS NULL`;
     const tables = ['ai_settings', 'card_settings', 'merchant_aliases', 'push_subscriptions', 'notify_queue', 'trip_items', 'trips', 'recurring', 'budgets', 'capture_sources', 'favorites', 'captures', 'transactions', 'rules', 'parsers', 'devices', 'labels', 'categories', 'accounts', 'sessions', 'sync_log', 'capture_claims', 'inbound_log'];
     await env.DB.batch([
       ...(ids.length ? [
         env.DB.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id IN (${marks}))`).bind(...ids),
         ...tables.map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE user_id IN (${marks})`).bind(...ids)),
-        env.DB.prepare(`DELETE FROM users WHERE id IN (${ids.map(() => '?').join(',')}) AND email IS NULL`).bind(...ids),
+        env.DB.prepare(`DELETE FROM users WHERE id IN (${placeholders(ids)}) AND email IS NULL`).bind(...ids),
       ] : []),
       env.DB.prepare('DELETE FROM account_totals WHERE user_id NOT IN (SELECT id FROM users)'),
     ]);

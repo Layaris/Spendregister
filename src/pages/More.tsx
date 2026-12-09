@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { parseSignedAmount } from '../../shared/money';
 import { TIMEZONES } from '../../shared/time';
-import { api, clearCache } from '../api';
+import { api, clearCache, pushEndpoint } from '../api';
 import { dropPending, newClientId, outboxState, pending } from '../outbox';
 import { backupToCsv, downloadFile, exportBackup, importBackup, parseBackup, summarize, type Backup } from '../backup';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
-import { ErrorBox, Loading } from '../ui';
+import { ErrorBox, Loading, RowIcon, Toggle } from '../ui';
 import { CURRENCIES, displayCurrency, formatMoney, localDay, relativeTime } from '../util';
 
 const DISPLAY_CURRENCIES: Array<[string, string]> = [
@@ -50,6 +50,9 @@ export function More({ onAuthChange }: { onAuthChange: () => void }) {
   const logout = async () => {
     // Le spese in attesa sono di questo account: non si esce finché non sono partite.
     if (pending().length) { store.toast('Ci sono spese in attesa di invio: esci quando il server risponde'); return; }
+    // Questo telefono smette di ricevere gli avvisi dell'account da cui esce (audit Fable del 9 dic).
+    const endpoint = await pushEndpoint();
+    if (endpoint) await api('/push/unsubscribe', { method: 'POST', json: { endpoint } }).catch(() => {});
     await api('/logout', { method: 'POST' });
     clearCache();
     onAuthChange();
@@ -185,7 +188,7 @@ function Accounts() {
         {store.accounts.map((a) => (
           <div key={a.id}>
             <button className="lrow" onClick={() => toggle(a.id)} aria-expanded={open === a.id}>
-              <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="wallet" size={18} /></span>
+              <RowIcon name="wallet" />
               <span className="lrow-label">{a.name} <span className="muted" style={{ fontSize: 14 }}>· {a.currency}</span></span>
               <span className="lrow-value set num money" style={{ fontWeight: 600 }}>{formatMoney(a.balance, a.currency)}</span>
               <Icon name={open === a.id ? 'down' : 'next'} size={18} />
@@ -434,10 +437,7 @@ function FeatureRows({ items }: { items: Array<[string, string, string]> }) {
       {items.map(([k, title, text]) => (
         <div key={k} className="lrow" style={{ cursor: 'default' }}>
           <span className="grow stack" style={{ gap: 0, minWidth: 0 }}><span style={{ fontWeight: 600 }}>{title}</span><span className="muted" style={{ fontSize: 13 }}>{text}</span></span>
-          <button role="switch" aria-checked={!!on[k]} aria-label={`${on[k] ? 'Spegni' : 'Accendi'} ${title}`} onClick={() => toggle(k)}
-            style={{ width: 51, height: 31, borderRadius: 16, border: 0, position: 'relative', flexShrink: 0, cursor: 'pointer', background: on[k] ? 'var(--accent)' : 'var(--line)' }}>
-            <span style={{ position: 'absolute', top: 2, left: on[k] ? 22 : 2, width: 27, height: 27, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,.2)', transition: 'left .15s' }} />
-          </button>
+          <Toggle on={!!on[k]} onChange={() => toggle(k)} label={`${on[k] ? 'Spegni' : 'Accendi'} ${title}`} />
         </div>
       ))}
     </div>

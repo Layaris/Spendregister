@@ -3,15 +3,15 @@
 // Wallet non accetta chiamate dirette dal browser (niente CORS), per questo passa da qui.
 // Tutto lavora a pagine guidate dal browser (limite di CPU): prepara → crea conti → pagine di movimenti → allinea saldi.
 import { Hono } from 'hono';
-import { isDay, isInstant, zonedIso } from '../shared/time';
+import { isDay, isInstant, shiftDay, zonedIso } from '../shared/time';
 import {
   skipWalletRecord, walletAmounts, walletCategoryCandidates,
   type WalletAccount, type WalletCategory, type WalletLabel, type WalletRecord,
 } from '../shared/wallet';
 import { getEurRate } from './fx';
-import { bad, body, getTimeZone, HttpError, newId, nowIso, uid, type AppContext, type AppEnv, type Env } from './lib';
+import { bad, body, getTimeZone, groupsOf, HttpError, newId, nowIso, placeholders, uid, utcToday, type AppContext, type AppEnv, type Env } from './lib';
 import { seedId } from './seed';
-import { convertToEur } from './transactions';
+import { convertToEur, FX_MISSING } from './transactions';
 import { accountBalance, incompleteBalance } from './catalog';
 import { addWrites, checkWrites, ROWS_PER_TX } from './quota';
 
@@ -57,7 +57,7 @@ async function all<T>(env: Env, token: string, path: string, key: string): Promi
   return out;
 }
 
-const nextDay = (d: string) => new Date(Date.parse(`${d}T12:00:00Z`) + 86400_000).toISOString().slice(0, 10);
+const nextDay = (d: string) => shiftDay(d, 1);
 // Wallet confronta le date in UTC: si chiede fino al giorno dopo e la pagina scarta nel fuso del bilancio (caso 100).
 const range = (before?: string | null) => (isDay(before) ? [`gte.${SINCE}`, `lt.${nextDay(before)}`] : [`gte.${SINCE}`]);
 
@@ -225,9 +225,8 @@ walletApi.post('/page', async (c) => {
   // movimenti «che c'erano già» (caso 313: su un profilo vuoto ne dichiarava 90).
   const thisRun = new Set<string>();
   const since = typeof b.since === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(b.since) ? b.since : null;
-  for (let i = 0; i < ext.length; i += 90) {
-    const part = ext.slice(i, i + 90);
-    for (const r of (await db.prepare(`SELECT external_id, created_at FROM transactions WHERE user_id = ? AND external_id IN (${part.map(() => '?').join(',')})`).bind(u, ...part)
+  for (const part of groupsOf(ext)) {
+    for (const r of (await db.prepare(`SELECT external_id, created_at FROM transactions WHERE user_id = ? AND external_id IN (${placeholders(part)})`).bind(u, ...part)
       .all<{ external_id: string; created_at: string }>()).results) {
       seen.add(r.external_id);
       if (since && r.created_at >= since) thisRun.add(r.external_id);
@@ -263,14 +262,17 @@ walletApi.post('/page', async (c) => {
       ? { amount_eur: amt.amount_eur, fx_rate: amt.currency === 'EUR' ? 1 : amt.fx_rate ?? (amt.amount ? amt.amount_eur / amt.amount : null), fx_date: occurred.slice(0, 10) as string | null }
       : await convertToEur(db, amt.amount, amt.currency, occurred);
     const cat = amt.type !== 'transfer' && r.category?.id ? categories[r.category.id] : undefined;
+    // Natura dalla categoria, come negli altri percorsi (audit dell'8 dic sera, A7: gli anni importati finivano in «Natura non assegnata»).
+    const chosen = cat && catKind.get(cat) === amt.type ? cat : null;
     const id = newId('tx');
     const merchant = r.counterParty?.trim().slice(0, 200) || null;
     stmts.push(db.prepare(`INSERT OR IGNORE INTO transactions (id, user_id, type, account_id, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc,
-        merchant_raw, merchant, note, category_id, source, status, review_reason, transfer_group, place, lat, lng, external_id, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'wallet', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        merchant_raw, merchant, note, category_id, nature, source, status, review_reason, transfer_group, place, lat, lng, external_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(c.nature, p.nature) FROM categories c LEFT JOIN categories p ON p.id = c.parent_id AND p.user_id = c.user_id
+          WHERE c.id = ? AND c.user_id = ?), 'wallet', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .bind(id, u, amt.type, acc && accOk.has(acc) ? acc : null, amt.amount, amt.currency, fx?.amount_eur ?? 0, fx?.fx_rate ?? null, fx?.fx_date ?? null,
-        occurred, new Date(r.recordDate).toISOString(), merchant, merchant, r.note?.trim().slice(0, 2000) || null, cat && catKind.get(cat) === amt.type ? cat : null,
-        fx ? 'confirmed' : 'review', fx ? null : 'Cambio non disponibile', r.transfer?.transferId ?? null, r.place?.name ?? null,
+        occurred, new Date(r.recordDate).toISOString(), merchant, merchant, r.note?.trim().slice(0, 2000) || null, chosen, chosen, u,
+        fx ? 'confirmed' : 'review', fx ? null : FX_MISSING, r.transfer?.transferId ?? null, r.place?.name ?? null,
         r.place?.latitude ?? null, r.place?.longitude ?? null, `wallet:${r.id}`, now, now));
     isTx.push(true);
     for (const l of r.labels ?? []) {
@@ -313,9 +315,8 @@ walletApi.post('/prune', async (c) => {
     .bind(u, b.since).all<{ id: string; external_id: string }>();
   const gone = results.filter((r) => !keep.has(r.external_id)).map((r) => r.id);
   const now = nowIso();
-  for (let i = 0; i < gone.length; i += 90) {
-    const part = gone.slice(i, i + 90);
-    await db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND id IN (${part.map(() => '?').join(',')})`).bind(now, now, u, ...part).run();
+  for (const part of groupsOf(gone)) {
+    await db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND id IN (${placeholders(part)})`).bind(now, now, u, ...part).run();
   }
   return c.json({ removed: gone.length });
 });
@@ -332,7 +333,7 @@ walletApi.post('/finish', async (c) => {
   } catch (e) {
     return fail(c, e);
   }
-  const today = new Date().toISOString().slice(0, 10);
+  const today = utcToday();
   // Più conti di Wallet nello stesso conto di Ledgy: si sommano. Valute diverse: si converte al cambio di oggi
   // (un conto Wallet in rupie dentro un conto Ledgy in dollari non deve diventare 693.454 $).
   const targets = new Map<string, number>();

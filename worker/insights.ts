@@ -3,26 +3,20 @@
 import { Hono } from 'hono';
 import { accountInfo } from './auth';
 import { budgetView } from './budgets';
-import { getTimeZone, uid, type AppEnv } from './lib';
-import { isDay, zonedIso } from '../shared/time';
+import { fxMissingSql, requestDay, uid, type AppEnv } from './lib';
+import { monthStart, shiftDay } from '../shared/time';
 import { seedCategoryId } from './seed';
 import { budgetAlerts, findDuplicates, hideDismissed, silentDevices, type Alert } from '../shared/insights';
 export { findDuplicates, type Alert };
 
 export const insightsApi = new Hono<AppEnv>();
 
-const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
-const monthStart = (day: string, add = 0) => {
-  const [y, m] = day.split('-').map(Number);
-  const d = new Date(Date.UTC(y, m - 1 + add, 1));
-  return d.toISOString().slice(0, 10);
-};
 const LIVE = "t.user_id = ?1 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL";
 
 insightsApi.get('/', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
-  const today = isDay(c.req.query('today')) ? c.req.query('today')! : zonedIso(new Date(), await getTimeZone(c.env.DB, uid(c))).slice(0, 10);
+  const today = await requestDay(c);
   const { features, dismissed_alerts } = await accountInfo(db, u);
   const out: { alerts: Alert[]; forecast: unknown; week: unknown } = { alerts: [], forecast: null, week: null };
 
@@ -30,16 +24,18 @@ insightsApi.get('/', async (c) => {
     const feeCategory = await seedCategoryId(db, u, 'cat_fin_fees');
     const [unusual, dups, fees, budget] = await Promise.all([
       // Spesa insolita: almeno il doppio della media dello stesso negozio (con almeno 3 spese prima) e almeno 10 € in più.
+      // Le spese senza cambio sono importi sconosciuti, non 0 €: fuori dalla media e dal conteggio (audit dell'8 dic sera, A5).
       db.prepare(`WITH recent AS (SELECT t.id, t.merchant, -t.amount_eur AS amount, t.occurred_at FROM transactions t INDEXED BY tx_user_occurred
           WHERE ${LIVE} AND t.type = 'expense' AND t.merchant IS NOT NULL AND t.occurred_at >= ?2 ORDER BY t.occurred_at DESC LIMIT 40)
         SELECT r.id, r.merchant, r.amount, AVG(-x.amount_eur) AS avg, COUNT(x.id) AS n FROM recent r
         LEFT JOIN transactions x INDEXED BY tx_user_merchant ON x.user_id = ?1 AND x.merchant = r.merchant COLLATE NOCASE AND x.type = 'expense'
           AND x.deleted_at IS NULL AND x.duplicate_of IS NULL AND x.id <> r.id AND x.occurred_at < r.occurred_at AND x.occurred_at >= ?3
-        GROUP BY r.id`).bind(u, shift(today, -7), shift(today, -365)).all<{ id: string; merchant: string; amount: number; avg: number | null; n: number }>(),
+          AND NOT (${fxMissingSql('x')})
+        GROUP BY r.id`).bind(u, shiftDay(today, -7), shiftDay(today, -365)).all<{ id: string; merchant: string; amount: number; avg: number | null; n: number }>(),
       // Possibili doppioni: stesso importo e negozio a meno di un'ora di distanza, negli ultimi 14 giorni.
       // Si leggono solo i movimenti di quei giorni e si confrontano qui (un join sulla tabella intera leggeva tutto lo storico).
       db.prepare(`SELECT t.id, t.merchant, t.amount, t.currency, t.type, t.amount_eur, t.occurred_utc, t.split_group FROM transactions t INDEXED BY tx_user_occurred
-          WHERE ${LIVE} AND t.type <> 'transfer' AND t.occurred_at >= ?2 LIMIT 2000`).bind(u, shift(today, -15))
+          WHERE ${LIVE} AND t.type <> 'transfer' AND t.occurred_at >= ?2 LIMIT 2000`).bind(u, shiftDay(today, -15))
         .all<{ id: string; merchant: string | null; amount: number; currency: string; type: string; amount_eur: number; occurred_utc: string; split_group: string | null }>(),
       // Commissioni bancarie del mese, per carta.
       db.prepare(`SELECT COALESCE(t.card, '') AS card, -SUM(t.amount_eur) AS total FROM transactions t INDEXED BY tx_user_occurred
@@ -56,7 +52,7 @@ insightsApi.get('/', async (c) => {
         out.alerts.push({ id: `unusual:${r.id}`, kind: 'unusual', tx: r.id, amount: r.amount, avg: Math.round(r.avg), merchant: r.merchant });
       }
     }
-    for (const d of findDuplicates(dups.results, shift(today, -14))) out.alerts.push(d);
+    for (const d of findDuplicates(dups.results, shiftDay(today, -14))) out.alerts.push(d);
     const feeTotal = fees.results.reduce((s, f) => s + f.total, 0);
     if (feeTotal >= 1000) {
       out.alerts.push({ id: `fees:${today.slice(0, 7)}`, kind: 'fees', amount: feeTotal, cards: fees.results.filter((f) => f.card) });
@@ -105,13 +101,13 @@ insightsApi.get('/', async (c) => {
   if (features.weekly_summary) {
     const [w, prev, top] = await Promise.all([
       db.prepare(`SELECT COALESCE(-SUM(t.amount_eur), 0) AS spent, COUNT(*) AS n FROM transactions t INDEXED BY tx_user_occurred WHERE ${LIVE} AND t.type = 'expense'
-        AND t.occurred_at >= date(?2, '+1 day') AND t.occurred_at < date(?3, '+1 day')`).bind(u, shift(today, -7), today).first<{ spent: number; n: number }>(),
+        AND t.occurred_at >= date(?2, '+1 day') AND t.occurred_at < date(?3, '+1 day')`).bind(u, shiftDay(today, -7), today).first<{ spent: number; n: number }>(),
       db.prepare(`SELECT COALESCE(-SUM(t.amount_eur), 0) AS spent FROM transactions t INDEXED BY tx_user_occurred WHERE ${LIVE} AND t.type = 'expense'
-        AND t.occurred_at >= date(?2, '+1 day') AND t.occurred_at < date(?3, '+1 day')`).bind(u, shift(today, -14), shift(today, -7)).first<{ spent: number }>(),
+        AND t.occurred_at >= date(?2, '+1 day') AND t.occurred_at < date(?3, '+1 day')`).bind(u, shiftDay(today, -14), shiftDay(today, -7)).first<{ spent: number }>(),
       db.prepare(`SELECT t.category_id, -SUM(t.amount_eur) AS total FROM transactions t INDEXED BY tx_user_occurred WHERE ${LIVE} AND t.type = 'expense'
-        AND t.occurred_at >= date(?2, '+1 day') AND t.occurred_at < date(?3, '+1 day') GROUP BY t.category_id ORDER BY total DESC, t.category_id LIMIT 3`).bind(u, shift(today, -7), today).all<{ category_id: string | null; total: number }>(),
+        AND t.occurred_at >= date(?2, '+1 day') AND t.occurred_at < date(?3, '+1 day') GROUP BY t.category_id ORDER BY total DESC, t.category_id LIMIT 3`).bind(u, shiftDay(today, -7), today).all<{ category_id: string | null; total: number }>(),
     ]);
-    out.week = { from: shift(today, -6), to: today, spent: w?.spent ?? 0, count: w?.n ?? 0, previous: prev?.spent ?? 0, top: top.results };
+    out.week = { from: shiftDay(today, -6), to: today, spent: w?.spent ?? 0, count: w?.n ?? 0, previous: prev?.spent ?? 0, top: top.results };
   }
   return c.json(out);
 });

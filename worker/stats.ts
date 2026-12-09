@@ -1,25 +1,32 @@
+import { isCurrencyCode } from '../shared/money';
 import { Hono } from 'hono';
 import { balanceRange, balanceSeries } from '../shared/balance';
 import { getEurRate } from './fx';
 import { seedCategoryId } from './seed';
 import { cardFxAll, fxFeeEstimate } from './cards';
-import { bad, uid, type AppEnv } from './lib';
+import { bad, fxMissingSql, intBetween, uid, utcToday, type AppContext, type AppEnv } from './lib';
 import { countriesView, isCountryCode, placeView } from '../shared/countries';
 import { countryFilter, loadPlaces } from './places';
-import { civilToday, isDay, periodForecast, previousPeriod } from '../shared/time';
+import { civilToday, isDay, periodForecast, previousPeriod, shiftDay } from '../shared/time';
 
 export const statsApi = new Hono<AppEnv>();
 
-/** Riepilogo di un periodo: date locali YYYY-MM-DD, `to` escluso. I trasferimenti non contano. */
-statsApi.get('/', async (c) => {
+/** Il periodo della richiesta: `from` incluso e `to` escluso, due giorni veri (altrimenti 400). */
+function period(c: AppContext): { from: string; to: string } {
   const from = c.req.query('from');
   const to = c.req.query('to');
   if (!isDay(from) || !isDay(to)) bad('Servono from e to');
+  return { from, to };
+}
+
+/** Riepilogo di un periodo: date locali YYYY-MM-DD, `to` escluso. I trasferimenti non contano. */
+statsApi.get('/', async (c) => {
+  const { from, to } = period(c);
   const db = c.env.DB;
   const u = uid(c);
   // Solo le spese in una valuta (`currency=THB`, app di prima) o in un paese (`country=TH`: dove eri quel giorno,
   // shared/countries.ts; giorni calcolati una volta per il periodo e quello prima).
-  const cur = /^[A-Z]{3}$/.test(c.req.query('currency') ?? '') ? c.req.query('currency')! : null;
+  const cur = isCurrencyCode(c.req.query('currency')) ? c.req.query('currency')! : null;
   const code = isCountryCode(c.req.query('country')) ? c.req.query('country')! : null;
   const [prevFrom, prevTo] = previousPeriod(from, to);
   const place = code ? await countryFilter(db, u, code, prevFrom, to) : null;
@@ -50,7 +57,7 @@ statsApi.get('/', async (c) => {
     db.prepare('SELECT id, parent_id FROM categories WHERE user_id = ?').bind(u).all<{ id: string; parent_id: string | null }>(),
     // Movimenti senza cambio: valgono 0 € nei totali finché il cambio non arriva (caso 23, lo si dice).
     // Per tipo, così un'entrata senza cambio non si descrive come una spesa (caso 258).
-    db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN amount < 0 THEN 1 ELSE 0 END), 0) AS e FROM transactions WHERE ${base} AND currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0`).bind(...args(from, to)).first<{ n: number; e: number }>(),
+    db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN amount < 0 THEN 1 ELSE 0 END), 0) AS e FROM transactions WHERE ${base} AND ${fxMissingSql()}`).bind(...args(from, to)).first<{ n: number; e: number }>(),
   ]);
   const parentOf = new Map(cats.results.map((c) => [c.id, c.parent_id ?? c.id]));
   type Sum = { total: number; count: number };
@@ -113,7 +120,7 @@ statsApi.get('/balance', async (c) => {
   const acc = active ? ' AND archived = 0' : '';
   const { results: accounts } = await db.prepare(`SELECT currency, initial_balance FROM accounts WHERE user_id = ? AND initial_balance <> 0${acc}`).bind(u).all<{ currency: string; initial_balance: number }>();
   // Un cambio per valuta, non uno per conto: ogni `getEurRate` è una lettura (o una chiamata ai fornitori).
-  const day = new Date().toISOString().slice(0, 10);
+  const day = utcToday();
   const rates = new Map<string, Promise<number | null>>();
   const rateOf = (cur: string) => {
     if (!rates.has(cur)) rates.set(cur, getEurRate(db, cur, day).then((r) => r?.eurPerUnit ?? null));
@@ -149,9 +156,7 @@ statsApi.get('/balance', async (c) => {
  * calcolare: le notifiche dicono quanto hai pagato in valuta, non quanto ti ha addebitato la banca in euro.
  */
 statsApi.get('/fees', async (c) => {
-  const from = c.req.query('from');
-  const to = c.req.query('to');
-  if (!isDay(from) || !isDay(to)) bad('Servono from e to');
+  const { from, to } = period(c);
   const u = uid(c);
   const [fees, atm] = await Promise.all([seedCategoryId(c.env.DB, u, 'cat_fin_fees'), seedCategoryId(c.env.DB, u, 'cat_fin_atm')]);
   const [{ results: rows }, cardsFx] = await Promise.all([
@@ -162,7 +167,7 @@ statsApi.get('/fees', async (c) => {
       SUM(CASE WHEN (t.type = 'expense' AND t.category_id = ?3) OR (t.type = 'transfer' AND t.transfer_group IS NOT NULL AND t.source = 'capture' AND t.amount < 0) THEN 1 ELSE 0 END) AS cash_n,
       SUM(CASE WHEN t.type = 'expense' OR (t.type = 'transfer' AND t.transfer_group IS NOT NULL AND t.source = 'capture' AND t.amount < 0) THEN abs(t.amount_eur) ELSE 0 END) AS paid,
       SUM(CASE WHEN (t.type = 'expense' OR (t.type = 'transfer' AND t.transfer_group IS NOT NULL AND t.source = 'capture' AND t.amount < 0))
-        AND t.currency <> 'EUR' AND t.fx_rate IS NULL AND t.amount <> 0 AND t.amount_eur = 0 THEN 1 ELSE 0 END) AS paid_missing
+        AND ${fxMissingSql('t')} THEN 1 ELSE 0 END) AS paid_missing
     FROM transactions t INDEXED BY tx_user_occurred
     WHERE t.user_id = ?1 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL AND t.occurred_at >= ?4 AND t.occurred_at < ?5
     GROUP BY COALESCE(t.card, ''), t.currency`)
@@ -192,9 +197,7 @@ statsApi.get('/fees', async (c) => {
  * "Casa" è il paese con più giorni di spesa negli ultimi 6 mesi: i suoi giorni non sono soggiorni.
  */
 statsApi.get('/countries', async (c) => {
-  const from = c.req.query('from');
-  const to = c.req.query('to');
-  if (!isDay(from) || !isDay(to)) bad('Servono from e to');
+  const { from, to } = period(c);
   const { rows, trips } = await loadPlaces(c.env.DB, uid(c), from, to);
   return c.json(countriesView(rows, trips, from, to));
 });
@@ -203,15 +206,14 @@ statsApi.get('/countries', async (c) => {
 statsApi.get('/place', async (c) => {
   const day = c.req.query('day');
   if (!isDay(day)) bad('Serve il giorno');
-  const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86400_000).toISOString().slice(0, 10);
-  const { rows, trips } = await loadPlaces(c.env.DB, uid(c), day, next);
+  const { rows, trips } = await loadPlaces(c.env.DB, uid(c), day, shiftDay(day, 1));
   return c.json(placeView(rows, trips, day));
 });
 
 /** Mese per mese: spesa di ogni categoria principale negli ultimi N mesi interi più quello in corso (al massimo 12). */
 statsApi.get('/months', async (c) => {
   const today = civilToday(c.req.query('today'));
-  const n = Math.min(Math.max(Math.floor(Number(c.req.query('months'))) || 6, 2), 12);
+  const n = intBetween(c.req.query('months'), 6, 2, 12);
   const [y, m] = today.split('-').map(Number);
   const months = Array.from({ length: n }, (_, i) => new Date(Date.UTC(y, m - 1 - (n - 1 - i), 1)).toISOString().slice(0, 7));
   const u = uid(c);

@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { drainInbound, pendingHints } from './capture';
-import { roundMilli, toMilli } from '../shared/money';
+import { isCurrencyCode, roundMilli, toMilli } from '../shared/money';
 import { evaluateRules, NATURES, usableDefinition, type Nature, type RuleActions, type RuleDefinition } from '../shared/rules';
 import { isDay, isValidTimeZone } from '../shared/time';
 import { accountInfo, FEATURE_DEFAULTS } from './auth';
@@ -8,9 +8,9 @@ import { addDismissed } from '../shared/insights';
 import { getEurRate } from './fx';
 import { upgradeCatalog } from './seed';
 import { addWrites, checkWrites } from './quota';
-import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
-import { checkOwned, convertToEur, defaultNature, insertTransaction, loadRules, ruleInputFromTx, usableCategory, type TxRow } from './transactions';
-import { foldSearch, foldSql, foldsLikeSql } from '../shared/text';
+import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, utcToday, type AppEnv } from './lib';
+import { checkOwned, convertToEur, defaultNature, insertTransaction, loadRules, reasonList, ruleInputFromTx, SOLVED_BY_CATEGORY, usableCategory, type TxRow } from './transactions';
+import { foldSearch, foldSql, foldsLikeSql, stringList } from '../shared/text';
 import { zonedIso } from '../shared/time';
 
 /**
@@ -61,11 +61,11 @@ catalogApi.get('/bootstrap', async (c) => {
   ]);
   const bal = new Map(balances.results.map((b) => [b.id, b]));
   // Movimenti in un'altra valuta: il loro controvalore in euro, riportato nella valuta del conto al cambio di oggi.
-  const today = new Date().toISOString().slice(0, 10);
-  const rates = new Map<string, number | null>();
-  for (const cur of new Set(balances.results.filter((b) => b.currency !== 'EUR').map((b) => b.currency))) {
-    rates.set(cur, (await getEurRate(db, cur, today))?.eurPerUnit ?? null);
-  }
+  const today = utcToday();
+  // I cambi di valute diverse non dipendono l'uno dall'altro: si chiedono insieme, non in fila (è la richiesta di ogni apertura).
+  const curs = [...new Set(balances.results.filter((b) => b.currency !== 'EUR').map((b) => b.currency))];
+  const found = await Promise.all(curs.map((cur) => getEurRate(db, cur, today)));
+  const rates = new Map<string, number | null>(curs.map((cur, i) => [cur, found[i]?.eurPerUnit ?? null]));
   return c.json({
     accounts: accounts.results.map((a) => {
       const b = bal.get(a.id as string);
@@ -91,7 +91,7 @@ catalogApi.post('/accounts', async (c) => {
   const b = await body<{ name?: string; type?: string; currency?: string; initial_balance?: number; color?: string; client_id?: string }>(c);
   const name = text(b.name, 80, 'Nome del conto mancante');
   const currency = String(b.currency ?? 'EUR').toUpperCase();
-  if (!/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
+  if (!isCurrencyCode(currency)) bad('Valuta non valida');
   const initial = Number(b.initial_balance ?? 0);
   if (!Number.isFinite(initial) || Math.abs(initial) > 1e13) bad('Saldo iniziale non valido');
   const color = optText(b.color, 30, 'Colore') ?? null;
@@ -139,7 +139,7 @@ export async function accountBalance(db: D1Database, accountId: string, userId: 
   }
   let other = 0;
   if (otherEur) {
-    const rate = a.currency === 'EUR' ? 1 : (await getEurRate(db, a.currency, new Date().toISOString().slice(0, 10)))?.eurPerUnit;
+    const rate = a.currency === 'EUR' ? 1 : (await getEurRate(db, a.currency, utcToday()))?.eurPerUnit;
     other = rate ? Math.round(otherEur / rate) : 0;
   }
   return { currency: a.currency, initial: a.initial_balance, same, other, balance: roundMilli(a.initial_balance + same + other, a.currency) };
@@ -230,8 +230,8 @@ catalogApi.put('/accounts/:id', async (c) => {
   let initial = b.initial_balance != null ? toMilli(Number(b.initial_balance)) : (a.initial_balance as number);
   if (b.currency && b.currency.toUpperCase() !== currency) {
     const next = b.currency.toUpperCase();
-    if (!/^[A-Z]{3}$/.test(next)) bad('Valuta non valida');
-    const today = new Date().toISOString().slice(0, 10);
+    if (!isCurrencyCode(next)) bad('Valuta non valida');
+    const today = utcToday();
     const [from, to] = await Promise.all([getEurRate(db, currency, today), getEurRate(db, next, today)]);
     // Senza cambio della valuta nuova i movimenti nelle altre valute sparirebbero dal saldo (caso 47): si rifiuta.
     const others = await db.prepare('SELECT 1 FROM account_totals WHERE user_id = ? AND account_id = ? AND currency <> ? AND n > 0 LIMIT 1').bind(u, id, next).first();
@@ -390,10 +390,15 @@ catalogApi.delete('/categories/:id', async (c) => {
   }
   const marks = gone.map(() => '?').join(', ');
   const rules = (await db.prepare('SELECT id, definition FROM rules WHERE user_id = ?').bind(u).all<{ id: string; definition: string }>()).results;
+  // I movimenti spostati prendono la natura della categoria nuova, come «Applica al passato» e le rate (audit dell'8 dic sera, B4).
+  const intoNature = await defaultNature(db, u, into);
   const stmts: D1PreparedStatement[] = [
-    db.prepare(`UPDATE transactions SET category_id = ?, updated_at = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, nowIso(), u, ...gone),
+    db.prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(?, nature), updated_at = ? WHERE user_id = ? AND category_id IN (${marks})`)
+      .bind(into, intoNature, nowIso(), u, ...gone),
   ];
   const goneSet = new Set(gone);
+  // Un elenco di categorie (scelte di «Chiedimi») dopo l'eliminazione: quelle tolte diventano la destinazione, senza doppioni.
+  const moved = (list: string[]) => [...new Set(list.map((x) => (goneSet.has(x) ? into : x)).filter((x): x is string => !!x))];
   const fix = (v: unknown): unknown => {
     if (Array.isArray(v)) return v.map(fix);
     if (!v || typeof v !== 'object') return v;
@@ -403,9 +408,13 @@ catalogApi.delete('/categories/:id', async (c) => {
       else delete o.category_id;
     }
     if (Array.isArray(o.ask)) {
-      const ask = [...new Set((o.ask as string[]).map((x) => (goneSet.has(x) ? into : x)).filter((x): x is string => !!x))];
+      const ask = moved(o.ask as string[]);
       if (ask.length > 1) o.ask = ask;
-      else delete o.ask;
+      else {
+        delete o.ask;
+        // Una sola scelta rimasta: è la categoria della regola, non «nessuna» (audit dell'8 dic sera, B2).
+        if (ask.length === 1 && typeof o.category_id !== 'string') o.category_id = ask[0];
+      }
     }
     for (const k of ['actions', 'bands']) if (o[k]) o[k] = fix(o[k]);
     return o;
@@ -438,11 +447,20 @@ catalogApi.delete('/categories/:id', async (c) => {
         WHERE COALESCE(budgets.period, 'month') = COALESCE(excluded.period, 'month')`).bind(u, into, add.s, p === 'year' ? 'year' : null, now));
   }
   stmts.push(db.prepare(`DELETE FROM budgets WHERE user_id = ? AND category_id IN (${marks})`).bind(u, ...gone));
-  const choices = (await db.prepare(`SELECT id, review_choices FROM transactions WHERE user_id = ? AND review_choices IS NOT NULL AND deleted_at IS NULL`).bind(u).all<{ id: string; review_choices: string }>()).results;
+  const choices = (await db.prepare(`SELECT id, review_choices, review_reason, duplicate_of, category_id FROM transactions WHERE user_id = ? AND review_choices IS NOT NULL AND deleted_at IS NULL`)
+    .bind(u).all<{ id: string; review_choices: string; review_reason: string | null; duplicate_of: string | null; category_id: string | null }>()).results;
   for (const t of choices) {
     const list = parseJson<string[]>(t.review_choices, []);
     if (!list.some((x) => goneSet.has(x))) continue;
-    const next = [...new Set(list.map((x) => (goneSet.has(x) ? into : x)).filter((x): x is string => !!x))];
+    const next = moved(list);
+    if (next.length === 1 && !t.category_id) {
+      // Una sola scelta rimasta: la spesa la prende, come toccando quel pulsante (audit dell'8 dic sera, B2). Restano solo
+      // i motivi che la categoria non risolve (cambio, doppione, conto…).
+      const left = reasonList(t.review_reason).filter((r) => !SOLVED_BY_CATEGORY(r));
+      stmts.push(db.prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(nature, ?), review_choices = NULL, review_reason = ?, status = ?, updated_at = ?
+          WHERE id = ? AND user_id = ?`).bind(next[0], await defaultNature(db, u, next[0]), left.join(' · ') || null, left.length || t.duplicate_of ? 'review' : 'confirmed', now, t.id, u));
+      continue;
+    }
     stmts.push(db.prepare('UPDATE transactions SET review_choices = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(next.length > 1 ? JSON.stringify(next) : null, now, t.id, u));
   }
   stmts.push(db.prepare(`DELETE FROM categories WHERE user_id = ? AND parent_id = ?`).bind(u, id));
@@ -461,7 +479,7 @@ catalogApi.get('/favorites', async (c) => {
 catalogApi.post('/favorites', async (c) => {
   const b = await body<{ name?: string; type?: string; amount?: number | null; currency?: string; merchant?: string | null; category_id?: string | null; account_id?: string | null; note?: string | null }>(c);
   const currency = String(b.currency ?? 'EUR').toUpperCase();
-  if (!/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
+  if (!isCurrencyCode(currency)) bad('Valuta non valida');
   const merchant = optText(b.merchant, 120, 'Negozio') ?? null;
   const note = optText(b.note, 500, 'Nota') ?? null;
   const name = text(b.name ?? merchant, 60, 'Dai un nome al preferito');
@@ -487,8 +505,8 @@ catalogApi.delete('/favorites/:id', async (c) => {
 /** Tasso per la conversione dal vivo nella schermata Aggiungi (i cambi sono pubblici e condivisi). */
 catalogApi.get('/fx', async (c) => {
   const currency = (c.req.query('currency') ?? 'EUR').toUpperCase();
-  if (!/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
-  const date = c.req.query('date') ?? new Date().toISOString().slice(0, 10);
+  if (!isCurrencyCode(currency)) bad('Valuta non valida');
+  const date = c.req.query('date') ?? utcToday();
   if (!isDay(date)) bad('Data non valida');
   const rate = await getEurRate(c.env.DB, currency, date);
   return c.json(rate ? { currency, ...rate } : { currency, eurPerUnit: null });
@@ -715,9 +733,7 @@ catalogApi.put('/settings', async (c) => {
     for (let i = 0; i < 5; i++) {
       const row = await db.prepare('SELECT dismissed_alerts FROM users WHERE id = ?').bind(uid(c)).first<{ dismissed_alerts: string | null }>();
       const before = row?.dismissed_alerts ?? null;
-      let saved: string[] = [];
-      try { const v = before ? JSON.parse(before) : []; saved = Array.isArray(v) ? v.filter((k) => typeof k === 'string') : []; } catch { saved = []; }
-      const next = JSON.stringify(addDismissed(saved, ids));
+      const next = JSON.stringify(addDismissed(stringList(before), ids));
       if (next === before) break;
       const done = await db.prepare('UPDATE users SET dismissed_alerts = ?1 WHERE id = ?2 AND dismissed_alerts IS ?3 RETURNING 1').bind(next, uid(c), before).all();
       if (done.results.length) break;

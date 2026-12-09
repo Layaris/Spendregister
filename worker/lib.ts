@@ -1,5 +1,5 @@
 import type { Context } from 'hono';
-import { DEFAULT_TIMEZONE } from '../shared/time';
+import { DEFAULT_TIMEZONE, isDay, zonedIso } from '../shared/time';
 
 export interface Env {
   DB: D1Database;
@@ -39,7 +39,22 @@ export type AppContext = Context<AppEnv>;
 /** L'account della richiesta (impostato dal controllo della sessione). */
 export const uid = (c: AppContext): string => c.get('userId');
 
+/** Il giorno di «oggi» per la richiesta: quello mandato dall'app (`today`), altrimenti il giorno nel fuso del bilancio. */
+export async function requestDay(c: AppContext): Promise<string> {
+  const day = c.req.query('today');
+  return isDay(day) ? day : zonedIso(new Date(), await getTimeZone(c.env.DB, uid(c))).slice(0, 10);
+}
+
 export const nowIso = (): string => new Date().toISOString();
+
+/** Il giorno di adesso in UTC (YYYY-MM-DD): cambi di oggi, limiti giornalieri, registro. */
+export const utcToday = (): string => new Date().toISOString().slice(0, 10);
+
+/** L'istante fra `days` giorni (prima di adesso se negativo), in ISO: scadenze e soglie delle pulizie. */
+export const isoInDays = (days: number): string => new Date(Date.now() + days * 86400_000).toISOString();
+
+/** I segnaposto «?,?,?» per un elenco in `IN (…)`. */
+export const placeholders = (list: readonly unknown[]): string => list.map(() => '?').join(',');
 
 export function newId(prefix = ''): string {
   const bytes = crypto.getRandomValues(new Uint8Array(12));
@@ -101,7 +116,36 @@ export function parseJson<T>(s: string | null | undefined, fallback: T): T {
   }
 }
 
+/**
+ * In SQL: movimento senza cambio (né tasso né controvalore), la stessa condizione di `fxMissing` in shared/review.ts.
+ * `alias` è il nome della tabella nella query («t», «x»), se serve.
+ */
+export const fxMissingSql = (alias = ''): string => {
+  const p = alias ? `${alias}.` : '';
+  return `${p}currency <> 'EUR' AND ${p}fx_rate IS NULL AND ${p}amount <> 0 AND ${p}amount_eur = 0`;
+};
+
 /** Esegue più istruzioni in blocchi, nel limite di D1 per batch. */
 export async function runBatch(db: D1Database, stmts: D1PreparedStatement[], size = 50): Promise<void> {
   for (let i = 0; i < stmts.length; i += size) await db.batch(stmts.slice(i, i + size));
 }
+
+/** Come `runBatch`, e conta le righe restituite (istruzioni con `RETURNING 1`: con i trigger `meta.changes` conta anche il registro). */
+export async function runBatchCount(db: D1Database, stmts: D1PreparedStatement[], size = 50): Promise<number> {
+  let n = 0;
+  for (let i = 0; i < stmts.length; i += size) for (const res of await db.batch(stmts.slice(i, i + size))) n += res.results?.length ?? 0;
+  return n;
+}
+
+/** Una lista a gruppi: D1 accetta al massimo 100 parametri per query, quindi gli elenchi lunghi si passano 90 per volta. */
+export function groupsOf<T>(list: T[], size = 90): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
+
+/**
+ * Numero intero di una richiesta (`limit`, `months`…) fra `min` e `max`; assente, zero o illeggibile vale `fallback`.
+ * Sempre intero e mai negativo: SQLite rifiuta «LIMIT 1.5» e per lui «LIMIT -1» vuol dire tutte le righe.
+ */
+export const intBetween = (v: unknown, fallback: number, min: number, max: number): number => Math.min(Math.max(Math.floor(Number(v)) || fallback, min), max);

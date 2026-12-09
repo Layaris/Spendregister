@@ -1,3 +1,4 @@
+import { isQrMerchant } from './notification';
 // Negozi con nomi diversi: la stessa catena arriva come "STARBUCKS SEMINYAK", "Starbucks Coffee", "PT Starbucks".
 // merchantKey toglie quello che cambia (maiuscole, accenti, numeri del punto vendita, sigle societarie);
 // suggestMerges propone i gruppi da unire, che l'utente conferma uno per uno.
@@ -25,7 +26,8 @@ const GENERIC = new Set([
   'cafe', 'caffe', 'coffee', 'kopi', 'restaurant', 'restoran', 'ristorante', 'trattoria', 'pizzeria', 'bakery', 'bar', 'pub', 'bistro',
   'kitchen', 'grill', 'sushi', 'pizza', 'burger', 'gelato', 'spa', 'salon', 'laundry', 'market', 'supermarket', 'minimarket', 'mart',
   'pharmacy', 'farmacia', 'bank', 'pasar', 'mini', 'super', 'new', 'grand', 'royal', 'bali', 'beach', 'little', 'big', 'happy', 'green',
-  'pt', 'cv', 'ud', 'the', 'la', 'le', 'il', 'el', 'di', 'da', 'de', 'and', 'my', 'mr', 'mrs', 'sun', 'blue', 'red', 'black', 'white', 'golden',
+  // «PAYPAL *SPOTIFY» e «PAYPAL *STEAM» non sono lo stesso negozio (audit dell'8 dic sera).
+  'paypal', 'pt', 'cv', 'ud', 'the', 'la', 'le', 'il', 'el', 'di', 'da', 'de', 'and', 'my', 'mr', 'mrs', 'sun', 'blue', 'red', 'black', 'white', 'golden',
 ]);
 
 /** Prima parola che identifica la marca ("starbucks"), se è abbastanza lunga e non è generica. */
@@ -40,6 +42,8 @@ function brandWord(key: string): string | null {
 export function suggestMerges(items: MerchantCount[], max = 30): { into: string; names: string[]; n: number }[] {
   const byKey = new Map<string, MerchantCount[]>();
   for (const it of items) {
+    // Ogni QR di WeChat o Alipay è un venditore a sé (scelta del proprietario, 28 nov 2026): mai proposti da unire.
+    if (isQrMerchant(it.merchant)) continue;
     const k = merchantKey(it.merchant);
     if (k.length < 3) continue;
     const g = brandWord(k) ?? k;
@@ -54,7 +58,8 @@ export function suggestMerges(items: MerchantCount[], max = 30): { into: string;
   for (const k of keys) {
     if (taken.has(k)) continue;
     const members = [...byKey.get(k)!];
-    if (k.replace(/ /g, '').length >= 5) {
+    // Una parola generica da sola («Warung», «Hotel», «PayPal») non raccoglie i nomi che cominciano con lei (audit Fable del 9 dic).
+    if (k.replace(/ /g, '').length >= 5 && !GENERIC.has(k)) {
       for (const other of keys) {
         if (other !== k && !taken.has(other) && other.startsWith(`${k} `)) {
           members.push(...byKey.get(other)!);
@@ -76,16 +81,20 @@ export function suggestMerges(items: MerchantCount[], max = 30): { into: string;
  * una spesa ricorrente quando arriva anche la notifica vera.
  */
 export function sameMerchant(a: string | null | undefined, b: string | null | undefined): boolean {
+  // QR di WeChat o Alipay: lo stesso venditore solo con lo stesso codice (la chiave toglie le cifre e li rendeva uguali).
+  if (isQrMerchant(a) || isQrMerchant(b)) return !!a && !!b && a.toLowerCase() === b.toLowerCase();
   const ka = merchantKey(a);
   const kb = merchantKey(b);
   if (!ka || !kb) return false;
-  if (ka === kb || ka.startsWith(`${kb} `) || kb.startsWith(`${ka} `)) return true;
+  if (ka === kb) return true;
+  // «Warung» e «Warung Made», «PayPal» e «PAYPAL *SPOTIFY»: il nome generico da solo non è lo stesso negozio dell'altro.
+  if ((ka.startsWith(`${kb} `) && !GENERIC.has(kb)) || (kb.startsWith(`${ka} `) && !GENERIC.has(ka))) return true;
   const wa = ka.split(' ');
   const wb = kb.split(' ');
   const ba = brandWord(ka) ?? (wa.length === 1 && ka.length >= 4 ? ka : null);
   const bb = brandWord(kb) ?? (wb.length === 1 && kb.length >= 4 ? kb : null);
   const brand = ba && wb.includes(ba) ? ba : bb && wa.includes(bb) ? bb : null;
-  if (!brand) return false;
+  if (!brand || GENERIC.has(brand)) return false;
   // Stessa prima parola ma il resto dice negozi diversi: «Centro Tennis Aurora» e «Centro Ottico Miro», «Apple Music» e
   // «Apple TV» (caso 184: una ricevuta cancellava la rata dell'altro). Codici, numeri e parole di contorno
   // («com», «bill», «coffee»…) non distinguono: «Starbucks Seminyak» e «Starbucks Coffee» restano lo stesso.

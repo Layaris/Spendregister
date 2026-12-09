@@ -6,7 +6,7 @@ import { appLabel } from '../shared/apps';
 import { bad, body, getTimeZone, notFound, nowIso, uid, type AppEnv } from './lib';
 import { zonedIso } from '../shared/time';
 import { getEurRate } from './fx';
-import { roundMilli, toMilli } from '../shared/money';
+import { isCurrencyCode, roundMilli, toMilli } from '../shared/money';
 import { fxFeeEstimate, type CardFx } from '../shared/cardfx';
 export { fxFeeEstimate, type CardFx };
 
@@ -73,6 +73,8 @@ cardsApi.post('/rename', async (c) => {
   const from = clean(b.from);
   if (!from) return c.json({ error: 'Carta mancante' }, 400);
   const to = clean(b.to);
+  // Stesso nome: niente da fare (la batch sotto toglierebbe la calibrazione del cambio della carta).
+  if (to === from) return c.json({ ok: true, changed: 0 });
   const db = c.env.DB;
   const u = uid(c);
   const res = await db.batch([
@@ -104,7 +106,7 @@ cardsApi.post('/calibrate', async (c) => {
   if (!tx) notFound('Movimento non trovato');
   if (!tx.card) bad('Prima scegli la carta di questa spesa');
   const cur = String(b.currency ?? '').toUpperCase();
-  if (!/^[A-Z]{3}$/.test(cur)) bad('Valuta non valida');
+  if (!isCurrencyCode(cur)) bad('Valuta non valida');
   if (cur === tx.currency) bad(`La spesa è già in ${cur}: serve una spesa in un'altra valuta`);
   const charged = roundMilli(toMilli(Math.abs(Number(b.charged))), cur);
   if (!charged) bad("Scrivi quanto ha addebitato la carta");

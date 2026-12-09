@@ -3,11 +3,21 @@ import { Hono } from 'hono';
 import { domFor, firstDue, groupOccurrences, halfPeriodDays, lowerKey, matchWindowDays, nextDate, paymentTolerance, recurringView, REPLACED_DAYS, REPLACED_NOTE, SAME_PAYMENT,
   similarAmount, type Occurrence, type Period, type ReplacedCopy, type SavedRecurring } from '../shared/recurring';
 import { sameMerchant } from '../shared/merchants';
+import { stringList } from '../shared/text';
 import { mergeMerchants } from './merchants';
-import { civilToday, DEFAULT_TIMEZONE, isDay, normalizePostedAt, zonedIso } from '../shared/time';
+import { civilToday, daysBetween, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
 import { bad, body, HttpError, newId, notFound, nowIso, optText, uid, type AppEnv, type Env } from './lib';
-import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, reasonList, SOLVED_BY_CATEGORY, splitStatements, type TxRow } from './transactions';
-import { roundMilli } from '../shared/money';
+import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, liveTx, reasonList, SOLVED_BY_CATEGORY, splitStatements } from './transactions';
+import { isCurrencyCode, roundMilli } from '../shared/money';
+
+/**
+ * Importo in millesimi mandato dal browser: solo un numero vero, entro lo stesso tetto dei movimenti (1e13 unità). Prima
+ * `true`, «5», `[5]` o 1e300 passavano da `Number()` e il cron li registrava come spese (audit Fable del 9 dic).
+ */
+const milli = (v: unknown) => {
+  if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > 1e16) bad('Importo non valido');
+  return v;
+};
 
 export const recurringApi = new Hono<AppEnv>();
 
@@ -20,8 +30,8 @@ recurringApi.get('/', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
   const today = civilToday(c.req.query('today'));
-  const since = new Date(Date.parse(`${today}T00:00:00Z`) - 800 * 86400_000).toISOString().slice(0, 10);
-  const swapSince = new Date(Date.parse(`${today}T00:00:00Z`) - REPLACED_DAYS * 86400_000).toISOString().slice(0, 10);
+  const since = shiftDay(today, -800);
+  const swapSince = shiftDay(today, -REPLACED_DAYS);
   const [saved, rows, mine, replaced] = await Promise.all([
     db.prepare('SELECT id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, updated_at, day, rejected_tx FROM recurring WHERE user_id = ?').bind(u)
       .all<SavedRecurring>(),
@@ -70,7 +80,7 @@ recurringApi.post('/', async (c) => {
   // Zero (o vuoto) non è un prezzo, come nella modifica (caso 77): il cron registrava spese da 0 € (U17). Un pagamento
   // senza cambio (0 €) vale con il suo importo originale.
   const amount = typeof b.amount_eur === 'number' ? Math.round(b.amount_eur) : NaN;
-  const givenOriginal = typeof b.currency === 'string' && typeof b.amount === 'number' && Number.isFinite(b.amount) && Math.round(b.amount) !== 0;
+  const givenOriginal = typeof b.currency === 'string' && b.amount != null && Math.round(milli(b.amount)) !== 0;
   if (!Number.isFinite(amount) || Math.abs(amount) > 1e16 || (amount === 0 && status === 'confirmed' && !givenOriginal)) bad('Importo non valido');
   let cat = optText(b.category_id, 120, 'Categoria') ?? null;
   if (cat && !(await db.prepare('SELECT 1 FROM categories WHERE id = ? AND user_id = ?').bind(cat, u).first())) cat = null;
@@ -80,8 +90,8 @@ recurringApi.post('/', async (c) => {
   const auto = b.auto_add ? 1 : 0;
   const accountId = optText(b.account_id, 120, 'Conto'); // undefined = non indicato
   let account = accountId && (await db.prepare('SELECT 1 FROM accounts WHERE id = ? AND user_id = ?').bind(accountId, u).first()) ? accountId : null;
-  let currency = typeof b.currency === 'string' && /^[A-Z]{3}$/.test(b.currency) ? b.currency : null;
-  let original = currency && Number.isFinite(Number(b.amount)) && Number(b.amount) !== 0 ? -Math.abs(Math.round(Number(b.amount))) : null;
+  let currency = isCurrencyCode(b.currency) ? b.currency : null;
+  let original = currency && givenOriginal ? -Math.abs(Math.round(milli(b.amount))) : null;
   // Proposta accettata senza importo originale: se gli ultimi pagamenti concordano su valuta, importo e conto,
   // la rata li riprende (caso 79: 120 SGD sul conto di Singapore, non 78 EUR sul conto principale).
   if (!currency && status === 'confirmed') {
@@ -138,11 +148,11 @@ recurringApi.put('/:id', async (c) => {
   }
   // Prezzo cambiato: importo in euro e, se c'è, quello originale con la sua valuta (caso 67). Zero non è un prezzo (caso 77).
   if (b.amount_eur != null) {
-    const eur = Math.round(Number(b.amount_eur));
-    if (!Number.isFinite(eur) || eur === 0) bad('Importo non valido');
+    const eur = Math.round(milli(b.amount_eur));
+    if (eur === 0) bad('Importo non valido');
     sets.push('amount_eur = ?'); args.push(-Math.abs(eur));
-    const cur = typeof b.currency === 'string' && /^[A-Z]{3}$/.test(b.currency) ? b.currency : null;
-    if (cur && b.amount != null && Number(b.amount)) { sets.push('amount = ?', 'currency = ?'); args.push(-Math.abs(Math.round(Number(b.amount))), cur); }
+    const cur = isCurrencyCode(b.currency) ? b.currency : null;
+    if (cur && b.amount != null && b.amount !== 0) { sets.push('amount = ?', 'currency = ?'); args.push(-Math.abs(Math.round(milli(b.amount))), cur); }
     else { sets.push("amount = CASE WHEN currency IS NULL OR currency = 'EUR' THEN NULL ELSE amount END", "currency = CASE WHEN currency = 'EUR' THEN NULL ELSE currency END"); }
   }
   if (b.period) { if (!PERIODS.includes(b.period)) bad('Ogni quanto?'); sets.push('period = ?'); args.push(b.period); }
@@ -159,15 +169,28 @@ recurringApi.delete('/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+export const SAVED_COLS = 'id, merchant, period, every, status, auto_add, account_id, last_date, amount_eur, amount, currency, category_id, day, rejected_tx';
+
+/**
+ * Prossimo addebito di un abbonamento, con gli stessi pagamenti della pagina Abbonamenti (`recurringView`): stesso importo,
+ * conto della rata, niente «No». Il promemoria «Domani: …» prendeva l'ultima spesa qualsiasi con quel nome (una gift card,
+ * un altro conto) e arrivava il giorno sbagliato (audit dell'8 dic sera, A8).
+ */
+export async function nextChargeOf(db: D1Database, u: string, r: SavedRecurring, today: string, defaultAccount?: string | null) {
+  const occ = groupOccurrences((await db.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
+      WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
+    .bind(u, r.merchant, today).all<Occurrence & { group: string }>()).results);
+  const main = defaultAccount === undefined ? await defaultAccountId(db, u) : defaultAccount;
+  return recurringView([{ ...r, status: 'confirmed' }], [], occ, today, [], main).confirmed[0];
+}
+
 /** Stato di un negozio (per il dettaglio di un movimento). */
 recurringApi.get('/of/:merchant', async (c) => {
-  const r = await c.env.DB.prepare('SELECT id, merchant, period, every, status, auto_add, account_id, last_date, amount_eur, amount, currency, category_id, day FROM recurring WHERE user_id = ? AND lower(merchant) = lower(?)')
+  const r = await c.env.DB.prepare(`SELECT ${SAVED_COLS} FROM recurring WHERE user_id = ? AND lower(merchant) = lower(?)`)
     .bind(uid(c), c.req.param('merchant')).first<SavedRecurring>();
   if (!r) return c.json({ item: null });
   const today = civilToday(c.req.query('today'));
-  const view = recurringView([{ ...r, status: 'confirmed' }], [], groupOccurrences((await c.env.DB.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
-      WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
-    .bind(uid(c), r.merchant, today).all<Occurrence & { group: string }>()).results), today).confirmed[0];
+  const view = await nextChargeOf(c.env.DB, uid(c), r, today);
   return c.json({ item: { id: r.id, period: r.period, every: r.every, status: r.status, auto_add: !!r.auto_add, account_id: r.account_id, last_date: r.last_date, next_date: view.next_date } });
 });
 
@@ -227,12 +250,8 @@ recurringApi.post('/:id/link', async (c) => {
 interface AutoRec { id: string; user_id: string; merchant: string; category_id: string | null; amount_eur: number; period: Period; every: number; last_date: string | null; account_id: string | null; amount: number | null; currency: string | null; timezone: string | null; day: number | null; rejected_tx: string | null }
 
 /** Movimenti per cui hai risposto «No» a «È il rinnovo di…?». */
-export const rejectedIds = (s: string | null | undefined): string[] => {
-  if (!s) return [];
-  try { const v = JSON.parse(s); return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
-};
+export const rejectedIds = stringList;
 
-const shiftDay = (d: string, n: number) => new Date(Date.parse(`${d}T12:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 /**
  * Pagamenti (parti di una divisa sommate) di un negozio nei giorni indicati, tolti i doppioni e le rate di altri abbonamenti.
  * Niente LIKE con l'id della ricorrente: dopo due passaggi tra profili («rec_…~usr_…~usr_…») il modello supera i 50 byte
@@ -380,7 +399,7 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
     // Il conto è quello della rata registrata (anche «Conto principale»): un pagamento da un altro conto non la sostituisce (casi 219, 336).
     if ((rec.account_id || first.account_id) && t.account_id && (first.account_id ?? rec.account_id) !== t.account_id) continue;
     if (opts.chosenCategory && t.category_id && rec.category_id && t.category_id !== rec.category_id) continue;
-    const near = Math.abs(Date.parse(`${whole.day}T00:00:00Z`) - Date.parse(`${day}T00:00:00Z`)) <= matchWindowDays(rec.period, rec.every || 1) * 86400_000;
+    const near = Math.abs(daysBetween(day, whole.day)) <= matchWindowDays(rec.period, rec.every || 1);
     if (near && sameMerchant(rec.merchant, t.merchant) && similarAmount(t, rec, SAME_PAYMENT)) { twin = first; twinRec = rec; break; }
   }
   if (!twin || !twinRec) return none;
@@ -428,7 +447,7 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
   ];
   let splitDone = false;
   if (split.length >= 2) {
-    const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(t.id, userId).first<TxRow>();
+    const row = await liveTx(db, userId, t.id);
     const total = split.reduce((a, p) => a + Math.abs(p.amount), 0);
     if (row && total > 0) {
       const abs = Math.abs(row.amount);

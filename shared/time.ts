@@ -45,16 +45,42 @@ export function isInstant(s: unknown): s is string {
   return Number.isFinite(Date.parse(s.trim()));
 }
 
+/** Il giorno `n` giorni dopo (o prima, con `n` negativo). I giorni sono date UTC: nessun fuso può spostarli. */
+export const shiftDay = (day: string, n: number): string => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
+
+/** Numero del giorno (giorni dal 1970): per contare e scorrere i giorni senza passare dalle date. */
+export const dayNumber = (day: string): number => Math.round(Date.parse(`${day}T00:00:00Z`) / 86400_000);
+
+/** Giorni da `from` a `to` (negativo se `to` viene prima). */
+export const daysBetween = (from: string, to: string): number => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000);
+
+/** Il primo giorno del mese di `day`, spostato di `add` mesi. */
+export function monthStart(day: string, add = 0): string {
+  const [y, m] = day.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1 + add, 1)).toISOString().slice(0, 10);
+}
+
 /** Un giorno civile indicato dal telefono, con fallback UTC per i chiamanti precedenti. */
 export function civilToday(day?: string, now = new Date()): string {
   return isDay(day) ? day : now.toISOString().slice(0, 10);
 }
 
+const ZONE_FORMATS = new Map<string, Intl.DateTimeFormat>();
+
 /** Scostamento in minuti del fuso rispetto a UTC in un dato istante. */
 export function zoneOffsetMinutes(at: Date, timeZone: string): number {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
-  }).formatToParts(at);
+  // Un formattatore per fuso, tenuto da parte: costruirlo costa molto più che usarlo, e ogni ora normalizzata ne chiede
+  // fino a tre (cron delle rate, import, cattura). Un fuso che non esiste lancia l'errore come prima e non si conserva.
+  let format = ZONE_FORMATS.get(timeZone);
+  if (!format) {
+    format = new Intl.DateTimeFormat('en-US', {
+      timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    });
+    // Pochi fusi per volta: oltre i 50 si riparte da capo, così la memoria non cresce (i nomi valgono anche con altre maiuscole).
+    if (ZONE_FORMATS.size >= 50) ZONE_FORMATS.clear();
+    ZONE_FORMATS.set(timeZone, format);
+  }
+  const parts = format.formatToParts(at);
   const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
   const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
   return Math.round((asUtc - Math.floor(at.getTime() / 1000) * 1000) / 60000);
@@ -138,8 +164,8 @@ export function previousPeriod(from: string, to: string): [string, string] {
  * futura contava come già fatta e gonfiava la media). La previsione non scende sotto quanto già fissato.
  */
 export function periodForecast(daily: Array<{ day: string; spent: number }>, from: string, to: string, today: string) {
-  const totalDays = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000);
-  const elapsed = today < from ? 0 : today >= to ? totalDays : Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000) + 1;
+  const totalDays = daysBetween(from, to);
+  const elapsed = today < from ? 0 : today >= to ? totalDays : daysBetween(from, today) + 1;
   let toDate = 0;
   let planned = 0;
   for (const d of daily) { if (d.day <= today) toDate += d.spent; else planned += d.spent; }

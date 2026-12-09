@@ -176,15 +176,26 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
   try {
     // Le voci delle versioni precedenti non hanno il proprietario: sono dell'account attivo (l'uscita era bloccata).
     await change((list) => list.map((p) => (p.owner ? p : { ...p, owner: owner! })));
-    for (const item of outboxState().waiting) {
+    for (const first of outboxState().waiting) {
+      // La coda si rilegge a ogni voce: una spesa eliminata o corretta mentre partivano le altre non parte com'era
+      // (audit Fable del 9 dic: eliminata dal dettaglio provvisorio, arrivava lo stesso al server e tornava).
+      const item = outboxState().waiting.find((p) => p.client_id === first.client_id);
+      if (!item) continue;
+      // In viaggio come quelle di saveNow: «Elimina» nel dettaglio provvisorio aspetta la risposta ed elimina il movimento
+      // registrato. Prima toglieva solo la voce dalla coda, il POST arrivava lo stesso e la spesa tornava (audit dell'8 dic sera, A11).
+      let settle!: (id: string | null) => void;
+      sending.set(item.client_id, new Promise<string | null>((ok) => { settle = ok; }));
       try {
-        await api('/transactions', { method: 'POST', json: { ...item.json, client_id: item.client_id } });
+        const result = await api<SaveResult>('/transactions', { method: 'POST', json: { ...item.json, client_id: item.client_id } });
+        settle(result?.id && !result.discarded ? result.id : null);
       } catch (e) {
+        settle(null);
         if (!(e instanceof ApiError) || isUnreachable(e) || [401, 403, 408, 429].includes(e.status)) break;
         if (!await change((list) => list.map((p) => (p.client_id === item.client_id ? { ...p, rejected: e.message } : p)))) break;
         onRejected?.(`Una spesa in attesa non è stata accettata: ${e.message}. È ancora sul telefono: toccala nell’avviso in alto per correggerla.`);
         continue;
       }
+      finally { sending.delete(item.client_id); }
       if (!await change((list) => list.filter((p) => p.client_id !== item.client_id))) break;
       sent++;
     }

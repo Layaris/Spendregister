@@ -6,11 +6,13 @@
 import { silentDevices } from '../shared/insights';
 import { Hono } from 'hono';
 import { formatMoney } from '../shared/money';
-import { nextDue, type Period } from '../shared/recurring';
-import { DEFAULT_TIMEZONE, zonedIso } from '../shared/time';
+import { type SavedRecurring } from '../shared/recurring';
+import { nextChargeOf, SAVED_COLS } from './recurring';
+import { defaultAccountId } from './transactions';
+import { DEFAULT_TIMEZONE, shiftDay, zonedIso } from '../shared/time';
 import { budgetView } from './budgets';
 import { getEurRate } from './fx';
-import { bad, body, getTimeZone, newId, nowIso, uid, type AppEnv, type Env } from './lib';
+import { bad, body, getSetting, getTimeZone, isoInDays, newId, nowIso, parseJson, uid, type AppEnv, type Env } from './lib';
 import { FEATURE_DEFAULTS } from './auth';
 
 const enc = new TextEncoder();
@@ -20,16 +22,16 @@ interface Vapid { pub: string; jwk: JsonWebKey }
 
 /** Chiavi VAPID del server: create alla prima richiesta e tenute nella tabella settings (mai mandate all'app, tranne la pubblica). */
 async function vapid(db: D1Database): Promise<{ pub: string; key: CryptoKey }> {
-  let row = await db.prepare("SELECT value FROM settings WHERE key = 'vapid'").first<{ value: string }>();
-  if (!row) {
+  let saved = await getSetting(db, 'vapid');
+  if (saved == null) {
     const pair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
     const pub = b64u(await crypto.subtle.exportKey('raw', pair.publicKey) as ArrayBuffer);
     const jwk = (await crypto.subtle.exportKey('jwk', pair.privateKey)) as JsonWebKey;
     // Se due richieste le creano insieme, resta la prima.
     await db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('vapid', ?)").bind(JSON.stringify({ pub, jwk } satisfies Vapid)).run();
-    row = await db.prepare("SELECT value FROM settings WHERE key = 'vapid'").first<{ value: string }>();
+    saved = await getSetting(db, 'vapid');
   }
-  const v = JSON.parse(row!.value) as Vapid;
+  const v = JSON.parse(saved!) as Vapid;
   const key = await crypto.subtle.importKey('jwk', v.jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
   return { pub: v.pub, key };
 }
@@ -47,7 +49,7 @@ async function pushUser(env: Env, userId: string): Promise<number> {
   const db = env.DB;
   const { results } = await db.prepare('SELECT id, endpoint FROM push_subscriptions WHERE user_id = ?').bind(userId).all<{ id: string; endpoint: string }>();
   if (!results.length) return 0;
-  const subject = (await db.prepare("SELECT value FROM settings WHERE key = 'app_origin'").first<{ value: string }>())?.value ?? 'https://ledgy.app';
+  const subject = (await getSetting(db, 'app_origin')) ?? 'https://ledgy.app';
   let sent = 0;
   for (const s of results) {
     try {
@@ -79,11 +81,7 @@ async function notifyCount(env: Env, userId: string, n: Note): Promise<number | 
 
 interface PushUser { id: string; features: string | null; display_currency: string | null; timezone: string | null }
 
-const featuresOf = (u: PushUser): Record<string, boolean> => {
-  let f: Record<string, boolean> = {};
-  try { f = u.features ? (JSON.parse(u.features) as Record<string, boolean>) : {}; } catch { f = {}; }
-  return { ...FEATURE_DEFAULTS, ...f };
-};
+const featuresOf = (u: PushUser): Record<string, boolean> => ({ ...FEATURE_DEFAULTS, ...parseJson<Record<string, boolean>>(u.features, {}) });
 
 /** Importo in euro (millesimi) scritto nella valuta di visualizzazione. */
 async function money(db: D1Database, eurMilli: number, currency: string | null, day: string): Promise<string> {
@@ -153,20 +151,22 @@ export async function dailyPush(env: Env): Promise<void> {
         }
       }
       if (f.sub_reminders) {
-        const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86400_000).toISOString().slice(0, 10);
-        const { results: subs } = await db.prepare("SELECT id, merchant, amount_eur, period, every, last_date, day FROM recurring WHERE user_id = ? AND status = 'confirmed'")
-          .bind(u.id).all<{ id: string; merchant: string; amount_eur: number; period: Period; every: number; last_date: string | null; day: number | null }>();
+        const tomorrow = shiftDay(today, 1);
+        const { results: subs } = await db.prepare(`SELECT ${SAVED_COLS} FROM recurring WHERE user_id = ? AND status = 'confirmed'`).bind(u.id).all<SavedRecurring>();
+        const main = subs.length ? await defaultAccountId(db, u.id) : null;
         for (const s of subs) {
-          const last = await db.prepare(`SELECT MAX(substr(occurred_at, 1, 10)) AS day FROM transactions INDEXED BY tx_user_merchant
-              WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL`).bind(u.id, s.merchant).first<{ day: string | null }>();
-          if (nextDue(s.period, s.every || 1, last?.day ?? null, s.last_date, today, s.day).next !== tomorrow) continue;
+          // Stessa data della pagina Abbonamenti (audit dell'8 dic sera, A8).
+          if ((await nextChargeOf(db, u.id, s, today, main)).next_date !== tomorrow) continue;
           await notify(env, u.id, { kind: 'subscription', dedupe: `sub:${s.id}:${tomorrow}`, title: `Domani: ${s.merchant}`,
             body: `Circa ${await money(db, Math.abs(s.amount_eur), u.display_currency, today)}. Se non ti serve più, è il momento di disdire.`, url: '/#/ricorrenti' });
         }
       }
     } catch { /* un utente con un problema non ferma gli altri */ }
   }
-  await db.prepare('DELETE FROM notify_queue WHERE created_at < ?').bind(new Date(Date.now() - 30 * 86400_000).toISOString()).run();
+  // Gli avvisi «una volta sola» che restano veri a lungo (budget annuale superato, telefono fermo) tengono la loro chiave
+  // più di un anno: tolta dopo 30 giorni l'avviso tornava ogni mese (audit Fable del 9 dic).
+  await db.prepare(`DELETE FROM notify_queue WHERE created_at < ?1 AND (created_at < ?2 OR NOT (kind = 'capture_silent' OR instr(dedupe, ':anno:') > 0))`)
+    .bind(isoInDays(-30), isoInDays(-400)).run();
 }
 
 export const pushApi = new Hono<AppEnv>();
@@ -208,9 +208,15 @@ pushApi.post('/subscribe', async (c) => {
   return c.json({ ok: true });
 });
 
+/** L'indirizzo come lo salva `/subscribe` (`URL.toString()`): «Disattiva» e `/pending` devono trovarlo uguale (audit Fable del 9 dic). */
+const sameEndpoint = (e: unknown): string => {
+  if (typeof e !== 'string') return '';
+  try { return new URL(e).toString(); } catch { return e; }
+};
+
 pushApi.post('/unsubscribe', async (c) => {
   const b = await body<{ endpoint?: string }>(c);
-  await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?').bind(uid(c), typeof b.endpoint === 'string' ? b.endpoint : '').run();
+  await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?').bind(uid(c), sameEndpoint(b.endpoint)).run();
   return c.json({ ok: true });
 });
 
@@ -230,9 +236,9 @@ export const pushPublicApi = new Hono<AppEnv>();
 pushPublicApi.post('/pending', async (c) => {
   const b = await body<{ endpoint?: string }>(c);
   const db = c.env.DB;
-  const sub = await db.prepare('SELECT id, user_id, last_ok_at FROM push_subscriptions WHERE endpoint = ?').bind(typeof b.endpoint === 'string' ? b.endpoint : '').first<{ id: string; user_id: string; last_ok_at: string | null }>();
+  const sub = await db.prepare('SELECT id, user_id, last_ok_at FROM push_subscriptions WHERE endpoint = ?').bind(sameEndpoint(b.endpoint)).first<{ id: string; user_id: string; last_ok_at: string | null }>();
   if (!sub) return c.json({ items: [] });
-  const since = sub.last_ok_at ?? new Date(Date.now() - 86400_000).toISOString();
+  const since = sub.last_ok_at ?? isoInDays(-1);
   const { results } = await db.prepare('SELECT id, title, body, url, created_at FROM notify_queue WHERE user_id = ? AND created_at > ? ORDER BY created_at LIMIT 5')
     .bind(sub.user_id, since).all<{ id: string; title: string; body: string; url: string; created_at: string }>();
   const last = results.at(-1)?.created_at ?? null;

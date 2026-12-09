@@ -6,9 +6,10 @@ import { Icon } from '../icons';
 import { setPeriod, usePeriodSpec } from '../period';
 import { PeriodSheet, periodArrows } from '../PeriodSheet';
 import { go } from '../router';
+import { shiftDay } from '../../shared/time';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar, TxRow } from '../ui';
-import { bucketize, displayCurrency, eur, formatMoney, localDay, NATURE_LABEL, pct, periodOf } from '../util';
+import { bucketize, displayCurrency, eur, formatMoney, formatPercent, localDay, NATURE_LABEL, pct, periodOf } from '../util';
 
 const NATURE_COLOR: Record<string, string> = { must: '#D9483B', need: '#F09A2E', want: '#2BB673', none: '#A9B6C7' };
 const GREY = '#A9B6C7';
@@ -51,7 +52,7 @@ function Overview() {
   const prevFlow = s ? s.previous.income - s.previous.spent : 0;
   const ongoing = s ? s.days.elapsed > 0 && s.days.elapsed < s.days.total : false;
   return (
-    <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
+    <div className={`stack stats-wide ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
       <h1 className="page-title">Statistiche</h1>
       {displayCurrency() !== store.settings.display_currency && <p className="muted" style={{ margin: 0 }}>Cambio di oggi per {store.settings.display_currency} non disponibile: importi in euro.</p>}
       <ErrorBox error={error} />
@@ -106,7 +107,7 @@ function Tile({ to, label, value, chart, extra, note, tone }: { to: View; label:
 }
 
 /** Giorno prima (date civili, senza fuso del telefono: caso 27, in Nuova Zelanda diventava il giorno dopo). */
-const dayBefore = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) - 86400_000).toISOString().slice(0, 10);
+const dayBefore = (day: string) => shiftDay(day, -1);
 /** Movimenti di una categoria nello stesso periodo delle statistiche (caso 26); `to` delle statistiche è escluso. */
 /** Collegamento ai movimenti di una riga: tipo della vista (caso 257) ed `exact` per i soli movimenti messi sul gruppo (caso 256). */
 /** Movimenti senza cambio di un tipo: non sono «nessuna spesa» né «nessuna entrata» (casi 155 e 258). */
@@ -484,7 +485,7 @@ function FeesCard({ from, to }: { from: string; to: string }) {
           <span>{c.card || <span className="muted">Senza carta</span>}</span>
           <span className="stack" style={{ gap: 2, alignItems: 'flex-end' }}>
             {c.fees > 0 && <span className="num money">{eur(c.fees)} <span className="muted" style={{ fontSize: 13 }}>{c.fees_n === 1 ? 'commissione' : `${c.fees_n} commissioni`}</span></span>}
-            {c.fx > 0 && <span className="num money">{eur(c.fx)} <span className="muted" style={{ fontSize: 13 }}>cambio ({(c.fx_pct ?? 0).toLocaleString('it-IT', { maximumFractionDigits: 2 })}%)</span></span>}
+            {c.fx > 0 && <span className="num money">{eur(c.fx)} <span className="muted" style={{ fontSize: 13 }}>cambio ({formatPercent(c.fx_pct ?? 0)}%)</span></span>}
             {c.cash > 0 && <span className="num money muted" style={{ fontSize: 13 }}>{c.cash_n === 1 ? '1 prelievo' : `${c.cash_n} prelievi`} · {eur(c.cash)}</span>}
           </span>
         </div>

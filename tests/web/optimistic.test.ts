@@ -221,3 +221,70 @@ describe('spesa nuova da Aggiungi, mostrata subito (saveNow)', () => {
     if (status === 503) expect(ob.outboxState().waiting.map((p) => p.client_id)).toEqual(['c2']);
   });
 });
+
+describe('spesa in attesa che parte dalla coda (audit dell’8 dic sera, A11)', () => {
+  it('mentre flushOutbox la manda, whenSent aspetta la risposta: «Elimina» toglie il movimento registrato, non solo la voce', async () => {
+    const s = await start();
+    void s;
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    await ob.enqueue({ client_id: 'c9', at: '2026-12-08T02:00:00Z', owner: 'usr_a', json: { type: 'expense', amount: 7, currency: 'EUR', merchant: 'Gelato', occurred_at: '2026-12-08T10:00:00+08:00' } });
+    answer = (_p, _m, body) => {
+      const real = tx('tx_q', -7_000, { merchant: 'Gelato', external_id: `app:${body.client_id}` });
+      rows.push(real);
+      changed.push(real);
+      return { status: 201, body: { id: 'tx_q' } };
+    };
+    hold = { release() {} };
+    const flushing = ob.flushOutbox();
+    await tick();
+    expect(ob.isSending('c9')).toBe(true);
+    const sent = ob.whenSent('c9');
+    hold.release();
+    expect(await sent).toBe('tx_q');
+    expect(await flushing).toBe(1);
+    expect(ob.isSending('c9')).toBe(false);
+  });
+});
+
+describe('eliminare l’originale di un possibile doppione (audit dell’8 dic sera, A10)', () => {
+  it('la copia perde solo «Possibile doppione»: gli altri motivi restano, come sul server', async () => {
+    const { deleteTx } = await import('../../src/optimistic');
+    const txs = new Map<string, any>([['tx_a', tx('tx_a', -15_000)],
+      ['tx_b', tx('tx_b', -1_500_000, { duplicate_of: 'tx_a', status: 'review', review_reason: 'Possibile doppione · Separatore ambiguo' })]]);
+    deleteTx('tx_a').apply(txs as never, new Map() as never);
+    expect(txs.get('tx_b')).toMatchObject({ duplicate_of: null, review_reason: 'Separatore ambiguo · Il movimento di cui sembrava un doppione è stato eliminato' });
+  });
+});
+
+describe('coda delle spese e notifiche: audit Fable medio del 9 dic', () => {
+  it('una spesa in attesa eliminata mentre partono le altre non parte più', async () => {
+    await start();
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    for (const id of ['c1', 'c2']) {
+      await ob.enqueue({ client_id: id, at: '2026-12-09T02:00:00Z', owner: 'usr_a', json: { type: 'expense', amount: 7, currency: 'EUR', merchant: id, occurred_at: '2026-12-09T10:00:00+08:00' } });
+    }
+    const posted: string[] = [];
+    answer = (p, m, body) => { if (m === 'POST' && p === '/transactions') posted.push(body.client_id); return { status: 201, body: { id: `tx_${body.client_id}` } }; };
+    hold = { release() {} };
+    const flushing = ob.flushOutbox();
+    await tick();
+    expect(ob.isSending('c1')).toBe(true);
+    ob.dropPending('c2'); // «Elimina» nel dettaglio provvisorio di c2, ancora solo sul telefono
+    const h = hold;
+    hold = null;
+    h.release();
+    await flushing;
+    expect(posted).toEqual(['c1']);
+  });
+  it('dopo un accesso l’iscrizione alle notifiche del browser passa all’account nuovo', async () => {
+    vi.stubGlobal('navigator', { serviceWorker: { getRegistration: async () => ({ pushManager: { getSubscription: async () => ({ endpoint: 'https://web.push.apple.com/abc' }) } }) } });
+    const { api } = await import('../../src/api');
+    answer = () => ({ status: 200, body: { ok: true } });
+    await api('/login', { method: 'POST', json: { email: 'a@b.c', password: 'x' } });
+    await tick();
+    await tick();
+    expect(paths).toContain('POST /push/subscribe');
+  });
+});

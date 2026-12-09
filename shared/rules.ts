@@ -49,7 +49,10 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 export function usableDefinition(d: unknown): RuleDefinition | null {
   if (!isObj(d) || !Array.isArray(d.conditions) || !isObj(d.actions)) return null;
   if (!d.conditions.every((c) => isObj(c) && typeof c.field === 'string' && typeof c.op === 'string')) return null;
-  if (d.bands != null && !(Array.isArray(d.bands) && d.bands.every((b) => isObj(b) && (b.actions == null || isObj(b.actions))))) return null;
+  // Etichette e scelte di «Chiedimi» sono liste di testi: `"labels": 5` faceva fallire ogni spesa (audit Fable del 9 dic).
+  const lists = (a: unknown) => isObj(a) && ['labels', 'ask'].every((k) => a[k] == null || (Array.isArray(a[k]) && (a[k] as unknown[]).every((x) => typeof x === 'string')));
+  if (!lists(d.actions)) return null;
+  if (d.bands != null && !(Array.isArray(d.bands) && d.bands.every((b) => isObj(b) && (b.actions == null || lists(b.actions))))) return null;
   return d as unknown as RuleDefinition;
 }
 
@@ -130,8 +133,23 @@ export function matchCondition(c: Condition, input: RuleInput): boolean {
   return matchOne(c, v);
 }
 
+const NUMERIC_OPS = new Set(['lt', 'lte', 'gt', 'gte', 'between']);
+
+// Espressioni delle regole già compilate (null = non valida): «Applica al passato» prova la stessa regola su migliaia di
+// movimenti e compilarla ogni volta pesa sui 10 ms di CPU. Senza il flag «g» una RegExp non ha stato fra una prova e l'altra.
+const COMPILED = new Map<string, RegExp | null>();
+function compiled(source: string): RegExp | null {
+  let re = COMPILED.get(source);
+  if (re === undefined) {
+    try { re = new RegExp(source, 'i'); } catch { re = null; }
+    if (COMPILED.size >= 200) COMPILED.clear();
+    COMPILED.set(source, re);
+  }
+  return re;
+}
+
 function matchOne(c: Condition, v: string | number): boolean {
-  if (['lt', 'lte', 'gt', 'gte', 'between'].includes(c.op)) {
+  if (NUMERIC_OPS.has(c.op)) {
     const n = Number(v);
     const a = Number(c.value);
     if (c.op === 'lt') return n < a;
@@ -147,13 +165,7 @@ function matchOne(c: Condition, v: string | number): boolean {
   if (c.op === 'not_contains') return !s.includes(target);
   if (c.op === 'equals') return s === target;
   if (c.op === 'starts') return s.startsWith(target);
-  if (c.op === 'regex') {
-    try {
-      return new RegExp(String(c.value), 'i').test(String(v));
-    } catch {
-      return false;
-    }
-  }
+  if (c.op === 'regex') return compiled(String(c.value))?.test(String(v)) ?? false;
   return false;
 }
 

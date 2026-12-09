@@ -4,19 +4,18 @@
 // - "image": scontrino o screenshot di un'app bancaria → uno o più movimenti da confermare. La foto non si salva.
 import { Hono } from 'hono';
 import { parseAmount } from '../shared/money';
-import { isDay } from '../shared/time';
+import { isDay, shiftDay } from '../shared/time';
 import { everyLabel } from '../shared/recurring';
 import { aiMessage, askAi, jsonFrom } from './ai';
 import { accountInfo } from './auth';
 import { budgetView } from './budgets';
 import { accountBalance } from './catalog';
 import { getEurRate } from './fx';
-import { bad, body, HttpError, uid, type AppEnv } from './lib';
+import { bad, body, groupsOf, HttpError, placeholders, uid, utcToday, type AppEnv } from './lib';
 
 export const assistantApi = new Hono<AppEnv>();
 
 const LIVE = 't.user_id = ?1 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL';
-const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 const WEEKDAYS = ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato'];
 
 /** I dati dell'account, già sommati, con gli importi nella valuta di visualizzazione. */
@@ -28,16 +27,16 @@ async function contextFor(db: D1Database, u: string, today: string, display: str
   const rate = shown ?? 1;
   const conv = (milliEur: number) => Math.round((milliEur / 1000) / rate * 100) / 100;
   const month = today.slice(0, 7);
-  const prevMonth = shift(`${month}-01`, -1).slice(0, 7);
+  const prevMonth = shiftDay(`${month}-01`, -1).slice(0, 7);
   const [months, cats, merchants, recent, accounts, recurring, trips, budget] = await Promise.all([
     db.prepare(`SELECT substr(t.occurred_at, 1, 7) AS m, SUM(CASE WHEN t.type = 'expense' THEN -t.amount_eur ELSE 0 END) AS spent,
         SUM(CASE WHEN t.type = 'income' THEN t.amount_eur ELSE 0 END) AS income FROM transactions t
-      WHERE ${LIVE} AND t.type <> 'transfer' AND t.occurred_at >= ?2 AND t.occurred_at < date(?3, '+1 day') GROUP BY m ORDER BY m`).bind(u, shift(today, -365), today).all<{ m: string; spent: number; income: number }>(),
+      WHERE ${LIVE} AND t.type <> 'transfer' AND t.occurred_at >= ?2 AND t.occurred_at < date(?3, '+1 day') GROUP BY m ORDER BY m`).bind(u, shiftDay(today, -365), today).all<{ m: string; spent: number; income: number }>(),
     db.prepare(`SELECT substr(t.occurred_at, 1, 7) AS m, COALESCE(p.name || ' › ', '') || COALESCE(c.name, 'Senza categoria') AS cat, -SUM(t.amount_eur) AS total, COUNT(*) AS n
       FROM transactions t LEFT JOIN categories c ON c.id = t.category_id LEFT JOIN categories p ON p.id = c.parent_id
       WHERE ${LIVE} AND t.type = 'expense' AND t.occurred_at >= ?3 || '-01' AND t.occurred_at < date(?4, '+1 day') GROUP BY m, cat ORDER BY m DESC, total DESC, cat`).bind(u, month, prevMonth, today).all<{ m: string; cat: string; total: number; n: number }>(),
     db.prepare(`SELECT t.merchant, -SUM(t.amount_eur) AS total, COUNT(*) AS n FROM transactions t
-      WHERE ${LIVE} AND t.type = 'expense' AND t.merchant IS NOT NULL AND t.occurred_at >= ?2 AND t.occurred_at < date(?3, '+1 day') GROUP BY lower(t.merchant) ORDER BY total DESC, lower(t.merchant) LIMIT 15`).bind(u, shift(today, -90), today).all<{ merchant: string; total: number; n: number }>(),
+      WHERE ${LIVE} AND t.type = 'expense' AND t.merchant IS NOT NULL AND t.occurred_at >= ?2 AND t.occurred_at < date(?3, '+1 day') GROUP BY lower(t.merchant) ORDER BY total DESC, lower(t.merchant) LIMIT 15`).bind(u, shiftDay(today, -90), today).all<{ merchant: string; total: number; n: number }>(),
     db.prepare(`SELECT substr(t.occurred_at, 1, 10) AS day, t.type, t.merchant, t.amount, t.currency, t.amount_eur, c.name AS cat, t.card FROM transactions t
       LEFT JOIN categories c ON c.id = t.category_id WHERE ${LIVE} AND t.occurred_at < date(?2, '+1 day') ORDER BY t.occurred_at DESC LIMIT 30`).bind(u, today).all<{ day: string; type: string; merchant: string | null; amount: number; currency: string; amount_eur: number; cat: string | null; card: string | null }>(),
     db.prepare('SELECT id, name, currency FROM accounts WHERE user_id = ?1 AND archived = 0 ORDER BY position, name').bind(u).all<{ id: string; name: string; currency: string }>(),
@@ -54,9 +53,8 @@ async function contextFor(db: D1Database, u: string, today: string, display: str
   // Nomi delle categorie con budget in una lettura sola (a gruppi di 90: D1 accetta al massimo 100 valori), non una per categoria.
   const names = new Map<string, string>();
   const ids = budget.categories.map((b) => b.category_id);
-  for (let i = 0; i < ids.length; i += 90) {
-    const part = ids.slice(i, i + 90);
-    const { results } = await db.prepare(`SELECT id, name FROM categories WHERE user_id = ? AND id IN (${part.map(() => '?').join(',')})`).bind(u, ...part).all<{ id: string; name: string }>();
+  for (const part of groupsOf(ids)) {
+    const { results } = await db.prepare(`SELECT id, name FROM categories WHERE user_id = ? AND id IN (${placeholders(part)})`).bind(u, ...part).all<{ id: string; name: string }>();
     for (const r of results) names.set(r.id, r.name);
   }
   return {
@@ -89,7 +87,7 @@ async function categoryLines(db: D1Database, u: string) {
 async function usualCurrency(db: D1Database, u: string, today: string, fallback: string) {
   const r = await db.prepare(`SELECT t.currency FROM transactions t WHERE ${LIVE} AND t.occurred_at >= ?2 AND t.occurred_at < date(?3, '+1 day') GROUP BY t.currency ORDER BY COUNT(*) DESC LIMIT 1`)
     // Solo fino a oggi: le spese pianificate nel futuro non sono la valuta in cui si spende adesso (caso 239).
-    .bind(u, shift(today, -30), today).first<{ currency: string }>();
+    .bind(u, shiftDay(today, -30), today).first<{ currency: string }>();
   return r?.currency ?? fallback;
 }
 
@@ -105,7 +103,7 @@ export function cleanDrafts(raw: unknown, today: string, cats: Map<string, strin
     const amount = Math.abs(typeof x.amount === 'number' ? x.amount : parseAmount(String(x.amount ?? ''), cur)?.value ?? NaN);
     if (!Number.isFinite(amount) || amount <= 0 || amount > 1e12) continue;
     let date = isDay(x.date) ? x.date : today;
-    if (date > shift(today, 1)) date = today;
+    if (date > shiftDay(today, 1)) date = today;
     // Solo un'ora che esiste: «24:00» faceva rifiutare la spesa al salvataggio (data non valida, U04).
     const hm = typeof x.time === 'string' ? /^(\d{1,2}):(\d{2})$/.exec(x.time) : null;
     const time = hm && +hm[1] <= 23 && +hm[2] <= 59 ? x.time!.toString().padStart(5, '0') : null;
@@ -124,7 +122,7 @@ assistantApi.post('/', async (c) => {
   const b = await body<{ mode?: 'ask' | 'parse' | 'image'; text?: string; image?: string; history?: Array<{ role: string; text: string }>; today?: string }>(c);
   const db = c.env.DB;
   const u = uid(c);
-  const today = isDay(b.today) ? b.today : new Date().toISOString().slice(0, 10);
+  const today = isDay(b.today) ? b.today : utcToday();
   const info = await accountInfo(db, u);
   try {
     if (b.mode === 'ask') {

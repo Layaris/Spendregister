@@ -2,6 +2,7 @@
 // Le letture che la copia completa sul telefono sa fare (src/localcopy.ts) non vanno al server.
 import { clearLocal, confirmedIdFor, localGet, onSyncStatus, optimistic, sync, touched } from './localcopy';
 import type { Change } from './optimistic';
+import type { CardFx } from '../shared/cardfx';
 
 export class ApiError extends Error {
   /** `write`: era una modifica (non una lettura). */
@@ -18,6 +19,20 @@ export function unhandledMessage(reason: unknown): string | null {
   return reason instanceof ApiError && reason.write && reason.status !== 401 ? `Non riuscito: ${reason.message}` : null;
 }
 
+/** L'iscrizione alle notifiche di questo browser, se c'è: l'indirizzo è la chiave sul server. */
+export async function pushEndpoint(): Promise<string | null> {
+  try {
+    const reg = typeof navigator !== 'undefined' && navigator.serviceWorker ? await navigator.serviceWorker.getRegistration() : undefined;
+    return (await reg?.pushManager.getSubscription())?.endpoint ?? null;
+  } catch {
+    return null;
+  }
+}
+/** Dopo un accesso l'iscrizione già presente nel browser passa all'account di adesso (`/push/subscribe` la riassegna). */
+export async function reattachPush(): Promise<void> {
+  const endpoint = await pushEndpoint();
+  if (endpoint) await api('/push/subscribe', { method: 'POST', json: { endpoint } }).catch(() => {});
+}
 const AUTH_PATHS = ['/me', '/guest', '/login', '/register', '/password/recover'];
 
 let onUnauthorized: () => void = () => {};
@@ -171,8 +186,13 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   if (!isGet) {
     // Accesso, uscita, cambio di account: la copia ricomincia da capo. Ogni altra modifica: la copia si aggiorna
     // prima di rispondere, così la schermata che si ridisegna subito dopo vede già il cambiamento.
-    if (AUTH_PATHS.includes(path) || path === '/logout') { await clearLocal(); void sync(); }
-    else if (BULK.test(path) || background) void sync();
+    if (AUTH_PATHS.includes(path) || path === '/logout') {
+      await clearLocal();
+      void sync();
+      // Le notifiche di questo telefono vanno all'account in cui si è appena entrati (audit Fable del 9 dic: dopo «Esci»
+      // restavano legate all'account di prima, che continuava a mandargli i suoi avvisi).
+      if (path !== '/logout') void reattachPush();
+    } else if (BULK.test(path) || background) void sync();
     // Al massimo 4 secondi: con la rete lenta la modifica è già salvata sul server, la copia si aggiorna dopo.
     else await Promise.race([sync().catch(() => {}), new Promise((ok) => setTimeout(ok, 4000))]);
   }
@@ -222,7 +242,7 @@ export interface Tx {
   split_group?: string | null;
 }
 
-export interface CardFx { card: string; currency: string | null; markup_bp: number | null; sample_tx_id: string | null; sample_charged: number | null; updated_at: string }
+export type { CardFx };
 export interface TxDetail extends Tx {
   capture: { id: string; app: string | null; title: string | null; text: string; received_at: string; detail: string | null } | null;
   rules: Array<{ id: string; name: string }>;

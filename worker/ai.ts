@@ -2,6 +2,7 @@
 // più economico) quando Gemini ha finito le richieste gratuite o non risponde. Stesso schema di PackSnap.
 // Le chiavi stanno nella tabella ai_settings dell'account: non tornano mai intere all'app; sono nel backup (scelta del
 // proprietario), così passano a un'installazione nuova.
+import { NO_CATEGORY } from '../shared/review';
 import { Hono } from 'hono';
 import { bad, body, HttpError, nowIso, uid, type AppEnv, type Env } from './lib';
 
@@ -204,7 +205,7 @@ export async function aiCategorizeLater(env: Env, userId: string, txId: string):
   const booked = await db.prepare('UPDATE transactions SET ai_tries = ai_tries + 1 WHERE id = ? AND user_id = ? AND ai_tries = 0 AND category_id IS NULL RETURNING 1')
     .bind(txId, userId).all();
   if (!booked.results.length) return;
-  const cap = t.capture_id ? await db.prepare('SELECT title, text FROM captures WHERE id = ?').bind(t.capture_id).first<{ title: string | null; text: string }>() : null;
+  const cap = t.capture_id ? await db.prepare('SELECT title, text FROM captures WHERE id = ? AND user_id = ?').bind(t.capture_id, userId).first<{ title: string | null; text: string }>() : null;
   let r: AiCategory | null = null;
   try {
     r = await aiCategory(env, userId, { merchant: t.merchant ?? t.merchant_raw, text: cap ? `${cap.title ?? ''} ${cap.text}` : null, amount_eur: t.amount_eur, currency: t.currency, kind: kindOf(t.type) });
@@ -221,7 +222,7 @@ export async function aiCategorizeLater(env: Env, userId: string, txId: string):
  */
 export async function applyCategory(db: D1Database, userId: string,
   t: { id: string; review_reason: string | null; duplicate_of: string | null; capture_id: string | null }, categoryId: string, note: string) {
-  const reasons = (t.review_reason ?? '').split(' · ').filter((x) => x && x !== 'Categoria da scegliere');
+  const reasons = (t.review_reason ?? '').split(' · ').filter((x) => x && x !== NO_CATEGORY);
   const done = !reasons.length && !t.duplicate_of;
   // Solo se il movimento è ancora senza categoria: la risposta dell'AI arriva dopo secondi e nel frattempo la categoria
   // può averla scelta l'utente (la sua scelta veniva sovrascritta e il movimento poteva tornare «da rivedere»).

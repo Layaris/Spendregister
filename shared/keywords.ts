@@ -1,4 +1,5 @@
 import { BRANDS } from './brands';
+import { stripMarks } from './text';
 
 // Categoria dalle parole del negozio o della notifica, in molte lingue e con le marche più diffuse nel mondo.
 // Serve quando nessuna regola e nessuna spesa passata dello stesso negozio indicano la categoria.
@@ -134,7 +135,7 @@ for (const [id, words] of Object.entries(BRANDS)) K[id] = [...(K[id] ?? []), ...
 /** Prima le categorie più specifiche: a parità di lunghezza vince quella che viene prima. */
 const ORDER = Object.keys(K);
 
-const strip = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ');
+const strip = (s: string) => stripMarks(s).toLowerCase().replace(/\s+/g, ' ');
 const OTHER_SCRIPT = /[^\p{Script=Latin}\P{L}]/u; // una lettera non latina (cinese, thai, arabo…)
 const EDGE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
 const TOKEN = /[\p{L}\p{N}]+/gu;

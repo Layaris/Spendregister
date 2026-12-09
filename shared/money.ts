@@ -54,6 +54,9 @@ export const WORDLIKE_CODES = new Set(['ALL', 'BAM', 'BOB', 'COP', 'CUP', 'GEL',
 /** Codici che nelle notifiche indonesiane sono altro (Bank BTN, BSD City): mai valute, neanche in maiuscolo. */
 export const NOT_CURRENCY = new Set(['BTN', 'BSD']);
 
+/** Un codice di valuta scritto bene: tre lettere maiuscole (non dice se la valuta esiste). */
+export const isCurrencyCode = (v: unknown): v is string => typeof v === 'string' && /^[A-Z]{3}$/.test(v);
+
 export function currencyFromToken(token: string): string | null {
   const t = token.trim();
   const upper = t.toUpperCase();

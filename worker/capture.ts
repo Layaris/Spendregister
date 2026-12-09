@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { appLabel, cardEnding, guessAppFromTitle, sourceKey, titleKey } from '../shared/apps';
 import { bankReference, isLikelyDuplicate, sha256Hex } from '../shared/dedupe';
-import { formatMoney, roundMilli, toMilli } from '../shared/money';
+import { formatMoney, isCurrencyCode, roundMilli, toMilli } from '../shared/money';
 import { canonicalMerchant } from './merchants';
 import { parseMacroBody } from '../shared/macrodroid';
 import { QUEUE_SEPARATOR, splitShortcutQueue } from '../shared/shortcutQueue';
@@ -9,12 +9,12 @@ import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
 import { cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
 import { hasZoneOffset, normalizePostedAt } from '../shared/time';
-import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, randomToken, text, uid, type AppEnv, type Env } from './lib';
+import { bad, body, getTimeZone, HttpError, intBetween, isoInDays, placeholders, newId, notFound, nowIso, optText, randomToken, text, uid, type AppEnv, type Env } from './lib';
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource } from './cards';
 import { accountInfo } from './auth';
 import { isSeed } from './seed';
-import { activeAccount, ARCHIVED_TARGET, categoryFromWords, DUPLICATE, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, ruleInputFromTx, type NewTx, type TxRow } from './transactions';
+import { activeAccount, AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, NO_CATEGORY, categoryFromWords, DUPLICATE, FX_MISSING, PICK_SOURCE, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, ruleInputFromTx, type NewTx, type TxRow } from './transactions';
 
 interface CapturePayload {
   text?: string;
@@ -151,12 +151,13 @@ async function bankVariant(db: D1Database, userId: string, seen: { transaction_i
   const parsers = await loadParsers(db, userId);
   const now = parseNotification(n, parsers);
   if (!now) return null; // anche questa non è un pagamento: niente da registrare
-  const key = `${now.currency}|${now.direction === 'income' ? '' : '-'}${toMilli(now.amount)}`;
+  // Valuta e importo con segno: ciò che distingue due avvisi con lo stesso riferimento.
+  const keyOf = (p: { currency: string; direction: string; amount: number }) => `${p.currency}|${p.direction === 'income' ? '' : '-'}${toMilli(p.amount)}`;
+  const key = keyOf(now);
   if (!seen.transaction_id && seen.status === 'unrecognized') return key;
   const before = seen.text ? parseNotification({ app: n.app, title: n.title, text: seen.text, hint: null }, parsers) : null;
   if (!before) return null;
-  const keyBefore = `${before.currency}|${before.direction === 'income' ? '' : '-'}${toMilli(before.amount)}`;
-  return keyBefore === key ? null : key;
+  return keyOf(before) === key ? null : key;
 }
 
 /** Toglie una notifica già elaborata (movimenti, notifica ricevuta e prenotazione) per rifarla da capo al reinvio. */
@@ -209,7 +210,9 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   }
 
   const parsed = parseNotification({ app: p.app, title: p.title, text, hint }, await loadParsers(db, userId));
-  if (!parsed) {
+  // Lo stesso tetto degli importi scritti a mano (1e13, U18): oltre è un numero letto male (un telefono, un codice) e
+  // rovinerebbe `account_totals` anche dopo l'eliminazione (audit Fable del 9 dic).
+  if (!parsed || !(parsed.amount <= 1e13)) {
     await save('unrecognized', 'Nessun importo riconosciuto');
     return { status: 'unrecognized', capture_id: captureId };
   }
@@ -225,20 +228,22 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   // Carta e conto imparati per questa fonte (titolo o app), altrimenti il nome dell'app se si conosce.
   const key = sourceKey(p.app, p.title);
   const precise = titleKey(p.app, p.title);
+  // Carta e conto imparati per una chiave (fonte, telefono o carta scritta nella notifica).
+  const learnedFor = (k: string) => db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, k).first<{ card: string | null; account_id: string | null }>();
   // Prima quello imparato per questo telefono: due iPhone con la stessa banca (stesso titolo) ma carte diverse vanno ognuno
   // sul suo conto (caso 253: entrambi finivano su Lavoro).
   // Ancora prima la carta scritta nella notifica: due carte della stessa banca sullo stesso telefono (caso 300).
   const ending = cardEnding(text);
   const byCard = ending && (precise || key)
-    ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, `card:${precise ?? key}|${ending}`).first<{ card: string | null; account_id: string | null }>()
+    ? await learnedFor(`card:${precise ?? key}|${ending}`)
     : null;
   const byDevice = byCard ?? (deviceId && (precise || key)
-    ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, `dev:${deviceId}|${precise ?? key}`).first<{ card: string | null; account_id: string | null }>()
+    ? await learnedFor(`dev:${deviceId}|${precise ?? key}`)
     : null);
   const general = (precise
-    ? (await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, precise).first<{ card: string | null; account_id: string | null }>())
-      ?? (key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null)
-    : key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null);
+    ? (await learnedFor(precise))
+      ?? (key ? await learnedFor(key) : null)
+    : key ? await learnedFor(key) : null);
   // Il telefono decide il conto; la carta resta quella scelta per la banca (il telefono ne impara solo il conto).
   const source = byDevice ? { card: general?.card ?? null, account_id: byDevice.account_id } : general;
   // Ordine: carta scritta dall'utente per questa fonte ('' = nessuna carta, scelta), poi il lettore per banca, poi l'app.
@@ -275,7 +280,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const groupTotal = new Map<string, { sum: number; head: string }>();
   if (groups.length) {
     for (const g of (await db.prepare(`SELECT split_group AS g, SUM(amount) AS sum, MIN(CASE WHEN id = split_group THEN id END) AS head, MIN(id) AS any_id FROM transactions
-        WHERE user_id = ? AND deleted_at IS NULL AND split_group IN (${groups.map(() => '?').join(',')}) GROUP BY split_group`)
+        WHERE user_id = ? AND deleted_at IS NULL AND split_group IN (${placeholders(groups)}) GROUP BY split_group`)
       .bind(userId, ...groups).all<{ g: string; sum: number; head: string | null; any_id: string }>()).results) groupTotal.set(g.g, { sum: g.sum, head: g.head ?? g.any_id });
   }
   const wholes = new Map<string, Near>();
@@ -290,7 +295,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const refs = new Map<string, string | null>();
   const capIds = [...new Set([...wholes.values()].map((w) => w.capture_id).filter((x): x is string => !!x))].slice(0, 90);
   if (bankRef && capIds.length) {
-    for (const r of (await db.prepare(`SELECT id, text FROM captures WHERE user_id = ? AND id IN (${capIds.map(() => '?').join(',')})`).bind(userId, ...capIds)
+    for (const r of (await db.prepare(`SELECT id, text FROM captures WHERE user_id = ? AND id IN (${placeholders(capIds)})`).bind(userId, ...capIds)
       .all<{ id: string; text: string | null }>()).results) refs.set(r.id, r.text ? bankReference(r.text) : null);
   }
   const distinct = (n: Near) => !!bankRef && !!n.capture_id && !!refs.get(n.capture_id) && refs.get(n.capture_id) !== bankRef;
@@ -302,11 +307,11 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const chosenAccount = await activeAccount(db, userId, wantedAccount);
   const reasons: string[] = [];
   if (wantedAccount && !chosenAccount) reasons.push(ARCHIVED_TARGET);
-  if (twin) reasons.push('Possibile doppione');
-  if (rules.ask) reasons.push('Scegli la categoria');
-  if (parsed.ambiguous) reasons.push('Separatore ambiguo');
-  if (!conv) reasons.push('Cambio non disponibile');
-  if (!category && !rules.ask) reasons.push(isQrMerchant(finalMerchant) ? 'Pagato a un QR: scegli la categoria (la prossima volta allo stesso QR va da sola)' : 'Categoria da scegliere');
+  if (twin) reasons.push(DUPLICATE);
+  if (rules.ask) reasons.push(ASK_CATEGORY);
+  if (parsed.ambiguous) reasons.push(AMBIGUOUS);
+  if (!conv) reasons.push(FX_MISSING);
+  if (!category && !rules.ask) reasons.push(isQrMerchant(finalMerchant) ? 'Pagato a un QR: scegli la categoria (la prossima volta allo stesso QR va da sola)' : NO_CATEGORY);
   if (parsed.confidence === 'low') reasons.push('Lettura incerta');
   if (rules.review) reasons.push('Da controllare per regola');
   const status = reasons.length ? 'review' : 'confirmed';
@@ -315,12 +320,19 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   // Non è una spesa: la spesa vera arriva quando si pagano i contanti. Si spegne in Funzioni (atm_transfer).
   if (parsed.direction !== 'income' && isSeed(category, 'cat_fin_atm') && (await accountInfo(db, userId)).features.atm_transfer) {
     const cash = await cashAccountFor(db, userId, parsed.currency);
-    const wanted = rules.account_id ?? source?.account_id ?? null;
-    const learned = await activeAccount(db, userId, wanted);
+    // Lo stesso conto imparato (e la stessa lettura) di poco sopra: non si richiede al database una seconda volta.
+    const wanted = wantedAccount;
+    const learned = chosenAccount;
     // Conto da cui si preleva: mai lo stesso contante in cui entrano i soldi (caso 52). Se non si sa, si chiede.
     const fallback = await defaultAccountId(db, userId);
     const from = learned && learned !== cash ? learned : fallback && fallback !== cash && !learned ? fallback : null;
-    const legReasons = [twin ? 'Possibile doppione' : null, from ? null : 'Scegli il conto da cui hai prelevato', conv ? null : 'Cambio non disponibile'].filter(Boolean) as string[];
+    // I motivi della lettura e delle regole valgono anche qui (audit dell'8 dic sera, A3): un importo letto male non
+    // diventa un giroconto confermato. La categoria no: un prelievo non ne ha. «Lettura incerta» nemmeno: vuol dire solo
+    // che manca il nome del negozio, che a un prelievo non serve.
+    const legReasons = [
+      wanted && !learned ? ARCHIVED_TARGET : null, twin ? DUPLICATE : null, from ? null : PICK_SOURCE,
+      parsed.ambiguous ? AMBIGUOUS : null, conv ? null : FX_MISSING, rules.review ? 'Da controllare per regola' : null,
+    ].filter(Boolean) as string[];
     const group = newId('trf');
     const abs = Math.abs(amount);
     const absEur = conv ? Math.abs(conv.amount_eur) : 0;
@@ -372,17 +384,16 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
 
 /** Il conto contanti di una valuta (tipo "cash"); se manca si crea "Contanti IDR", "Contanti USD"… */
 async function cashAccountFor(db: D1Database, userId: string, currency: string): Promise<string> {
-  const row = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND type = 'cash' AND currency = ? AND archived = 0 ORDER BY position, created_at LIMIT 1")
+  const find = () => db.prepare("SELECT id FROM accounts WHERE user_id = ? AND type = 'cash' AND currency = ? AND archived = 0 ORDER BY position, created_at LIMIT 1")
     .bind(userId, currency).first<{ id: string }>();
+  const row = await find();
   if (row) return row.id;
   // Creato solo se manca ancora, in un'unica istruzione: due primi prelievi in parallelo non creano due portafogli (caso 237).
   await db.prepare(`INSERT INTO accounts (id, user_id, name, type, currency, initial_balance, position, created_at)
       SELECT ?, ?, ?, 'cash', ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM accounts WHERE user_id = ?), ?
       WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE user_id = ? AND type = 'cash' AND currency = ? AND archived = 0)`)
     .bind(newId('acc'), userId, `Contanti ${currency}`, currency, userId, nowIso(), userId, currency).run();
-  const made = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND type = 'cash' AND currency = ? AND archived = 0 ORDER BY position, created_at LIMIT 1")
-    .bind(userId, currency).first<{ id: string }>();
-  return made!.id;
+  return (await find())!.id;
 }
 
 /** Ingresso pubblico per i telefoni: /api/in/<token>. Accetta JSON o testo semplice. */
@@ -555,7 +566,7 @@ inboundApi.post('/:token/hint', async (c) => {
 
 /** Spese che aspettavano Apple Intelligence da più di 3 minuti (il comando si è fermato prima): ci pensa l'AI del server. */
 export async function pendingHints(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, userId?: string): Promise<void> {
-  const from = new Date(Date.now() - 2 * 86400_000).toISOString();
+  const from = isoInDays(-2);
   const to = new Date(Date.now() - 3 * 60_000).toISOString();
   const { results } = await env.DB.prepare(`SELECT id, user_id, transaction_id FROM captures WHERE ${userId ? 'user_id = ? AND ' : ''}received_at >= ? AND received_at < ?
       AND detail LIKE '%' || ? || '%' AND transaction_id IS NOT NULL LIMIT 10`)
@@ -716,13 +727,18 @@ inboundApi.post('/:token/ping', async (c) => {
  * possibile doppione del primo, come alla cattura: non conta nei saldi e si decide in Da rivedere (caso 329: −80 € due volte).
  */
 export async function markReceiptTwins(db: D1Database, userId: string): Promise<number> {
-  const first = `SELECT k1.transaction_id FROM captures k2 JOIN captures k1 ON k1.user_id = k2.user_id AND k1.hash = k2.hash AND k1.transaction_id <> k2.transaction_id
+  // Indici forzati (audit dell'8 dic sera, A1): da solo il pianificatore scorreva tutte le notifiche dell'account per
+  // ogni movimento (captures_user per l'ORDER BY). Si parte dalla notifica del movimento (captures_tx) e si cerca la
+  // gemella per impronta (captures_hash); e si guardano solo i movimenti la cui impronta compare più di una volta.
+  const first = `SELECT k1.transaction_id FROM captures k2 INDEXED BY captures_tx JOIN captures k1 INDEXED BY captures_hash ON k1.user_id = k2.user_id AND k1.hash = k2.hash AND k1.transaction_id <> k2.transaction_id
       AND (k1.received_at < k2.received_at OR (k1.received_at = k2.received_at AND k1.id < k2.id))
     JOIN transactions t1 ON t1.id = k1.transaction_id AND t1.user_id = k1.user_id AND t1.deleted_at IS NULL AND t1.duplicate_of IS NULL
     WHERE k2.user_id = ?1 AND k2.transaction_id = transactions.id ORDER BY k1.received_at, k1.id LIMIT 1`;
   const r = await db.prepare(`UPDATE transactions SET duplicate_of = (${first}), status = 'review',
       review_reason = CASE WHEN review_reason IS NULL OR review_reason = '' THEN ?2 WHEN instr(review_reason, ?2) > 0 THEN review_reason ELSE review_reason || ' · ' || ?2 END, updated_at = ?3
-    WHERE user_id = ?1 AND deleted_at IS NULL AND duplicate_of IS NULL AND type <> 'transfer' AND split_group IS NULL AND (${first}) IS NOT NULL RETURNING 1`)
+    WHERE user_id = ?1 AND id IN (SELECT k.transaction_id FROM captures k WHERE k.user_id = ?1 AND k.transaction_id IS NOT NULL
+        AND k.hash IN (SELECT hash FROM captures WHERE user_id = ?1 GROUP BY hash HAVING COUNT(*) > 1))
+      AND deleted_at IS NULL AND duplicate_of IS NULL AND type <> 'transfer' AND split_group IS NULL AND (${first}) IS NOT NULL RETURNING 1`)
     .bind(userId, DUPLICATE, nowIso()).all();
   return r.results.length;
 }
@@ -789,7 +805,7 @@ captureAdminApi.delete('/devices/:id', async (c) => {
 /** Quante notifiche dalla data indicata (riepilogo «Ultime 24 ore»): tutte, non solo le ultime 30 dell'elenco (caso 324). */
 captureAdminApi.get('/summary', async (c) => {
   const since = c.req.query('since') ?? '';
-  const from = /^\d{4}-\d{2}-\d{2}T/.test(since) ? since : new Date(Date.now() - 86400_000).toISOString();
+  const from = /^\d{4}-\d{2}-\d{2}T/.test(since) ? since : isoInDays(-1);
   const r = await c.env.DB.prepare(`SELECT COUNT(*) AS total, COALESCE(SUM(status = 'created'), 0) AS created, COALESCE(SUM(status = 'review'), 0) AS review
       FROM captures WHERE user_id = ? AND received_at >= ?`).bind(uid(c), from).first<{ total: number; created: number; review: number }>();
   return c.json({ total: r?.total ?? 0, created: r?.created ?? 0, review: r?.review ?? 0 });
@@ -797,7 +813,7 @@ captureAdminApi.get('/summary', async (c) => {
 
 captureAdminApi.get('/captures', async (c) => {
   const status = c.req.query('status');
-  const limit = Math.min(Math.max(Math.floor(Number(c.req.query('limit'))) || 50, 1), 200);
+  const limit = intBetween(c.req.query('limit'), 50, 1, 200);
   const stmt = status
     ? c.env.DB.prepare('SELECT * FROM captures WHERE user_id = ? AND status = ? ORDER BY received_at DESC LIMIT ?').bind(uid(c), status, limit)
     : c.env.DB.prepare('SELECT c.*, t.card AS card FROM captures c LEFT JOIN transactions t ON t.id = c.transaction_id WHERE c.user_id = ? ORDER BY c.received_at DESC LIMIT ?').bind(uid(c), limit);
@@ -869,7 +885,7 @@ function parserFields(b: ParserInput) {
   if (b.pattern !== undefined) validatePattern(b.pattern);
   if (b.direction != null && b.direction !== 'expense' && b.direction !== 'income') bad('Verso non valido: spesa o entrata');
   const currency = b.default_currency == null || b.default_currency === '' ? b.default_currency === undefined ? undefined : null : String(b.default_currency).toUpperCase();
-  if (currency && !/^[A-Z]{3}$/.test(currency)) bad('Valuta non valida');
+  if (currency && !isCurrencyCode(currency)) bad('Valuta non valida');
   // Nome e app vuoti valgono «non indicati»: la prova di un modello si fa anche prima di dargli un nome.
   return {
     name: optText(b.name, 60, 'Nome') || undefined,

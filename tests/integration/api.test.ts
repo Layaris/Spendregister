@@ -1416,7 +1416,9 @@ describe('import da Wallet (API ufficiale)', () => {
     const items = (await c.get('/api/transactions?limit=500')).json.items as any[];
     const by = (m: string) => items.find((t) => t.merchant === m);
     expect(by('Warung Made')).toMatchObject({ amount: -150_000_000, currency: 'IDR', amount_eur: -8700, category_id: own.cat_food_restaurant,
-      account_id: start.accounts['wa-cash'], note: 'pranzo', occurred_at: '2026-10-05T12:30:00+08:00', source: 'wallet' });
+      account_id: start.accounts['wa-cash'], note: 'pranzo', occurred_at: '2026-10-05T12:30:00+08:00', source: 'wallet', nature: 'want' });
+    // La natura viene dalla categoria come negli altri percorsi: senza, gli anni importati finivano in «Natura non assegnata» (A7).
+    expect(items.filter((t) => t.category_id && t.type === 'expense' && !t.nature)).toHaveLength(0);
     expect(by('Cliente SRL')).toMatchObject({ type: 'income', amount: 2_500_000, category_id: own.cat_income_salary });
     // Un rimborso che in Wallet stava nella categoria della spesa resta un'entrata senza categoria; il 31 febbraio non diventa il 3 marzo.
     expect(by('Rimborso ristorante')).toMatchObject({ type: 'income', amount: 7000, category_id: null });

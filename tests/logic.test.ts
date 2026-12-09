@@ -511,6 +511,28 @@ describe('stesso negozio scritto diverso', () => {
     expect(sameMerchant('Warung Made', 'Warung Babi Guling')).toBe(false);
     expect(sameMerchant('', 'Netflix')).toBe(false);
   });
+  // Audit dell'8 dic sera: la chiave toglie le cifre, quindi tutti i QR di WeChat (o di Alipay) sembravano un negozio solo;
+  // «PAYPAL *X» si raggruppava per «paypal».
+  it.each([
+    ['WeChat QR wxp7731', 'WeChat QR wxp2290', false],
+    ['Alipay QR 2088123', 'Alipay QR 2088777', false],
+    ['WeChat QR wxp7731', 'wechat qr WXP7731', true],
+  ])('QR: %s e %s stesso venditore → %s', async (a, b, want) => {
+    const { sameMerchant } = await import('../shared/merchants');
+    expect(sameMerchant(a, b)).toBe(want);
+  });
+  it('i QR e i pagamenti PayPal di negozi diversi non si propongono da unire', async () => {
+    const { suggestMerges } = await import('../shared/merchants');
+    const names = ['WeChat QR wxp7731', 'WeChat QR wxp2290', 'Alipay QR 2088123', 'Alipay QR 2088777', 'PAYPAL *SPOTIFY', 'PAYPAL *STEAM'];
+    expect(suggestMerges(names.map((merchant) => ({ merchant, n: 3 })))).toEqual([]);
+    // Audit Fable del 9 dic: il nome generico da solo non raccoglie gli altri («Warung» con «Warung Made»…).
+    const { sameMerchant } = await import('../shared/merchants');
+    for (const group of [['Warung', 'Warung Made', 'Warung Babi Guling'], ['Hotel', 'Hotel Tugu', 'Hotel Mulia'], ['PayPal', 'PAYPAL *SPOTIFY', 'PAYPAL *STEAM']]) {
+      expect(suggestMerges(group.map((merchant) => ({ merchant, n: 3 })))).toEqual([]);
+      expect([sameMerchant(group[0], group[1]), sameMerchant(group[2], group[0])]).toEqual([false, false]);
+    }
+    expect(sameMerchant('Starbucks', 'Starbucks Coffee')).toBe(true);
+  });
 });
 
 describe('prossimo addebito di una ricorrente', () => {
@@ -840,6 +862,11 @@ describe('riferimento della banca nella notifica (caso 289)', () => {
   it.each([
     ['289 rimborso che cita il pagamento', 'Refund of 30.00 EUR from Elettronica Sud. Original transaction ID 805300192745', null],
     ['289 controllo: ricevuta col suo riferimento', 'Payment of 80.00 EUR to Elettronica Sud. Transaction ID 805300192745', '805300192745'],
+    // Audit Fable del 9 dic: il codice del cliente, del mandato, del conto o del telefono è uguale a ogni pagamento.
+    ['F8 codice cliente', 'Pembayaran IndiHome Rp 385.000 berhasil. Ref pelanggan 122334455667', null],
+    ['F8 mandato SDD', 'Addebito SDD 29,90 EUR Fastweb. Rif. mandato 0000123456789', null],
+    ['F8 conto', 'Bonifico di 800,00 EUR eseguito. Riferimento conto IT60X0542811101000000123456', null],
+    ['F8 telefono', 'Top up Rp 100.000 berhasil. Ref. no HP 0812-3456-7890', null],
   ])('%s', async (_n, text, want) => {
     const { bankReference } = await import('../shared/dedupe');
     expect(bankReference(text)).toBe(want);
@@ -968,6 +995,51 @@ describe('lettura generica: confronto fra quattro audit (8 dic 2026)', () => {
   });
 });
 
+describe('lettura generica: audit Fable medio del 9 dic 2026', () => {
+  const read = (t: string, title = '') => { const p = parseNotification({ app: 'x', title, text: t }, []); return p && [p.direction, p.amount, p.currency, p.merchant]; };
+  it.each([
+    // F1: il numero subito prima di «Rp 50.000» o «EUR 20,00» è un'ora, una data, una carta o un codice.
+    ['F1 ora prima di Rp', 'Transaksi 08/12/26 10:35 Rp 50.000 di ALFAMART', '', ['expense', 50000, 'IDR', 'ALFAMART']],
+    ['F1 carta prima di EUR', 'Carta 1234 EUR 20,00 presso LIDL', '', ['expense', 20, 'EUR', 'LIDL']],
+    ['F1 anno prima di EUR', '08/12/2026 EUR 20,00 presso LIDL', '', ['expense', 20, 'EUR', 'LIDL']],
+    ['F1 numero del titolo', 'EUR 20,00 presso LIDL', 'Visa •••• 1234', ['expense', 20, 'EUR', 'LIDL']],
+    ['F1 controllo: «12,50 EUR 3 articoli»', 'Paid 12,50 EUR 3 items at Bar', '', ['expense', 12.5, 'EUR', 'Bar']],
+    // F2: lo spazio separa le migliaia solo davanti a tre cifre.
+    ['F2 «$20 2 days»', 'Paid $20 2 days ago at LIDL', '', ['expense', 20, 'USD', 'LIDL']],
+    ['F2 data dopo l’importo', 'Pagamento EUR 20,00 08/12/2026 presso LIDL', '', ['expense', 20, 'EUR', 'LIDL']],
+    ['F2 telefono prima', 'Pembayaran ke 0812 3456 7890 Rp 50.000 berhasil', '', ['expense', 50000, 'IDR', null]],
+    ['F2 controllo: «1 234,50»', 'Hai pagato 1 234,50 EUR presso Lidl', '', ['expense', 1234.5, 'EUR', 'Lidl']],
+    // F3: dopo Rp o € la parola in maiuscolo è il negozio; codici-parola e PLN in indonesiano non battono un vero importo.
+    ['F3 TOP UP', 'Rp 100.000 TOP UP GoPay berhasil', '', ['expense', 100000, 'IDR', 'TOP UP GoPay']],
+    ['F3 PLN', 'Pembayaran PLN 532110987654 sebesar Rp 500.000 berhasil', '', ['expense', 500000, 'IDR', 'PLN']],
+    ['F3 € e AMD', 'You paid €9.00 AMD Store', '', ['expense', 9, 'EUR', 'AMD Store']],
+    ['F3 TOP 10', 'TOP 10 deals! Paid Rp 50.000 at Shopee', '', ['expense', 50000, 'IDR', 'Shopee']],
+    // F4: nome del negozio.
+    ['F4 «a purchase of»', 'You made a purchase of $20.00 at Target', '', ['expense', 20, 'USD', 'Target']],
+    ['F4 «pakai»', 'Kamu bayar Rp35.000 ke KOPI KENANGAN pakai Kartu Jago', '', ['expense', 35000, 'IDR', 'KOPI KENANGAN']],
+    ['F4 saldo dopo «·»', 'Paid €12.50 at Lidl · Balance €1,203.44', '', ['expense', 12.5, 'EUR', 'Lidl']],
+    ['F4 data e Ref', 'Pemb. QRIS Rp50.000 ke WARUNG MADE 08/12 14:22 Ref 512345678901', '', ['expense', 50000, 'IDR', 'WARUNG MADE']],
+    ['F4 «in data»', 'Hai pagato 12,50 € presso Lidl in data 08/12/2026', '', ['expense', 12.5, 'EUR', 'Lidl']],
+    // F5: non pagati, in lavorazione, scadenze; e una parola di rifiuto in un'altra frase non toglie un pagamento fatto.
+    ['F5 «tidak berhasil»', 'Transaksi Rp 50.000 di Indomaret tidak berhasil', '', null],
+    ['F5 fondi insufficienti', 'Insufficient funds: payment of €12.00 at Lidl could not be completed', '', null],
+    ['F5 in lavorazione', 'Pembayaran Anda sebesar Rp 150.000 sedang diproses', '', null],
+    ['F5 scadenza', 'Tagihan kartu kredit Anda Rp 2.500.000 jatuh tempo 15/12', '', null],
+    ['F5 rinnovo', 'Reminder: your subscription of €9.99 renews tomorrow', '', null],
+    ['F5 avviso in un’altra frase', 'Transaksi Rp 50.000 di ALFAMART berhasil. Jika transaksi gagal, dana akan dikembalikan', '', ['expense', 50000, 'IDR', 'ALFAMART']],
+    ['F5 negozio col nome «Failed»', 'You paid $25.00 at Failed State Brewing', '', ['expense', 25, 'USD', 'Failed State Brewing']],
+    ['F5 controllo: rifiuto e importo in frasi diverse', 'Transaction declined.\nAmount: EUR 20.00 at Lidl', '', null],
+    // F6: verso.
+    ['F6 rimborsato', 'Your payment of 30 EUR to Mario was refunded', '', ['income', 30, 'EUR', 'Mario']],
+    ['F6 «in entrata»', 'Bonifico in entrata di 1.500,00 EUR da ACME SRL', '', ['income', 1500, 'EUR', 'ACME SRL']],
+  ] as Array<[string, string, string, unknown]>)('%s', (_n, text, title, want) => {
+    expect(read(text, title)).toEqual(want);
+  });
+  it('F7 un negozio che non è un testo (dal telefono) non blocca la lettura', () => {
+    expect(parseFromHint('Totale 5 EUR', { amount: 5, currency: 'EUR', merchant: 7 as unknown as string })?.merchant).toBeNull();
+  });
+});
+
 describe('copia sul telefono: stessi controlli del server (U19, U09)', () => {
   it.each([
     ['CAFFE ROMA', 'caffe roma', true],
@@ -981,5 +1053,11 @@ describe('copia sul telefono: stessi controlli del server (U19, U09)', () => {
     const { LocalDb } = await import('../shared/local');
     const db = new LocalDb({ cursor: 0, tables: {}, extras: { user_id: 'u', today: '2026-12-08', rates: {}, devices: [], settings: { timezone: 'Asia/Makassar' }, account: { email: null } } });
     expect((db.get(`/budgets?month=${month}&today=2026-12-08`) as { month: string }).month).toBe('2026-12');
+  });
+  // A4/A12: con una data che non è un giorno la copia non risponde (decide il server, 400) invece di confrontare testi.
+  it.each(['/stats/fees?from=abc&to=2026-12-31', '/stats?from=2026-12-01&to=2026-02-31', '/transactions?country=ID&from=boh'])('copia sul telefono: %s va al server', async (path) => {
+    const { LocalDb } = await import('../shared/local');
+    const db = new LocalDb({ cursor: 0, tables: {}, extras: { user_id: 'u', today: '2026-12-08', rates: {}, devices: [], settings: { timezone: 'Asia/Makassar' }, account: { email: null } } });
+    expect(db.get(path)).toBeUndefined();
   });
 });

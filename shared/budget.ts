@@ -2,6 +2,8 @@
 // Ogni mese si può spendere l'importo del mese più l'avanzo dei mesi prima, meno quello che si è speso in più.
 // A gennaio si riparte da zero: l'anno è il conto intero (importo × mesi).
 
+import { dayNumber } from './time';
+
 export const isMonth = (m: unknown): m is string => typeof m === 'string' && /^(20|21)\d{2}-(0[1-9]|1[0-2])$/.test(m);
 
 export interface RolloverWindow {
@@ -49,7 +51,48 @@ export function rolloverView(month: string, from: string, w: RolloverWindow, bas
 
 // ---- La situazione dei budget di un mese: stesso calcolo per GET /api/budgets e per la copia sul telefono ----
 
-export interface BudgetRow { category_id: string; amount: number; percent?: number | null; rollover_from?: string | null; rollover_carry?: number | null; period?: string | null }
+export interface BudgetRow {
+  category_id: string; amount: number; percent?: number | null; rollover_from?: string | null; rollover_carry?: number | null; period?: string | null;
+  /** Tratti di prima del riporto (JSON di `RolloverSegment[]`, migrazione 0029): valgono per i mesi prima di `rollover_from`. */
+  rollover_past?: string | null;
+}
+
+/**
+ * Un tratto passato del budget con riporto: importo e riporto iniziale che valevano da `from` fino al tratto dopo.
+ * Si salva quando «Solo da questo mese» o «Azzera il riporto» spostano l'inizio in avanti (scelta del proprietario del
+ * 9 dic 2026): i mesi passati restano come erano, il cambio vale da adesso.
+ */
+export interface RolloverSegment { from: string; amount: number; carry: number }
+
+/** Tratti passati validi, in ordine di mese; un valore illeggibile vale nessun tratto. */
+export function pastSegments(v: unknown): RolloverSegment[] {
+  let list: unknown = v;
+  if (typeof v === 'string') { try { list = JSON.parse(v); } catch { return []; } }
+  if (!Array.isArray(list)) return [];
+  const ok = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1e15;
+  return list.filter((s): s is RolloverSegment => !!s && typeof s === 'object' && isMonth(s.from) && ok(s.amount) && s.amount >= 0 && ok(s.carry))
+    .map((s) => ({ from: s.from, amount: Math.round(s.amount), carry: Math.round(s.carry) }))
+    .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+}
+
+/**
+ * Tratti da salvare quando il riporto passa da `prev` a un nuovo mese di inizio `from`: con un inizio più avanti il tratto
+ * di prima si aggiunge a quelli passati; con lo stesso inizio restano com'erano; con un inizio più indietro («Ricalcola»
+ * da un mese prima) si tengono solo quelli prima di lui. Null = nessun tratto.
+ */
+export function nextPastSegments(prev: BudgetRow | null | undefined, from: string): string | null {
+  const prevFrom = prev && prev.percent == null && isMonth(prev.rollover_from) ? prev.rollover_from : null;
+  const past = prevFrom ? pastSegments(prev!.rollover_past).filter((s) => s.from < from) : [];
+  if (prevFrom && prevFrom < from) past.push({ from: prevFrom, amount: prev!.amount, carry: Math.round(Number(prev!.rollover_carry) || 0) });
+  return past.length ? JSON.stringify(past) : null;
+}
+
+/** La riga del totale che vale per `month`: prima dell'inizio del riporto, il tratto passato in cui cade il mese. */
+export function totalRowFor(month: string, row: BudgetRow): BudgetRow {
+  if (row.percent != null || !isMonth(row.rollover_from) || month >= row.rollover_from) return row;
+  const seg = pastSegments(row.rollover_past).filter((s) => s.from <= month).pop();
+  return seg ? { ...row, amount: seg.amount, rollover_from: seg.from, rollover_carry: seg.carry } : row;
+}
 /** Somme di `amount_eur` delle spese di una categoria (negative = uscite): `m` nel mese, `y` da gennaio a fine mese, `b` dall'inizio del riporto al mese prima; `mm`/`bm` = spese senza cambio. */
 export interface SpendSums { category_id: string | null; m: number; y: number; b: number; mm: number; bm: number }
 export interface CategoryBudget { category_id: string; amount: number; spent: number; left: number; pct: number }
@@ -90,10 +133,14 @@ export const percentBudget = (income: number, percent: number) => Math.max(0, Ma
 export const perDay = (left: number, daysLeft: number) => Math.max(0, Math.floor(left / daysLeft / 10) * 10);
 
 const isYearly = (r: BudgetRow) => r.category_id !== '*' && r.period === 'year';
-const totalOf = (rows: BudgetRow[]) => rows.find((r) => r.category_id === '*');
+/** Il totale come valeva in `month` (con il suo tratto passato, se c'è). */
+const totalOf = (rows: BudgetRow[], month: string) => {
+  const t = rows.find((r) => r.category_id === '*');
+  return t && totalRowFor(month, t);
+};
 /** Il riporto vale solo con un importo fisso. */
 const windowOf = (month: string, rows: BudgetRow[]) => {
-  const t = totalOf(rows);
+  const t = totalOf(rows, month);
   return t && t.percent == null ? rolloverWindow(month, t.rollover_from) : null;
 };
 
@@ -105,10 +152,9 @@ export function budgetRanges(month: string, rows: BudgetRow[]) {
   const w = windowOf(month, rows);
   const before = w ? `${w.start}-01` : from;
   const lo = rows.some(isYearly) ? yearStart : before;
-  return { from, to, yearStart, before, lo, needsIncome: totalOf(rows)?.percent != null, base: prevMonth(month) };
+  return { from, to, yearStart, before, lo, needsIncome: totalOf(rows, month)?.percent != null, base: prevMonth(month) };
 }
 
-const dayNumber = (d: string) => Math.round(Date.parse(`${d}T00:00:00Z`) / 86400_000);
 
 export function computeBudget(month: string, today: string, rows: BudgetRow[], sums: SpendSums[], children: Array<{ id: string; parent_id: string | null }>,
   income: { income: number; missing: number } | null): BudgetView {
@@ -121,7 +167,7 @@ export function computeBudget(month: string, today: string, rows: BudgetRow[], s
   const byCat = new Map(sums.map((s) => [s.category_id, s]));
   const spent = Math.max(0, -sums.reduce((n, s) => n + s.m, 0));
   const ordered = [...rows].sort((a, b) => (a.category_id < b.category_id ? -1 : a.category_id > b.category_id ? 1 : 0));
-  const totalRow = totalOf(rows);
+  const totalRow = totalOf(rows, month);
   // Ogni spesa usa il ritaglio più specifico: una sottocategoria col proprio budget (dello stesso periodo) non consuma anche quello della madre.
   const list = (yearly: boolean): CategoryBudget[] => {
     const mine = ordered.filter((r) => r.category_id !== '*' && isYearly(r) === yearly);

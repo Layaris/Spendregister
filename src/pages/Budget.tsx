@@ -69,7 +69,8 @@ const monthName = (m: string) => new Date(`${m}-01T12:00:00Z`).toLocaleDateStrin
  * oppure un importo al mese con riporto nell'anno: quello che avanza o si sfora passa al mese dopo, a gennaio si riparte.
  * `thisMonth` è il mese di oggi: lì si può cambiare l'importo «da questo mese» tenendo il riporto accumulato (`carried`).
  */
-type SaveRollover = (milliEur: number, from: string, carry: number) => Promise<void>;
+// `carry` assente: stesso mese di inizio, il server tiene il riporto salvato (che nell'anno dopo l'inizio l'app non vede).
+type SaveRollover = (milliEur: number, from: string, carry?: number) => Promise<void>;
 function TotalEditor({ total, thisMonth, onFixed, onPercent, onRollover, onRemove }: { total: BudgetView['total']; thisMonth: string | null; onFixed: (milliEur: number) => Promise<void>; onPercent: (p: number) => Promise<void>; onRollover: SaveRollover; onRemove?: () => Promise<void> }) {
   const ro = total?.rollover ?? null;
   const [mode, setMode] = useState<'fixed' | 'percent' | 'rollover'>(total?.percent != null ? 'percent' : ro ? 'rollover' : 'fixed');
@@ -86,7 +87,7 @@ function TotalEditor({ total, thisMonth, onFixed, onPercent, onRollover, onRemov
   };
   const years = [...new Set([year - 3, year - 2, year - 1, year, Number(from.slice(0, 4))])].sort();
   // «Da questo mese»: il riporto di oggi resta com'è e l'importo nuovo vale da adesso. «Dall'inizio»: si ricalcolano tutti i mesi.
-  const saveRollover = (a: number) => (scope === 'now' && ro && thisMonth ? onRollover(a, thisMonth, ro.carried) : onRollover(a, from, ro && from === ro.from ? ro.carry_base : 0));
+  const saveRollover = (a: number) => (scope === 'now' && ro && thisMonth ? onRollover(a, thisMonth, ro.carried) : onRollover(a, from, ro && from === ro.from ? undefined : 0));
   return (
     <div className="stack" style={{ gap: 10 }}>
       <div className="seg" role="group" aria-label="Tipo di budget">
