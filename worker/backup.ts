@@ -146,10 +146,15 @@ function parseList(v: unknown): string[] {
   return typeof v === 'string' ? stringList(v) : [];
 }
 
+/** Gli id di categorie o conti che l'account ha adesso. */
+async function ownIdsOf(db: D1Database, table: 'categories' | 'accounts', u: string): Promise<Set<string>> {
+  return new Set((await db.prepare(`SELECT id FROM ${table} WHERE user_id = ?`).bind(u).all<{ id: string }>()).results.map((x) => x.id));
+}
+
 /** Le righe che puntano a categorie o conti mancanti perdono il riferimento invece di far fallire il blocco. */
 async function keepRefs(db: D1Database, u: string, out: Row[]): Promise<Row[]> {
-  const cats = new Set((await db.prepare('SELECT id FROM categories WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
-  const accs = new Set((await db.prepare('SELECT id FROM accounts WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
+  const cats = await ownIdsOf(db, 'categories', u);
+  const accs = await ownIdsOf(db, 'accounts', u);
   return out.map((r) => ({ ...r, category_id: r.category_id && cats.has(String(r.category_id)) ? r.category_id : null, account_id: r.account_id && accs.has(String(r.account_id)) ? r.account_id : null }));
 }
 
@@ -581,7 +586,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     out = rows.map((r) => ({ ...r, id: id(r.id), category_id: cat(r.category_id), account_id: acc(r.account_id), created_at: r.created_at ?? nowIso() }));
   } else if (table === 'budgets') {
     const cat = await catTr(rows.map((r) => (r.category_id === '*' ? null : r.category_id)));
-    const cats = new Set((await db.prepare('SELECT id FROM categories WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
+    const cats = await ownIdsOf(db, 'categories', u);
     out = rows.map((r) => ({ ...r, category_id: r.category_id === '*' ? '*' : cat(r.category_id), updated_at: r.updated_at ?? nowIso(), ...budgetExtras(r) }))
       .filter((r) => r.category_id === '*' || cats.has(String(r.category_id)));
   } else if (table === 'trips') {
@@ -591,7 +596,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     const id = await translator(db, 'recurring', rows.map((r) => r.id), u);
     const cat = await catTr(rows.map((r) => r.category_id));
     const acc = await accTr(rows.map((r) => r.account_id));
-    const cats = new Set((await db.prepare('SELECT id FROM categories WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
+    const cats = await ownIdsOf(db, 'categories', u);
     // I «No» a «È il rinnovo di…?» puntano a movimenti: con gli id tradotti come i movimenti, se no la domanda torna (caso 321).
     const lists = rows.map((r) => idList(r.rejected_tx));
     const txId = await translator(db, 'transactions', lists.flatMap((l) => (l ? JSON.parse(l) as string[] : [])), u, maps.transactions);
