@@ -10,6 +10,7 @@ import { addDismissed } from '../shared/insights';
 import { KEY_COLUMN, PAIR_KEY, sameValue } from '../shared/restore';
 import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
+import { stringList } from '../shared/text';
 import { bad, body, nowIso, parseJson, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc } from './transactions';
@@ -141,8 +142,7 @@ backupApi.post('/import/begin', async (c) => {
 /** Elenco di id salvato come testo JSON (review_choices, rule_ids). */
 function parseList(v: unknown): string[] {
   if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string');
-  if (typeof v !== 'string' || !v) return [];
-  try { const a = JSON.parse(v); return Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
+  return typeof v === 'string' ? stringList(v) : [];
 }
 
 /** Le righe che puntano a categorie o conti mancanti perdono il riferimento invece di far fallire il blocco. */

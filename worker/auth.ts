@@ -8,6 +8,7 @@ import { adoptGuest, aiCopy, deleteUserStatements, pushMove, hasData, localData,
 import { runBatch } from './lib';
 import { seedUser } from './seed';
 import { DEFAULT_TIMEZONE } from '../shared/time';
+import { stringList } from '../shared/text';
 
 const COOKIE = 'ledgy_session';
 const DAYS = 365; // le sessioni si rinnovano usandole: per un ospite la sessione è l'unico accesso ai dati
@@ -334,8 +335,7 @@ export async function accountInfo(db: D1Database, userId: string) {
   try { home = x?.home_layout ? (JSON.parse(x.home_layout) as string[]) : null; } catch { home = null; }
   let features: Record<string, boolean> = {};
   try { features = x?.features ? (JSON.parse(x.features) as Record<string, boolean>) : {}; } catch { features = {}; }
-  let dismissed: string[] = [];
-  try { const v = x?.dismissed_alerts ? JSON.parse(x.dismissed_alerts) : []; dismissed = Array.isArray(v) ? v.filter((k) => typeof k === 'string') : []; } catch { dismissed = []; }
+  const dismissed = stringList(x?.dismissed_alerts);
   return {
     email: u?.email ?? null, timezone: u?.timezone ?? DEFAULT_TIMEZONE, recovery_created_at: u?.recovery_created_at ?? null,
     display_currency: x?.display_currency ?? 'EUR', theme: x?.theme ?? 'light', home_layout: home,

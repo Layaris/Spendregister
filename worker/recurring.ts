@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { domFor, firstDue, groupOccurrences, halfPeriodDays, lowerKey, matchWindowDays, nextDate, paymentTolerance, recurringView, REPLACED_DAYS, REPLACED_NOTE, SAME_PAYMENT,
   similarAmount, type Occurrence, type Period, type ReplacedCopy, type SavedRecurring } from '../shared/recurring';
 import { sameMerchant } from '../shared/merchants';
+import { stringList } from '../shared/text';
 import { mergeMerchants } from './merchants';
 import { civilToday, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
 import { bad, body, HttpError, newId, notFound, nowIso, optText, uid, type AppEnv, type Env } from './lib';
@@ -249,10 +250,7 @@ recurringApi.post('/:id/link', async (c) => {
 interface AutoRec { id: string; user_id: string; merchant: string; category_id: string | null; amount_eur: number; period: Period; every: number; last_date: string | null; account_id: string | null; amount: number | null; currency: string | null; timezone: string | null; day: number | null; rejected_tx: string | null }
 
 /** Movimenti per cui hai risposto «No» a «È il rinnovo di…?». */
-export const rejectedIds = (s: string | null | undefined): string[] => {
-  if (!s) return [];
-  try { const v = JSON.parse(s); return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
-};
+export const rejectedIds = stringList;
 
 /**
  * Pagamenti (parti di una divisa sommate) di un negozio nei giorni indicati, tolti i doppioni e le rate di altri abbonamenti.

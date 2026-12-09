@@ -23,3 +23,9 @@ export function foldSql(column: string): string {
   for (let i = 0; i < UPPER.length; i++) e = `replace(${e}, '${UPPER[i]}', '${LOWER[i]}')`;
   return `lower(${e})`;
 }
+
+/** Elenco di testi salvato come JSON in una colonna (id, chiavi): vuoto, illeggibile o non un elenco = nessuno. */
+export function stringList(s: string | null | undefined): string[] {
+  if (!s) return [];
+  try { const v = JSON.parse(s); return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
+}

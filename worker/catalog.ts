@@ -10,7 +10,7 @@ import { upgradeCatalog } from './seed';
 import { addWrites, checkWrites } from './quota';
 import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
 import { checkOwned, convertToEur, defaultNature, insertTransaction, loadRules, reasonList, ruleInputFromTx, SOLVED_BY_CATEGORY, usableCategory, type TxRow } from './transactions';
-import { foldSearch, foldSql, foldsLikeSql } from '../shared/text';
+import { foldSearch, foldSql, foldsLikeSql, stringList } from '../shared/text';
 import { zonedIso } from '../shared/time';
 
 /**
@@ -731,9 +731,7 @@ catalogApi.put('/settings', async (c) => {
     for (let i = 0; i < 5; i++) {
       const row = await db.prepare('SELECT dismissed_alerts FROM users WHERE id = ?').bind(uid(c)).first<{ dismissed_alerts: string | null }>();
       const before = row?.dismissed_alerts ?? null;
-      let saved: string[] = [];
-      try { const v = before ? JSON.parse(before) : []; saved = Array.isArray(v) ? v.filter((k) => typeof k === 'string') : []; } catch { saved = []; }
-      const next = JSON.stringify(addDismissed(saved, ids));
+      const next = JSON.stringify(addDismissed(stringList(before), ids));
       if (next === before) break;
       const done = await db.prepare('UPDATE users SET dismissed_alerts = ?1 WHERE id = ?2 AND dismissed_alerts IS ?3 RETURNING 1').bind(next, uid(c), before).all();
       if (done.results.length) break;
