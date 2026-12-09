@@ -361,6 +361,12 @@ export function ruleInputFromTx(t: TxRow, text: string | null = null, app: strin
   };
 }
 
+/**
+ * Da mettere in un batch subito dopo un UPDATE: se quell'UPDATE non ha cambiato esattamente una riga (un altro
+ * dispositivo è arrivato prima) l'istruzione fallisce apposta e D1 annulla tutto il batch.
+ */
+const abortUnlessChanged = (db: D1Database) => db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END');
+
 /** Un movimento dell'account, non eliminato. */
 export const liveTx = (db: D1Database, userId: string, id: string) =>
   db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, userId).first<TxRow>();
@@ -806,7 +812,7 @@ transactionsApi.put('/:id', async (c) => {
     }
   }
   try {
-    await db.batch([ownUpdate, db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END'), ...legUpdates]);
+    await db.batch([ownUpdate, abortUnlessChanged(db), ...legUpdates]);
   } catch (e) {
     if (/overflow/i.test(String(e))) throw new HttpError(409, 'Il movimento è cambiato nel frattempo: riaprilo e riprova');
     throw e;
@@ -1013,7 +1019,7 @@ export async function splitStatements(db: D1Database, userId: string, row: TxRow
       .bind(amounts[0] * sign, eurs[0], parts[0].category_id ?? null, natures[0], group, hold, parts[0].category_id ?? null, hold, heldReason, parts[0].category_id ?? null, now, id, userId,
         row.amount, row.split_group, row.updated_at),
     // Due divisioni simultanee: se la riga è già cambiata, l'intero gruppo si annulla (caso 55).
-    db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END'),
+    abortUnlessChanged(db),
   ];
   const ids: string[] = [id];
   for (let i = 1; i < parts.length; i++) {
@@ -1070,7 +1076,7 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   const rate = unknown ? null : keep.currency === 'EUR' ? 1 : new Set(parts.map((p) => p.fx_rate)).size === 1 ? keep.fx_rate : amount ? eur / amount : keep.fx_rate;
   const now = nowIso();
   // Una parte cambiata nel frattempo da un altro dispositivo: la riunione si annulla intera (caso 177: 110 diventava 100).
-  const abort = db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END');
+  const abort = abortUnlessChanged(db);
   const stmts = [
     db.prepare(`UPDATE transactions SET amount = ?, amount_eur = ?, fx_rate = ?, split_group = NULL, updated_at = ?,
         status = CASE WHEN ? THEN 'review' ELSE status END, review_reason = CASE WHEN ? THEN '${FX_MISSING}' ELSE review_reason END

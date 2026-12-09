@@ -228,20 +228,22 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   // Carta e conto imparati per questa fonte (titolo o app), altrimenti il nome dell'app se si conosce.
   const key = sourceKey(p.app, p.title);
   const precise = titleKey(p.app, p.title);
+  // Carta e conto imparati per una chiave (fonte, telefono o carta scritta nella notifica).
+  const learnedFor = (k: string) => db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, k).first<{ card: string | null; account_id: string | null }>();
   // Prima quello imparato per questo telefono: due iPhone con la stessa banca (stesso titolo) ma carte diverse vanno ognuno
   // sul suo conto (caso 253: entrambi finivano su Lavoro).
   // Ancora prima la carta scritta nella notifica: due carte della stessa banca sullo stesso telefono (caso 300).
   const ending = cardEnding(text);
   const byCard = ending && (precise || key)
-    ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, `card:${precise ?? key}|${ending}`).first<{ card: string | null; account_id: string | null }>()
+    ? await learnedFor(`card:${precise ?? key}|${ending}`)
     : null;
   const byDevice = byCard ?? (deviceId && (precise || key)
-    ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, `dev:${deviceId}|${precise ?? key}`).first<{ card: string | null; account_id: string | null }>()
+    ? await learnedFor(`dev:${deviceId}|${precise ?? key}`)
     : null);
   const general = (precise
-    ? (await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, precise).first<{ card: string | null; account_id: string | null }>())
-      ?? (key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null)
-    : key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null);
+    ? (await learnedFor(precise))
+      ?? (key ? await learnedFor(key) : null)
+    : key ? await learnedFor(key) : null);
   // Il telefono decide il conto; la carta resta quella scelta per la banca (il telefono ne impara solo il conto).
   const source = byDevice ? { card: general?.card ?? null, account_id: byDevice.account_id } : general;
   // Ordine: carta scritta dall'utente per questa fonte ('' = nessuna carta, scelta), poi il lettore per banca, poi l'app.
