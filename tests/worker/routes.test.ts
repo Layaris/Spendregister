@@ -130,6 +130,36 @@ describe('audit Opus medio dell’8 dic (sera)', () => {
     expect((await g.put('/budgets', { category_id: '*', amount: 800_000, rollover_from: '2027-01' })).status).toBe(200);
     expect(await carry()).toBe(0);
   });
+  // Scelta del proprietario del 9 dic 2026: «Solo da questo mese» e «Azzera il riporto» spostano l'inizio in avanti, ma i
+  // mesi passati restano come erano (prima prendevano l'importo nuovo e l'inizio nuovo: un solo tratto per budget).
+  it('budget con riporto: «Solo da questo mese» e «Azzera» non cambiano i mesi passati', async () => {
+    const g = await guest();
+    await g.post('/transactions', { amount: 1_000, currency: 'EUR', merchant: 'Bar', occurred_at: '2026-06-10 09:00' });
+    await g.post('/transactions', { amount: 500, currency: 'EUR', merchant: 'Bar', occurred_at: '2026-08-10 09:00' });
+    const view = async (m: string) => (await g.get(`/budgets?month=${m}&today=2026-09-10`)).json.total;
+    expect((await g.put('/budgets', { category_id: '*', amount: 4_000_000, rollover_from: '2026-06' })).status).toBe(200);
+    const june = await view('2026-06');
+    const july = await view('2026-07');
+    expect(july).toMatchObject({ amount: 7_000_000, rollover: { base: 4_000_000, from: '2026-06' } });
+    // Agosto: «Solo da questo mese» con 2.000 € e il riporto di agosto (10.000 €).
+    const aug = await view('2026-08');
+    expect(aug.rollover.carried).toBe(7_000_000);
+    expect((await g.put('/budgets', { category_id: '*', amount: 2_000_000, rollover_from: '2026-08', rollover_carry: aug.rollover.carried })).status).toBe(200);
+    expect(await view('2026-06')).toEqual(june);
+    expect(await view('2026-07')).toEqual(july);
+    const aug2 = await view('2026-08');
+    expect(aug2).toMatchObject({ amount: 9_000_000, rollover: { base: 2_000_000, carried: 7_000_000 } });
+    // Settembre: «Azzera il riporto». Giugno, luglio e agosto restano come erano.
+    expect((await g.put('/budgets', { category_id: '*', amount: 2_000_000, rollover_from: '2026-09', rollover_carry: 0 })).status).toBe(200);
+    expect([await view('2026-06'), await view('2026-07'), await view('2026-08')]).toEqual([june, july, aug2]);
+    expect(await view('2026-09')).toMatchObject({ amount: 2_000_000, rollover: { carried: 0, from: '2026-09' } });
+    // «Ricalcola dall'inizio» da un mese prima rifà i mesi da lì (i tratti prima restano); un importo semplice toglie riporto e tratti.
+    expect((await g.put('/budgets', { category_id: '*', amount: 3_000_000, rollover_from: '2026-07' })).status).toBe(200);
+    expect(await view('2026-06')).toEqual(june);
+    expect(await view('2026-08')).toMatchObject({ amount: 6_000_000, rollover: { base: 3_000_000, from: '2026-07' } });
+    expect((await g.put('/budgets', { category_id: '*', amount: 1_000_000 })).status).toBe(200);
+    expect((await g.db.prepare(`SELECT rollover_past AS p FROM budgets WHERE category_id = '*'`).first<{ p: string | null }>())?.p).toBeNull();
+  });
   // A8: promemoria «Domani: …» e dettaglio del movimento calcolano il prossimo addebito come la pagina Abbonamenti:
   // un pagamento per cui hai risposto «No» (o una spesa diversa con lo stesso nome) non sposta la data.
   it('A8 il prossimo addebito di un abbonamento ignora i pagamenti rifiutati, come la pagina', async () => {
