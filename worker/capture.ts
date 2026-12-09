@@ -13,6 +13,7 @@ import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, ra
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource } from './cards';
 import { accountInfo } from './auth';
+import { AMBIGUOUS, ASK_CATEGORY, FX_MISSING, NO_CATEGORY, PICK_SOURCE } from '../shared/review';
 import { isSeed } from './seed';
 import { activeAccount, ARCHIVED_TARGET, categoryFromWords, DUPLICATE, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, ruleInputFromTx, type NewTx, type TxRow } from './transactions';
 
@@ -302,11 +303,11 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const chosenAccount = await activeAccount(db, userId, wantedAccount);
   const reasons: string[] = [];
   if (wantedAccount && !chosenAccount) reasons.push(ARCHIVED_TARGET);
-  if (twin) reasons.push('Possibile doppione');
-  if (rules.ask) reasons.push('Scegli la categoria');
-  if (parsed.ambiguous) reasons.push('Separatore ambiguo');
-  if (!conv) reasons.push('Cambio non disponibile');
-  if (!category && !rules.ask) reasons.push(isQrMerchant(finalMerchant) ? 'Pagato a un QR: scegli la categoria (la prossima volta allo stesso QR va da sola)' : 'Categoria da scegliere');
+  if (twin) reasons.push(DUPLICATE);
+  if (rules.ask) reasons.push(ASK_CATEGORY);
+  if (parsed.ambiguous) reasons.push(AMBIGUOUS);
+  if (!conv) reasons.push(FX_MISSING);
+  if (!category && !rules.ask) reasons.push(isQrMerchant(finalMerchant) ? 'Pagato a un QR: scegli la categoria (la prossima volta allo stesso QR va da sola)' : NO_CATEGORY);
   if (parsed.confidence === 'low') reasons.push('Lettura incerta');
   if (rules.review) reasons.push('Da controllare per regola');
   const status = reasons.length ? 'review' : 'confirmed';
@@ -324,8 +325,8 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
     // diventa un giroconto confermato. La categoria no: un prelievo non ne ha. «Lettura incerta» nemmeno: vuol dire solo
     // che manca il nome del negozio, che a un prelievo non serve.
     const legReasons = [
-      wanted && !learned ? ARCHIVED_TARGET : null, twin ? 'Possibile doppione' : null, from ? null : 'Scegli il conto da cui hai prelevato',
-      parsed.ambiguous ? 'Separatore ambiguo' : null, conv ? null : 'Cambio non disponibile', rules.review ? 'Da controllare per regola' : null,
+      wanted && !learned ? ARCHIVED_TARGET : null, twin ? DUPLICATE : null, from ? null : PICK_SOURCE,
+      parsed.ambiguous ? AMBIGUOUS : null, conv ? null : FX_MISSING, rules.review ? 'Da controllare per regola' : null,
     ].filter(Boolean) as string[];
     const group = newId('trf');
     const abs = Math.abs(amount);

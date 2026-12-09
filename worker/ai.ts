@@ -3,6 +3,7 @@
 // Le chiavi stanno nella tabella ai_settings dell'account: non tornano mai intere all'app; sono nel backup (scelta del
 // proprietario), così passano a un'installazione nuova.
 import { Hono } from 'hono';
+import { NO_CATEGORY } from '../shared/review';
 import { bad, body, HttpError, nowIso, uid, type AppEnv, type Env } from './lib';
 
 export const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
@@ -221,7 +222,7 @@ export async function aiCategorizeLater(env: Env, userId: string, txId: string):
  */
 export async function applyCategory(db: D1Database, userId: string,
   t: { id: string; review_reason: string | null; duplicate_of: string | null; capture_id: string | null }, categoryId: string, note: string) {
-  const reasons = (t.review_reason ?? '').split(' · ').filter((x) => x && x !== 'Categoria da scegliere');
+  const reasons = (t.review_reason ?? '').split(' · ').filter((x) => x && x !== NO_CATEGORY);
   const done = !reasons.length && !t.duplicate_of;
   // Solo se il movimento è ancora senza categoria: la risposta dell'AI arriva dopo secondi e nel frattempo la categoria
   // può averla scelta l'utente (la sua scelta veniva sovrascritta e il movimento poteva tornare «da rivedere»).

@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { foldSearch, foldSql } from '../shared/text';
 import { MAX_AMOUNT, roundMilli, toMilli } from '../shared/money';
+import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, solvedByCategory } from '../shared/review';
 import { cleanMerchantName } from '../shared/notification';
 import { canonicalMerchant } from './merchants';
 import { budgetPush } from './push';
@@ -82,12 +83,8 @@ export interface NewTx {
   phone_tz?: number | null;
 }
 
-/** Motivi di revisione indipendenti (caso 39): si tolgono solo quelli risolti, gli altri restano. */
-export const FX_MISSING = 'Cambio non disponibile';
-export const DUPLICATE = 'Possibile doppione';
-export const PICK_SOURCE = 'Scegli il conto da cui hai prelevato';
-/** Motivo che resta alla copia quando si elimina l'originale di un possibile doppione. */
-export const ORPHAN = 'Il movimento di cui sembrava un doppione è stato eliminato';
+// I motivi di revisione sono in shared/review.ts (gli stessi per l'app).
+export { AMBIGUOUS, ARCHIVED_TARGET, DUPLICATE, FX_MISSING, ORPHAN, PICK_SOURCE, reasonList };
 /**
  * In SQL: i motivi di prima senza «Possibile doppione» (e senza un ORPHAN già presente), più ORPHAN. Gli altri motivi
  * (separatore ambiguo, conto archiviato, conto da scegliere…) restano: prima la frase li sostituiva tutti e «Conferma
@@ -98,13 +95,9 @@ const orphanReason = (col = 'review_reason') => {
   const rest = `trim(${strip(strip(`' · ' || COALESCE(${col}, '') || ' · '`, DUPLICATE), ORPHAN)}, ' ·')`;
   return `CASE WHEN ${rest} = '' THEN '${ORPHAN}' ELSE ${rest} || ' · ${ORPHAN}' END`;
 };
-export const reasonList = (r: string | null | undefined) => (r ?? '').split(' · ').map((x) => x.trim()).filter(Boolean);
-/** Motivi che la scelta della categoria (o la conferma dell'utente) risolve. */
-export const AMBIGUOUS = 'Separatore ambiguo';
-// Il dubbio sull'importo («1.234» mille o uno virgola due?) non lo risolve la categoria (caso 273).
 // Motivi che una categoria non risolve: il cambio, il doppione, il conto da scegliere, l'importo letto in modo ambiguo e
 // il conto archiviato di ripiego (caso 341: confermare la categoria approvava anche il conto).
-export const SOLVED_BY_CATEGORY = (r: string) => !r.startsWith(FX_MISSING) && r !== DUPLICATE && r !== PICK_SOURCE && r !== AMBIGUOUS && r !== ARCHIVED_TARGET;
+export const SOLVED_BY_CATEGORY = solvedByCategory;
 /** Controvalore in euro mancante: valuta diversa dall'euro e nessun cambio usato. */
 export const fxMissing = (t: { currency: string; fx_rate: number | null; amount: number; amount_eur?: number | null }) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
 
@@ -149,7 +142,6 @@ export async function activeAccount(db: D1Database, userId: string, id: string |
   if (!id) return null;
   return (await db.prepare('SELECT id FROM accounts WHERE id = ? AND user_id = ? AND archived = 0').bind(id, userId).first<{ id: string }>())?.id ?? null;
 }
-export const ARCHIVED_TARGET = 'Il conto scelto per questa fonte è archiviato: controlla il conto';
 
 /** Categoria utilizzabile per un movimento di quel tipo: esiste, è del tipo giusto ed è accesa (lei e il suo gruppo). */
 export async function usableCategory(db: D1Database, userId: string, id: string, kind: 'expense' | 'income'): Promise<boolean> {
@@ -632,7 +624,7 @@ transactionsApi.post('/', async (c) => {
       ...(ruleArchived ? { status: 'review' as const, review_reason: ARCHIVED_TARGET } : {}),
       type, account_id: b.account_id ?? ruleAccount ?? firstAccount, amount: milli, currency, occurred_at: occurred, merchant_raw: merchantRaw, ...(conv ?? {}),
       merchant: renamed ?? merchant ?? merchantRaw, note: b.note ?? null, category_id: category, nature, source: 'manual', labels, rule_ids: ruleIds, place: b.place ?? null,
-      external_id: externalId, ...(ask && !category ? { status: 'review' as const, review_reason: 'Scegli la categoria', review_choices: ask } : {}),
+      external_id: externalId, ...(ask && !category ? { status: 'review' as const, review_reason: ASK_CATEGORY, review_choices: ask } : {}),
     });
   } catch (e) {
     // Due invii simultanei della stessa spesa in coda (caso 97): il secondo trova il codice già usato e riceve lo stesso movimento.
@@ -1183,7 +1175,7 @@ transactionsApi.post('/:id/not-duplicate', async (c) => {
   if (!row) notFound();
   const reasons = reasonList(row.review_reason).filter((r) => r !== DUPLICATE && !r.startsWith('Il movimento di cui'));
   if (fxMissing(row) && !reasons.some((r) => r.startsWith(FX_MISSING))) reasons.push(FX_MISSING);
-  if (row.type !== 'transfer' && !row.category_id && !reasons.length) reasons.push(row.review_choices ? 'Scegli la categoria' : 'Categoria da scegliere');
+  if (row.type !== 'transfer' && !row.category_id && !reasons.length) reasons.push(row.review_choices ? ASK_CATEGORY : NO_CATEGORY);
   const ready = !reasons.length;
   // Un prelievo resta un prelievo: si libera tutta la coppia (caso 51).
   // Solo se è ancora un possibile doppione: «Sono due» e «Unisci» scelti insieme su due dispositivi non riescono entrambi
