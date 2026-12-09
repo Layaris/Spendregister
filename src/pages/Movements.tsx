@@ -7,7 +7,7 @@ import { onLocalChange } from '../localcopy';
 import { useApi, useStore } from '../store';
 import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow } from '../ui';
 import { subscriptionTest, useRecurring } from './Recurring';
-import { addDays, displayCurrency, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod } from '../util';
+import { addDays, displayCurrency, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod, readStored } from '../util';
 
 const PAGE = 60;
 
@@ -33,7 +33,7 @@ function hashFilters(): Filters {
 }
 
 function readSaved(): Filters {
-  try { return JSON.parse(sessionStorage.getItem('ledgy-filters') ?? '{}') as Filters; } catch { return {}; }
+  return readStored<Filters>('session', 'ledgy-filters', {});
 }
 
 /** Importo scritto nel filtro: numero valido o errore da mostrare (caso 29: «dieci» diventava un filtro che non filtrava). */

@@ -81,6 +81,19 @@ export function relativeTime(iso: string | null): string {
   return `${Math.round(h / 24)} giorni fa`;
 }
 
+/**
+ * Un valore JSON tenuto nel browser (`local` = localStorage, `session` = sessionStorage). Mai scritto, illeggibile o
+ * memoria non disponibile: `empty`.
+ */
+export function readStored<T>(where: 'local' | 'session', key: string, empty: T): T {
+  try {
+    const raw = (where === 'local' ? localStorage : sessionStorage).getItem(key);
+    return raw == null ? empty : (JSON.parse(raw) as T);
+  } catch {
+    return empty;
+  }
+}
+
 export const NATURE_LABEL: Record<string, string> = { must: 'Devo', need: 'Ho bisogno', want: 'Voglio' };
 
 // Tutte quelle scelte per i totali ci sono anche per spese e conti (caso 147: lo yuan mancava).
