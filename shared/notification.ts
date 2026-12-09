@@ -132,7 +132,8 @@ const STATUS_TAIL = /(?:\s+(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|s
 const NOT_A_NAME = /^(?:cui\b|(?:your|my)\s+(?:card|account)\b|(?:no\.?\s*)?(?:rekening|rek\.?|account|acct|a\/c|conto|iban)\s+[\d*x-]{4,}|[A-Za-z]{2,10}\s+\d{8,}\b|(?:transaction|payment|purchase|charge|refund|transfer|withdrawal)\s+of\b)/i;
 
 // Data e ora in fondo al nome («GRAMEDIA 09/12/26 14:32», «AMAZON MKTP IT in data 09/12/2026»).
-const DATE_TAIL = /\s+(?:in data|del|on)?\s*\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?(?:\s+\d{1,2}[:.]\d{2})?$/i;
+// Un solo modo di leggere gli spazi (mai `\s+…\s*` di fila: su un testo con migliaia di spazi il tempo esplodeva).
+const DATE_TAIL = /\s+(?:(?:in data|del|on)\s+)?\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?(?:\s+\d{1,2}[:.]\d{2})?$/i;
 
 /** Negozio dopo «a / at / presso…»: salta i nomi che sono importi e prova la preposizione dopo. */
 function findMerchant(text: string): { name: string; start: number } | null {

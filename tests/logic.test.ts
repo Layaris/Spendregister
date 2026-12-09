@@ -1102,6 +1102,14 @@ describe('audit Fable medio del 9 dic 2026', () => {
     expect(parseNotification({ text: 'Pagamento di 99999999999999 EUR presso BAR' }, [])).toBeNull();
     expect(parseNotification({ text: 'Pagamento di 9.999.999,00 EUR presso BAR' }, [])?.amount).toBe(9999999);
   });
+  // La data in fondo al nome si cercava con due letture degli spazi di fila: con migliaia di spazi nel testo (il file
+  // della coda del comando, caso 188) una sola notifica teneva occupato il server per dieci secondi.
+  it('migliaia di spazi dopo il negozio non rallentano la lettura', async () => {
+    const { parseNotification } = await import('../shared/notification');
+    const t = performance.now();
+    expect(parseNotification({ text: `Paid 5.00 USD at Negozio 7${' '.repeat(6000)}.` }, [])?.merchant).toBe('Negozio 7');
+    expect(performance.now() - t).toBeLessThan(2000);
+  });
   it('F11 controllo: una bolletta pagata resta un pagamento', () => {
     expect(read('Pembayaran tagihan Rp 3.450.000 ke PLN berhasil')).toEqual(['expense', 3450000, 'IDR', 'PLN']);
   });
