@@ -43,9 +43,10 @@ async function extras(db: D1Database, u: string) {
   ]);
   const today = new Date().toISOString().slice(0, 10);
   const rates: Record<string, number | null> = {};
-  for (const cur of new Set([...curs.map((x) => x.currency), info.display_currency])) {
-    if (cur && cur !== 'EUR') rates[cur] = (await getEurRate(db, cur, today))?.eurPerUnit ?? null;
-  }
+  // Insieme, non in fila (ogni sincronizzazione passa di qui); l'ordine delle chiavi resta quello di prima.
+  const wanted = [...new Set([...curs.map((x) => x.currency), info.display_currency])].filter((cur) => cur && cur !== 'EUR');
+  const found = await Promise.all(wanted.map((cur) => getEurRate(db, cur, today)));
+  wanted.forEach((cur, i) => { rates[cur] = found[i]?.eurPerUnit ?? null; });
   return {
     user_id: u, today, rates, devices, card_sources: sources, parsers,
     settings: { timezone: info.timezone, recovery_created_at: info.recovery_created_at, display_currency: info.display_currency, theme: info.theme, home_layout: info.home_layout, home_layout_v: info.home_layout_v, features: info.features, dismissed_alerts: info.dismissed_alerts },

@@ -62,10 +62,10 @@ catalogApi.get('/bootstrap', async (c) => {
   const bal = new Map(balances.results.map((b) => [b.id, b]));
   // Movimenti in un'altra valuta: il loro controvalore in euro, riportato nella valuta del conto al cambio di oggi.
   const today = new Date().toISOString().slice(0, 10);
-  const rates = new Map<string, number | null>();
-  for (const cur of new Set(balances.results.filter((b) => b.currency !== 'EUR').map((b) => b.currency))) {
-    rates.set(cur, (await getEurRate(db, cur, today))?.eurPerUnit ?? null);
-  }
+  // I cambi di valute diverse non dipendono l'uno dall'altro: si chiedono insieme, non in fila (è la richiesta di ogni apertura).
+  const curs = [...new Set(balances.results.filter((b) => b.currency !== 'EUR').map((b) => b.currency))];
+  const found = await Promise.all(curs.map((cur) => getEurRate(db, cur, today)));
+  const rates = new Map<string, number | null>(curs.map((cur, i) => [cur, found[i]?.eurPerUnit ?? null]));
   return c.json({
     accounts: accounts.results.map((a) => {
       const b = bal.get(a.id as string);
