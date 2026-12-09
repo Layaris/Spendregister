@@ -12,7 +12,9 @@
 // - Messo via = spese nelle categorie scelte per Risparmio o Investimenti (non da un conto di destinazione: lì sono
 //   operazioni dentro il broker) + giroconti verso i conti scelti da conti normali − giroconti da quei conti verso conti
 //   normali. Da Risparmio a Investimenti = riclassifica: una quota cala e l'altra cresce, il totale no.
-// - Entrate del reddito arrivate in un conto scelto restano messe via; spese di consumo pagate da lì ne escono.
+// - Entrate arrivate in un conto scelto restano messe via; spese di consumo pagate da lì ne escono.
+// - Le righe raggruppate (mese, categoria, conto) si arrotondano al centesimo prima di sommare: mesi e totale tornano,
+//   ma su molti mesi il totale può scostarsi di qualche centesimo dalla somma esatta di Statistiche.
 // - Correzioni del saldo (rivalutazioni), prelievi e giroconti tra conti normali non contano.
 // - Importi in millesimi di euro (interi); obiettivi = base × quota divisa al centesimo (`splitTargets`), quote in
 //   centesimi di punto.
@@ -186,7 +188,7 @@ export interface GroupLine {
   /** Solo per Risparmio e Investimenti. */
   alloc?: {
     configured: boolean; from_categories: number; transfers_in: number; withdrawn: number; moved_in: number; moved_out: number;
-    /** Entrate del reddito arrivate direttamente in un conto scelto (restano messe via). */
+    /** Entrate arrivate direttamente in un conto scelto, anche fuori dal reddito (restano messe via). */
     income_in: number;
     /** Spese di consumo pagate da un conto scelto (escono da quanto messo via). */
     spent_from: number;
@@ -342,9 +344,10 @@ export function computeIncome(args: { from: string; to: string; today: string; p
         // classificato) o valere di più.
         if (cat && kindOf.get(cat) === 'income' && incomeCounts(plan, parentOf, cat)) {
           income += r.total; incomeCount += r.count; incomeMissing += r.missing;
-          // Stipendio o interessi arrivati in un conto di risparmio: sono già messi via.
-          if (acc) { raw[acc].income_in += r.total; lines.get(acc)!.count += r.count; }
         } else addCat('income_out', cat && kindOf.get(cat) === 'income' ? cat : null, r.total, r.count);
+        // Ogni entrata arrivata in un conto di risparmio (stipendio, interessi, ma anche un rimborso) è già messa via:
+        // così le spese pagate da lì, che la tolgono, non portano la quota sotto zero.
+        if (acc) { raw[acc].income_in += r.total; lines.get(acc)!.count += r.count; }
         missing += r.missing; review += r.review;
         continue;
       }

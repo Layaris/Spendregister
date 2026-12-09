@@ -30,6 +30,9 @@ async function fixture() {
   }
   const gone = await tx(c, { amount: 999, category_id: o.cat_shopping ?? o.cat_food_restaurant, occurred_at: '2026-01-05 10:00:00', account_id: main, merchant: 'Annullata' });
   expect((await c.del(`/api/transactions/${gone}`)).status).toBe(200);
+  // Interessi arrivati sul conto deposito e una spesa pagata da lì (escono da quanto messo via).
+  await tx(c, { type: 'income', amount: 15, category_id: o.cat_income_interest, occurred_at: '2026-01-20 08:00:00', account_id: save, merchant: 'Interessi' });
+  await tx(c, { amount: 40, category_id: o.cat_shop_clothes, occurred_at: '2026-01-21 18:00:00', account_id: save, merchant: 'Negozio' });
   const split = await tx(c, { amount: 90, category_id: o.cat_food_restaurant, occurred_at: '2026-01-06 20:00:00', account_id: main, merchant: 'Cena' });
   expect((await c.post(`/api/transactions/${split}/split`, { parts: [{ amount: 60, category_id: o.cat_food_restaurant }, { amount: 30, category_id: o.cat_food_groceries }] })).status).toBe(200);
   // Giroconti: 300 al conto deposito, poi 200 dal deposito al broker; uno fra conti normali (non conta).
@@ -48,15 +51,15 @@ describe('ripartizione del reddito (9 dic 2026)', () => {
     const v = await same(c, '/stats/income?from=2025-12-01&to=2026-02-01&today=2026-12-09');
     expect(v.saved_plan).toBe(false);
     expect(v.months.map((m: any) => m.month)).toEqual(['2025-12', '2026-01']);
-    expect(v.total.income).toBe(8_000_000);
+    expect(v.total.income).toBe(8_015_000);
     expect(v.total.income_out).toHaveLength(1); // i rimborsi
     const g = Object.fromEntries(v.total.groups.map((x: any) => [x.id, x]));
     expect(g.home.amount).toBe(2_200_000);
     expect(g.food.amount).toBe(730_000); // 2 × 350 + la parte divisa da 30
-    expect(g.fun.amount).toBe(60_000);
-    expect(g.save.amount).toBe(100_000); // 300 versati − 200 passati al broker
+    expect(g.fun.amount).toBe(100_000); // la cena divisa (60) e la spesa dal deposito (40)
+    expect(g.save.amount).toBe(75_000); // 300 versati − 200 passati al broker + 15 di interessi − 40 spesi da lì
     expect(g.inv.amount).toBe(1_200_000); // 2 × 500 dalla categoria + 200 dal deposito
-    expect(v.total.saved).toBe(1_300_000);
+    expect(v.total.saved).toBe(1_275_000);
     // Periodo in corso: la stessa risposta, fino a oggi compreso.
     await same(c, '/stats/income?from=2026-01-01&to=2026-02-01&today=2026-01-27');
     await same(c, '/stats/income?from=2025-12-15&to=2026-12-10&today=2026-12-09');
@@ -85,10 +88,10 @@ describe('ripartizione del reddito (9 dic 2026)', () => {
     expect(after.saved_plan).toBe(true);
     expect(after.plan_newer).toBe(true);
     const g = Object.fromEntries(after.total.groups.map((x: any) => [x.id, x]));
-    expect(g.home.target).toBe(1_200_000);
+    expect(g.home.target).toBe(1_204_500); // 30% di 4.015 € (stipendio e interessi)
     expect(g.ess.amount).toBe(60_000); // la cena ora è negli essenziali
     expect(g.inv.amount).toBe(500_000); // il broker non è più scelto: il giroconto dal deposito è un prelievo
-    expect(g.save.amount).toBe(100_000);
+    expect(g.save.amount).toBe(75_000);
     // Le altre statistiche e il budget non dipendono dal piano.
     expect((await c.get('/api/stats?from=2026-01-01&to=2026-02-01')).json).toEqual(statsBefore);
     expect((await c.get('/api/budgets?month=2026-01&today=2026-12-09')).json).toEqual(budgetsBefore);

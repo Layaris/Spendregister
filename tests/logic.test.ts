@@ -1419,6 +1419,13 @@ describe('ripartizione del reddito (9 dic 2026)', async () => {
     const interest = run('2026-11-01', '2026-12-01', '2026-12-09', [...base, row('2026-11', 'cat_income_salary~u', 20 * E, 'income', { account_id: 'save' })]).total;
     expect(interest.income).toBe(1020 * E);
     expect(line(interest, 'save')).toMatchObject({ amount: 20 * E, alloc: { income_in: 20 * E } });
+    // Un rimborso arrivato sul deposito (fuori dal reddito) e poi speso da lì: la quota resta a zero, non sotto.
+    const refund = run('2026-11-01', '2026-12-01', '2026-12-09', [...base, row('2026-11', 'cat_income_refund~u', 100 * E, 'income', { account_id: 'save' }),
+      row('2026-11', 'cat_shopping~u', -60 * E, 'expense', { account_id: 'save' }), row('2026-11', 'cat_fin_atm~u', -40 * E, 'expense', { account_id: 'save' }),
+      row('2026-11', 'cat_invest~u', -999 * E, 'expense', { account_id: 'save' })]).total;
+    expect(refund.income).toBe(1000 * E);
+    expect(line(refund, 'save').amount).toBe(0);
+    expect(refund.unassigned).toBe(940 * E);
     // Millesimi: i mesi si sommano esattamente al totale.
     const rows = [row('2026-10', 'cat_income_salary~u', 1000 * E + 4, 'income'), row('2026-11', 'cat_income_salary~u', 1000 * E + 4, 'income'),
       row('2026-10', 'cat_shopping~u', -1004), row('2026-11', 'cat_shopping~u', -1004)];

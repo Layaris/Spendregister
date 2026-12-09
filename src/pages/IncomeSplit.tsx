@@ -147,7 +147,7 @@ function IncomeBody({ v, title, today, onOpen }: { v: IncomeView; title: string;
           <button className="btn small" onClick={() => go('/statistiche/piano-reddito?tab=cat')}>Associa</button>
         </div>
       )}
-      <BlockHead title="Da mettere via" pct={pctOf(s.groups, ['save', 'inv'])} spent={s.saved} target={s.base_ok ? targetOf(s.groups, ['save', 'inv']) : null} open={s.open} alloc unset={!awayConfigured(s)}
+      <BlockHead title="Da mettere via" pct={awayConfigured(s) ? pctOf(s.groups.filter((l) => !isUnset(l)), ['save', 'inv']) : pctOf(s.groups, ['save', 'inv'])} spent={s.saved} target={s.base_ok ? targetOf(s.groups, ['save', 'inv']) : null} open={s.open} alloc unset={!awayConfigured(s)}
         note={awayConfigured(s) ? s.groups.filter(isUnset).map((l) => `${G[l.id].name} da configurare: fuori dal subtotale`).join(' · ') : undefined} />
       <div className="list">{(['save', 'inv'] as AllocId[]).map((id) => <AllocRow key={id} l={s.groups.find((x) => x.id === id)!} s={s} onOpen={onOpen} />)}</div>
       {(moved > 0 || movedBack > 0) && (
