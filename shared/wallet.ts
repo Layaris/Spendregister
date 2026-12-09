@@ -2,6 +2,7 @@
 // Qui solo la parte pura: categoria di Ledgy suggerita per ogni categoria di Wallet e movimento convertito.
 import { categoryFromKeywords } from './keywords';
 import { toMilli } from './money';
+import { stripMarks } from './text';
 
 export interface WalletAmount { value: number; currencyCode: string }
 export interface WalletCategory {
@@ -38,7 +39,7 @@ export interface WalletRecord {
   transfer?: { transferId?: string; type?: string } | null;
 }
 
-const norm = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').trim();
+const norm = (s: string) => stripMarks(s).toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').trim();
 
 /**
  * Categorie predefinite di Wallet (inglese e italiano) → categorie di Ledgy, in ordine di preferenza:

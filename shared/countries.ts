@@ -10,6 +10,7 @@
 // Gli acquisti online fatti sul posto (Tokopedia a Bali, Amazon a Dubai) restano del paese in cui eri.
 // Stesso codice sul server (worker/stats.ts, worker/transactions.ts) e nella copia sul telefono (shared/local.ts).
 
+import { stripMarks } from './text';
 import { dayNumber, shiftDay } from './time';
 import { subscriptionMatcher } from './recurring';
 
@@ -106,7 +107,7 @@ const PLACES: Record<string, string> = {
   ibiza: 'ES', lisbona: 'PT', lisbon: 'PT', amsterdam: 'NL', vienna: 'AT', atene: 'GR', zurigo: 'CH', ginevra: 'CH',
   'new york': 'US', 'los angeles': 'US', 'san francisco': 'US', miami: 'US', 'las vegas': 'US', hawaii: 'US',
 };
-const placeWords = (s: string) => ` ${s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[^a-z0-9]+/g, ' ').trim()} `;
+const placeWords = (s: string) => ` ${stripMarks(s.toLowerCase()).replace(/[^a-z0-9]+/g, ' ').trim()} `;
 const PLACE_KEYS = Object.entries(PLACES).map(([k, code]) => [placeWords(k), code] as const);
 const COUNTRY_KEYS = Object.entries(DEFS).filter(([code]) => code !== 'EU').map(([code, d]) => [placeWords(d[0]), code] as const);
 

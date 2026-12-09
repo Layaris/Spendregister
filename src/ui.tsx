@@ -4,6 +4,7 @@ import { Icon } from './icons';
 import { back } from './router';
 import { useApi, useStore } from './store';
 import { displayCurrency, formatMoney, missingExchangeRate, movementAmount } from './util';
+import { stripMarks } from '../shared/text';
 
 const foodIcons = new Map([['cat_food_groceries', 'basket'], ['cat_food_bar', 'coffee']]);
 
@@ -119,7 +120,7 @@ export function CategorySheet({ value, kind, onPick, onClose }: { value: string 
   const [adding, setAdding] = useState<string | null>(null); // id del gruppo, oppure 'root' per un gruppo nuovo
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const norm = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const norm = (s: string) => stripMarks(s).toLowerCase();
   const match = (s: string) => !q || norm(s).includes(norm(q));
   const groups = store.categories.filter((c) => !c.parent_id && (kind === 'all' || c.kind === kind));
   const creating = useRef(false);

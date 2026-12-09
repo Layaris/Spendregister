@@ -31,3 +31,6 @@ export function stringList(s: string | null | undefined): string[] {
   if (!s) return [];
   try { const v = JSON.parse(s); return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
 }
+
+/** Senza accenti e altri segni sopra o sotto le lettere («Caffè» → «Caffe»), per confrontare nomi scritti in modi diversi. */
+export const stripMarks = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '');
