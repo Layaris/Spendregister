@@ -1061,3 +1061,113 @@ describe('copia sul telefono: stessi controlli del server (U19, U09)', () => {
     expect(db.get(path)).toBeUndefined();
   });
 });
+
+describe('audit Fable medio del 9 dic 2026', () => {
+  // F1: una data dopo «Rif.» («Rif. operazione del 09-12-2026») diventava il riferimento della banca: il secondo
+  // pagamento uguale dello stesso giorno era scartato come reinvio.
+  it.each([
+    ['data italiana', 'Pagamento di 3,00 EUR presso BAR SPORT. Rif. operazione del 09-12-2026', null],
+    ['data ISO', 'Payment of 3.00 EUR at BAR SPORT. Ref date 2026-12-09', null],
+    ['data e poi il codice vero', 'Pagamento di 3,00 EUR. Rif. del 09-12-2026 RRN 805300192745', '805300192745'],
+    ['controllo: codice con trattini', 'Payment of 80.00 EUR. Ref: AB-123456-7', 'AB-123456-7'],
+  ])('F1 riferimento della banca: %s', async (_n, text, want) => {
+    const { bankReference } = await import('../shared/dedupe');
+    expect(bankReference(text)).toBe(want);
+  });
+
+  // F4: il segno si decideva prima dell'arrotondamento: «−0,00 €» e «+0 Rp» per importi che a video sono zero.
+  it.each([
+    [-4, 'EUR', false, '0,00 €'],
+    [-400, 'IDR', false, '0 Rp'],
+    [4, 'EUR', true, '0,00 €'],
+    [-5, 'EUR', false, '−0,01 €'],
+  ])('F4 formatMoney(%i %s) senza segno sullo zero', (milli, cur, sign, want) => {
+    expect(formatMoney(milli, cur, { sign })).toBe(want);
+  });
+
+  const read = (t: string) => { const p = parseGeneric(t); return p && [p.direction, p.amount, p.currency, p.merchant]; };
+  it.each([
+    // F6: «pakai/menggunakan <mezzo>» e «sul conto» restavano nel nome del negozio.
+    ['F6 pakai', 'Kamu berhasil bayar Rp25.000 ke Warung Bu Made pakai GoPay', ['expense', 25000, 'IDR', 'Warung Bu Made']],
+    ['F6 menggunakan', 'Pembayaran Rp 32.000 di KOPI KENANGAN menggunakan Kartu Debit', ['expense', 32000, 'IDR', 'KOPI KENANGAN']],
+    ['F6 sul conto', 'Addebito di 9,99 € da SPOTIFY AB sul conto *9012', ['expense', 9.99, 'EUR', 'SPOTIFY AB']],
+    ['F6 controllo: «sul» nel nome', 'Pagamento di 20,00 EUR presso BAR SUL MARE', ['expense', 20, 'EUR', 'BAR SUL MARE']],
+    ['F6 tgl', 'm-BCA: Transaksi Debit Rp 150.000,00 di ALFAMART tgl 09/12', ['expense', 150000, 'IDR', 'ALFAMART']],
+    // F12: il punto dentro il nome non lo taglia; il circuito della carta non è il negozio (Google Wallet).
+    ['F12 punto nel nome', 'Hai pagato 9,99 € a Netflix.com', ['expense', 9.99, 'EUR', 'Netflix.com']],
+    ['F12 punto e barra', 'Purchase of USD 12.34 at APPLE.COM/BILL. Thank you', ['expense', 12.34, 'USD', 'APPLE.COM/BILL']],
+    ['F12 Google Wallet', 'Esselunga\n€ 23,40 con Visa ••1234', ['expense', 23.4, 'EUR', 'Esselunga']],
+    // F16: le ultime cifre della carta seguite da «Rp» non sono l'importo; la data in fondo non è il nome.
+    ['F16 carta prima dell’importo', 'BCA: Trx Kartu Debit 6019****1234 Rp500.000,00 di TOKO BUKU GRAMEDIA 09/12/26 14:32', ['expense', 500000, 'IDR', 'TOKO BUKU GRAMEDIA']],
+    ['F16 «in data»', 'Spesa con carta ****1234 di EUR 42,10 presso AMAZON MKTP IT in data 09/12/2026', ['expense', 42.1, 'EUR', 'AMAZON MKTP IT']],
+    ['F16 controllo: valuta dopo il numero', 'You spent 150,000 IDR at Circle K', ['expense', 150000, 'IDR', 'Circle K']],
+    // F17: altre preposizioni italiane e indonesiane; «sent you» è un'entrata.
+    ['F17 c/o', 'Pagamento POS di € 18,50 c/o TRATTORIA DA MARIO il 09/12 alle 13:05', ['expense', 18.5, 'EUR', 'TRATTORIA DA MARIO']],
+    ['F17 a favore di', 'Addebito SDD di 29,99 EUR a favore di FASTWEB SPA', ['expense', 29.99, 'EUR', 'FASTWEB SPA']],
+    ['F17 verso', 'Bonifico in uscita di 350,00 € verso Luca Bianchi', ['expense', 350, 'EUR', 'Luca Bianchi']],
+    ['F17 a/n', 'Transfer ke BCA 1234567890 a/n MADE SURYA sebesar Rp 1.000.000 berhasil', ['expense', 1000000, 'IDR', 'MADE SURYA']],
+    ['F17 A/c', '₹499 debited from A/c XX1234 to ZOMATO on 09-12-26. UPI Ref 434512345678', ['expense', 499, 'INR', 'ZOMATO']],
+    ['F17 credited', 'Refund of Rp 150.000 from Tokopedia has been credited', ['income', 150000, 'IDR', 'Tokopedia']],
+    ['F17 sent you', 'Marco sent you €35.00', ['income', 35, 'EUR', 'Marco']],
+    // F7: «kepada» (a, in indonesiano) non era una preposizione.
+    ['F7 kepada', 'Pembayaran QRIS sebesar Rp15.000 kepada BAKSO PAK DE berhasil', ['expense', 15000, 'IDR', 'BAKSO PAK DE']],
+    // F8: nei bonifici il nome è dopo «a.n.» (atas nama), non il numero del conto.
+    ['F8 a.n.', 'Transfer keluar Rp 500.000 ke rekening 1234567890 a.n. KADEK SUARTA berhasil', ['expense', 500000, 'IDR', 'KADEK SUARTA']],
+    // F9: «A transaction of SGD 5.60 …» non è il negozio: vale «at 7-ELEVEN».
+    ['F9 a transaction of', 'DBS: A transaction of SGD 5.60 was made with your DBS card ending 7788 on 09 Dec at 7-ELEVEN.', ['expense', 5.6, 'SGD', '7-ELEVEN']],
+    // F10: un cashback che cita l'acquisto («dari transaksi di …») è un'entrata.
+    ['F10 cashback da un acquisto', 'Cashback Rp 5.000 dari transaksi di Indomaret', ['income', 5000, 'IDR', 'Indomaret']],
+    ['F10 cashback con l’importo dell’acquisto', 'Cashback Rp 2.500 dari pembayaran Rp 50.000 di Alfamart', ['income', 2500, 'IDR', 'Alfamart']],
+    // F19: entrate lette come spese.
+    ['F19 bonifico in entrata', 'Bonifico in entrata di 800,00 EUR da ACME SRL', ['income', 800, 'EUR', 'ACME SRL']],
+    ['F19 pengembalian dana', 'Pengembalian dana Rp 89.000 dari Shopee berhasil', ['income', 89000, 'IDR', 'Shopee']],
+    ['F19 gaji dikreditkan', 'Gaji bulan Desember Rp 12.000.000 telah dikreditkan', ['income', 12000000, 'IDR', null]],
+    ['F19 nome prima dei due punti', 'Pagamento ricevuto da Mario: 30,00 €', ['income', 30, 'EUR', 'Mario']],
+    // F20: notifiche in cinese di WeChat e Alipay: «￥» a tutta larghezza, yuan senza altre parole, «收入», «给».
+    ['F20 ￥ di WeChat', '微信支付\n支付成功：￥28.00，商户：瑞幸咖啡', ['expense', 28, 'CNY', '瑞幸咖啡']],
+    ['F20 给', '支付宝：你已成功付款128.00元给星巴克', ['expense', 128, 'CNY', '星巴克']],
+    // F21: «from your card … at X»: il negozio è dopo «at».
+    ['F21 your card', 'ADCB: AED 60.00 was debited from your card XXX1234 at ENOC 1055. Avl. Bal. AED 2,113.90', ['expense', 60, 'AED', 'ENOC 1055']],
+    // F18: parole che non sono il negozio.
+    ['F18 «di cui»', 'Hai pagato 12,00 € (di cui 2,00 € di mancia) presso Ristorante Roma', ['expense', 12, 'EUR', 'Ristorante Roma']],
+    ['F18 saldo in fondo', 'Pembayaran Rp 35.000 berhasil. Saldo: Rp 1.215.000', ['expense', 35000, 'IDR', null]],
+    ['F18 «al»', 'Speso 5 euro al Bar Italia', ['expense', 5, 'EUR', 'Bar Italia']],
+    ['F10 controllo: cashback dentro un pagamento', 'Card payment 12.00 USD at Shop\nCashback: $0.04', ['expense', 12, 'USD', 'Shop']],
+  ])('lettura generica: %s', (_n, text, want) => {
+    expect(read(text)).toEqual(want);
+  });
+
+  it.each([
+    ['yuan dal testo cinese', '退款成功：¥45.00已退回你的零钱', ['income', 45, 'CNY']],
+    ['收入 è un’entrata', '您尾号8899的储蓄卡12月9日收入人民币5,000.00元，余额6,024.55元。', ['income', 5000, 'CNY']],
+    ['controllo: yen in giapponese', 'お支払い ¥1,200 ファミリーマート', ['expense', 1200, 'JPY']],
+  ])('F20 verso e valuta in cinese: %s', (_n, text, want) => {
+    expect(read(text)?.slice(0, 3)).toEqual(want);
+  });
+
+  // F11: promemoria e pubblicità con un importo non sono pagamenti.
+  it.each([
+    ['bolletta in scadenza', 'Tagihan kartu kredit Anda Rp 3.450.000 jatuh tempo 15/12/2026'],
+    ['saldo basso', 'Your GoPay balance is low: Rp 12.000'],
+    ['pubblicità', 'Promo! Diskon 50% hingga Rp 30.000 di GoFood'],
+  ])('F11 non è un pagamento: %s', (_n, text) => {
+    expect(parseGeneric(text)).toBeNull();
+  });
+  // F15: un numero lunghissimo dopo la valuta diventava un movimento da centomila miliardi e rovinava i totali.
+  it('F15 un importo oltre il massimo non è un pagamento', async () => {
+    const { parseNotification } = await import('../shared/notification');
+    expect(parseNotification({ text: 'Pagamento di 99999999999999 EUR presso BAR' }, [])).toBeNull();
+    expect(parseNotification({ text: 'Pagamento di 9.999.999,00 EUR presso BAR' }, [])?.amount).toBe(9999999);
+  });
+  // La data in fondo al nome si cercava con due letture degli spazi di fila: con migliaia di spazi nel testo (il file
+  // della coda del comando, caso 188) una sola notifica teneva occupato il server per dieci secondi.
+  it('migliaia di spazi dopo il negozio non rallentano la lettura', async () => {
+    const { parseNotification } = await import('../shared/notification');
+    const t = performance.now();
+    expect(parseNotification({ text: `Paid 5.00 USD at Negozio 7${' '.repeat(6000)}.` }, [])?.merchant).toBe('Negozio 7');
+    expect(performance.now() - t).toBeLessThan(2000);
+  });
+  it('F11 controllo: una bolletta pagata resta un pagamento', () => {
+    expect(read('Pembayaran tagihan Rp 3.450.000 ke PLN berhasil')).toEqual(['expense', 3450000, 'IDR', 'PLN']);
+  });
+});

@@ -9,7 +9,7 @@ import { outboxOwner } from '../outbox';
 import { confirmTx } from '../optimistic';
 import { ThemePicker } from '../ThemePicker';
 import { CategoryIcon, RowIcon, TxRow } from '../ui';
-import { eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, movementAmount, readStored } from '../util';
+import { eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, movementAmount, readStored, countOf, svgPath } from '../util';
 import { BudgetBar, budgetTone, type BudgetView } from './Budget';
 import { SuggestionCard, useRecurring } from './Recurring';
 
@@ -149,7 +149,7 @@ export function Home() {
   const [prevShort, prevWord] = spec.kind === 'month' ? ['sul mese prima', 'allo stesso periodo del mese prima']
     : spec.kind === 'year' ? ['sull’anno prima', 'all’anno prima'] : ['sul periodo prima', 'al periodo precedente della stessa durata'];
   const sub = !s || spec.kind === 'day' ? '' : today < period.from ? 'Deve ancora iniziare'
-    : spec.kind === 'ytd' ? `${s.days.elapsed} giorni` : ongoing ? (daysLeft === 1 ? 'Ultimo giorno' : `Mancano ${daysLeft} giorni`) : `${s.days.total} giorni · concluso`;
+    : spec.kind === 'ytd' ? countOf(s.days.elapsed, 'giorno', 'giorni') : ongoing ? (daysLeft === 1 ? 'Ultimo giorno' : `Mancano ${daysLeft} giorni`) : `${countOf(s.days.total, 'giorno', 'giorni')} · concluso`;
   // Nome concreto del periodo (la scheda sotto dice già "questo mese").
   const year = Number(period.from.slice(0, 4));
   const title = spec.kind === 'month' ? monthPeriod(spec.offset).label : spec.kind === 'year' ? String(year) : spec.kind === 'ytd' ? `Da inizio ${year}` : period.label;
@@ -310,7 +310,7 @@ export function Home() {
             <div className="frow"><Icon name="income" size={21} /><span>Entrate previste</span><b className="num money pos" style={{ fontSize: fitSize(eur(f.expected_income), 16) }}>{eur(f.expected_income)}</b></div>
             <div className="frow"><Icon name="growth" size={21} /><b style={{ fontSize: 15 }}>Saldo a fine mese</b><b className={`num money ${end < 0 ? 'neg' : ''}`} style={{ fontSize: fitSize(eur(end), 16) }}>{eur(end)}</b></div>
           </div>
-          <span className="muted" style={{ fontSize: 12.5 }}>Dalla media degli ultimi {f.months} mesi · finora <span className="money">{eur(f.spent)}</span> di spese e <span className="money">{eur(f.income)}</span> di entrate</span>
+          <span className="muted" style={{ fontSize: 12.5 }}>{f.months === 1 ? 'Dalla media dell’ultimo mese' : `Dalla media degli ultimi ${f.months} mesi`} · finora <span className="money">{eur(f.spent)}</span> di spese e <span className="money">{eur(f.income)}</span> di entrate</span>
         </section>
       );
     })() : null,
@@ -582,7 +582,7 @@ function BalanceCard({ series, total }: { series: Array<{ day: string; balance: 
     const max = Math.max(...values);
     const span = max - min || 1;
     const pts = series.map((p, i) => [(i / (series.length - 1)) * (w - 10) + 4, h - 6 - ((p.balance - min) / span) * (h - 16)]);
-    const line = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
+    const line = svgPath(pts);
     const end = pts[pts.length - 1];
     chart = (
       <svg viewBox={`0 0 ${w} ${h}`} width="100%" height={h} role="img" aria-label="Andamento del saldo negli ultimi 30 giorni" preserveAspectRatio="none" style={{ display: 'block' }}>

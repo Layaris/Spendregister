@@ -7,7 +7,7 @@ import { everyLabel, FREQUENCIES, nextDate, subscriptionMatcher, type Subscripti
 import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
-import { CategoryIcon, CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
+import { AccountOptions, CategoryIcon, CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
 import { draftUnit, eur, fitSize, formatDayShort, formatMoney, localDay, unitToEur } from '../util';
 
 type Period = 'week' | 'month' | 'year';
@@ -296,7 +296,6 @@ function AddRecurring({ onDone }: { onDone: () => void }) {
 
 /** Come si paga una ricorrente: scelta del pannello, uguale nel dettaglio e nell'aggiunta a mano. */
 export function PayModeChoice({ auto, onChange, account, onAccount }: { auto: boolean; onChange: (auto: boolean) => void; account: string | null; onAccount: (id: string | null) => void }) {
-  const store = useStore();
   return (
     <div className="stack" style={{ gap: 6 }}>
       <span className="label">Come la paghi?</span>
@@ -312,7 +311,7 @@ export function PayModeChoice({ auto, onChange, account, onAccount }: { auto: bo
         <label className="field"><span>Conto da cui esce</span>
           <select className="input" value={account ?? ''} onChange={(e) => onAccount(e.target.value || null)}>
             <option value="">Conto principale</option>
-            {store.accounts.map((a) => <option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}
+            <AccountOptions />
           </select>
         </label>
       )}

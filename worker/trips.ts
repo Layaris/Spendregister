@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { createOnce } from './catalog';
 import { bad, body, fxMissingSql, newId, notFound, uid, type AppEnv } from './lib';
 import { isCountryCode } from '../shared/countries';
-import { daysBetween, isDay, shiftDay } from '../shared/time';
+import { daysBetween, historyDays, isDay, shiftDay } from '../shared/time';
 
 export const tripsApi = new Hono<AppEnv>();
 
@@ -74,7 +74,7 @@ tripsApi.get('/:id', async (c) => {
   const days = daysBetween(trip.start_date, trip.end_date) + 1;
   // "Normale": la spesa media al giorno nei 90 giorni prima del viaggio, senza i movimenti di questo viaggio.
   const before = shiftDay(trip.start_date, -90);
-  const [tot, byCat, byCur, normal, dups] = await Promise.all([
+  const [tot, byCat, byCur, normal, dups, first] = await Promise.all([
     db.prepare(`SELECT COUNT(*) AS count, COALESCE(-SUM(CASE WHEN t.type = 'expense' THEN t.amount_eur END), 0) AS spent,
         COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount_eur END), 0) AS income FROM transactions t WHERE ${where}`).bind(id, u).first<{ count: number; spent: number; income: number }>(),
     db.prepare(`SELECT t.category_id, -SUM(t.amount_eur) AS total, COUNT(*) AS count FROM transactions t WHERE ${where} AND t.type = 'expense'
@@ -87,11 +87,15 @@ tripsApi.get('/:id', async (c) => {
         AND t.occurred_at >= ?3 AND t.occurred_at < ?4 AND NOT ${IN_TRIP}`).bind(id, u, before, trip.start_date).first<{ spent: number }>(),
     // Possibili doppioni nelle date del viaggio: esclusi dai totali, ma l'elenco li mostra (caso 133).
     db.prepare(`SELECT COUNT(*) AS n FROM transactions t WHERE t.user_id = ?2 AND t.deleted_at IS NULL AND t.duplicate_of IS NOT NULL AND ${IN_TRIP}`).bind(id, u).first<{ n: number }>(),
+    // Primo movimento del bilancio: la media «normale» si fa sui giorni di storico che ci sono davvero, non sempre su 90
+    // (con un bilancio cominciato da poco i giorni normali sembravano costare una frazione del vero).
+    db.prepare(`SELECT t.occurred_at AS first FROM transactions t WHERE ${BASE} ORDER BY t.occurred_at LIMIT 1`).bind(id, u).first<{ first: string | null }>(),
   ]);
+  const normalDays = historyDays(first?.first, trip.start_date, 90);
   const spent = tot?.spent ?? 0;
   return c.json({
     ...trip, days, count: tot?.count ?? 0, spent, income: tot?.income ?? 0, per_day: Math.round(spent / days),
-    normal_per_day: normal?.spent ? Math.round(normal.spent / 90) : null,
+    normal_per_day: normal?.spent && normalDays ? Math.round(normal.spent / normalDays) : null,
     by_category: byCat.results, by_currency: byCur.results, duplicates: dups?.n ?? 0, missing: byCur.results.reduce((a, r) => a + r.missing, 0),
   });
 });

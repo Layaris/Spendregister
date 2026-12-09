@@ -8,7 +8,7 @@ import { confirmTx, deleteTx, editTx } from '../optimistic';
 import { back } from '../router';
 import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
-import { CategoryIcon, CategorySelect, CategorySheet, ErrorBox, Loading, RowIcon, TopBar, type CardInfo } from '../ui';
+import { CategoryIcon, CategorySelect, CategorySheet, ErrorBox, Loading, RowIcon, TopBar, type CardInfo, AccountOptions } from '../ui';
 import { parseTypedAmount } from '../../shared/money';
 import { detailForm } from '../txForm';
 import { movedOccurredAt } from '../../shared/time';
@@ -171,9 +171,9 @@ export function TxDetail({ id }: { id: string }) {
 
       {suggest && (
         <section className="card" style={{ boxShadow: 'inset 0 0 0 1.5px var(--accent-soft)' }}>
-          <span>Metto <b>{store.catName(suggest.category)}</b> anche alle altre {suggest.others} {suggest.others === 1 ? 'spesa' : 'spese'} di <b>{suggest.merchant}</b>?</span>
+          <span>Metto <b>{store.catName(suggest.category)}</b> anche {suggest.others === 1 ? 'all’altra spesa' : `alle altre ${suggest.others} spese`} di <b>{suggest.merchant}</b>?</span>
           <div className="row" style={{ gap: 8 }}>
-            <button className="btn primary grow" onClick={applyAll}>Sì, a tutte</button>
+            <button className="btn primary grow" onClick={applyAll}>{suggest.others === 1 ? 'Sì, anche a quella' : 'Sì, a tutte'}</button>
             <button className="btn grow" onClick={() => setSuggest(null)}>No, solo questa</button>
           </div>
         </section>
@@ -259,7 +259,7 @@ export function TxDetail({ id }: { id: string }) {
           <Icon name="next" size={18} />
           <select className="overlay" aria-label="Conto" value={t.account_id ?? ''} onChange={(e) => save({ account_id: e.target.value || null }, 'Conto salvato')}>
             <option value="">Nessuno</option>
-            {store.accounts.map((a) => <option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}
+            <AccountOptions />
           </select>
         </label>
         <label className="lrow">

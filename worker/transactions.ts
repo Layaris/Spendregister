@@ -13,6 +13,7 @@ import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type 
 import { getEurRate } from './fx';
 import { civilToday, DEFAULT_TIMEZONE, isDay, isInstant, normalizePostedAt } from '../shared/time';
 import { fxFeeEstimate, learnSource, type CardFx } from './cards';
+import { MAX_AMOUNT } from '../shared/money';
 import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, placeholders, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
 import { seedCategory } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
@@ -501,8 +502,6 @@ interface TxInput {
   client_id?: string;
 }
 
-/** Importo massimo di un movimento, come il saldo dei conti: oltre, i millesimi non stanno più in un intero di SQLite. */
-const MAX_AMOUNT = 1e13;
 
 /**
  * Importo scritto dal browser, in unità della valuta: solo un numero vero, finito, non zero e sotto il tetto (U18).

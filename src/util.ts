@@ -1,3 +1,4 @@
+import { daysBetween } from '../shared/time';
 import { formatMoney as formatMoneyRaw, formatMovementAmount, missingExchangeRate, type MovementAmount } from '../shared/money';
 
 export { missingExchangeRate };
@@ -77,7 +78,7 @@ export function relativeTime(iso: string | null): string {
   if (min < 1) return 'adesso';
   if (min < 60) return `${min} min fa`;
   const h = Math.round(min / 60);
-  if (h < 48) return `${h} ore fa`;
+  if (h < 48) return h === 1 ? '1 ora fa' : `${h} ore fa`;
   return `${Math.round(h / 24)} giorni fa`;
 }
 
@@ -175,4 +176,20 @@ export function bucketize<T extends { day: string }, K extends keyof T & string>
     if (b) for (const k of keys) b[k] += Number(r[k]) || 0;
   }
   return { unit, buckets: [...out.entries()].map(([k, v]) => ({ key: k, label: labelOf(k), ...(v as Record<K, number>) })) };
+}
+
+/** Linea SVG (`d` di un `<path>`) che passa per i punti dati. */
+export const svgPath = (pts: number[][]): string => pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
+
+/** «1 movimento», «3 movimenti»: il numero con la parola al singolare o al plurale. */
+export const countOf = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * Spesa al giorno di un viaggio: a viaggio in corso conta i giorni passati fin qui, non tutti quelli previsti (al
+ * secondo giorno di dieci la media sembrava un quinto del vero).
+ */
+export function tripPerDay(t: { spent: number; days: number; start_date: string; end_date: string; per_day: number }, today = localDay()): number {
+  if (today < t.start_date || today >= t.end_date) return t.per_day;
+  const elapsed = daysBetween(t.start_date, today) + 1;
+  return Math.round(t.spent / Math.max(1, Math.min(elapsed, t.days)));
 }

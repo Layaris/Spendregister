@@ -5,13 +5,12 @@
 import { displayValue, isCurrencyCode, roundMilli } from './money';
 import { foldSearch } from './text';
 import { fxMissingRow } from './review';
-import { appLabel } from './apps';
 import { balanceRange, balanceSeries } from './balance';
-import { civilToday, daysBetween, DEFAULT_TIMEZONE, isDay, monthStart, periodForecast, previousPeriod, shiftDay, zonedIso } from './time';
-import { fxFeeEstimate, type CardFx } from './cardfx';
+import { civilToday, daysBetween, DEFAULT_TIMEZONE, historyDays, isDay, lastMonths, monthStart, periodForecast, previousPeriod, shiftDay, zonedIso } from './time';
+import { cardsView, feesView, fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
-import { budgetAlerts, findDuplicates, hideDismissed, silentDevices, type Alert } from './insights';
+import { budgetAlerts, findDuplicates, hideDismissed, monthForecast, silentDevices, type Alert } from './insights';
 import { groupOccurrences, recurringView, REPLACED_DAYS, REPLACED_NOTE, type Period } from './recurring';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -451,18 +450,7 @@ export class LocalDb {
       }
       groups.set(k, g);
     }
-    const fxBy = new Map(this.rows('card_settings').map((f) => [f.card, f as CardFx]));
-    const by = new Map<string, { card: string; fees: number; fees_n: number; cash: number; cash_n: number; fx: number; fx_pct: number | null; fx_missing: number }>();
-    for (const r of [...groups.values()].sort((a, b) => cmp(a.card, b.card) || cmp(a.currency, b.currency))) {
-      const x = by.get(r.card) ?? { card: r.card, fees: 0, fees_n: 0, cash: 0, cash_n: 0, fx: 0, fx_pct: null, fx_missing: 0 };
-      x.fees += r.fees; x.fees_n += r.fees_n; x.cash += r.cash; x.cash_n += r.cash_n;
-      const f = fxBy.get(r.card);
-      const est = fxFeeEstimate(f, r.currency, r.paid);
-      if (est != null) { x.fx += est; x.fx_pct = (f!.markup_bp ?? 0) / 100; x.fx_missing += r.paid_missing; }
-      by.set(r.card, x);
-    }
-    const results = [...by.values()].filter((x) => x.fees > 0 || x.cash > 0 || x.fx > 0 || x.fx_missing > 0).sort((p, q) => q.fees + q.fx - (p.fees + p.fx));
-    return { cards: results, fees: sumBy(results, (r) => r.fees), cash: sumBy(results, (r) => r.cash), fx: sumBy(results, (r) => r.fx), fx_missing: sumBy(results, (r) => r.fx_missing) };
+    return feesView([...groups.values()].sort((a, b) => cmp(a.card, b.card) || cmp(a.currency, b.currency)), this.rows('card_settings') as CardFx[]);
   }
 
   /** Movimenti, viaggi e abbonamenti per sapere dove eri dal giorno `from` a `to` (worker/places.ts, loadPlaces). */
@@ -502,8 +490,7 @@ export class LocalDb {
   months(q: Record<string, string>, utcToday: string) {
     const today = isDay(q.today) ? q.today : utcToday;
     const n = Math.min(Math.max(Math.floor(Number(q.months)) || 6, 2), 12);
-    const [y, m] = today.split('-').map(Number);
-    const months = Array.from({ length: n }, (_, i) => new Date(Date.UTC(y, m - 1 - (n - 1 - i), 1)).toISOString().slice(0, 7));
+    const months = lastMonths(today, n);
     const parentOf = this.parentOf();
     const grouped = new Map<string, { m: string; category_id: string | null; total: number }>();
     for (const t of this.period(`${months[0]}-01`, plusDay(today))) {
@@ -609,28 +596,7 @@ export class LocalDb {
       }
       const past = [...pastG.values()].sort((a, b) => cmp(a.m, b.m) || cmp(a.type, b.type) || cmpNull(a.category_id, b.category_id));
       const nowRows = [...nowG.values()].sort((a, b) => cmp(a.type, b.type) || cmpNull(a.category_id, b.category_id));
-      const months = new Set(past.map((r) => r.m)).size;
-      if (months >= 2) {
-        const avg = new Map<string, number>();
-        let avgIncome = 0;
-        for (const r of past) {
-          if (r.type === 'income') avgIncome += r.total / months;
-          else avg.set(r.category_id ?? '', (avg.get(r.category_id ?? '') ?? 0) - r.total / months);
-        }
-        const spentNow = new Map<string, number>();
-        let incomeNow = 0;
-        for (const r of nowRows) {
-          if (r.type === 'income') incomeNow += r.total;
-          else spentNow.set(r.category_id ?? '', (spentNow.get(r.category_id ?? '') ?? 0) - r.total);
-        }
-        let expected = 0;
-        let spent = 0;
-        for (const k of new Set([...avg.keys(), ...spentNow.keys()])) {
-          expected += Math.max(avg.get(k) ?? 0, spentNow.get(k) ?? 0);
-          spent += spentNow.get(k) ?? 0;
-        }
-        out.forecast = { months, spent: Math.round(spent), expected_spend: Math.round(expected), income: Math.round(incomeNow), expected_income: Math.round(Math.max(avgIncome, incomeNow)) };
-      } else out.forecast = { months, spent: null };
+      out.forecast = monthForecast(past, nowRows);
     }
     if (features.weekly_summary) {
       const week = this.period(shiftDay(today, -6), plusDay(today)).filter((t) => L(t) && t.type === 'expense');
@@ -672,23 +638,16 @@ export class LocalDb {
   // ---- /cards (worker/cards.ts) ----
   cards(now: Date, monthParam?: string) {
     const month = /^\d{4}-\d{2}$/.test(monthParam ?? '') ? monthParam! : zonedIso(now, this.extras.settings.timezone ?? DEFAULT_TIMEZONE).slice(0, 7);
-    const map = new Map<string, { name: string; count: number; month_spent: number; sources: string[] }>();
-    const get = (name: string) => {
-      if (!map.has(name)) map.set(name, { name, count: 0, month_spent: 0, sources: [] });
-      return map.get(name)!;
-    };
+    const used = new Map<string, { name: string; count: number; month_spent: number }>();
     for (const t of this.txs()) {
       if (!live(t) || t.card == null || t.card === '') continue;
-      const x = get(t.card);
+      const x = used.get(t.card) ?? { name: t.card, count: 0, month_spent: 0 };
+      used.set(t.card, x);
       if (t.type !== 'expense') continue;
       x.count += 1;
       if (t.amount_eur < 0 && t.occurred_at.slice(0, 7) === month) x.month_spent += -t.amount_eur;
     }
-    const add = (name: string, key: string) => { const x = get(name); const label = appLabel(key) ?? key; if (!x.sources.includes(label)) x.sources.push(label); };
-    for (const s of this.extras.card_sources ?? []) if (s.card) add(s.card, s.key);
-    for (const p of this.extras.parsers ?? []) add(p.name, p.app.toLowerCase());
-    const fx = new Map(this.rows('card_settings').map((f) => [f.card, f]));
-    return { items: [...map.values()].map((x) => ({ ...x, fx: fx.get(x.name) ?? null })).sort((a, b) => b.month_spent - a.month_spent || b.count - a.count || a.name.localeCompare(b.name)) };
+    return cardsView([...used.values()], (this.extras.card_sources ?? []).filter((s) => s.card), this.extras.parsers ?? [], this.rows('card_settings') as CardFx[]);
   }
 
   // ---- /trips/:id (worker/trips.ts) ----
@@ -702,6 +661,7 @@ export class LocalDb {
     const exp = rows.filter((t) => t.type === 'expense');
     const days = daysBetween(trip.start_date, trip.end_date) + 1;
     const before = shiftDay(trip.start_date, -90);
+    const normalDays = historyDays(all.filter(live).reduce<string | null>((a, t) => (a == null || t.occurred_at < a ? t.occurred_at : a), null), trip.start_date, 90);
     const spent = -sumBy(exp, (t) => t.amount_eur) || 0;
     const normal = -sumBy(all.filter((t) => live(t) && t.type === 'expense' && t.occurred_at >= before && t.occurred_at < trip.start_date && !inTrip(t)), (t) => t.amount_eur) || 0;
     const byCat = new Map<string | null, { category_id: string | null; total: number; count: number }>();
@@ -711,7 +671,7 @@ export class LocalDb {
     const by_currency = [...byCur.values()].sort((a, b) => b.eur - a.eur || cmp(a.currency, b.currency));
     return {
       id: trip.id, name: trip.name, place: trip.place, start_date: trip.start_date, end_date: trip.end_date, country: trip.country ?? null, days, count: rows.length, spent,
-      income: sumBy(rows.filter((t) => t.type === 'income'), (t) => t.amount_eur) || 0, per_day: Math.round(spent / days), normal_per_day: normal ? Math.round(normal / 90) : null,
+      income: sumBy(rows.filter((t) => t.type === 'income'), (t) => t.amount_eur) || 0, per_day: Math.round(spent / days), normal_per_day: normal && normalDays ? Math.round(normal / normalDays) : null,
       by_category: [...byCat.values()].sort((a, b) => b.total - a.total || cmpNull(a.category_id, b.category_id)), by_currency,
       duplicates: all.filter((t) => t.deleted_at == null && t.duplicate_of != null && inTrip(t)).length,
       missing: by_currency.reduce((a, r) => a + r.missing, 0),

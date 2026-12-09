@@ -25,3 +25,19 @@ describe('dopo «Salva» in Aggiungi (U36)', () => {
     expect(afterSave(result as never, kind)).toMatchObject(want);
   });
 });
+
+describe('audit Fable medio del 9 dic 2026', () => {
+  // F3: fra 60 e 89 minuti si leggeva «1 ore fa» (Altro › Cattura, AI, telefoni).
+  it('F3, F14 testi al singolare e media al giorno di un viaggio in corso', async () => {
+    const { relativeTime } = await import('../../src/util');
+    const ago = (min: number) => relativeTime(new Date(Date.now() - min * 60_000).toISOString());
+    expect(ago(70)).toBe('1 ora fa');
+    expect(ago(130)).toBe('2 ore fa');
+    expect(ago(60 * 24 * 2 + 5)).toBe('2 giorni fa');
+    const { countOf, tripPerDay } = await import('../../src/util');
+    // F14: a viaggio in corso la spesa al giorno si divide per i giorni passati, non per tutti quelli del viaggio.
+    const trip = { spent: 100_000, days: 10, start_date: '2026-12-08', end_date: '2026-12-17', per_day: 10_000 };
+    expect([tripPerDay(trip, '2026-12-09'), tripPerDay(trip, '2026-12-17'), tripPerDay(trip, '2026-12-20'), tripPerDay(trip, '2026-12-01')]).toEqual([50_000, 10_000, 10_000, 10_000]);
+    expect([countOf(1, 'movimento', 'movimenti'), countOf(3, 'movimento', 'movimenti')]).toEqual(['1 movimento', '3 movimenti']);
+  });
+});

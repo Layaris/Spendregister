@@ -234,8 +234,7 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
     .map((r) => lowerKey(r.merchant)));
   const seen = new Map<string, number>();
   for (const r of rows) seen.set(lowerKey(r.merchant), (seen.get(lowerKey(r.merchant)) ?? 0) + 1);
-  const suggestions = detectRecurring(rows.filter((r) => (seen.get(lowerKey(r.merchant)) ?? 0) >= 2).map((r) => ({ ...r, merchant: r.merchant })), today,
-    new Set([...known].map((k) => k)));
+  const suggestions = detectRecurring(rows.filter((r) => (seen.get(lowerKey(r.merchant)) ?? 0) >= 2), today, known);
   const confirmed = saved.filter((r) => r.status === 'confirmed').map((r) => {
     const every = r.every || 1;
     // Il conto della rata (anche «Conto principale», per quelle che registra Ledgy): un pagamento omonimo da un altro conto

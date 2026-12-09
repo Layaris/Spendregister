@@ -6,7 +6,7 @@ import { sameMerchant } from '../shared/merchants';
 import { stringList } from '../shared/text';
 import { mergeMerchants } from './merchants';
 import { civilToday, daysBetween, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
-import { bad, body, HttpError, newId, notFound, nowIso, optText, uid, type AppEnv, type Env } from './lib';
+import { bad, body, fxMissingSql, HttpError, newId, notFound, nowIso, optText, uid, type AppEnv, type Env } from './lib';
 import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, liveTx, reasonList, SOLVED_BY_CATEGORY, splitStatements } from './transactions';
 import { isCurrencyCode, roundMilli } from '../shared/money';
 
@@ -24,7 +24,7 @@ export const recurringApi = new Hono<AppEnv>();
 const PERIODS: Period[] = ['week', 'month', 'year'];
 
 const OCC = `id, source, merchant, substr(occurred_at, 1, 10) AS day, amount_eur, category_id, amount, currency, account_id, COALESCE(split_group, id) AS "group",
-  CASE WHEN fx_rate IS NULL AND currency <> 'EUR' AND amount <> 0 AND amount_eur = 0 THEN 1 ELSE 0 END AS fx_missing`;
+  CASE WHEN ${fxMissingSql()} THEN 1 ELSE 0 END AS fx_missing`;
 
 recurringApi.get('/', async (c) => {
   const db = c.env.DB;

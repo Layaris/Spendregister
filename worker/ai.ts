@@ -2,8 +2,8 @@
 // più economico) quando Gemini ha finito le richieste gratuite o non risponde. Stesso schema di PackSnap.
 // Le chiavi stanno nella tabella ai_settings dell'account: non tornano mai intere all'app; sono nel backup (scelta del
 // proprietario), così passano a un'installazione nuova.
-import { NO_CATEGORY } from '../shared/review';
 import { Hono } from 'hono';
+import { NO_CATEGORY } from '../shared/review';
 import { bad, body, HttpError, nowIso, uid, type AppEnv, type Env } from './lib';
 
 export const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];

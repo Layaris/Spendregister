@@ -50,6 +50,8 @@ export function bankReference(text: string): string | null {
     // «Original transaction ID …» in un rimborso cita il pagamento di prima: non è la ricevuta di questo (caso 289).
     if (/\b(?:original[e]?|originario|orig\.?|asli|awal|原)\s*$/i.test(text.slice(Math.max(0, (m.index ?? 0) - 14), m.index))) continue;
     const v = m[2];
+    // «Rif. operazione del 09-12-2026»: una data non è un codice (due pagamenti uguali nello stesso giorno sparivano).
+    if (/^(?:\d{1,2}-\d{1,2}-\d{4}|\d{4}-\d{1,2}-\d{1,2})$/.test(v)) continue;
     if (v.replace(/\D/g, '').length >= 6) return v.toUpperCase();
   }
   return null;

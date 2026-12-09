@@ -73,6 +73,12 @@ export function TopBar({ title, right, backTo = '/' }: { title?: string; right?:
   );
 }
 
+/** Le voci «Nome · valuta» dei conti attivi, per un `<select>`. */
+export function AccountOptions() {
+  const store = useStore();
+  return <>{store.accounts.map((a) => <option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</>;
+}
+
 /** Scelta della categoria: un pannello dal basso con ricerca, gruppi, sottocategorie e "+ nuova" con un tap. */
 export function CategorySelect({ value, onChange, kind = 'expense', id, placeholder = 'Senza categoria' }: { value: string | null; onChange: (v: string | null) => void; kind?: 'expense' | 'income' | 'all'; id?: string; placeholder?: string }) {
   const store = useStore();
@@ -227,9 +233,9 @@ export function Loading({ error }: { error?: string | null }) {
 }
 
 /** Interruttore acceso/spento (regole, funzioni, notifiche). */
-export function Toggle({ on, onChange, label }: { on: boolean; onChange: () => void; label: string }) {
+export function Toggle({ on, onChange, label }: { on: boolean; onChange: (next: boolean) => void; label: string }) {
   return (
-    <button role="switch" aria-checked={on} aria-label={label} onClick={onChange}
+    <button role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}
       style={{ width: 51, height: 31, borderRadius: 16, border: 0, position: 'relative', flexShrink: 0, cursor: 'pointer', background: on ? 'var(--accent)' : 'var(--line)' }}>
       <span style={{ position: 'absolute', top: 2, left: on ? 22 : 2, width: 27, height: 27, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,.2)', transition: 'left .15s' }} />
     </button>

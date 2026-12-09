@@ -6,7 +6,7 @@ import { Icon } from '../icons';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, ErrorBox, Loading, TopBar } from '../ui';
-import { eur, fitSize, formatDayShort, formatMoney, localDay, pct } from '../util';
+import { countOf, eur, fitSize, formatDayShort, formatMoney, localDay, pct, tripPerDay } from '../util';
 
 interface TripRow { id: string; name: string; place: string | null; start_date: string; end_date: string; spent: number; missing?: number; country?: string | null }
 interface TripView extends TripRow {
@@ -107,7 +107,8 @@ export function TripDetail({ id }: { id: string }) {
   if (v.error) return <div className="stack"><TopBar backTo="/viaggi" /><ErrorBox error={v.error} /></div>;
   if (!v.data) return <Loading error={v.error} />;
   const t = v.data;
-  const diff = t.normal_per_day ? Math.round(((t.per_day - t.normal_per_day) / t.normal_per_day) * 100) : null;
+  const perDay = tripPerDay(t);
+  const diff = t.normal_per_day ? Math.round(((perDay - t.normal_per_day) / t.normal_per_day) * 100) : null;
   const showMovements = () => {
     try { sessionStorage.setItem('ledgy-filters', JSON.stringify({ trip: t.id })); } catch { /* ignora */ }
     go('/movimenti');
@@ -117,14 +118,14 @@ export function TripDetail({ id }: { id: string }) {
       <TopBar backTo="/viaggi" right={<button className="btn small" onClick={() => setEditing(!editing)}>Modifica</button>} />
       <div className="stack" style={{ gap: 2 }}>
         <h1 className="page-title" style={{ margin: 0 }}>{t.name}</h1>
-        <span className="muted">{range(t.start_date, t.end_date)} · {t.days} {t.days === 1 ? 'giorno' : 'giorni'}{t.place ? ` · ${t.place}` : ''}{t.country ? ` · ${countryInfo(t.country).flag} ${countryInfo(t.country).name}` : ''}</span>
+        <span className="muted">{range(t.start_date, t.end_date)} · {countOf(t.days, 'giorno', 'giorni')}{t.place ? ` · ${t.place}` : ''}{t.country ? ` · ${countryInfo(t.country).flag} ${countryInfo(t.country).name}` : ''}</span>
       </div>
       {editing && <TripForm initial={t} onSaved={() => { setEditing(false); v.reload(); }} onCancel={() => setEditing(false)} />}
       <section className="card">
         <span className="label">Speso in viaggio</span>
         <span className="num money" style={{ font: `700 ${fitSize(eur(t.spent), 32)}px var(--f-display)` }}>{eur(t.spent)}</span>
         <span className="muted" style={{ fontSize: 14 }}>
-          <b className="num money" style={{ color: 'var(--ink)' }}>{eur(t.per_day)}</b> al giorno
+          <b className="num money" style={{ color: 'var(--ink)' }}>{eur(perDay)}</b> al giorno
           {diff != null && <> · {diff >= 0 ? `+${diff}%` : `${diff}%`} rispetto ai giorni normali ({eur(t.normal_per_day!)} al giorno)</>}
         </span>
         {/* Spese senza cambio: non sono gratis, si mostra l'importo originale (caso 136). */}
@@ -132,7 +133,7 @@ export function TripDetail({ id }: { id: string }) {
           <span className="chip warn">Cambio non disponibile: {t.by_currency.filter((c) => c.missing).map((c) => formatMoney(c.pending ?? c.amount, c.currency)).join(' + ')} non ancora in euro</span>
         )}
         {/* I possibili doppioni non contano nei totali ma l'elenco li mostra: si dice a parte (caso 133). */}
-        <button className="btn" onClick={showMovements}>Vedi i {t.count} movimenti{t.duplicates ? ` (+${t.duplicates} da decidere se doppioni)` : ''}</button>
+        <button className="btn" onClick={showMovements}>{t.count === 1 ? 'Vedi il movimento' : `Vedi i ${t.count} movimenti`}{t.duplicates ? ` (+${t.duplicates} da decidere se doppioni)` : ''}</button>
       </section>
       {t.by_category.length > 0 && (
         <section className="card">

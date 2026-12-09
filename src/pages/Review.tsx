@@ -5,6 +5,7 @@ import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, CategorySelect, ErrorBox, Loading, Money, TopBar } from '../ui';
 import { formatMoney, formatWhen, missingExchangeRate } from '../util';
+import { DUPLICATE, FX_MISSING } from '../../shared/review';
 
 export function Review() {
   const store = useStore();
@@ -24,7 +25,7 @@ export function Review() {
   };
 
   // Si confermano esattamente quelli mostrati come pronti (caso 38: oltre i 200 in elenco il server ne confermava di più).
-  const readyIds = list.data?.items.filter((t) => t.category_id && !t.duplicate_of && !t.review_choices.length && !t.review_reason?.includes('Cambio non disponibile')).map((t) => t.id) ?? [];
+  const readyIds = list.data?.items.filter((t) => t.category_id && !t.duplicate_of && !t.review_choices.length && !t.review_reason?.includes(FX_MISSING)).map((t) => t.id) ?? [];
   const ready = readyIds.length;
   const confirmReady = async () => {
     const r = await api<{ confirmed: number }>('/transactions/confirm-ready', { method: 'POST', json: { ids: readyIds } });
@@ -68,7 +69,7 @@ function ReviewCard({ t, onConfirm, onMerge, onKeep, onDelete }: { t: Tx; onConf
     <section className={`card ${t.duplicate_of ? 'warn' : ''}`}>
       <div className="row muted" style={{ fontSize: 12, fontWeight: 600, gap: 6 }}>
         <Icon name={t.duplicate_of ? 'copy' : 'bolt'} size={14} />
-        {t.duplicate_of ? 'Possibile doppione' : `${t.source === 'capture' ? `Notifica${t.card ? ` ${t.card}` : ''}` : 'Inserito'} · ${formatWhen(t.occurred_at)}`}
+        {t.duplicate_of ? DUPLICATE : `${t.source === 'capture' ? `Notifica${t.card ? ` ${t.card}` : ''}` : 'Inserito'} · ${formatWhen(t.occurred_at)}`}
       </div>
       <a href={`#/m/${t.id}`} className="row" style={{ textDecoration: 'none', color: 'inherit' }}>
         <CategoryIcon id={t.category_id} />

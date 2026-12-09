@@ -84,3 +84,34 @@ export function budgetAlerts(b: Pick<BudgetView, 'categories' | 'yearly' | 'tota
   }
   return out;
 }
+
+/**
+ * «Come finirà il mese» (server e copia sul telefono): media per categoria degli ultimi mesi interi (`past`, servono almeno
+ * 2 mesi con movimenti) contro il mese in corso (`now`); per ogni categoria si prevede il più alto fra media e già speso.
+ */
+export function monthForecast(
+  past: { m: string; type: string; category_id: string | null; total: number }[],
+  now: { type: string; category_id: string | null; total: number }[],
+) {
+  const months = new Set(past.map((r) => r.m)).size;
+  if (months < 2) return { months, spent: null };
+  const avg = new Map<string, number>();
+  let avgIncome = 0;
+  for (const r of past) {
+    if (r.type === 'income') avgIncome += r.total / months;
+    else avg.set(r.category_id ?? '', (avg.get(r.category_id ?? '') ?? 0) - r.total / months);
+  }
+  const spentNow = new Map<string, number>();
+  let incomeNow = 0;
+  for (const r of now) {
+    if (r.type === 'income') incomeNow += r.total;
+    else spentNow.set(r.category_id ?? '', (spentNow.get(r.category_id ?? '') ?? 0) - r.total);
+  }
+  let expected = 0;
+  let spent = 0;
+  for (const k of new Set([...avg.keys(), ...spentNow.keys()])) {
+    expected += Math.max(avg.get(k) ?? 0, spentNow.get(k) ?? 0);
+    spent += spentNow.get(k) ?? 0;
+  }
+  return { months, spent: Math.round(spent), expected_spend: Math.round(expected), income: Math.round(incomeNow), expected_income: Math.round(Math.max(avgIncome, incomeNow)) };
+}

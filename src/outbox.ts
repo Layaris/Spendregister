@@ -15,6 +15,12 @@ export interface Pending { client_id: string; json: Record<string, unknown>; at:
 
 const listeners = new Set<(n: number) => void>();
 
+/**
+ * Il server ha rifiutato la richiesta (400, 404, 409…): riprovare non cambierebbe niente. Negli altri casi (server non
+ * raggiunto, sessione scaduta, troppe richieste) la voce resta in coda e si riprova più tardi.
+ */
+const refused = (e: unknown): e is ApiError => e instanceof ApiError && !isUnreachable(e) && ![401, 403, 408, 429].includes(e.status);
+
 function read(): Pending[] {
   const list: Pending[] = JSON.parse(localStorage.getItem(KEY) ?? '[]');
   // Le versioni precedenti salvavano un secondo gruppo di secondi nella data scelta a mano.
@@ -139,7 +145,7 @@ export async function saveNow(item: Pending, hooks: SaveHooks = {}): Promise<boo
     } catch (e) {
       const expired = e instanceof ApiError && e.status === 401;
       // Gli stessi casi di flushOutbox: questi si riprovano più tardi, gli altri sono un rifiuto del server.
-      if (!(e instanceof ApiError) || isUnreachable(e) || [401, 403, 408, 429].includes(e.status)) hooks.waiting?.(expired);
+      if (!refused(e)) hooks.waiting?.(expired);
       else {
         await change((list) => list.map((p) => (p.client_id === id ? { ...p, rejected: e.message } : p)));
         hooks.rejected?.(e.message);
@@ -190,7 +196,7 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
         settle(result?.id && !result.discarded ? result.id : null);
       } catch (e) {
         settle(null);
-        if (!(e instanceof ApiError) || isUnreachable(e) || [401, 403, 408, 429].includes(e.status)) break;
+        if (!refused(e)) break;
         if (!await change((list) => list.map((p) => (p.client_id === item.client_id ? { ...p, rejected: e.message } : p)))) break;
         onRejected?.(`Una spesa in attesa non è stata accettata: ${e.message}. È ancora sul telefono: toccala nell’avviso in alto per correggerla.`);
         continue;
@@ -250,7 +256,7 @@ export async function flushEdits(onRejected?: (msg: string) => void): Promise<nu
     try {
       await api(`/transactions/${encodeURIComponent(e.id)}`, { method: 'PUT', json: e.patch });
     } catch (err) {
-      if (!(err instanceof ApiError) || isUnreachable(err) || [401, 403, 408, 429].includes(err.status)) break;
+      if (!refused(err)) break;
       onRejected?.(`Una modifica fatta senza rete non è stata accettata: ${err.message}`);
     }
     writeEdits(pendingEdits().filter((x) => x.id !== e.id || x.at !== e.at));

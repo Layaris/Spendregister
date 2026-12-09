@@ -2,7 +2,8 @@
 import { useState } from 'react';
 import { api, type Category } from '../api';
 import { useApi, useStore } from '../store';
-import { CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
+import { CategorySelect, ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
+import { countOf } from '../util';
 
 type Item = Category & { archived: number; count: number };
 
@@ -43,10 +44,10 @@ export function Categories() {
               <button className="grow row" style={{ background: 'none', border: 0, padding: 0, gap: 10, color: 'inherit', cursor: 'pointer', textAlign: 'left' }}
                 onClick={() => setOpen(open === g.id ? null : g.id)} aria-expanded={open === g.id}>
                 <span className="dot" style={{ background: g.color ?? 'var(--line)', width: 12, height: 12 }} />
-                <span className="grow"><b>{g.name}</b><br /><span className="muted" style={{ fontSize: 13 }}>{kids(g.id).length} sottocategorie · {total} {total === 1 ? 'movimento' : 'movimenti'}{on ? '' : ' · spenta'}</span></span>
+                <span className="grow"><b>{g.name}</b><br /><span className="muted" style={{ fontSize: 13 }}>{kids(g.id).length} sottocategorie · {countOf(total, 'movimento', 'movimenti')}{on ? '' : ' · spenta'}</span></span>
                 <span className="muted" aria-hidden="true">{open === g.id ? '▴' : '▾'}</span>
               </button>
-              <Switch on={on} label={`${on ? 'Spegni' : 'Accendi'} ${g.name}`} onChange={(v) => run(() => api(`/categories/${g.id}/enabled`, { method: 'POST', json: { enabled: v } }), v ? `${g.name} accesa` : `${g.name} spenta`)} />
+              <Toggle on={on} label={`${on ? 'Spegni' : 'Accendi'} ${g.name}`} onChange={(v) => run(() => api(`/categories/${g.id}/enabled`, { method: 'POST', json: { enabled: v } }), v ? `${g.name} accesa` : `${g.name} spenta`)} />
             </div>
             {open === g.id && (
               <div className="stack" style={{ gap: 8 }}>
@@ -89,7 +90,7 @@ function Editable({ item, items, onRun, onRemove, isGroup }: { item: Item; items
         {name.trim() && name.trim() !== item.name && <button className="btn primary small" onClick={() => onRun(() => api(`/categories/${item.id}`, { method: 'PUT', json: { name: name.trim() } }), 'Nome salvato')}>Salva</button>}
       </div>
       <div className="row" style={{ gap: 6 }}>
-        <span className="muted grow" style={{ fontSize: 13 }}>{isGroup ? 'Gruppo' : 'Sottocategoria'} · {item.count} movimenti</span>
+        <span className="muted grow" style={{ fontSize: 13 }}>{isGroup ? 'Gruppo' : 'Sottocategoria'} · {countOf(item.count, 'movimento', 'movimenti')}</span>
         {!isGroup && (
           <select className="input" style={{ width: 'auto', minHeight: 36, padding: '4px 8px', fontSize: 14 }} aria-label={`Sposta ${item.name} sotto`} value={item.parent_id ?? ''}
             onChange={(e) => onRun(() => api(`/categories/${item.id}`, { method: 'PUT', json: { parent_id: e.target.value || null } }), 'Categoria spostata')}>
@@ -125,7 +126,7 @@ function RemoveDialog({ item, items, onClose, onConfirm }: { item: Item; items: 
         <h2 className="h2" id="del-title">Eliminare “{item.name}”?</h2>
         <p style={{ margin: 0 }}>
           {kids.length > 0 && <>Spariscono anche le sue {kids.length} sottocategorie. </>}
-          {total > 0 ? <>I suoi {total} movimenti non si cancellano: scegli dove spostarli.</> : 'Non ha movimenti.'}
+          {total > 0 ? <>{total === 1 ? 'Il suo movimento non si cancella: scegli dove spostarlo.' : `I suoi ${total} movimenti non si cancellano: scegli dove spostarli.`}</> : 'Non ha movimenti.'}
           {' '}Budget, preferiti e spese ricorrenti di questa categoria passano a quella che scegli (i budget si sommano); senza scelta restano senza categoria e i budget si tolgono.
         </p>
         {/* Anche senza movimenti: budget, preferiti e ricorrenti hanno bisogno di una destinazione (caso 260). */}
@@ -140,14 +141,5 @@ function RemoveDialog({ item, items, onClose, onConfirm }: { item: Item; items: 
         </div>
       </div>
     </SheetDialog>
-  );
-}
-
-function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
-  return (
-    <button role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}
-      style={{ width: 51, height: 31, borderRadius: 16, border: 0, position: 'relative', flexShrink: 0, cursor: 'pointer', background: on ? 'var(--accent)' : 'var(--line)' }}>
-      <span style={{ position: 'absolute', top: 2, left: on ? 22 : 2, width: 27, height: 27, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,0.25)', transition: 'left 0.15s' }} />
-    </button>
   );
 }

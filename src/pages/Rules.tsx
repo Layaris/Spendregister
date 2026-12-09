@@ -169,7 +169,7 @@ export function RuleEditor({ id }: { id: string }) {
           if (r.next == null) break;
           after = r.next;
         }
-        store.toast(`Regola salvata, ${changed} movimenti aggiornati`);
+        store.toast(`Regola salvata, ${changed === 1 ? '1 movimento aggiornato' : `${changed} movimenti aggiornati`}`);
       } else store.toast('Regola salvata');
       go(from ? `/m/${from}` : '/regole');
     } catch (e) {

@@ -7,7 +7,7 @@ import { afterSave, type SaveResult } from '../txForm';
 import { Icon } from '../icons';
 import { back, go } from '../router';
 import { useApi, useStore } from '../store';
-import { CategoryIcon, CategorySheet, ErrorBox, SheetDialog } from '../ui';
+import { AccountOptions, CategoryIcon, CategorySheet, ErrorBox, SheetDialog } from '../ui';
 import { CURRENCIES, displayCurrency, eur, formatMoney, formatWhen, localIso } from '../util';
 
 type Kind = 'expense' | 'income';
@@ -311,7 +311,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
           <span className="lrow-value set">{acc ? `${acc.name} · ${acc.currency}` : 'Nessuno'}</span>
           <Icon name="next" size={18} />
           <select className="overlay" aria-label="Conto" value={account} onChange={(e) => setAccount(e.target.value)}>
-            {store.accounts.map((a) => <option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}
+            <AccountOptions />
           </select>
         </label>
         <label className="lrow">

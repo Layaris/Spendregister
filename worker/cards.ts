@@ -2,12 +2,11 @@
 // app su Android) e si gestisce in Impostazioni › Carte e banche. La carta non è una categoria: divide lo
 // stesso totale delle spese, non si somma ad esso.
 import { Hono } from 'hono';
-import { appLabel } from '../shared/apps';
 import { bad, body, getTimeZone, notFound, nowIso, uid, type AppEnv } from './lib';
 import { zonedIso } from '../shared/time';
 import { getEurRate } from './fx';
 import { isCurrencyCode, roundMilli, toMilli } from '../shared/money';
-import { fxFeeEstimate, type CardFx } from '../shared/cardfx';
+import { cardsView, fxFeeEstimate, type CardFx } from '../shared/cardfx';
 export { fxFeeEstimate, type CardFx };
 
 const clean = (v: unknown) => (typeof v !== 'string' ? null : v.trim().slice(0, 60) || null);
@@ -53,21 +52,23 @@ cardsApi.get('/', async (c) => {
     db.prepare("SELECT key, card FROM capture_sources WHERE user_id = ? AND card IS NOT NULL AND card <> ''").bind(u).all<{ key: string; card: string }>(),
     db.prepare('SELECT name, app FROM parsers WHERE user_id = ?').bind(u).all<{ name: string; app: string }>(),
   ]);
-  const map = new Map<string, { name: string; count: number; month_spent: number; sources: string[] }>();
-  const get = (name: string) => {
-    if (!map.has(name)) map.set(name, { name, count: 0, month_spent: 0, sources: [] });
-    return map.get(name)!;
-  };
-  for (const t of txs.results) Object.assign(get(t.name), { count: t.count, month_spent: t.month_spent });
-  // Fonti con un nome leggibile: "com.revolut.revolut" diventa "Revolut".
-  const add = (name: string, key: string) => { const x = get(name); const label = appLabel(key) ?? key; if (!x.sources.includes(label)) x.sources.push(label); };
-  for (const s of sources.results) add(s.card, s.key);
-  for (const p of parsers.results) add(p.name, p.app.toLowerCase());
-  const fx = new Map((await cardFxAll(db, u)).map((f) => [f.card, f]));
-  return c.json({ items: [...map.values()].map((x) => ({ ...x, fx: fx.get(x.name) ?? null })).sort((a, b) => b.month_spent - a.month_spent || b.count - a.count || a.name.localeCompare(b.name)) });
+  return c.json(cardsView(txs.results, sources.results, parsers.results, await cardFxAll(db, u)));
 });
 
-/** Rinomina una carta ovunque (movimenti, fonti, lettori). Con `to` vuoto la carta si toglie. */
+/**
+ * Una carta cambia nome (o si toglie, `to` nullo) ovunque: movimenti (prima istruzione, con `RETURNING 1` per contarli),
+ * fonti imparate e costo del cambio. Usata da «Rinomina» in Carte e dal lettore rinominato in Cattura.
+ */
+export function renameCardStatements(db: D1Database, u: string, from: string, to: string | null): D1PreparedStatement[] {
+  return [
+    db.prepare('UPDATE transactions SET card = ? WHERE user_id = ? AND card = ? RETURNING 1').bind(to, u, from),
+    db.prepare('UPDATE capture_sources SET card = ?, updated_at = ? WHERE user_id = ? AND card = ?').bind(to, nowIso(), u, from),
+    to ? db.prepare('UPDATE OR IGNORE card_settings SET card = ? WHERE user_id = ? AND card = ?').bind(to, u, from) : db.prepare('DELETE FROM card_settings WHERE user_id = ? AND card = ?').bind(u, from),
+    // Unendo due carte già calibrate vince quella di destinazione: il vecchio nome non conserva una tariffa orfana (caso 49).
+    db.prepare('DELETE FROM card_settings WHERE user_id = ? AND card = ?').bind(u, from),
+  ];
+}
+
 cardsApi.post('/rename', async (c) => {
   const b = await body<{ from?: string; to?: string | null }>(c);
   const from = clean(b.from);
@@ -78,12 +79,8 @@ cardsApi.post('/rename', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
   const res = await db.batch([
-    db.prepare('UPDATE transactions SET card = ? WHERE user_id = ? AND card = ? RETURNING 1').bind(to, u, from),
-    db.prepare('UPDATE capture_sources SET card = ?, updated_at = ? WHERE user_id = ? AND card = ?').bind(to, nowIso(), u, from),
+    ...renameCardStatements(db, u, from, to),
     ...(to ? [db.prepare('UPDATE parsers SET name = ? WHERE user_id = ? AND name = ?').bind(to, u, from)] : []),
-    to ? db.prepare('UPDATE OR IGNORE card_settings SET card = ? WHERE user_id = ? AND card = ?').bind(to, u, from) : db.prepare('DELETE FROM card_settings WHERE user_id = ? AND card = ?').bind(u, from),
-    // Unendo due carte già calibrate vince quella di destinazione: il vecchio nome non conserva una tariffa orfana (caso 49).
-    db.prepare('DELETE FROM card_settings WHERE user_id = ? AND card = ?').bind(u, from),
   ]);
   return c.json({ ok: true, changed: res[0].results?.length ?? 0 });
 });

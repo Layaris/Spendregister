@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { api } from '../api';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, RowIcon, TopBar } from '../ui';
+import { countOf } from '../util';
 
 interface Data {
   items: { merchant: string; n: number; spent: number }[];
@@ -31,7 +32,7 @@ export function Merchants() {
     setBusy(true);
     try {
       const r = await api<{ changed: number }>('/merchants/merge', { method: 'POST', json: { into: target, names } });
-      store.toast(`Uniti in “${target}” (${r.changed} movimenti)`);
+      store.toast(`Uniti in “${target}” (${countOf(r.changed, 'movimento', 'movimenti')})`);
       setPicked([]);
       setInto('');
       reload();
@@ -134,7 +135,7 @@ function SuggestionCard({ s, busy, onMerge, onHide }: { s: Data['suggestions'][n
         <RowIcon name="store" />
         <span className="grow stack" style={{ gap: 2 }}>
           {s.names.map((n) => <span key={n} style={{ fontWeight: n === into ? 700 : 400 }}>{n}</span>)}
-          <span className="muted" style={{ fontSize: 13 }}>{s.n} movimenti</span>
+          <span className="muted" style={{ fontSize: 13 }}>{countOf(s.n, 'movimento', 'movimenti')}</span>
         </span>
       </div>
       <select className="input" value={into} onChange={(e) => setInto(e.target.value)} aria-label="Nome da tenere">

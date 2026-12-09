@@ -39,7 +39,7 @@ merchantsApi.post('/merge', async (c) => {
  * ricorrente tra quelle dei nomi uniti. Usata da «Negozi uniti» e da «È il rinnovo di…?» (worker/recurring.ts).
  */
 export async function mergeMerchants(db: D1Database, u: string, intoRaw: string, namesRaw: unknown[]): Promise<{ into: string; changed: number }> {
-  const into = String(intoRaw ?? '').trim().slice(0, 80);
+  const into = String(intoRaw ?? '').trim().slice(0, 200); // come il negozio di un movimento
   if (!into) bad('Scegli il nome da tenere');
   const names = [...new Set(namesRaw.map((n) => String(n ?? '').trim()).filter(Boolean))].slice(0, 50);
   const others = names.filter((n) => n.toLowerCase() !== into.toLowerCase());

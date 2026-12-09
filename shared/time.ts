@@ -160,6 +160,15 @@ export function previousPeriod(from: string, to: string): [string, string] {
 }
 
 /**
+ * Giorni di storico negli ultimi `max` prima di `end` (escluso): un bilancio cominciato 10 giorni prima ne ha 10, non
+ * `max`. `first` = giorno o istante del primo movimento; senza storico prima di `end` sono zero.
+ */
+export function historyDays(first: string | null | undefined, end: string, max: number): number {
+  if (!first || first.slice(0, 10) >= end) return 0;
+  return Math.min(max, daysBetween(first.slice(0, 10), end));
+}
+
+/**
  * Spesa maturata fino a oggi, spese con data futura del periodo e previsione a fine periodo (caso 28: una spesa
  * futura contava come già fatta e gonfiava la media). La previsione non scende sotto quanto già fissato.
  */
@@ -183,4 +192,10 @@ export function movedOccurredAt(oldIso: string, local: string, timeZone: string)
   const oldInstant = new Date(oldIso);
   const wasAccountZone = !Number.isNaN(oldInstant.getTime()) && offsetString(zoneOffsetMinutes(oldInstant, timeZone)) === oldOffset;
   return wasAccountZone ? normalizePostedAt(`${local}:00`, timeZone) : `${local}:00${oldOffset}`;
+}
+
+/** Gli ultimi `n` mesi (YYYY-MM) fino a quello del giorno `today`, dal più vecchio. */
+export function lastMonths(today: string, n: number): string[] {
+  const [y, m] = today.split('-').map(Number);
+  return Array.from({ length: n }, (_, i) => new Date(Date.UTC(y, m - 1 - (n - 1 - i), 1)).toISOString().slice(0, 7));
 }

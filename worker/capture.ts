@@ -11,7 +11,7 @@ import { cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, ty
 import { hasZoneOffset, normalizePostedAt } from '../shared/time';
 import { bad, body, getTimeZone, HttpError, intBetween, isoInDays, placeholders, newId, notFound, nowIso, optText, randomToken, text, uid, type AppEnv, type Env } from './lib';
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
-import { learnSource } from './cards';
+import { learnSource, renameCardStatements } from './cards';
 import { accountInfo } from './auth';
 import { isSeed } from './seed';
 import { activeAccount, AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, NO_CATEGORY, categoryFromWords, DUPLICATE, FX_MISSING, PICK_SOURCE, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, ruleInputFromTx, type NewTx, type TxRow } from './transactions';
@@ -928,9 +928,8 @@ captureAdminApi.put('/parsers/:id', async (c) => {
       b.enabled === undefined ? cur.enabled : b.enabled ? 1 : 0, c.req.param('id'), uid(c))
     .run();
   // Lettore rinominato: anche la carta delle spese che portavano il vecchio nome.
-  if (f.name && f.name !== cur.name) {
-    await c.env.DB.prepare('UPDATE transactions SET card = ? WHERE user_id = ? AND card = ?').bind(f.name, uid(c), cur.name).run();
-  }
+  // Come «Rinomina» in Carte: anche la fonte imparata (la notifica dopo riprendeva il nome di prima) e il costo del cambio.
+  if (f.name && f.name !== cur.name) await c.env.DB.batch(renameCardStatements(c.env.DB, uid(c), cur.name as string, f.name));
   return c.json({ ok: true });
 });
 

@@ -5,7 +5,7 @@ import { Icon } from '../icons';
 import { buildMacros } from '../../shared/macrodroid';
 import { useApi, useStore } from '../store';
 import { CardSheet, ErrorBox, Loading, TopBar } from '../ui';
-import { relativeTime } from '../util';
+import { countOf, relativeTime } from '../util';
 
 interface Device { id: string; name: string; platform: string; method: string; token_hint: string; created_at?: string | null; last_seen_at: string | null; last_capture_at: string | null; client_version: string | null }
 
@@ -199,7 +199,7 @@ export function Capture() {
             setCardFor(null);
             captures.reload();
             await store.refresh();
-            store.toast(card ? `${card}: ${r.applied} ${r.applied === 1 ? 'spesa' : 'spese'}, e d'ora in poi le prossime` : 'Carta tolta');
+            store.toast(card ? `${card}: ${countOf(r.applied, 'spesa', 'spese')}, e d'ora in poi le prossime` : 'Carta tolta');
           }}
           extra={<button className="btn ghost" style={{ alignSelf: 'center' }} onClick={() => {
             const c = cardFor;
@@ -408,7 +408,7 @@ function QueueFileUpload({ id }: { id: string }) {
       const r = await api<{ count?: number; queued?: number; status?: string }>(`/capture/devices/${encodeURIComponent(id)}/queue-file`, {
         method: 'POST', body: await file.text(), headers: { 'content-type': 'text/plain' },
       });
-      store.toast(r.count ? `File letto: ${r.count === 1 ? '1 spesa' : `${r.count} spese`}, quelle già arrivate non si ripetono` : 'Nel file non ci sono spese da mandare');
+      store.toast(r.count ? `File letto: ${countOf(r.count, 'spesa', 'spese')}, quelle già arrivate non si ripetono` : 'Nel file non ci sono spese da mandare');
       await store.refresh();
     } catch (e) {
       store.toast((e as Error).message);

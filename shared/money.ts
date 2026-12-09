@@ -21,7 +21,7 @@ export const CURRENCY_TOKENS: Array<[string, string]> = [
   ['CA$', 'CAD'], ['C$', 'CAD'], ['MX$', 'MXN'], ['R$', 'BRL'], ['B$', 'BND'], ['E£', 'EGP'], ['S/', 'PEN'],
   ['Rp.', 'IDR'], ['Rp', 'IDR'], ['RM', 'MYR'], ['RMB', 'CNY'], ['Rs.', 'INR'], ['Rs', 'INR'], ['Dhs', 'AED'], ['Dh', 'AED'],
   ['د.إ', 'AED'], ['ر.س', 'SAR'], ['TL', 'TRY'], ['zł', 'PLN'], ['Kč', 'CZK'], ['Ft', 'HUF'], ['Ks', 'MMK'],
-  ['€', 'EUR'], ['£', 'GBP'], ['฿', 'THB'], ['₫', 'VND'], ['đ', 'VND'], ['₱', 'PHP'], ['¥', 'JPY'], ['円', 'JPY'], ['元', 'CNY'],
+  ['€', 'EUR'], ['£', 'GBP'], ['฿', 'THB'], ['₫', 'VND'], ['đ', 'VND'], ['₱', 'PHP'], ['¥', 'JPY'], ['￥', 'JPY'], ['円', 'JPY'], ['元', 'CNY'],
   ['₩', 'KRW'], ['원', 'KRW'], ['₹', 'INR'], ['₨', 'INR'], ['₺', 'TRY'], ['₽', 'RUB'], ['₴', 'UAH'], ['₪', 'ILS'], ['₦', 'NGN'],
   ['₸', 'KZT'], ['₾', 'GEL'], ['₼', 'AZN'], ['₡', 'CRC'], ['₲', 'PYG'], ['₭', 'LAK'], ['៛', 'KHR'], ['₮', 'MNT'], ['৳', 'BDT'],
   ['﷼', 'SAR'], ['$', 'USD'],
@@ -133,6 +133,9 @@ export function parseAmount(input: string, currency?: string): ParsedAmount | nu
   return { value, ambiguous };
 }
 
+/** Importo massimo di un movimento, come il saldo dei conti: oltre, i millesimi non stanno più in un intero di SQLite. */
+export const MAX_AMOUNT = 1e13;
+
 export const toMilli = (value: number): number => Math.round(value * 1000);
 export const fromMilli = (milli: number): number => milli / 1000;
 
@@ -169,7 +172,9 @@ export function formatMoney(milli: number, currency: string, opts: { sign?: bool
   const fixed = (Math.abs(milli) / 1000).toFixed(decimals);
   const [int, dec] = fixed.split('.');
   const body = `${int.replace(/\B(?=(\d{3})+(?!\d))/g, '.')}${dec ? `,${dec}` : ''}`;
-  const sign = milli < 0 ? '−' : opts.sign && milli > 0 ? '+' : '';
+  // Il segno solo se resta qualcosa dopo l'arrotondamento: mai «−0,00 €».
+  const zero = !/[1-9]/.test(fixed);
+  const sign = zero ? '' : milli < 0 ? '−' : opts.sign && milli > 0 ? '+' : '';
   return `${sign}${body}\u00a0${currencySymbol(currency)}`;
 }
 

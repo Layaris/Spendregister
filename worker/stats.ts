@@ -3,7 +3,8 @@ import { Hono } from 'hono';
 import { balanceRange, balanceSeries } from '../shared/balance';
 import { getEurRate } from './fx';
 import { seedCategoryId } from './seed';
-import { cardFxAll, fxFeeEstimate } from './cards';
+import { cardFxAll } from './cards';
+import { feesView } from '../shared/cardfx';
 import { bad, fxMissingSql, intBetween, uid, utcToday, type AppContext, type AppEnv } from './lib';
 import { countriesView, isCountryCode, placeView } from '../shared/countries';
 import { countryFilter, loadPlaces } from './places';
@@ -174,21 +175,7 @@ statsApi.get('/fees', async (c) => {
       .bind(u, fees, atm, from, to).all<{ card: string; currency: string; fees: number; fees_n: number; cash: number; cash_n: number; paid: number; paid_missing: number }>(),
     cardFxAll(c.env.DB, u),
   ]);
-  // Costo del cambio stimato: ricarico della carta sulle spese in una valuta diversa dalla sua (es. rupie su una carta in dollari).
-  // Le spese senza cambio valgono 0 € e il loro costo non si sa: si contano a parte (`fx_missing`, U34), non come zero.
-  const fxBy = new Map(cardsFx.map((f) => [f.card, f]));
-  const by = new Map<string, { card: string; fees: number; fees_n: number; cash: number; cash_n: number; fx: number; fx_pct: number | null; fx_missing: number }>();
-  for (const r of rows) {
-    const x = by.get(r.card) ?? { card: r.card, fees: 0, fees_n: 0, cash: 0, cash_n: 0, fx: 0, fx_pct: null, fx_missing: 0 };
-    x.fees += r.fees; x.fees_n += r.fees_n; x.cash += r.cash; x.cash_n += r.cash_n;
-    const f = fxBy.get(r.card);
-    const est = fxFeeEstimate(f, r.currency, r.paid);
-    if (est != null) { x.fx += est; x.fx_pct = (f!.markup_bp ?? 0) / 100; x.fx_missing += r.paid_missing; }
-    by.set(r.card, x);
-  }
-  const results = [...by.values()].filter((x) => x.fees > 0 || x.cash > 0 || x.fx > 0 || x.fx_missing > 0).sort((p, q) => q.fees + q.fx - (p.fees + p.fx));
-  return c.json({ cards: results, fees: results.reduce((a, r) => a + r.fees, 0), cash: results.reduce((a, r) => a + r.cash, 0), fx: results.reduce((a, r) => a + r.fx, 0),
-    fx_missing: results.reduce((a, r) => a + r.fx_missing, 0) });
+  return c.json(feesView(rows, cardsFx));
 });
 
 /**

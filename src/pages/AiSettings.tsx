@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { api } from '../api';
 import { useApi, useStore } from '../store';
-import { ErrorBox, RowIcon } from '../ui';
+import { ErrorBox, RowIcon, Toggle } from '../ui';
 import { relativeTime } from '../util';
 
 interface Ai {
@@ -75,10 +75,7 @@ export function AiSettings() {
             <span style={{ fontWeight: 600 }}>Categoria con l’AI</span>
             <span className="muted" style={{ fontSize: 13 }}>Quando Ledgy non riconosce un negozio, l’AI lo cerca sul web e sceglie la categoria.</span>
           </span>
-          <button role="switch" aria-checked={s.enabled} aria-label="Categoria con l'AI" onClick={() => put({ enabled: !s.enabled }, s.enabled ? 'AI spenta' : 'AI accesa')}
-            style={{ width: 51, height: 31, borderRadius: 16, border: 0, position: 'relative', flexShrink: 0, cursor: 'pointer', background: s.enabled ? 'var(--accent)' : 'var(--line)' }}>
-            <span style={{ position: 'absolute', top: 2, left: s.enabled ? 22 : 2, width: 27, height: 27, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,0.25)' }} />
-          </button>
+          <Toggle on={s.enabled} label="Categoria con l'AI" onChange={() => put({ enabled: !s.enabled }, s.enabled ? 'AI spenta' : 'AI accesa')} />
         </div>
         {keyRow('gemini', '1. Gemini (gratis)', 'https://aistudio.google.com/apikey', 'Si usa per primo, finché bastano le richieste gratuite del giorno.')}
         {keyRow('nanogpt', '2. NanoGPT (di riserva, a pagamento)', 'https://nano-gpt.com/api', 'Si usa quando Gemini ha finito le richieste gratuite o non risponde. Pochi centesimi al mese.')}

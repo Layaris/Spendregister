@@ -9,7 +9,7 @@ import { api } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
-import { draftUnit, eur, fitSize, localDay, monthPeriod, unitToEur } from '../util';
+import { countOf, draftUnit, eur, fitSize, localDay, monthPeriod, unitToEur } from '../util';
 
 export type { BudgetView };
 
@@ -205,7 +205,7 @@ export function Budget() {
             <BudgetBar spent={v.total.spent} amount={v.total.amount} dayPct={current ? dayPct : undefined} />
             <span className="muted" style={{ fontSize: 14 }}>
               Spesi <b className="num money" style={{ color: 'var(--ink)' }}>{eur(v.total.spent)}</b> di {eur(v.total.amount)}
-              {current && v.total.left > 0 && <> · al massimo <b className="num money" style={{ color: 'var(--ink)' }}>{eur(v.total.per_day)}</b> al giorno per {daysLeft} {daysLeft === 1 ? 'giorno' : 'giorni'}</>}
+              {current && v.total.left > 0 && <> · al massimo <b className="num money" style={{ color: 'var(--ink)' }}>{eur(v.total.per_day)}</b> al giorno per {countOf(daysLeft, 'giorno', 'giorni')}</>}
             </span>
             {ro && (
               <>
@@ -220,7 +220,7 @@ export function Budget() {
                 </span>}
                 {ro.missing_before > 0 && (
                   <a className="chip warn" href="#/rivedere" style={{ alignSelf: 'flex-start', textDecoration: 'none' }}>
-                    Riporto parziale: {ro.missing_before === 1 ? '1 spesa' : `${ro.missing_before} spese`} dei mesi prima senza cambio ›
+                    Riporto parziale: {countOf(ro.missing_before, 'spesa', 'spese')} dei mesi prima senza cambio ›
                   </a>
                 )}
               </>
@@ -228,14 +228,14 @@ export function Budget() {
             {v.total.percent != null && v.total.base_month && (
               <span className="muted" style={{ fontSize: 14 }}>
                 {String(v.total.percent / 100).replace('.', ',')}% delle entrate di {monthName(v.total.base_month)}: <span className="num money">{eur(v.total.base_income ?? 0)}</span>
-                {v.total.base_missing ? ` (${v.total.base_missing === 1 ? '1 entrata' : `${v.total.base_missing} entrate`} senza cambio non ${v.total.base_missing === 1 ? 'contata' : 'contate'})` : ''}
+                {v.total.base_missing ? ` (${countOf(v.total.base_missing, 'entrata', 'entrate')} senza cambio non ${v.total.base_missing === 1 ? 'contata' : 'contate'})` : ''}
                 {/* «Nessuna entrata» solo se non ce n'è neanche una senza cambio (caso 268). */}
                 {!v.total.base_income && !v.total.base_missing ? ' · nessuna entrata quel mese' : ''}
               </span>
             )}
             {v.missing_fx > 0 && (
               <a className="chip warn" href={`#/rivedere`} style={{ alignSelf: 'flex-start', textDecoration: 'none' }}>
-                Residuo parziale: {v.missing_fx === 1 ? '1 spesa' : `${v.missing_fx} spese`} senza cambio non {v.missing_fx === 1 ? 'è contata' : 'sono contate'} ›
+                Residuo parziale: {countOf(v.missing_fx, 'spesa', 'spese')} senza cambio non {v.missing_fx === 1 ? 'è contata' : 'sono contate'} ›
               </a>
             )}
           </>
