@@ -10,7 +10,7 @@ import { addDismissed } from '../shared/insights';
 import { KEY_COLUMN, PAIR_KEY, sameValue } from '../shared/restore';
 import { DEFAULT_TIMEZONE, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
-import { bad, body, nowIso, parseJson, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { bad, body, countBatch, nowIso, parseJson, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc } from './transactions';
 import { isMonth } from '../shared/budget';
@@ -139,10 +139,14 @@ function parseList(v: unknown): string[] {
   try { const a = JSON.parse(v); return Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
 }
 
+/** Gli id che l'account ha in una tabella. */
+const idsOf = async (db: D1Database, table: 'categories' | 'accounts', u: string) =>
+  new Set((await db.prepare(`SELECT id FROM ${table} WHERE user_id = ?`).bind(u).all<{ id: string }>()).results.map((x) => x.id));
+
 /** Le righe che puntano a categorie o conti mancanti perdono il riferimento invece di far fallire il blocco. */
 async function keepRefs(db: D1Database, u: string, out: Row[]): Promise<Row[]> {
-  const cats = new Set((await db.prepare('SELECT id FROM categories WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
-  const accs = new Set((await db.prepare('SELECT id FROM accounts WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
+  const cats = await idsOf(db, 'categories', u);
+  const accs = await idsOf(db, 'accounts', u);
   return out.map((r) => ({ ...r, category_id: r.category_id && cats.has(String(r.category_id)) ? r.category_id : null, account_id: r.account_id && accs.has(String(r.account_id)) ? r.account_id : null }));
 }
 
@@ -232,9 +236,7 @@ function ruleRefs(json: unknown): { cats: unknown[]; accs: unknown[] } {
 async function insertAll(db: D1Database, table: string, cols: string[], rows: Row[], userId: string) {
   const sql = `INSERT OR IGNORE INTO ${table} (user_id, ${cols.join(', ')}) VALUES (?, ${cols.map(() => '?').join(', ')}) RETURNING 1`;
   const stmts = rows.map((r) => db.prepare(sql).bind(userId, ...pick(r, cols)));
-  let inserted = 0;
-  for (let i = 0; i < stmts.length; i += 50) for (const res of await db.batch(stmts.slice(i, i + 50))) inserted += res.results?.length ?? 0;
-  return inserted;
+  return countBatch(db, stmts);
 }
 
 /**
@@ -575,7 +577,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     out = rows.map((r) => ({ ...r, id: id(r.id), category_id: cat(r.category_id), account_id: acc(r.account_id), created_at: r.created_at ?? nowIso() }));
   } else if (table === 'budgets') {
     const cat = await catTr(rows.map((r) => (r.category_id === '*' ? null : r.category_id)));
-    const cats = new Set((await db.prepare('SELECT id FROM categories WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
+    const cats = await idsOf(db, 'categories', u);
     out = rows.map((r) => ({ ...r, category_id: r.category_id === '*' ? '*' : cat(r.category_id), updated_at: r.updated_at ?? nowIso(), ...budgetExtras(r) }))
       .filter((r) => r.category_id === '*' || cats.has(String(r.category_id)));
   } else if (table === 'trips') {
@@ -585,7 +587,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     const id = await translator(db, 'recurring', rows.map((r) => r.id), u);
     const cat = await catTr(rows.map((r) => r.category_id));
     const acc = await accTr(rows.map((r) => r.account_id));
-    const cats = new Set((await db.prepare('SELECT id FROM categories WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((x) => x.id));
+    const cats = await idsOf(db, 'categories', u);
     // I «No» a «È il rinnovo di…?» puntano a movimenti: con gli id tradotti come i movimenti, se no la domanda torna (caso 321).
     const lists = rows.map((r) => idList(r.rejected_tx));
     const txId = await translator(db, 'transactions', lists.flatMap((l) => (l ? JSON.parse(l) as string[] : [])), u, maps.transactions);
@@ -607,8 +609,7 @@ async function importChunk(c: AppContext): Promise<Response> {
         ? `INSERT ${sql} ON CONFLICT (trip_id, transaction_id) DO UPDATE SET mode = excluded.mode WHERE trip_items.mode IS NOT excluded.mode AND trip_items.user_id = excluded.user_id RETURNING 1`
         : `INSERT OR IGNORE ${sql} RETURNING 1`).bind(u, t, x, r.mode, r.mode, t, u, x, u);
     });
-    let inserted = 0;
-    for (let i = 0; i < stmts.length; i += 50) for (const res of await db.batch(stmts.slice(i, i + 50))) inserted += res.results?.length ?? 0;
+    const inserted = await countBatch(db, stmts);
     return c.json({ inserted, skipped: rows.length - inserted });
   } else if (table === 'card_settings') {
     const txId = await translator(db, 'transactions', rows.map((r) => r.sample_tx_id), u);
@@ -638,8 +639,7 @@ async function importChunk(c: AppContext): Promise<Response> {
         'INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM transactions WHERE id = ? AND user_id = ?) AND EXISTS (SELECT 1 FROM labels WHERE id = ? AND user_id = ?) RETURNING 1',
       ).bind(t, l, t, u, l, u);
     });
-    let inserted = 0;
-    for (let i = 0; i < stmts.length; i += 50) for (const res of await db.batch(stmts.slice(i, i + 50))) inserted += res.results?.length ?? 0;
+    const inserted = await countBatch(db, stmts);
     return c.json({ inserted, skipped: rows.length - inserted });
   }
 

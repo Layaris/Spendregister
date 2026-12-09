@@ -1,3 +1,4 @@
+import { daysBetween } from '../shared/time';
 import { formatMoney as formatMoneyRaw, formatMovementAmount, missingExchangeRate, type MovementAmount } from '../shared/money';
 
 export { missingExchangeRate };
@@ -90,7 +91,7 @@ export const countOf = (n: number, one: string, many: string) => `${n} ${n === 1
  */
 export function tripPerDay(t: { spent: number; days: number; start_date: string; end_date: string; per_day: number }, today = localDay()): number {
   if (today < t.start_date || today >= t.end_date) return t.per_day;
-  const elapsed = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${t.start_date}T00:00:00Z`)) / 86400_000) + 1;
+  const elapsed = daysBetween(t.start_date, today) + 1;
   return Math.round(t.spent / Math.max(1, Math.min(elapsed, t.days)));
 }
 

@@ -4,7 +4,7 @@
 // - "image": scontrino o screenshot di un'app bancaria → uno o più movimenti da confermare. La foto non si salva.
 import { Hono } from 'hono';
 import { parseAmount } from '../shared/money';
-import { isDay } from '../shared/time';
+import { isDay, shiftDay as shift } from '../shared/time';
 import { everyLabel } from '../shared/recurring';
 import { aiMessage, askAi, jsonFrom } from './ai';
 import { accountInfo } from './auth';
@@ -16,7 +16,6 @@ import { bad, body, HttpError, uid, type AppEnv } from './lib';
 export const assistantApi = new Hono<AppEnv>();
 
 const LIVE = 't.user_id = ?1 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL';
-const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 const WEEKDAYS = ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato'];
 
 /** I dati dell'account, già sommati, con gli importi nella valuta di visualizzazione. */

@@ -6,7 +6,7 @@ import { displayValue, roundMilli } from './money';
 import { foldSearch } from './text';
 import { appLabel } from './apps';
 import { balanceRange, balanceSeries } from './balance';
-import { civilToday, DEFAULT_TIMEZONE, historyDays, isDay, periodForecast, previousPeriod, zonedIso } from './time';
+import { civilToday, daysBetween, DEFAULT_TIMEZONE, historyDays, isDay, periodForecast, previousPeriod, shiftDay as shift, zonedIso } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
@@ -60,7 +60,6 @@ const fold = foldSearch;
  */
 export const nocaseEq = (a: string | null | undefined, b: string | null | undefined) =>
   a != null && b != null && a.replace(/[A-Z]/g, (c) => c.toLowerCase()) === b.replace(/[A-Z]/g, (c) => c.toLowerCase());
-const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 const plusDay = (day: string) => shift(day, 1);
 const monthStart = (day: string, add = 0) => {
   const [y, m] = day.split('-').map(Number);
@@ -696,7 +695,7 @@ export class LocalDb {
     const inTrip = this.inTrip(id);
     const rows = this.rows('transactions').filter((t) => live(t) && inTrip(t));
     const exp = rows.filter((t) => t.type === 'expense');
-    const days = Math.round((Date.parse(`${trip.end_date}T00:00:00Z`) - Date.parse(`${trip.start_date}T00:00:00Z`)) / 86400_000) + 1;
+    const days = daysBetween(trip.start_date, trip.end_date) + 1;
     const before = shift(trip.start_date, -90);
     const spent = -sumBy(exp, (t) => t.amount_eur) || 0;
     const normal = -sumBy(this.rows('transactions').filter((t) => live(t) && t.type === 'expense' && t.occurred_at >= before && t.occurred_at < trip.start_date && !inTrip(t)), (t) => t.amount_eur) || 0;

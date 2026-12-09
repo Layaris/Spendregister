@@ -217,7 +217,8 @@ export const CHECK_DAYS = 45;
 /** Copia di Ledgy sostituita: `external_id` = rec:<ricorrente>:<data> della rata tolta, `day` = suo giorno. */
 export interface ReplacedCopy { external_id: string | null; day: string }
 
-const parseIds = (s: string | null | undefined): string[] => {
+/** Elenco di id salvato come testo JSON; un testo rovinato vale come elenco vuoto. */
+export const parseIds = (s: string | null | undefined): string[] => {
   if (!s) return [];
   try { const v = JSON.parse(s); return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
 };

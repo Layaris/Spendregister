@@ -4,14 +4,13 @@ import { Hono } from 'hono';
 import { accountInfo } from './auth';
 import { budgetView } from './budgets';
 import { fxMissingSql, getTimeZone, uid, type AppEnv } from './lib';
-import { isDay, zonedIso } from '../shared/time';
+import { isDay, shiftDay as shift, zonedIso } from '../shared/time';
 import { seedCategoryId } from './seed';
 import { budgetAlerts, findDuplicates, hideDismissed, silentDevices, type Alert } from '../shared/insights';
 export { findDuplicates, type Alert };
 
 export const insightsApi = new Hono<AppEnv>();
 
-const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 const monthStart = (day: string, add = 0) => {
   const [y, m] = day.split('-').map(Number);
   const d = new Date(Date.UTC(y, m - 1 + add, 1));

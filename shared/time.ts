@@ -133,13 +133,19 @@ export function previousPeriod(from: string, to: string): [string, string] {
   return [new Date(f - len).toISOString().slice(0, 10), from];
 }
 
+/** Il giorno `n` giorni dopo (o prima, con `n` negativo) di `day` (YYYY-MM-DD). */
+export const shiftDay = (day: string, n: number): string => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
+
+/** Giorni da `from` a `to` (YYYY-MM-DD): zero se sono lo stesso giorno, negativo se `to` viene prima. */
+export const daysBetween = (from: string, to: string): number => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000);
+
 /**
  * Giorni di storico negli ultimi `max` prima di `end` (escluso): un bilancio cominciato 10 giorni prima ne ha 10, non
  * `max`. `first` = giorno o istante del primo movimento; senza storico prima di `end` sono zero.
  */
 export function historyDays(first: string | null | undefined, end: string, max: number): number {
   if (!first || first.slice(0, 10) >= end) return 0;
-  return Math.min(max, Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${first.slice(0, 10)}T00:00:00Z`)) / 86400_000));
+  return Math.min(max, daysBetween(first.slice(0, 10), end));
 }
 
 /**
@@ -147,8 +153,8 @@ export function historyDays(first: string | null | undefined, end: string, max: 
  * futura contava come già fatta e gonfiava la media). La previsione non scende sotto quanto già fissato.
  */
 export function periodForecast(daily: Array<{ day: string; spent: number }>, from: string, to: string, today: string) {
-  const totalDays = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000);
-  const elapsed = today < from ? 0 : today >= to ? totalDays : Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000) + 1;
+  const totalDays = daysBetween(from, to);
+  const elapsed = today < from ? 0 : today >= to ? totalDays : daysBetween(from, today) + 1;
   let toDate = 0;
   let planned = 0;
   for (const d of daily) { if (d.day <= today) toDate += d.spent; else planned += d.spent; }

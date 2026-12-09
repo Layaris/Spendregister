@@ -9,6 +9,7 @@ import { go } from '../router';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar, TxRow } from '../ui';
 import { bucketize, countOf, displayCurrency, eur, formatMoney, localDay, NATURE_LABEL, pct, periodOf } from '../util';
+import { shiftDay } from '../../shared/time';
 
 const NATURE_COLOR: Record<string, string> = { must: '#D9483B', need: '#F09A2E', want: '#2BB673', none: '#A9B6C7' };
 const GREY = '#A9B6C7';
@@ -106,7 +107,7 @@ function Tile({ to, label, value, chart, extra, note, tone }: { to: View; label:
 }
 
 /** Giorno prima (date civili, senza fuso del telefono: caso 27, in Nuova Zelanda diventava il giorno dopo). */
-const dayBefore = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) - 86400_000).toISOString().slice(0, 10);
+const dayBefore = (day: string) => shiftDay(day, -1);
 /** Movimenti di una categoria nello stesso periodo delle statistiche (caso 26); `to` delle statistiche è escluso. */
 /** Collegamento ai movimenti di una riga: tipo della vista (caso 257) ed `exact` per i soli movimenti messi sul gruppo (caso 256). */
 /** Movimenti senza cambio di un tipo: non sono «nessuna spesa» né «nessuna entrata» (casi 155 e 258). */

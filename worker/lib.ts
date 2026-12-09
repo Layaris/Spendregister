@@ -107,6 +107,16 @@ export async function runBatch(db: D1Database, stmts: D1PreparedStatement[], siz
 }
 
 /**
+ * Come `runBatch`, per istruzioni con `RETURNING 1`: quante hanno scritto davvero una riga (`meta.changes` conterebbe
+ * anche le righe del registro scritte dai trigger).
+ */
+export async function countBatch(db: D1Database, stmts: D1PreparedStatement[], size = 50): Promise<number> {
+  let written = 0;
+  for (let i = 0; i < stmts.length; i += size) for (const res of await db.batch(stmts.slice(i, i + size))) written += res.results?.length ?? 0;
+  return written;
+}
+
+/**
  * Condizione SQL «movimento senza cambio»: importo in un'altra valuta senza tasso e senza controvalore (un
  * controvalore salvato senza tasso, come dall'import da Wallet, è un importo noto). Uguale a `missingExchangeRate`
  * (shared/money.ts) e a `fxMissingRow` della copia sul telefono. `alias`: nome della tabella nella query, se ce n'è uno.
