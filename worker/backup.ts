@@ -8,18 +8,19 @@ import { DISPLAY_CURRENCIES } from './catalog';
 import { Hono } from 'hono';
 import { addDismissed } from '../shared/insights';
 import { KEY_COLUMN, PAIR_KEY, sameValue } from '../shared/restore';
-import { DEFAULT_TIMEZONE, isValidTimeZone } from '../shared/time';
+import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
 import { bad, body, countBatch, nowIso, parseJson, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc } from './transactions';
-import { isMonth } from '../shared/budget';
+import { isMonth, pastSegments } from '../shared/budget';
 
 /** Riporto e periodo di un budget letti da un file: solo valori validi, il resto diventa un budget semplice. */
 const budgetExtras = (r: Record<string, unknown>) => {
   const from = r.category_id === '*' && r.percent == null && isMonth(r.rollover_from) ? r.rollover_from : null;
   const carry = Math.round(Number(r.rollover_carry));
-  return { rollover_from: from, rollover_carry: from && Number.isFinite(carry) && Math.abs(carry) <= 1e15 ? carry : null, period: r.category_id !== '*' && r.period === 'year' ? 'year' : null };
+  const past = from ? pastSegments(r.rollover_past).filter((s) => s.from < from) : [];
+  return { rollover_from: from, rollover_carry: from && Number.isFinite(carry) && Math.abs(carry) <= 1e15 ? carry : null, rollover_past: past.length ? JSON.stringify(past) : null, period: r.category_id !== '*' && r.period === 'year' ? 'year' : null };
 };
 
 export const BACKUP_FORMAT = 'ledgy-backup';
@@ -41,7 +42,7 @@ export const TABLES: Record<string, string[]> = {
   captures: ['id', 'device_id', 'received_at', 'posted_at', 'app', 'title', 'text', 'hint', 'hash', 'status', 'detail', 'transaction_id'],
   favorites: ['id', 'name', 'type', 'amount', 'currency', 'merchant', 'category_id', 'account_id', 'note', 'position', 'created_at'],
   capture_sources: ['key', 'card', 'account_id', 'updated_at'],
-  budgets: ['category_id', 'amount', 'percent', 'rollover_from', 'rollover_carry', 'period', 'updated_at'],
+  budgets: ['category_id', 'amount', 'percent', 'rollover_from', 'rollover_carry', 'rollover_past', 'period', 'updated_at'],
   trips: ['id', 'name', 'place', 'start_date', 'end_date', 'country', 'created_at'],
   trip_items: ['trip_id', 'transaction_id', 'mode'],
   recurring: ['id', 'merchant', 'category_id', 'amount_eur', 'period', 'every', 'status', 'last_date', 'auto_add', 'account_id', 'amount', 'currency', 'day', 'created_at', 'updated_at', 'rejected_tx'],
@@ -56,6 +57,11 @@ type Owned = (typeof OWNED)[number];
 
 type Row = Record<string, unknown>;
 type Maps = { categories?: Record<string, string>; accounts?: Record<string, string>; labels?: Record<string, string>; transactions?: Record<string, string> };
+
+const milliOk = (v: unknown, nullable = false) => (nullable && v == null) || (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e16);
+const validTxRow = (r: Row) => ['expense', 'income', 'transfer'].includes(String(r.type)) && (r.status == null || r.status === 'confirmed' || r.status === 'review')
+  && isInstant(r.occurred_at) && typeof r.currency === 'string' && /^[A-Z]{3}$/.test(r.currency) && milliOk(r.amount) && milliOk(r.amount_eur);
+const validRecurringRow = (r: Row) => ['week', 'month', 'year'].includes(String(r.period)) && milliOk(r.amount_eur) && milliOk(r.amount, true);
 
 export const backupApi = new Hono<AppEnv>();
 
@@ -381,7 +387,12 @@ async function importChunk(c: AppContext): Promise<Response> {
   const restore = b.mode === 'restore';
   const maps: Maps = b.maps ?? {};
   // Le categorie madri prima delle figlie, per rispettare i riferimenti.
-  const rows = table === 'categories' ? [...b.rows].sort((x, y) => (x.parent_id ? 1 : 0) - (y.parent_id ? 1 : 0)) : b.rows;
+  // Righe di un file scritto a mano o rovinato: un movimento con data impossibile, importo che non è un numero intero
+  // entro il tetto, tipo, stato o valuta sbagliati, o una ricorrente senza importo o periodo validi non si scrivono
+  // (prima finivano com'erano nel database e in `account_totals`); una categoria non è madre di sé stessa (audit Fable del 9 dic).
+  const rows = (table === 'categories' ? [...b.rows].sort((x, y) => (x.parent_id ? 1 : 0) - (y.parent_id ? 1 : 0)) : b.rows)
+    .filter((r) => (table === 'transactions' ? validTxRow(r) : table === 'recurring' ? validRecurringRow(r) : true))
+    .map((r) => (table === 'categories' && r.parent_id != null && r.parent_id === r.id ? { ...r, parent_id: null } : r));
 
   if (table === 'settings') {
     // AI: in "sostituisci" vince il backup; in "aggiungi" riempie solo ciò che manca.

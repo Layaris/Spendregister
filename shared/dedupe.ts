@@ -42,11 +42,14 @@ export async function sha256Hex(input: string): Promise<string> {
  * sono due pagamenti (caso 232). Solo codici lunghi con almeno una cifra, per non prendere parole.
  */
 export function bankReference(text: string): string | null {
-  const re = /(?:\bRRN|\bRef(?:erence)?\b|\bRef\.|\bRiferimento|\bRif\.|\bReferensi|\bID\s+transaksi|\bTransaction\s+ID|\bTrx\s*ID|交易单号|商户单号|流水号)[^\n\d]{0,40}?([A-Z0-9-]*\d[A-Z0-9-]{5,40})/gi;
+  const re = /(?:\bRRN|\bRef(?:erence)?\b|\bRef\.|\bRiferimento|\bRif\.|\bReferensi|\bID\s+transaksi|\bTransaction\s+ID|\bTrx\s*ID|交易单号|商户单号|流水号)([^\n\d]{0,40}?)([A-Z0-9-]*\d[A-Z0-9-]{5,40})/gi;
   for (const m of text.matchAll(re)) {
+    // «Ref pelanggan 1223…», «Rif. mandato …», «Riferimento conto IT60…», «Ref. no HP 0812…»: è il codice del cliente,
+    // del conto o del telefono, uguale a ogni pagamento, non la ricevuta (audit Fable del 9 dic: i mesi dopo erano doppioni).
+    if (/\b(?:pelanggan|cliente|customer|mandat[oe]|mandate|conto|iban|account|rekening|card|carta|kartu|hp|phone|telefono|nomor|contratto|contract|utenza|id pel)\b/i.test(m[1])) continue;
     // «Original transaction ID …» in un rimborso cita il pagamento di prima: non è la ricevuta di questo (caso 289).
     if (/\b(?:original[e]?|originario|orig\.?|asli|awal|原)\s*$/i.test(text.slice(Math.max(0, (m.index ?? 0) - 14), m.index))) continue;
-    const v = m[1];
+    const v = m[2];
     // «Rif. operazione del 09-12-2026»: una data non è un codice (due pagamenti uguali nello stesso giorno sparivano).
     if (/^(?:\d{1,2}-\d{1,2}-\d{4}|\d{4}-\d{1,2}-\d{1,2})$/.test(v)) continue;
     if (v.replace(/\D/g, '').length >= 6) return v.toUpperCase();

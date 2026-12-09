@@ -130,6 +130,36 @@ describe('audit Opus medio dell’8 dic (sera)', () => {
     expect((await g.put('/budgets', { category_id: '*', amount: 800_000, rollover_from: '2027-01' })).status).toBe(200);
     expect(await carry()).toBe(0);
   });
+  // Scelta del proprietario del 9 dic 2026: «Solo da questo mese» e «Azzera il riporto» spostano l'inizio in avanti, ma i
+  // mesi passati restano come erano (prima prendevano l'importo nuovo e l'inizio nuovo: un solo tratto per budget).
+  it('budget con riporto: «Solo da questo mese» e «Azzera» non cambiano i mesi passati', async () => {
+    const g = await guest();
+    await g.post('/transactions', { amount: 1_000, currency: 'EUR', merchant: 'Bar', occurred_at: '2026-06-10 09:00' });
+    await g.post('/transactions', { amount: 500, currency: 'EUR', merchant: 'Bar', occurred_at: '2026-08-10 09:00' });
+    const view = async (m: string) => (await g.get(`/budgets?month=${m}&today=2026-09-10`)).json.total;
+    expect((await g.put('/budgets', { category_id: '*', amount: 4_000_000, rollover_from: '2026-06' })).status).toBe(200);
+    const june = await view('2026-06');
+    const july = await view('2026-07');
+    expect(july).toMatchObject({ amount: 7_000_000, rollover: { base: 4_000_000, from: '2026-06' } });
+    // Agosto: «Solo da questo mese» con 2.000 € e il riporto di agosto (10.000 €).
+    const aug = await view('2026-08');
+    expect(aug.rollover.carried).toBe(7_000_000);
+    expect((await g.put('/budgets', { category_id: '*', amount: 2_000_000, rollover_from: '2026-08', rollover_carry: aug.rollover.carried })).status).toBe(200);
+    expect(await view('2026-06')).toEqual(june);
+    expect(await view('2026-07')).toEqual(july);
+    const aug2 = await view('2026-08');
+    expect(aug2).toMatchObject({ amount: 9_000_000, rollover: { base: 2_000_000, carried: 7_000_000 } });
+    // Settembre: «Azzera il riporto». Giugno, luglio e agosto restano come erano.
+    expect((await g.put('/budgets', { category_id: '*', amount: 2_000_000, rollover_from: '2026-09', rollover_carry: 0 })).status).toBe(200);
+    expect([await view('2026-06'), await view('2026-07'), await view('2026-08')]).toEqual([june, july, aug2]);
+    expect(await view('2026-09')).toMatchObject({ amount: 2_000_000, rollover: { carried: 0, from: '2026-09' } });
+    // «Ricalcola dall'inizio» da un mese prima rifà i mesi da lì (i tratti prima restano); un importo semplice toglie riporto e tratti.
+    expect((await g.put('/budgets', { category_id: '*', amount: 3_000_000, rollover_from: '2026-07' })).status).toBe(200);
+    expect(await view('2026-06')).toEqual(june);
+    expect(await view('2026-08')).toMatchObject({ amount: 6_000_000, rollover: { base: 3_000_000, from: '2026-07' } });
+    expect((await g.put('/budgets', { category_id: '*', amount: 1_000_000 })).status).toBe(200);
+    expect((await g.db.prepare(`SELECT rollover_past AS p FROM budgets WHERE category_id = '*'`).first<{ p: string | null }>())?.p).toBeNull();
+  });
   // A8: promemoria «Domani: …» e dettaglio del movimento calcolano il prossimo addebito come la pagina Abbonamenti:
   // un pagamento per cui hai risposto «No» (o una spesa diversa con lo stesso nome) non sposta la data.
   it('A8 il prossimo addebito di un abbonamento ignora i pagamenti rifiutati, come la pagina', async () => {
@@ -527,5 +557,70 @@ describe('audit Fable medio del 9 dic 2026', () => {
     expect((await g.post('/merchants/merge', { into: long, names: ['Altro nome'] })).status).toBe(200);
     const names = (await g.get('/transactions?limit=10')).json.items.map((x: { merchant: string }) => x.merchant);
     expect(new Set(names)).toEqual(new Set([long]));
+  });
+});
+
+describe('audit Fable medio del 9 dic 2026: carte, coda, abbonamenti, regole, notifiche push, backup', () => {
+  const uidOf = async (g: Guest) => (await g.get('/me')).json.id as string;
+  it('F9 la carta scelta su un movimento catturato senza titolo né app resta sul movimento', async () => {
+    const g = await guest();
+    const u = await uidOf(g);
+    const id = (await g.post('/transactions', { amount: 5, currency: 'EUR', merchant: 'Bar' })).json.id;
+    await g.db.prepare(`INSERT INTO captures (id, user_id, received_at, text, hash, status, transaction_id) VALUES ('cap1', ?, '2026-12-09T01:00:00Z', 'Totale 5 EUR Bar', 'h', 'created', ?)`).bind(u, id).run();
+    await g.db.prepare('UPDATE transactions SET capture_id = ? WHERE id = ?').bind('cap1', id).run();
+    expect((await g.put(`/transactions/${id}`, { card: 'Visa 1234' })).status).toBe(200);
+    expect((await g.db.prepare('SELECT card FROM transactions WHERE id = ?').bind(id).first<{ card: string }>())?.card).toBe('Visa 1234');
+  });
+  it('F12 F-N3 importi che non sono numeri veri: 400 su abbonamenti e budget', async () => {
+    const g = await guest();
+    const u = await uidOf(g);
+    await g.db.prepare(`INSERT INTO recurring (id, user_id, merchant, amount_eur, period, status, created_at, updated_at) VALUES ('rec1', ?, 'Netflix', -9990, 'month', 'confirmed', 'x', 'x')`).bind(u).run();
+    for (const amount_eur of [1e300, true, '5', [5]]) expect([amount_eur, (await g.put('/recurring/rec1', { amount_eur })).status]).toEqual([amount_eur, 400]);
+    expect((await g.put('/recurring/rec1', { amount_eur: 8_000, currency: 'USD', amount: 1e300 })).status).toBe(400);
+    expect((await g.db.prepare('SELECT amount_eur FROM recurring WHERE id = ?').bind('rec1').first<{ amount_eur: number }>())?.amount_eur).toBe(-9990);
+    for (const bad of [{ amount: true }, { amount: [500_000] }, { amount: 0.4 }, { amount: '0' }, { amount: null, percent: true }]) {
+      expect([bad, (await g.put('/budgets', { category_id: '*', ...bad })).status]).toEqual([bad, 400]);
+    }
+  });
+  it('F13 una regola con etichette che non sono una lista resta spenta e non blocca le spese', async () => {
+    const g = await guest();
+    const u = await uidOf(g);
+    const def = JSON.stringify({ conditions: [{ field: 'merchant', op: 'contains', value: 'bar' }], actions: { labels: 5 } });
+    await g.db.prepare(`INSERT INTO rules (id, user_id, name, enabled, priority, definition, created_at, updated_at) VALUES ('r1', ?, 'Rotta', 1, 1, ?, 'x', 'x')`).bind(u, def).run();
+    expect((await g.post('/transactions', { amount: 5, currency: 'EUR', merchant: 'Bar' })).status).toBe(201);
+  });
+  it('F14 rinominare una carta con lo stesso nome non toglie la calibrazione del cambio', async () => {
+    const g = await guest();
+    const u = await uidOf(g);
+    await g.db.prepare(`INSERT INTO card_settings (user_id, card, currency, markup_bp, updated_at) VALUES (?, 'Visa', 'EUR', 150, 'x')`).bind(u).run();
+    expect((await g.post('/cards/rename', { from: 'Visa', to: ' Visa ' })).status).toBe(200);
+    expect((await g.db.prepare('SELECT markup_bp FROM card_settings WHERE card = ?').bind('Visa').first<{ markup_bp: number }>())?.markup_bp).toBe(150);
+  });
+  it('N5 «Disattiva» trova l’iscrizione anche se l’indirizzo è scritto in un’altra forma', async () => {
+    const g = await guest();
+    const raw = 'https://WEB.Push.Apple.com:443/abc';
+    expect((await g.post('/push/subscribe', { endpoint: raw })).status).toBe(200);
+    await g.post('/push/unsubscribe', { endpoint: raw });
+    expect((await g.db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions').first<{ n: number }>())?.n).toBe(0);
+  });
+  it('N4 la chiave di un avviso annuale o di un telefono fermo resta oltre i 30 giorni', async () => {
+    const g = await guest();
+    const u = await uidOf(g);
+    const old = new Date(Date.now() - 60 * 86400_000).toISOString();
+    for (const [id, kind, dedupe] of [['n1', 'budget', 'budget:2026:anno:cat'], ['n2', 'capture_silent', 'silent:iPhone:2026-10-01'], ['n3', 'budget', 'budget:2026-10:100']]) {
+      await g.db.prepare('INSERT INTO notify_queue (id, user_id, kind, dedupe, title, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, u, kind, dedupe, 't', 'b', old).run();
+    }
+    const { dailyPush } = await import('../../worker/push');
+    await dailyPush({ DB: g.db } as never);
+    expect((await g.db.prepare('SELECT id FROM notify_queue ORDER BY id').all<{ id: string }>()).results.map((r) => r.id)).toEqual(['n1', 'n2']);
+  });
+  it('N2 un movimento del backup con valori impossibili non si scrive', async () => {
+    const g = await guest();
+    const base = { type: 'expense', currency: 'EUR', amount: -5_000, amount_eur: -5_000, occurred_at: '2026-11-02T10:00:00+08:00', status: 'confirmed', merchant: 'Bar', source: 'manual' };
+    const rows = [{ ...base, id: 'ok1' }, { ...base, id: 'b1', occurred_at: '2026-02-31T10:00:00+08:00' }, { ...base, id: 'b2', amount: 1e300 },
+      { ...base, id: 'b3', amount: 'abc' }, { ...base, id: 'b4', type: 'foo' }, { ...base, id: 'b5', currency: 'euro' }];
+    await g.post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows });
+    const ids = (await g.db.prepare("SELECT id FROM transactions WHERE merchant = 'Bar'").all<{ id: string }>()).results.map((r) => r.id.split('~')[0]);
+    expect(ids).toEqual(['ok1']);
   });
 });

@@ -74,6 +74,8 @@ cardsApi.post('/rename', async (c) => {
   const from = clean(b.from);
   if (!from) return c.json({ error: 'Carta mancante' }, 400);
   const to = clean(b.to);
+  // Stesso nome: niente da fare (la batch sotto toglierebbe la calibrazione del cambio della carta).
+  if (to === from) return c.json({ ok: true, changed: 0 });
   const db = c.env.DB;
   const u = uid(c);
   const res = await db.batch([

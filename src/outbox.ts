@@ -182,7 +182,11 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
   try {
     // Le voci delle versioni precedenti non hanno il proprietario: sono dell'account attivo (l'uscita era bloccata).
     await change((list) => list.map((p) => (p.owner ? p : { ...p, owner: owner! })));
-    for (const item of outboxState().waiting) {
+    for (const first of outboxState().waiting) {
+      // La coda si rilegge a ogni voce: una spesa eliminata o corretta mentre partivano le altre non parte com'era
+      // (audit Fable del 9 dic: eliminata dal dettaglio provvisorio, arrivava lo stesso al server e tornava).
+      const item = outboxState().waiting.find((p) => p.client_id === first.client_id);
+      if (!item) continue;
       // In viaggio come quelle di saveNow: «Elimina» nel dettaglio provvisorio aspetta la risposta ed elimina il movimento
       // registrato. Prima toglieva solo la voce dalla coda, il POST arrivava lo stesso e la spesa tornava (audit dell'8 dic sera, A11).
       let settle!: (id: string | null) => void;

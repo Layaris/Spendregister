@@ -167,7 +167,10 @@ export async function dailyPush(env: Env): Promise<void> {
       }
     } catch { /* un utente con un problema non ferma gli altri */ }
   }
-  await db.prepare('DELETE FROM notify_queue WHERE created_at < ?').bind(new Date(Date.now() - 30 * 86400_000).toISOString()).run();
+  // Gli avvisi «una volta sola» che restano veri a lungo (budget annuale superato, telefono fermo) tengono la loro chiave
+  // più di un anno: tolta dopo 30 giorni l'avviso tornava ogni mese (audit Fable del 9 dic).
+  await db.prepare(`DELETE FROM notify_queue WHERE created_at < ?1 AND (created_at < ?2 OR NOT (kind = 'capture_silent' OR instr(dedupe, ':anno:') > 0))`)
+    .bind(new Date(Date.now() - 30 * 86400_000).toISOString(), new Date(Date.now() - 400 * 86400_000).toISOString()).run();
 }
 
 export const pushApi = new Hono<AppEnv>();
@@ -209,9 +212,15 @@ pushApi.post('/subscribe', async (c) => {
   return c.json({ ok: true });
 });
 
+/** L'indirizzo come lo salva `/subscribe` (`URL.toString()`): «Disattiva» e `/pending` devono trovarlo uguale (audit Fable del 9 dic). */
+const sameEndpoint = (e: unknown): string => {
+  if (typeof e !== 'string') return '';
+  try { return new URL(e).toString(); } catch { return e; }
+};
+
 pushApi.post('/unsubscribe', async (c) => {
   const b = await body<{ endpoint?: string }>(c);
-  await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?').bind(uid(c), typeof b.endpoint === 'string' ? b.endpoint : '').run();
+  await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?').bind(uid(c), sameEndpoint(b.endpoint)).run();
   return c.json({ ok: true });
 });
 
@@ -231,7 +240,7 @@ export const pushPublicApi = new Hono<AppEnv>();
 pushPublicApi.post('/pending', async (c) => {
   const b = await body<{ endpoint?: string }>(c);
   const db = c.env.DB;
-  const sub = await db.prepare('SELECT id, user_id, last_ok_at FROM push_subscriptions WHERE endpoint = ?').bind(typeof b.endpoint === 'string' ? b.endpoint : '').first<{ id: string; user_id: string; last_ok_at: string | null }>();
+  const sub = await db.prepare('SELECT id, user_id, last_ok_at FROM push_subscriptions WHERE endpoint = ?').bind(sameEndpoint(b.endpoint)).first<{ id: string; user_id: string; last_ok_at: string | null }>();
   if (!sub) return c.json({ items: [] });
   const since = sub.last_ok_at ?? new Date(Date.now() - 86400_000).toISOString();
   const { results } = await db.prepare('SELECT id, title, body, url, created_at FROM notify_queue WHERE user_id = ? AND created_at > ? ORDER BY created_at LIMIT 5')

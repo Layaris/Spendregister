@@ -58,7 +58,8 @@ export function suggestMerges(items: MerchantCount[], max = 30): { into: string;
   for (const k of keys) {
     if (taken.has(k)) continue;
     const members = [...byKey.get(k)!];
-    if (k.replace(/ /g, '').length >= 5) {
+    // Una parola generica da sola («Warung», «Hotel», «PayPal») non raccoglie i nomi che cominciano con lei (audit Fable del 9 dic).
+    if (k.replace(/ /g, '').length >= 5 && !GENERIC.has(k)) {
       for (const other of keys) {
         if (other !== k && !taken.has(other) && other.startsWith(`${k} `)) {
           members.push(...byKey.get(other)!);
@@ -85,13 +86,15 @@ export function sameMerchant(a: string | null | undefined, b: string | null | un
   const ka = merchantKey(a);
   const kb = merchantKey(b);
   if (!ka || !kb) return false;
-  if (ka === kb || ka.startsWith(`${kb} `) || kb.startsWith(`${ka} `)) return true;
+  if (ka === kb) return true;
+  // «Warung» e «Warung Made», «PayPal» e «PAYPAL *SPOTIFY»: il nome generico da solo non è lo stesso negozio dell'altro.
+  if ((ka.startsWith(`${kb} `) && !GENERIC.has(kb)) || (kb.startsWith(`${ka} `) && !GENERIC.has(ka))) return true;
   const wa = ka.split(' ');
   const wb = kb.split(' ');
   const ba = brandWord(ka) ?? (wa.length === 1 && ka.length >= 4 ? ka : null);
   const bb = brandWord(kb) ?? (wb.length === 1 && kb.length >= 4 ? kb : null);
   const brand = ba && wb.includes(ba) ? ba : bb && wa.includes(bb) ? bb : null;
-  if (!brand) return false;
+  if (!brand || GENERIC.has(brand)) return false;
   // Stessa prima parola ma il resto dice negozi diversi: «Centro Tennis Aurora» e «Centro Ottico Miro», «Apple Music» e
   // «Apple TV» (caso 184: una ricevuta cancellava la rata dell'altro). Codici, numeri e parole di contorno
   // («com», «bill», «coffee»…) non distinguono: «Starbucks Seminyak» e «Starbucks Coffee» restano lo stesso.
