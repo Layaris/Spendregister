@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { foldSearch, foldSql } from '../shared/text';
-import { MAX_AMOUNT, roundMilli, toMilli } from '../shared/money';
+import { fxMissing, MAX_AMOUNT, roundMilli, toMilli } from '../shared/money';
 import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, solvedByCategory } from '../shared/review';
 import { cleanMerchantName } from '../shared/notification';
 import { canonicalMerchant } from './merchants';
@@ -98,8 +98,7 @@ const orphanReason = (col = 'review_reason') => {
 // Motivi che una categoria non risolve: il cambio, il doppione, il conto da scegliere, l'importo letto in modo ambiguo e
 // il conto archiviato di ripiego (caso 341: confermare la categoria approvava anche il conto).
 export const SOLVED_BY_CATEGORY = solvedByCategory;
-/** Controvalore in euro mancante: valuta diversa dall'euro e nessun cambio usato. */
-export const fxMissing = (t: { currency: string; fx_rate: number | null; amount: number; amount_eur?: number | null }) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
+export { fxMissing };
 
 /** Parti di un importo in centesimi interi che sommano esattamente al totale (resti più grandi), mai di segno opposto. */
 export function shareCents(totalMilli: number, weights: number[]): number[] {

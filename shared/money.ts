@@ -178,6 +178,13 @@ export function formatMoney(milli: number, currency: string, opts: { sign?: bool
 /** Un movimento può avere un importo originale anche se quel giorno mancava il cambio. */
 export interface MovementAmount { currency: string; amount: number; amount_eur: number; fx_rate?: number | null }
 
+/**
+ * Senza cambio: valuta diversa dall'euro, nessun tasso e nessun controvalore (un controvalore senza tasso, come dall'import
+ * da Wallet, è un importo noto). Lo stesso criterio di `fxMissingSql` sul server.
+ */
+export const fxMissing = (t: { currency: string; amount: number; amount_eur?: number | null; fx_rate?: number | null }): boolean =>
+  t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
+
 export function missingExchangeRate(t: MovementAmount): boolean {
   return t.currency !== 'EUR' && t.amount !== 0 && t.amount_eur === 0 && t.fx_rate == null;
 }

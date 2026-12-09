@@ -4,14 +4,14 @@
 // (src/localcopy.ts, `optimistic`) finché la sincronizzazione porta la riga del server, che vale sempre; se il
 // server rifiuta, il ritocco si toglie e la schermata torna com'era. Dove il risultato dipende da dati che il
 // telefono non ha (cambio di un altro giorno, etichette nuove, lati di un giroconto) non si anticipa niente.
-import { roundMilli, toMilli } from '../shared/money';
+import { fxMissing as fxMissingAmount, roundMilli, toMilli, type MovementAmount } from '../shared/money';
 import type { Row } from '../shared/local';
 import { ASK_CATEGORY, DUPLICATE, FX_MISSING, NO_CATEGORY, ORPHAN, reasonList, solvedByCategory } from '../shared/review';
 
 /** Ritocco: riceve i movimenti (mappa già copiata, le righe no: si sostituiscono, mai cambiate sul posto) e le categorie. */
 export type Change = { ids: string[]; apply: (txs: Map<string, Row>, categories: Map<string, Row>) => void };
 
-const fxMissing = (t: Row) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
+const fxMissing = (t: Row) => fxMissingAmount(t as MovementAmount);
 const alive = (txs: Map<string, Row>, id: string) => { const t = txs.get(id); return t && t.deleted_at == null ? t : null; };
 
 function defaultNature(categories: Map<string, Row>, id: string | null | undefined): string | null {

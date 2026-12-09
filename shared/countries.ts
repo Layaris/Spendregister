@@ -10,6 +10,7 @@
 // Gli acquisti online fatti sul posto (Tokopedia a Bali, Amazon a Dubai) restano del paese in cui eri.
 // Stesso codice sul server (worker/stats.ts, worker/transactions.ts) e nella copia sul telefono (shared/local.ts).
 
+import { fxMissing as missingFx } from './money';
 import { subscriptionMatcher } from './recurring';
 
 export interface Country { name: string; flag: string }
@@ -369,7 +370,6 @@ export const isPlaceSource = (t: { type: string; source: string; transfer_group?
  */
 export function placeRows(txs: PlaceSource[], subs: SubscriptionRef[]): PlaceRow[] {
   const isSubscription = subscriptionMatcher(subs);
-  const missingFx = (t: PlaceSource) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
   const groups = new Map<string, { amount_eur: number; amount: number; currency: string; fx_missing: number }>();
   for (const t of txs) {
     const g = t.split_group ?? t.id;

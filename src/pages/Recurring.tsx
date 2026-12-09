@@ -1,7 +1,7 @@
 // Abbonamenti (spese ricorrenti): proposte dall'app (tu confermi o scarti) e quelli confermati, con lo stato dell'addebito
 // di adesso, la prossima data e i totali; «È il rinnovo di…?» per i pagamenti con un nome simile.
 import { useState } from 'react';
-import { parseAmount } from '../../shared/money';
+import { fxMissing, parseAmount } from '../../shared/money';
 import { everyLabel, FREQUENCIES, nextDate, subscriptionMatcher, type SubscriptionState } from '../../shared/recurring';
 import { api, type Tx } from '../api';
 import { Icon } from '../icons';
@@ -38,14 +38,14 @@ export function subscriptionTest(confirmed: Confirmed[], rows: Tx[] = []): (t: T
   for (const t of rows) {
     if (!t.split_group) continue;
     const g = groups.get(t.split_group) ?? { amount: 0, amount_eur: 0, missing: false };
-    groups.set(t.split_group, { amount: g.amount + t.amount, amount_eur: g.amount_eur + t.amount_eur, missing: g.missing || (t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur) });
+    groups.set(t.split_group, { amount: g.amount + t.amount, amount_eur: g.amount_eur + t.amount_eur, missing: g.missing || fxMissing(t) });
   }
   return (t) => {
     if (t.type !== 'expense') return false;
     const g = t.split_group ? groups.get(t.split_group) : undefined;
     return isSubscription(t.merchant, g
       ? { amount_eur: g.amount_eur, amount: g.amount, currency: t.currency, fx_missing: g.missing ? 1 : 0 }
-      : { amount_eur: t.amount_eur, amount: t.amount, currency: t.currency, fx_missing: t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur ? 1 : 0 });
+      : { amount_eur: t.amount_eur, amount: t.amount, currency: t.currency, fx_missing: fxMissing(t) ? 1 : 0 });
   };
 }
 
