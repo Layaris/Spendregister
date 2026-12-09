@@ -13,7 +13,7 @@ export function memoryD1(withMigrations = true): D1Database {
     bind: (...a: unknown[]) => stmt(sql, a),
     first: async <T>() => (db.prepare(sql).get(...(args as never[])) ?? null) as T | null,
     all: async <T>() => ({ results: db.prepare(sql).all(...(args as never[])) as T[], success: true, meta: {} }),
-    run: async () => { db.prepare(sql).run(...(args as never[])); return { success: true, meta: {} }; },
+    run: async () => ({ success: true, meta: { changes: Number(db.prepare(sql).run(...(args as never[])).changes) } }),
   });
   return { prepare: (sql: string) => stmt(sql), batch: async (list: Array<{ run: () => Promise<unknown> }>) => Promise.all(list.map((s) => s.run())) } as unknown as D1Database;
 }

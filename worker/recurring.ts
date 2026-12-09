@@ -6,7 +6,7 @@ import { sameMerchant } from '../shared/merchants';
 import { mergeMerchants } from './merchants';
 import { civilToday, DEFAULT_TIMEZONE, isDay, normalizePostedAt, zonedIso } from '../shared/time';
 import { bad, body, HttpError, newId, notFound, nowIso, optText, uid, type AppEnv, type Env } from './lib';
-import { activeAccount, defaultAccountId, FX_MISSING, insertTransaction, splitStatements, type TxRow } from './transactions';
+import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, reasonList, SOLVED_BY_CATEGORY, splitStatements, type TxRow } from './transactions';
 import { roundMilli } from '../shared/money';
 
 export const recurringApi = new Hono<AppEnv>();
@@ -67,10 +67,15 @@ recurringApi.post('/', async (c) => {
   }
   const anchor = isDay(b.next_date) ? b.next_date : null;
   const status = b.status === 'dismissed' ? 'dismissed' : 'confirmed';
-  const amount = Math.round(Number(b.amount_eur));
-  if (!Number.isFinite(amount)) bad('Importo non valido');
+  // Zero (o vuoto) non è un prezzo, come nella modifica (caso 77): il cron registrava spese da 0 € (U17). Un pagamento
+  // senza cambio (0 €) vale con il suo importo originale.
+  const amount = typeof b.amount_eur === 'number' ? Math.round(b.amount_eur) : NaN;
+  const givenOriginal = typeof b.currency === 'string' && typeof b.amount === 'number' && Number.isFinite(b.amount) && Math.round(b.amount) !== 0;
+  if (!Number.isFinite(amount) || Math.abs(amount) > 1e16 || (amount === 0 && status === 'confirmed' && !givenOriginal)) bad('Importo non valido');
   let cat = optText(b.category_id, 120, 'Categoria') ?? null;
   if (cat && !(await db.prepare('SELECT 1 FROM categories WHERE id = ? AND user_id = ?').bind(cat, u).first())) cat = null;
+  // Una ricorrente è una spesa: una categoria di entrata faceva registrare al cron spese confermate lì (U06).
+  await checkKind(db, u, cat, 'expense');
   // Come si paga: con una carta che Ledgy legge (aspetta la notifica) o altrove (PayPal, bonifico…: la registra Ledgy).
   const auto = b.auto_add ? 1 : 0;
   const accountId = optText(b.account_id, 120, 'Conto'); // undefined = non indicato
@@ -295,7 +300,8 @@ export async function runRecurring(env: Env): Promise<number> {
             await insertTransaction(db, r.user_id, {
               // Conto della rata archiviato: va sul conto principale, da rivedere (caso 236).
               type: 'expense', account_id: (await activeAccount(db, r.user_id, r.account_id)) ?? (await defaultAccountId(db, r.user_id)), amount: original ? r.amount! : r.amount_eur, currency: original ? r.currency! : 'EUR',
-              occurred_at: normalizePostedAt(`${due} 09:00`, tz), merchant: r.merchant, merchant_raw: r.merchant, category_id: r.category_id,
+              // Con la natura della sua categoria, come le spese scritte a mano o catturate (U31).
+              occurred_at: normalizePostedAt(`${due} 09:00`, tz), merchant: r.merchant, merchant_raw: r.merchant, category_id: r.category_id, nature: await defaultNature(db, r.user_id, r.category_id),
               note: 'Registrata da sola (spesa ricorrente)', source: 'recurring', external_id: `rec:${r.id}:${due}`, status: 'confirmed',
               ...(r.account_id && !(await activeAccount(db, r.user_id, r.account_id)) ? { status: 'review' as const, review_reason: 'Il conto della spesa ricorrente è archiviato: controlla il conto' } : {}),
             });
@@ -319,6 +325,8 @@ export interface TwinOptions {
   chosenCategory?: boolean;
   /** Solo test: la scrittura della sostituzione fallisce (caso 213). */
   failWrite?: boolean;
+  /** Chi chiama ha già letto se l'account ha abbonamenti automatici (insieme ad altre letture: un giro verso D1 in meno). */
+  hasAuto?: boolean;
   /**
    * Hai detto che questa spesa è il rinnovo di un abbonamento («È il rinnovo di…?»): si toglie la rata più recente di
    * quell'abbonamento nei giorni indicati, anche oltre i giorni vicini e senza riguardare nome, importo e conto.
@@ -335,10 +343,10 @@ export interface TwinOptions {
  */
 export async function replaceAutoTwin(db: D1Database, userId: string, txId: string, opts: TwinOptions = {}): Promise<{ replaced: boolean; category_id: string | null }> {
   const none = { replaced: false, category_id: null };
-  const has = opts.only || await db.prepare('SELECT 1 FROM recurring WHERE user_id = ? AND auto_add = 1 LIMIT 1').bind(userId).first();
+  const has = opts.only || (opts.hasAuto ?? await db.prepare('SELECT 1 FROM recurring WHERE user_id = ? AND auto_add = 1 LIMIT 1').bind(userId).first());
   if (!has) return none;
-  const t = await db.prepare(`SELECT ${OCC}, occurred_at, duplicate_of FROM transactions WHERE id = ? AND user_id = ? AND type = 'expense' AND deleted_at IS NULL`)
-    .bind(txId, userId).first<Occurrence & { group: string; id: string; occurred_at: string; source: string; account_id: string | null; duplicate_of: string | null }>();
+  const t = await db.prepare(`SELECT ${OCC}, occurred_at, duplicate_of, review_reason FROM transactions WHERE id = ? AND user_id = ? AND type = 'expense' AND deleted_at IS NULL`)
+    .bind(txId, userId).first<Occurrence & { group: string; id: string; occurred_at: string; source: string; account_id: string | null; duplicate_of: string | null; review_reason: string | null }>();
   if (!t || t.source === 'recurring' || !t.merchant || t.duplicate_of) return none;
   const day = t.occurred_at.slice(0, 10);
   const { results } = await db.prepare(`SELECT ${OCC}, external_id, split_group FROM transactions INDEXED BY tx_user_occurred
@@ -433,11 +441,14 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
     }
   }
   if (!splitDone && twin.category_id && !t.category_id) {
+    // La categoria risolve solo i suoi motivi: il conto archiviato o il separatore ambiguo restano da rivedere (U32).
     // Senza cambio resta da rivedere: la categoria non dà il controvalore in euro (caso 215).
-    stmts.push(db.prepare(`UPDATE transactions SET category_id = ?, updated_at = ?,
-        status = CASE WHEN currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0 THEN 'review' ELSE 'confirmed' END,
-        review_reason = CASE WHEN currency <> 'EUR' AND fx_rate IS NULL AND amount <> 0 AND amount_eur = 0 THEN '${FX_MISSING}' ELSE NULL END
-        WHERE id = ? AND user_id = ? AND duplicate_of IS NULL`).bind(twin.category_id, now, t.id, userId));
+    const reasons = reasonList(t.review_reason).filter((r) => !SOLVED_BY_CATEGORY(r));
+    if (t.fx_missing && !reasons.some((r) => r.startsWith(FX_MISSING))) reasons.push(FX_MISSING);
+    // Natura della categoria della rata, se la spesa vera non ne ha una (U31).
+    stmts.push(db.prepare(`UPDATE transactions SET category_id = ?1, updated_at = ?2, status = ?3, review_reason = ?4,
+        nature = COALESCE(nature, (SELECT COALESCE(c.nature, p.nature) FROM categories c LEFT JOIN categories p ON p.id = c.parent_id AND p.user_id = c.user_id WHERE c.id = ?1 AND c.user_id = ?6))
+        WHERE id = ?5 AND user_id = ?6 AND duplicate_of IS NULL`).bind(twin.category_id, now, reasons.length ? 'review' : 'confirmed', reasons.join(' · ') || null, t.id, userId));
   }
   stmts.push(...tail);
   if (opts.failWrite) throw new Error('D1_ERROR: scrittura finta fallita');

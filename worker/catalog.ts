@@ -9,8 +9,8 @@ import { getEurRate } from './fx';
 import { upgradeCatalog } from './seed';
 import { addWrites, checkWrites } from './quota';
 import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
-import { checkOwned, convertToEur, insertTransaction, loadRules, ruleInputFromTx, usableCategory, type TxRow } from './transactions';
-import { foldSearch, foldSql } from '../shared/text';
+import { checkOwned, convertToEur, defaultNature, insertTransaction, loadRules, ruleInputFromTx, usableCategory, type TxRow } from './transactions';
+import { foldSearch, foldSql, foldsLikeSql } from '../shared/text';
 import { zonedIso } from '../shared/time';
 
 /**
@@ -187,8 +187,9 @@ catalogApi.post('/accounts/:id/adjust', async (c) => {
   if (shown && shown.toUpperCase() !== now.currency) throw new HttpError(409, `Il conto ora è in ${now.currency}: ricontrolla il saldo e riprova`);
   const gap = await incompleteBalance(db, accountId, u, now.currency, nowUtc);
   if (gap) bad(gap);
-  const target = Number(b.balance);
-  if (!Number.isFinite(target) || Math.abs(target) > 1e13) bad('Saldo non valido');
+  // Solo un numero vero: `null`, «», `false` e `[]` valevano zero e azzeravano il saldo (U40).
+  const target = b.balance;
+  if (typeof target !== 'number' || !Number.isFinite(target) || Math.abs(target) > 1e13) bad('Saldo non valido');
   const diff = roundMilli(roundMilli(toMilli(target), now.currency) - now.balance, now.currency);
   if (!diff) return c.json({ diff: 0 });
   const fx = await convertToEur(db, diff, now.currency, nowUtc);
@@ -246,6 +247,8 @@ catalogApi.put('/accounts/:id', async (c) => {
     }
     currency = next;
   }
+  // Ai decimali della valuta (del conto dopo la modifica), come alla creazione (U35).
+  if (b.initial_balance != null) initial = roundMilli(initial, currency);
   // Si scrivono solo i campi cambiati (caso 62: rinomina e cambio di valuta da due dispositivi non si annullano);
   // valuta e saldo iniziale, che dipendono l'uno dall'altro, solo se nessuno li ha cambiati nel frattempo.
   const sets: string[] = [];
@@ -421,11 +424,18 @@ catalogApi.delete('/categories/:id', async (c) => {
   stmts.push(db.prepare(`UPDATE favorites SET category_id = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, u, ...gone));
   stmts.push(db.prepare(`UPDATE recurring SET category_id = ?, updated_at = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, now, u, ...gone));
   // Gli stanziamenti delle categorie eliminate si sommano a quello della destinazione: nessuno si perde (caso 254:
-  // gruppo €150, figlia €250 e destinazione €100 diventavano €100 invece di €500).
+  // gruppo €150, figlia €250 e destinazione €100 diventavano €100 invece di €500). Solo dello stesso periodo (U05: 1.200 €
+  // l'anno diventavano 1.200 € al mese): la destinazione senza budget prende il periodo di quelli tolti (il mese, se ce ne
+  // sono dei due tipi); con un budget di un altro periodo tiene il suo e quello della categoria tolta si lascia cadere.
   if (into) {
-    const moved = (await db.prepare(`SELECT COALESCE(SUM(amount), 0) AS s, COUNT(*) AS n FROM budgets WHERE user_id = ? AND category_id IN (${marks})`).bind(u, ...gone).first<{ s: number; n: number }>());
-    if (moved?.n) stmts.push(db.prepare(`INSERT INTO budgets (user_id, category_id, amount, updated_at) VALUES (?, ?, ?, ?)
-        ON CONFLICT (user_id, category_id) DO UPDATE SET amount = budgets.amount + excluded.amount, updated_at = excluded.updated_at`).bind(u, into, moved.s, now));
+    const moved = (await db.prepare(`SELECT COALESCE(period, 'month') AS p, SUM(amount) AS s FROM budgets WHERE user_id = ? AND category_id IN (${marks}) GROUP BY p`)
+      .bind(u, ...gone).all<{ p: string; s: number }>()).results;
+    const target = await db.prepare('SELECT COALESCE(period, \'month\') AS p FROM budgets WHERE user_id = ? AND category_id = ?').bind(u, into).first<{ p: string }>();
+    const p = target?.p ?? (moved.some((m) => m.p === 'month') ? 'month' : moved[0]?.p);
+    const add = moved.find((m) => m.p === p);
+    if (add) stmts.push(db.prepare(`INSERT INTO budgets (user_id, category_id, amount, period, updated_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (user_id, category_id) DO UPDATE SET amount = budgets.amount + excluded.amount, updated_at = excluded.updated_at
+        WHERE COALESCE(budgets.period, 'month') = COALESCE(excluded.period, 'month')`).bind(u, into, add.s, p === 'year' ? 'year' : null, now));
   }
   stmts.push(db.prepare(`DELETE FROM budgets WHERE user_id = ? AND category_id IN (${marks})`).bind(u, ...gone));
   const choices = (await db.prepare(`SELECT id, review_choices FROM transactions WHERE user_id = ? AND review_choices IS NOT NULL AND deleted_at IS NULL`).bind(u).all<{ id: string; review_choices: string }>()).results;
@@ -568,7 +578,9 @@ function sqlPrefilter(def: RuleDefinition): { where: string[]; args: unknown[] }
   for (const c of def.conditions) {
     // Stesso confronto senza maiuscole del motore delle regole, anche per le lettere accentate (caso 270: «CAFFÈ LARGO»).
     const v = foldSearch(String(c.value));
-    if (c.field === 'merchant' && ['contains', 'equals', 'starts'].includes(c.op)) {
+    // Il prefiltro deve trovare almeno ciò che trova il motore: con lettere che la piegatura SQL non conosce («PHỞ») si
+    // leggono tutte le righe e decide il motore (U08).
+    if (c.field === 'merchant' && ['contains', 'equals', 'starts'].includes(c.op) && foldsLikeSql(v)) {
       // Mai LIKE col testo scritto dall'utente: D1 rifiuta i modelli oltre 50 byte (una regola su un negozio dal nome
       // lungo dava un errore interno in anteprima e in «Applica al passato») e «%» e «_» farebbero da jolly.
       const test = (col: string) => (c.op === 'contains' ? `instr(${col}, ?) > 0` : c.op === 'starts' ? `instr(${col}, ?) = 1` : `${col} = ?`);
@@ -586,17 +598,19 @@ async function historyPage(db: D1Database, userId: string, def: RuleDefinition, 
   const pre = sqlPrefilter(def);
   const { results } = await db
     // Testo e app della notifica come nella cattura dal vivo: la stessa regola dà lo stesso esito sullo storico (caso 114).
+    // Le quote di una spesa divisa restano come le ha divise l'utente (U39), come per lo storico del negozio.
     .prepare(`SELECT t.rowid AS _rowid, t.id, t.type, t.merchant, t.merchant_raw, t.card, t.currency, t.account_id, t.amount, t.amount_eur, t.fx_rate,
                      t.occurred_at, t.source, t.category_id, t.nature, cp.text AS cap_text, cp.app AS cap_app
               FROM transactions t LEFT JOIN captures cp ON cp.id = t.capture_id AND cp.user_id = t.user_id
-              WHERE t.user_id = ? AND t.rowid > ? AND t.deleted_at IS NULL AND t.type <> 'transfer' ${pre.where.map((w) => `AND ${w}`).join(' ')}
+              WHERE t.user_id = ? AND t.rowid > ? AND t.deleted_at IS NULL AND t.type <> 'transfer' AND t.split_group IS NULL ${pre.where.map((w) => `AND ${w}`).join(' ')}
               ORDER BY t.rowid LIMIT ?`)
     .bind(userId, after, ...pre.args, PAGE)
     .all<TxRow & { _rowid: number; cap_text: string | null; cap_app: string | null }>();
   const rule = { id: ruleId, name: 'anteprima', enabled: true, priority: 0, definition: def };
-  const changes: Array<{ id: string; from: string | null; to: string | null; nature?: string }> = [];
+  const changes: Array<{ id: string; from: string | null; to: string | null; nature?: string | null }> = [];
   let matched = 0;
   const usable = new Map<string, boolean>();
+  const natures = new Map<string, string | null>();
   for (const t of results) {
     const r = evaluateRules([rule], ruleInputFromTx(t, t.cap_text, t.cap_app));
     if (!r.matched.length) continue;
@@ -611,8 +625,12 @@ async function historyPage(db: D1Database, userId: string, def: RuleDefinition, 
     const k = `${r.category_id}|${kind}`;
     if (!usable.has(k)) usable.set(k, await usableCategory(db, userId, r.category_id, kind));
     if (!usable.get(k)) continue;
-    // Anche la natura conta come cambiamento, non solo la categoria (caso 282).
-    if (r.category_id !== t.category_id || (r.nature && r.nature !== t.nature)) changes.push({ id: t.id, from: t.category_id, to: r.category_id, nature: r.nature });
+    // Anche la natura conta come cambiamento, non solo la categoria (caso 282). Categoria nuova e regola senza natura: la
+    // natura della categoria nuova, come nella modifica di un movimento (U33: restava quella della categoria di prima).
+    if (r.category_id !== t.category_id || (r.nature && r.nature !== t.nature)) {
+      if (!r.nature && r.category_id !== t.category_id && !natures.has(r.category_id)) natures.set(r.category_id, await defaultNature(db, userId, r.category_id));
+      changes.push({ id: t.id, from: t.category_id, to: r.category_id, nature: r.nature ?? (r.category_id !== t.category_id ? natures.get(r.category_id) ?? null : undefined) });
+    }
   }
   const next = results.length === PAGE ? results[results.length - 1]._rowid : null;
   return { matched, changes, next };
@@ -637,7 +655,9 @@ catalogApi.post('/rules/:id/apply', async (c) => {
   const now = nowIso();
   await checkWrites(c.env, changes.length * 6, 'Regola sullo storico');
   await runBatch(c.env.DB, changes.map((ch) =>
-    c.env.DB.prepare('UPDATE transactions SET category_id = COALESCE(?, category_id), nature = COALESCE(?, nature), updated_at = ? WHERE id = ? AND user_id = ?').bind(ch.to, ch.nature ?? null, now, ch.id, uid(c))));
+    // `nature: null` (categoria nuova senza natura) toglie quella di prima; non indicata la lascia.
+    c.env.DB.prepare('UPDATE transactions SET category_id = COALESCE(?, category_id), nature = CASE WHEN ? THEN ? ELSE nature END, updated_at = ? WHERE id = ? AND user_id = ?')
+      .bind(ch.to, ch.nature !== undefined ? 1 : 0, ch.nature ?? null, now, ch.id, uid(c))));
   await addWrites(c.env, changes.length * 6);
   return c.json({ changed: changes.length, next });
 });

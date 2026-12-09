@@ -21,7 +21,9 @@ export async function checkOfflineStart(page) {
     await offline.getByLabel('Valuta', { exact: true }).selectOption('EUR');
     await offline.locator('.pad').getByRole('button', { name: '5', exact: true }).click();
     await offline.getByRole('button', { name: 'Salva spesa', exact: true }).click();
-    await offline.waitForFunction(() => location.hash === '#/' && JSON.parse(localStorage.getItem('ledgy-outbox') ?? '[]').length === 1);
+    // Il dettaglio provvisorio si apre subito; senza rete la spesa resta in coda sul telefono.
+    await offline.waitForFunction(() => location.hash.startsWith('#/m/attesa-') && JSON.parse(localStorage.getItem('ledgy-outbox') ?? '[]').length === 1);
+    await offline.getByText('Movimento in attesa sul telefono').waitFor();
     await context.setOffline(false);
     // Due tab ricevono lo stesso evento "online". La spesa arriva sul server una volta sola.
     await page.evaluate(() => window.dispatchEvent(new Event('online')));

@@ -14,7 +14,7 @@ import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource } from './cards';
 import { accountInfo } from './auth';
 import { isSeed } from './seed';
-import { activeAccount, ARCHIVED_TARGET, categoryFromWords, DUPLICATE, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, type NewTx } from './transactions';
+import { activeAccount, ARCHIVED_TARGET, categoryFromWords, DUPLICATE, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, ruleInputFromTx, type NewTx, type TxRow } from './transactions';
 
 interface CapturePayload {
   text?: string;
@@ -352,8 +352,8 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   });
   if (opts.failAfterInsert) throw new Error('D1_ERROR: scrittura finta fallita');
   if (!rules.nature && category) {
-    await db.prepare('UPDATE transactions SET nature = (SELECT COALESCE(c.nature, p.nature) FROM categories c LEFT JOIN categories p ON p.id = c.parent_id WHERE c.id = ?) WHERE id = ?')
-      .bind(category, txId).run();
+    await db.prepare(`UPDATE transactions SET nature = (SELECT COALESCE(c.nature, p.nature) FROM categories c LEFT JOIN categories p ON p.id = c.parent_id AND p.user_id = c.user_id
+        WHERE c.id = ?1 AND c.user_id = ?3) WHERE id = ?2 AND user_id = ?3`).bind(category, txId, userId).run();
   }
   const detail = [parsed.via, categoryVia ? `categoria da ${categoryVia}` : null].filter(Boolean).join(' · ');
   await save(status === 'review' ? 'review' : 'created', detail, txId);
@@ -517,10 +517,10 @@ inboundApi.post('/:token/hint', async (c) => {
   const env = c.env;
   const dev = await deviceByHash(env.DB, await sha256Hex(c.req.param('token')));
   const b = await body<{ capture_id?: string; merchant?: string | null; category?: string | null }>(c);
-  const t = await env.DB.prepare(`SELECT t.id, t.type, t.merchant, t.merchant_raw, t.category_id, t.review_reason, t.review_choices, t.duplicate_of, t.capture_id
-      FROM captures c JOIN transactions t ON t.id = c.transaction_id WHERE c.id = ? AND c.user_id = ? AND t.deleted_at IS NULL`)
+  const t = await env.DB.prepare(`SELECT t.*, c.text AS cap_text, c.app AS cap_app
+      FROM captures c JOIN transactions t ON t.id = c.transaction_id AND t.user_id = c.user_id WHERE c.id = ? AND c.user_id = ? AND t.deleted_at IS NULL`)
     .bind(String(b.capture_id ?? ''), dev.user_id)
-    .first<{ id: string; type: string; merchant: string | null; merchant_raw: string | null; category_id: string | null; review_reason: string | null; review_choices: string | null; duplicate_of: string | null; capture_id: string | null }>();
+    .first<TxRow & { cap_text: string | null; cap_app: string | null }>();
   if (!t) notFound('Spesa non trovata');
   if (t.category_id || t.review_choices) return c.json({ status: 'ok' });
   const kind = t.type === 'income' ? 'income' : 'expense';
@@ -533,8 +533,10 @@ inboundApi.post('/:token/hint', async (c) => {
     : null;
   let via = 'Apple Intelligence';
   if (!found && merchant && merchant.toLowerCase() !== (t.merchant ?? '').toLowerCase()) {
-    // Apple Intelligence ha riconosciuto il negozio con un nome più chiaro: si riprovano storico e regole con quello.
-    const r = await classify(env.DB, dev.user_id, { merchant, merchant_raw: t.merchant_raw, text: null, app: null, currency: 'EUR', account_id: null, amount_eur: 0, occurred_at: nowIso(), source: 'capture' }, kind, [name]);
+    // Apple Intelligence ha riconosciuto il negozio con un nome più chiaro: si riprovano storico e regole con quello, con
+    // valuta, importo, conto, carta e ora della spesa vera (U25: si passavano EUR, 0 € e adesso, e le regole su quei
+    // campi non scattavano).
+    const r = await classify(env.DB, dev.user_id, { ...ruleInputFromTx(t, t.cap_text, t.cap_app), merchant }, kind, [name]);
     found = r.category_id;
     if (found) via = `Apple Intelligence e ${r.via}`;
   }
@@ -559,8 +561,9 @@ export async function pendingHints(env: Env, ctx: Pick<ExecutionContext, 'waitUn
       AND detail LIKE '%' || ? || '%' AND transaction_id IS NOT NULL LIMIT 10`)
     .bind(...(userId ? [userId] : []), from, to, WAIT_HINT).all<{ id: string; user_id: string; transaction_id: string }>();
   for (const r of results) {
-    await env.DB.prepare('UPDATE captures SET detail = REPLACE(detail, ?, \'\') WHERE id = ?').bind(WAIT_HINT, r.id).run();
-    ctx.waitUntil(aiCategorizeLater(env, r.user_id, r.transaction_id).catch(() => {}));
+    // Solo chi toglie davvero il segno passa all'AI (U23): due giri insieme non la chiamano due volte.
+    const took = await env.DB.prepare('UPDATE captures SET detail = REPLACE(detail, ?1, \'\') WHERE id = ?2 AND instr(detail, ?1) > 0 RETURNING 1').bind(WAIT_HINT, r.id).all();
+    if (took.results.length) ctx.waitUntil(aiCategorizeLater(env, r.user_id, r.transaction_id).catch(() => {}));
   }
 }
 
@@ -828,9 +831,10 @@ captureAdminApi.post('/captures/:id/retry', async (c) => {
 
 /** Prova a mano: incolli una notifica e vedi cosa succederebbe, senza salvare nulla. */
 captureAdminApi.post('/test', async (c) => {
-  const b = await body<{ text?: string; app?: string }>(c);
-  if (!b.text) bad('Incolla il testo di una notifica');
-  const parsed = parseNotification({ app: b.app, text: b.text }, await loadParsers(c.env.DB, uid(c)));
+  const b = await body<{ text?: unknown; app?: unknown }>(c);
+  // Testo e app solo come testi: un elenco o un oggetto come app davano 500 in `appMatches` (U42).
+  const sample = text(b.text, 5000, 'Incolla il testo di una notifica');
+  const parsed = parseNotification({ app: optText(b.app, 200, 'App'), text: sample }, await loadParsers(c.env.DB, uid(c)));
   return c.json({ parsed, merchant: cleanMerchantName(parsed?.merchant) });
 });
 

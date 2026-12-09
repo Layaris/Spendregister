@@ -43,12 +43,15 @@ const CURRENCY_ALT = [
   '[A-Z]{3}',
   ...[...KNOWN_CURRENCIES].filter((c) => !WORDLIKE_CODES.has(c) && !NOT_CURRENCY.has(c)).map(anyCase),
 ].join('|');
-const NUMBER = '\\d[\\d.,\\u00A0\\u202F\'’ ]*\\d|\\d';
+// Suffissi indonesiani e «k»: «Rp50rb», «Rp 1,2jt», «Rp 20 ribu», «Rp 15k» (U02). «k» solo attaccato al numero e mai
+// davanti a un'altra lettera, così «12 USD at Kfc» resta com'è; `parseAmount` li moltiplica.
+const NUMBER = '(?:\\d[\\d.,\\u00A0\\u202F\'’ ]*\\d|\\d)(?:(?:k|\\s?(?:rb|ribu|jt|juta))(?![A-Za-z]))?';
 const PREFIX_RE = new RegExp(`(?:^|[^A-Za-z])(${CURRENCY_ALT})\\s?(${NUMBER})`, 'g');
 const SUFFIX_RE = new RegExp(`(${NUMBER})\\s?(${CURRENCY_ALT})(?![A-Za-z])`, 'g');
 
+// Anche storni («Storno di 15,00 EUR») e «terima/menerima» (ricevere); «terima kasih» è solo «grazie» (U10).
 const INCOME_WORDS =
-  /\b(ricevut[oi]|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary)/i;
+  /\b(ricevut[oi]|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary|storn|reversal|menerima|terima(?!\s*kasih))/i;
 // "Cashback" da solo è un'entrata; dentro una notifica di pagamento è solo un dettaglio ("Card payment | Cashback: +$0.04").
 const CASHBACK = /\bcashback\b/i;
 const PAYMENT_WORDS =
@@ -67,7 +70,7 @@ export function directionOf(text: string): Direction {
   // «收款方» è il beneficiario di un pagamento, non un accredito (caso 218).
   const cjk = body.replace(/收款(方|人|商户|商家|单位)/g, '');
   // Il nome del negozio non decide il verso: «Hai pagato 24,00 EUR presso Salary Man Ramen» è una spesa (caso 298).
-  const shop = MERCHANT_RE.exec(body)?.[1];
+  const shop = findMerchant(body)?.name;
   const named = shop && PAYMENT_WORDS.test(body) ? body.replace(shop, ' ') : body;
   // «Masuk ke aplikasi» è l'invito ad accedere all'app, non «dana masuk» (caso 311).
   const words = named.replace(LOGIN_HINT, ' ');
@@ -105,6 +108,31 @@ export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL
   || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text)) || isPriceAlert(text);
 const MERCHANT_RE =
   /(?:\b(?:a|at|to|presso|da|di|ke|pada|from|merchant:?)\s+)([A-Za-z0-9*][^\n,;]*?)(?=\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|pada|alle|at\s+\d)\b|[.,;\n]|$)/i;
+// «dari» (da, in indonesiano) introduce chi manda («+Rp 50.000 dari BUDI», U11), ma nei pagamenti è il conto di partenza
+// («dari rekening 1234 ke TOKO»): si prova solo se le altre preposizioni non trovano un nome.
+const MERCHANT_DARI = new RegExp(MERCHANT_RE.source.replace('a|at|to|presso|da|di|ke|pada|from|merchant:?', 'dari'), 'i');
+// Un nome che è un importo («di 12,50 EUR», «di EUR 45,00») non è il negozio: «di» davanti all'importo è «del valore di» (U01a).
+const AMOUNT_NAME = new RegExp(`^(?:(?:${CURRENCY_ALT})\\s?(?:${NUMBER})|(?:${NUMBER})(?:\\s?(?:${CURRENCY_ALT})(?![A-Za-z])|$))`);
+// Parole di esito in fondo al nome («WARUNG MADE berhasil», «STARBUCKS was successful»): non sono il negozio (U01b).
+const STATUS_TAIL = /(?:\s+(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|approved|eseguit[oa]|riuscit[oa]|completat[oa]|effettuat[oa]))+$/i;
+
+/** Negozio dopo «a / at / presso…»: salta i nomi che sono importi e prova la preposizione dopo. */
+function findMerchant(text: string): { name: string; start: number } | null {
+  for (const source of [MERCHANT_RE, MERCHANT_DARI]) {
+    const re = new RegExp(source.source, 'gi');
+    for (let m = re.exec(text); m; m = re.exec(text)) {
+      const start = m.index + m[0].length - m[1].length;
+      if (AMOUNT_NAME.test(m[1].trim())) {
+        // Le preposizioni dentro il pezzo scartato («di 12 EUR presso BAR») restano da provare.
+        re.lastIndex = start + 1;
+        continue;
+      }
+      const name = m[1].replace(STATUS_TAIL, '');
+      return { name: name.trim().length >= 2 ? name : m[1], start };
+    }
+  }
+  return null;
+}
 
 // «商户：天河便利店» (ricevute cinesi con etichette).
 const MERCHANT_CJK = /(?:商户名称|商户|商家|收款方)\s*[:：]\s*([^。\n，,;；]+)/;
@@ -142,14 +170,17 @@ function cleanMerchant(m: string | null | undefined): string | null {
 /** Lettura generica: trova la prima coppia valuta + importo e un possibile esercente. */
 export function parseGeneric(text: string, defaultCurrency?: string | null): ParsedPayment | null {
   if (isNotPayment(text)) return null;
-  const candidates: Array<{ index: number; end: number; cur: string; num: string; tok: string }> = [];
+  // `start`: dove comincia l'importo scritto (valuta o numero), senza il carattere che PREFIX_RE prende davanti.
+  const candidates: Array<{ index: number; start: number; end: number; cur: string; num: string; tok: string }> = [];
   for (const m of text.matchAll(PREFIX_RE)) {
     const cur = currencyFromToken(m[1]);
-    if (cur) candidates.push({ index: m.index ?? 0, end: (m.index ?? 0) + m[0].length, cur, num: m[2], tok: m[1] });
+    const index = m.index ?? 0;
+    if (cur) candidates.push({ index, start: index + (m[0].startsWith(m[1]) ? 0 : 1), end: index + m[0].length, cur, num: m[2], tok: m[1] });
   }
   for (const m of text.matchAll(SUFFIX_RE)) {
     const cur = currencyFromToken(m[2]);
-    if (cur) candidates.push({ index: m.index ?? 0, end: (m.index ?? 0) + m[0].length, cur, num: m[1], tok: m[2] });
+    const index = m.index ?? 0;
+    if (cur) candidates.push({ index, start: index, end: index + m[0].length, cur, num: m[1], tok: m[2] });
   }
   candidates.sort((a, b) => a.index - b.index);
   // Simbolo ambiguo seguito dal codice ISO ("¥28.50 CNY"): vale il codice (caso 112). Il solo ¥ nelle notifiche di
@@ -165,9 +196,12 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   // Saldo disponibile, cashback e simili non sono l'importo dell'operazione (caso 111).
   const before = (i: number) => text.slice(Math.max(0, i - 40), i + (text.slice(i).match(/^[^\d]*/)?.[0].length ?? 0));
   // Anche in cinese: «当前余额：800.00 CNY» è il saldo, non il prezzo (caso 310).
-  const isBalance = (i: number) => /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|limit|limite|余额|余額|可用额度|剩余额度)\s*[:：]?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
-  const notAmount = (i: number) => isBalance(i) || /cashback\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
-  let best: { cur: string; parsed: { value: number; ambiguous: boolean }; index: number; end: number } | null = null;
+  // Anche «Saldo Anda Rp …», «Your balance is EUR …» (U03): solo parole brevi note fra «saldo» e l'importo.
+  const isBalance = (i: number) => /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|limit|limite|余额|余額|可用额度|剩余额度)(?:\s+(?:anda|kamu|is|now|akhir|tersedia|sekarang|attuale|residuo|ora))*\s*[:：]?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
+  // La commissione scritta prima del pagamento («Biaya admin Rp 6.500 untuk transfer Rp 500.000») non è l'importo (U12):
+  // vale solo se c'è un altro importo, come il cashback.
+  const notAmount = (i: number) => isBalance(i) || /\b(cashback|biaya(?: admin)?|admin(?: fee)?|fee|commission[ei]?)\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
+  let best: { cur: string; parsed: { value: number; ambiguous: boolean }; index: number; start: number; end: number } | null = null;
   // Prezzo, sconto e totale: vale l'importo addebitato, in qualunque ordine (caso 242: −€120 invece di −€100).
   const TOTAL = /(totale|total|addebitat[oa]?|charged|importo pagato|amount paid|you paid|hai pagato|dibayar|消费金额|支付金额|付款金额|交易金额|实付金额|实付)[^\d\n]{0,30}$/i;
   const totals = candidates.filter((c) => TOTAL.test(text.slice(Math.max(0, c.index - 45), c.index + (text.slice(c.index).match(/^[^\d]*/)?.[0].length ?? 0))) && !notAmount(c.index));
@@ -178,7 +212,7 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
       if (pass ? notAmount(c.index) : isBalance(c.index)) continue;
       const parsed = parseAmount(c.num.trim(), c.cur);
       if (parsed && parsed.value > 0) {
-        best = { cur: c.cur, parsed, index: c.index, end: c.end };
+        best = { cur: c.cur, parsed, index: c.index, start: c.start, end: c.end };
         break;
       }
     }
@@ -187,15 +221,16 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   if (!best && defaultCurrency) {
     const m = text.match(new RegExp(NUMBER));
     const parsed = m ? parseAmount(m[0], defaultCurrency) : null;
-    if (parsed && parsed.value > 0) best = { cur: defaultCurrency, parsed, index: m!.index ?? 0, end: (m!.index ?? 0) + m![0].length };
+    if (parsed && parsed.value > 0) best = { cur: defaultCurrency, parsed, index: m!.index ?? 0, start: m!.index ?? 0, end: (m!.index ?? 0) + m![0].length };
   }
   if (!best) return null;
-  const merchant = cleanMerchant(text.match(MERCHANT_RE)?.[1]) ?? cleanMerchant(text.match(MERCHANT_CJK)?.[1]) ?? merchantFromLine(text, best.index, best.end);
+  const merchant = cleanMerchant(findMerchant(text)?.name) ?? cleanMerchant(text.match(MERCHANT_CJK)?.[1]) ?? merchantFromLine(text, best.index, best.end);
   return {
     amount: best.parsed.value,
     currency: best.cur,
     merchant,
-    direction: directionOf(text),
+    // «+Rp 50.000 dari BUDI», «+€25.00 from John»: il «+» davanti all'importo scelto è un'entrata (U11).
+    direction: /\+\s?$/.test(text.slice(0, best.start)) ? 'income' : directionOf(text),
     confidence: merchant ? 'medium' : 'low',
     ambiguous: best.parsed.ambiguous,
     via: 'generica',
@@ -336,8 +371,8 @@ export function suggestPattern(text: string): string | null {
 
   // Negozio: dopo "a / at / presso…", altrimenti ciò che segue l'importo fino al prossimo separatore.
   let shop: [number, number] | null = null;
-  const mm = re(MERCHANT_RE).exec(text);
-  if (mm?.indices?.[1] && mm[1].trim().length >= 2) shop = [mm.indices[1][0], mm.indices[1][0] + mm[1].trimEnd().length];
+  const mm = findMerchant(text);
+  if (mm && mm.name.trim().length >= 2) shop = [mm.start, mm.start + mm.name.trimEnd().length];
   if (!shop) {
     const rest = text.slice(hit.end);
     const skip = rest.match(/^[^\p{L}\d\n]*/u)![0].length;

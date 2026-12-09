@@ -16,7 +16,8 @@ export async function checkManualEntry(browser, base, storageState) {
     const press = (name) => page.locator('.pad').getByRole('button', { name, exact: true }).click();
     const save = () => page.getByRole('button', { name: 'Salva spesa', exact: true }).click();
     const detail = async () => {
-      await page.waitForURL('**/#/m/*');
+      // Prima la riga provvisoria (#/m/attesa-…), poi il movimento registrato.
+      await page.waitForURL((u) => /^#\/m\/tx_/.test(u.hash));
       const id = new URL(page.url()).hash.split('/').at(-1);
       const response = await context.request.get(`/api/transactions/${id}`);
       assert.equal(response.status(), 200);
@@ -48,7 +49,7 @@ export async function checkManualEntry(browser, base, storageState) {
     })));
     await save();
     assert.equal((await detail()).amount, -2000);
-    assert.match(await page.locator('.toast').textContent(), /[Vv]erifica il preferito/);
+    await page.locator('.toast', { hasText: /[Vv]erifica il preferito/ }).waitFor();
     assert.deepEqual(await queue(), []);
     await page.unroute(favoriteRoute);
 

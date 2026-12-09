@@ -1,6 +1,8 @@
 // Spese inserite quando il server non risponde: restano sul telefono e partono da sole appena torna.
 // Ogni spesa ha un client_id: se la risposta si perde ma il server l'aveva salvata, al nuovo invio non si duplica.
 import { api, ApiError, isUnreachable } from './api';
+import { confirmedIdFor, localChanged, sync } from './localcopy';
+import type { SaveResult } from './txForm';
 
 const KEY = 'ledgy-outbox';
 /**
@@ -73,7 +75,8 @@ export function dropPending(clientId: string) {
 export function outboxState(list = pending(), me = owner) {
   const mine = list.filter((p) => !p.owner || p.owner === me);
   return {
-    waiting: mine.filter((p) => !p.rejected),
+    // Una spesa appena salvata e in viaggio verso il server non è «in attesa» e non riparte da qui (`saveNow`).
+    waiting: mine.filter((p) => !p.rejected && !sending.has(p.client_id)),
     rejected: mine.filter((p) => p.rejected),
     others: list.filter((p) => p.owner && p.owner !== me),
   };
@@ -93,6 +96,73 @@ export function adoptPending(ids?: string[]) {
   if (!me) return Promise.resolve(false);
   return change((list) => list.map((p) => (!ids || ids.includes(p.client_id) ? { ...p, owner: me } : p)));
 }
+
+// ---- Spesa nuova da Aggiungi, mostrata subito (8 dic 2026) ----
+// Prima «Salva spesa» aspettava la risposta del server (molte query in fila, da Bali ognuna un viaggio) e poi il dettaglio
+// chiedeva di nuovo al server. Ora la spesa entra nella coda (la riga provvisoria `attesa-<client_id>` compare subito nella
+// copia, src/pendingRows.ts), la schermata cambia e la richiesta parte in sottofondo. È lo stesso percorso delle spese
+// senza rete: se il server non risponde la spesa resta in coda; se la rifiuta resta da correggere (`rejected`).
+const sending = new Map<string, Promise<string | null>>();
+
+/** Cosa è successo alla spesa mandata in sottofondo. */
+export interface SaveHooks {
+  /** Il server ha risposto (anche `repeated` o `discarded`): la riga vera, se c'è, è già nella copia. */
+  saved?: (result: SaveResult) => void;
+  /** Rifiutata (400…): resta sul telefono da correggere, come una spesa in attesa rifiutata. */
+  rejected?: (message: string) => void;
+  /** Server non raggiungibile o sessione scaduta (`expired`): resta in coda e parte da sola. */
+  waiting?: (expired: boolean) => void;
+}
+
+/**
+ * Mette la spesa in coda e la manda subito, senza farla aspettare a chi chiama. `false`: il telefono non riesce a
+ * conservarla (spazio pieno), allora chi chiama la manda e aspetta la risposta come prima.
+ */
+export async function saveNow(item: Pending, hooks: SaveHooks = {}): Promise<boolean> {
+  const id = item.client_id;
+  // Già «in viaggio» prima di entrare in coda: l'avviso in alto non la mostra come in attesa e il reinvio della coda
+  // non la manda una seconda volta.
+  let queued!: (ok: boolean) => void;
+  const gate = new Promise<boolean>((ok) => { queued = ok; });
+  const run = (async (): Promise<string | null> => {
+    if (!await gate) return null;
+    try {
+      // Non `background`: la risposta arriva solo dopo la sincronizzazione (al massimo 4 s), così la riga vera è già
+      // nella copia quando quella provvisoria si toglie (provisionalRows la nasconde da quel momento: niente doppioni).
+      const result = await api<SaveResult>('/transactions', { method: 'POST', json: { ...item.json, client_id: id } });
+      // Sincronizzazione più lenta di 4 secondi: si aspetta ancora, altrimenti la spesa sparirebbe per un momento.
+      if (result.id && !result.discarded && !confirmedIdFor(id)) await sync().catch(() => {});
+      await dropPending(id);
+      localChanged();
+      hooks.saved?.(result);
+      return result.id && !result.discarded ? result.id : null;
+    } catch (e) {
+      const expired = e instanceof ApiError && e.status === 401;
+      // Gli stessi casi di flushOutbox: questi si riprovano più tardi, gli altri sono un rifiuto del server.
+      if (!(e instanceof ApiError) || isUnreachable(e) || [401, 403, 408, 429].includes(e.status)) hooks.waiting?.(expired);
+      else {
+        await change((list) => list.map((p) => (p.client_id === id ? { ...p, rejected: e.message } : p)));
+        hooks.rejected?.(e.message);
+      }
+      return null;
+    } finally {
+      sending.delete(id);
+      // L'avviso in alto si ridisegna: ora la spesa, se è rimasta, è davvero in attesa.
+      for (const notify of listeners) notify(pending().length);
+    }
+  })();
+  sending.set(id, run);
+  const ok = await enqueue(item);
+  if (!ok) sending.delete(id);
+  queued(ok);
+  if (ok) localChanged();
+  return ok;
+}
+
+/** La spesa è ancora in viaggio verso il server (salvata da Aggiungi un attimo fa). */
+export const isSending = (clientId: string) => sending.has(clientId);
+/** Aspetta la risposta del server per una spesa in viaggio: id del movimento registrato, o null. */
+export const whenSent = (clientId: string) => sending.get(clientId) ?? Promise.resolve(confirmedIdFor(clientId));
 
 let flushing = false;
 /**

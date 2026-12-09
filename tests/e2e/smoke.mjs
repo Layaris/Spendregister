@@ -94,7 +94,8 @@ await page.fill('textarea[aria-label="Descrizione"]', 'Colazione E2E');
 await page.fill('input[placeholder="Negozio o persona"]', 'Caffè E2E');
 check(!(await page.isVisible('.pad')) && await page.isVisible('.padsheet button:has-text("Salva spesa")'), 'scrivendo il testo il tastierino lascia posto, il salvataggio resta a portata');
 await page.click('.padsheet button:has-text("Salva spesa")');
-await page.waitForFunction(() => location.hash.startsWith('#/m/'));
+// Il dettaglio si apre subito sulla riga provvisoria e passa al movimento vero quando il server l'ha registrato.
+await page.waitForFunction(() => /^#\/m\/tx_/.test(location.hash));
 check(true, 'salva una spesa e apre il dettaglio');
 
 // Dettaglio: la nota si scrive direttamente e si salva lasciando il campo.
@@ -122,7 +123,9 @@ await page.click('.pad button:text-is("5")');
 await page.click('.pad button[aria-label="Cancella cifra"]');
 await page.click('button[aria-label="Salva anche nei preferiti"]');
 await page.click('.pad button.save');
-await page.waitForFunction(() => location.hash.startsWith('#/m/'));
+await page.waitForFunction(() => /^#\/m\/tx_/.test(location.hash));
+// Il preferito si salva in sottofondo dopo la spesa (non fa aspettare la schermata).
+await page.getByText('aggiunta ai preferiti').first().waitFor({ timeout: 10000 }).catch(() => {});
 check((await api('/api/favorites')).items.some((f) => f.name === 'Gelateria E2E'), 'salva la spesa anche tra i preferiti');
 await page.goto(`${BASE}/#/aggiungi`);
 await page.getByRole('button', { name: 'Preferiti', exact: true }).click();

@@ -48,6 +48,48 @@ export async function checkInstant(browser, base, storageState) {
     await page.getByText('Movimento eliminato').waitFor();
     assert.equal((await context.request.get(`/api/transactions/${id}`)).status(), 404);
     assert.equal(await page.getByText('Subito 31').count(), 0);
+    await page.unroute(`**/api/transactions/${id}`, slow);
+
+    // Spesa nuova da Aggiungi col server fermo 2,5 secondi: il dettaglio compare prima della risposta (riga provvisoria),
+    // poi passa al movimento vero, che in elenco c'è una volta sola.
+    const pad = (k) => page.locator('.pad').getByRole('button', { name: k, exact: true }).click();
+    const fill = async (merchant, keys) => {
+      await page.goto(`${base}/#/aggiungi`);
+      await page.getByLabel('Valuta', { exact: true }).selectOption('EUR');
+      for (const k of keys) await pad(k);
+      await page.getByPlaceholder('Negozio o persona').fill(merchant);
+      await page.locator('.pad').waitFor({ state: 'detached' }).catch(() => {});
+    };
+    const saveBtn = () => page.locator('.padsheet').getByRole('button', { name: 'Salva spesa', exact: true });
+    const slowPost = async (route) => { if (route.request().method() !== 'POST') return route.continue(); await new Promise((r) => setTimeout(r, 2500)); await route.continue(); };
+    await fill('Subito nuova 42', ['4', '2']);
+    await page.route('**/api/transactions', slowPost);
+    t0 = Date.now();
+    await saveBtn().click();
+    await page.waitForFunction(() => location.hash.startsWith('#/m/attesa-') && document.body.textContent.includes('Subito nuova 42'), null, { polling: 'raf', timeout: 1500 });
+    assert.ok(Date.now() - t0 < 1500, 'il dettaglio della spesa nuova compare prima della risposta del server');
+    await page.waitForFunction(() => /^#\/m\/tx_/.test(location.hash), null, { timeout: 15000 });
+    const realId = decodeURIComponent(new URL(page.url()).hash.split('/').pop());
+    assert.equal((await get(`/api/transactions/${realId}`)).amount, -42_000);
+    await page.unroute('**/api/transactions', slowPost);
+    await page.goto(`${base}/#/movimenti`);
+    await page.getByText('Subito nuova 42').first().waitFor();
+    await page.waitForTimeout(500);
+    assert.equal(await page.getByText('Subito nuova 42').count(), 1, 'la riga vera sostituisce quella provvisoria, senza doppioni');
+
+    // Rifiutata dal server mentre il dettaglio provvisorio è aperto: si torna ad Aggiungi con l'errore, si corregge e
+    // si salva una volta sola con lo stesso codice.
+    await fill('Rifiutata 43', ['4', '3']);
+    const refusePost = async (route) => { if (route.request().method() !== 'POST') return route.continue(); await new Promise((r) => setTimeout(r, 600)); await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Categoria non valida' }) }); };
+    await page.route('**/api/transactions', refusePost);
+    await saveBtn().click();
+    await page.waitForFunction(() => location.hash.startsWith('#/m/attesa-'), null, { timeout: 1500 });
+    await page.waitForFunction(() => location.hash.startsWith('#/aggiungi/attesa-'), null, { timeout: 10000 });
+    await page.getByRole('alert').filter({ hasText: 'Categoria non valida' }).waitFor();
+    await page.unroute('**/api/transactions', refusePost);
+    await page.getByRole('button', { name: 'Salva spesa', exact: true }).click();
+    await page.waitForFunction(() => /^#\/m\/tx_/.test(location.hash), null, { timeout: 15000 });
+    assert.equal((await get('/api/transactions?limit=200&q=Rifiutata%2043')).items.length, 1, 'corretta e registrata una volta sola');
   } finally {
     await context.close();
   }

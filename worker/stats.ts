@@ -112,10 +112,17 @@ statsApi.get('/balance', async (c) => {
   const active = c.req.query('scope') === 'active';
   const acc = active ? ' AND archived = 0' : '';
   const { results: accounts } = await db.prepare(`SELECT currency, initial_balance FROM accounts WHERE user_id = ? AND initial_balance <> 0${acc}`).bind(u).all<{ currency: string; initial_balance: number }>();
+  // Un cambio per valuta, non uno per conto: ogni `getEurRate` è una lettura (o una chiamata ai fornitori).
+  const day = new Date().toISOString().slice(0, 10);
+  const rates = new Map<string, Promise<number | null>>();
+  const rateOf = (cur: string) => {
+    if (!rates.has(cur)) rates.set(cur, getEurRate(db, cur, day).then((r) => r?.eurPerUnit ?? null));
+    return rates.get(cur)!;
+  };
   let initial = 0;
   for (const a of accounts) {
-    const rate = await getEurRate(db, a.currency, new Date().toISOString().slice(0, 10));
-    initial += rate ? Math.round(a.initial_balance * rate.eurPerUnit) : 0;
+    const rate = await rateOf(a.currency);
+    initial += rate ? Math.round(a.initial_balance * rate) : 0;
   }
   const inActive = active ? ' AND account_id IN (SELECT id FROM accounts WHERE user_id = ?1 AND archived = 0)' : '';
   // Saldo prima dell'inizio = totale di sempre (tabella dei totali) − movimenti da `start` in poi: niente somma di tutto lo storico.
@@ -126,7 +133,7 @@ statsApi.get('/balance', async (c) => {
     .bind(u).all<{ cur: string; acur: string | null; amount: number; eur: number }>();
   let now = 0;
   for (const g of groups) {
-    const rate = g.cur === g.acur && g.cur !== 'EUR' ? (await getEurRate(db, g.cur, new Date().toISOString().slice(0, 10)))?.eurPerUnit : null;
+    const rate = g.cur === g.acur && g.cur !== 'EUR' ? await rateOf(g.cur) : null;
     now += rate ? Math.round(g.amount * rate) : g.eur;
   }
   const { results } = await db
@@ -153,26 +160,30 @@ statsApi.get('/fees', async (c) => {
       SUM(CASE WHEN t.type = 'expense' AND (t.category_id = ?2 OR t.category_id IN (SELECT id FROM categories WHERE parent_id = ?2 AND user_id = ?1)) THEN 1 ELSE 0 END) AS fees_n,
       SUM(CASE WHEN (t.type = 'expense' AND t.category_id = ?3) OR (t.type = 'transfer' AND t.transfer_group IS NOT NULL AND t.source = 'capture' AND t.amount < 0) THEN abs(t.amount_eur) ELSE 0 END) AS cash,
       SUM(CASE WHEN (t.type = 'expense' AND t.category_id = ?3) OR (t.type = 'transfer' AND t.transfer_group IS NOT NULL AND t.source = 'capture' AND t.amount < 0) THEN 1 ELSE 0 END) AS cash_n,
-      SUM(CASE WHEN t.type = 'expense' OR (t.type = 'transfer' AND t.transfer_group IS NOT NULL AND t.source = 'capture' AND t.amount < 0) THEN abs(t.amount_eur) ELSE 0 END) AS paid
+      SUM(CASE WHEN t.type = 'expense' OR (t.type = 'transfer' AND t.transfer_group IS NOT NULL AND t.source = 'capture' AND t.amount < 0) THEN abs(t.amount_eur) ELSE 0 END) AS paid,
+      SUM(CASE WHEN (t.type = 'expense' OR (t.type = 'transfer' AND t.transfer_group IS NOT NULL AND t.source = 'capture' AND t.amount < 0))
+        AND t.currency <> 'EUR' AND t.fx_rate IS NULL AND t.amount <> 0 AND t.amount_eur = 0 THEN 1 ELSE 0 END) AS paid_missing
     FROM transactions t INDEXED BY tx_user_occurred
     WHERE t.user_id = ?1 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL AND t.occurred_at >= ?4 AND t.occurred_at < ?5
     GROUP BY COALESCE(t.card, ''), t.currency`)
-      .bind(u, fees, atm, from, to).all<{ card: string; currency: string; fees: number; fees_n: number; cash: number; cash_n: number; paid: number }>(),
+      .bind(u, fees, atm, from, to).all<{ card: string; currency: string; fees: number; fees_n: number; cash: number; cash_n: number; paid: number; paid_missing: number }>(),
     cardFxAll(c.env.DB, u),
   ]);
   // Costo del cambio stimato: ricarico della carta sulle spese in una valuta diversa dalla sua (es. rupie su una carta in dollari).
+  // Le spese senza cambio valgono 0 € e il loro costo non si sa: si contano a parte (`fx_missing`, U34), non come zero.
   const fxBy = new Map(cardsFx.map((f) => [f.card, f]));
-  const by = new Map<string, { card: string; fees: number; fees_n: number; cash: number; cash_n: number; fx: number; fx_pct: number | null }>();
+  const by = new Map<string, { card: string; fees: number; fees_n: number; cash: number; cash_n: number; fx: number; fx_pct: number | null; fx_missing: number }>();
   for (const r of rows) {
-    const x = by.get(r.card) ?? { card: r.card, fees: 0, fees_n: 0, cash: 0, cash_n: 0, fx: 0, fx_pct: null };
+    const x = by.get(r.card) ?? { card: r.card, fees: 0, fees_n: 0, cash: 0, cash_n: 0, fx: 0, fx_pct: null, fx_missing: 0 };
     x.fees += r.fees; x.fees_n += r.fees_n; x.cash += r.cash; x.cash_n += r.cash_n;
     const f = fxBy.get(r.card);
     const est = fxFeeEstimate(f, r.currency, r.paid);
-    if (est != null) { x.fx += est; x.fx_pct = (f!.markup_bp ?? 0) / 100; }
+    if (est != null) { x.fx += est; x.fx_pct = (f!.markup_bp ?? 0) / 100; x.fx_missing += r.paid_missing; }
     by.set(r.card, x);
   }
-  const results = [...by.values()].filter((x) => x.fees > 0 || x.cash > 0 || x.fx > 0).sort((p, q) => q.fees + q.fx - (p.fees + p.fx));
-  return c.json({ cards: results, fees: results.reduce((a, r) => a + r.fees, 0), cash: results.reduce((a, r) => a + r.cash, 0), fx: results.reduce((a, r) => a + r.fx, 0) });
+  const results = [...by.values()].filter((x) => x.fees > 0 || x.cash > 0 || x.fx > 0 || x.fx_missing > 0).sort((p, q) => q.fees + q.fx - (p.fees + p.fx));
+  return c.json({ cards: results, fees: results.reduce((a, r) => a + r.fees, 0), cash: results.reduce((a, r) => a + r.cash, 0), fx: results.reduce((a, r) => a + r.fx, 0),
+    fx_missing: results.reduce((a, r) => a + r.fx_missing, 0) });
 });
 
 /**

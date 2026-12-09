@@ -22,3 +22,20 @@ export function detailForm(t: DetailLike, held: Record<string, unknown> | null):
     amount: has('amount') && h.amount != null ? new Intl.NumberFormat('it-IT', { maximumFractionDigits: 3, useGrouping: false }).format(Math.abs(Number(h.amount))) : formatAmount(t.amount),
   };
 }
+
+/** Risposta di POST /transactions. `discarded`: era in coda quando il bilancio è stato svuotato, non si registra (caso 314). */
+export interface SaveResult { id?: string; repeated?: boolean; replaced_auto?: boolean; discarded?: boolean }
+
+/**
+ * Cosa dire e dove andare dopo «Salva» in Aggiungi. Una spesa scartata non ha un id: si diceva «Spesa salvata» e si
+ * apriva `#/m/undefined` (U36); ora si dice perché e si torna alla Home.
+ */
+export function afterSave(result: SaveResult, kind: 'expense' | 'income'): { saved: boolean; message: string; path: string } {
+  if (result.discarded || !result.id) {
+    return { saved: false, message: 'Questo movimento era in attesa quando hai svuotato il bilancio: non è stato registrato.', path: '/' };
+  }
+  let message = result.repeated ? 'Movimento già registrato. Puoi verificarlo nel dettaglio.' : (kind === 'expense' ? 'Spesa salvata' : 'Entrata salvata');
+  // Era il pagamento di un abbonamento che Ledgy aveva già registrato da solo: la sua copia è stata tolta.
+  if (result.replaced_auto) message = 'Spesa salvata: era l’abbonamento che Ledgy aveva già registrato, la sua copia è stata tolta';
+  return { saved: true, message, path: `/m/${result.id}` };
+}

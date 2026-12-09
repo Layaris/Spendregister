@@ -8,21 +8,31 @@ export type RegisterChoice = 'keep' | 'fresh';
 
 export interface LocalData { transactions: number; devices: number; other?: number }
 
+/** Dove stanno i dati di un account (`u`: l'espressione dell'id), tolti quelli iniziali (id con «~», conti a zero). */
+const DATA = {
+  transactions: (u: string) => [`transactions WHERE user_id = ${u} AND deleted_at IS NULL`],
+  devices: (u: string) => [`devices WHERE user_id = ${u} AND revoked_at IS NULL`],
+  other: (u: string) => [
+    `budgets WHERE user_id = ${u}`, `favorites WHERE user_id = ${u}`, `recurring WHERE user_id = ${u}`, `trips WHERE user_id = ${u}`,
+    `labels WHERE user_id = ${u}`, `accounts WHERE user_id = ${u} AND (instr(id, '~') = 0 OR initial_balance <> 0)`,
+    `categories WHERE user_id = ${u} AND instr(id, '~') = 0`, `rules WHERE user_id = ${u} AND instr(id, '~') = 0`,
+  ],
+};
+
+/**
+ * Condizione SQL «l'ospite `u` ha dati» per la pulizia notturna: gli stessi di `localData`, più le chiavi dell'AI (U07: un
+ * ospite con conti, budget o viaggi ma senza movimenti veniva cancellato dopo 7 giorni, sessione compresa).
+ */
+export const guestHasDataSql = (u: string) => [...DATA.transactions(u), ...DATA.devices(u), ...DATA.other(u), `ai_settings WHERE user_id = ${u}`]
+  .map((w) => `EXISTS (SELECT 1 FROM ${w})`).join(' OR ');
+
 /**
  * Quanti dati ha l'ospite: se non ha nulla non serve chiedere niente. Contano anche conti, budget, preferiti,
  * ricorrenti, viaggi, etichette e categorie o regole create a mano prima del primo movimento (caso 94).
  */
 export async function localData(db: D1Database, userId: string): Promise<LocalData> {
-  const r = await db.prepare(
-    `SELECT (SELECT COUNT(*) FROM transactions WHERE user_id = ?1 AND deleted_at IS NULL) AS transactions,
-            (SELECT COUNT(*) FROM devices WHERE user_id = ?1 AND revoked_at IS NULL) AS devices,
-            (SELECT COUNT(*) FROM budgets WHERE user_id = ?1) + (SELECT COUNT(*) FROM favorites WHERE user_id = ?1)
-              + (SELECT COUNT(*) FROM recurring WHERE user_id = ?1) + (SELECT COUNT(*) FROM trips WHERE user_id = ?1)
-              + (SELECT COUNT(*) FROM labels WHERE user_id = ?1)
-              + (SELECT COUNT(*) FROM accounts WHERE user_id = ?1 AND (instr(id, '~') = 0 OR initial_balance <> 0))
-              + (SELECT COUNT(*) FROM categories WHERE user_id = ?1 AND instr(id, '~') = 0)
-              + (SELECT COUNT(*) FROM rules WHERE user_id = ?1 AND instr(id, '~') = 0) AS other`,
-  ).bind(userId).first<LocalData>();
+  const count = (k: keyof typeof DATA) => DATA[k]('?1').map((w) => `(SELECT COUNT(*) FROM ${w})`).join(' + ');
+  const r = await db.prepare(`SELECT ${count('transactions')} AS transactions, ${count('devices')} AS devices, ${count('other')} AS other`).bind(userId).first<LocalData>();
   return { transactions: r?.transactions ?? 0, devices: r?.devices ?? 0, other: r?.other ?? 0 };
 }
 
@@ -45,6 +55,11 @@ export function aiCopy(db: D1Database, from: string, to: string) {
                      SELECT ?, enabled, gemini_key, nanogpt_key, gemini_model, nanogpt_model, updated_at FROM ai_settings WHERE user_id = ?`).bind(to, from);
 }
 
+/** Le notifiche attivate su questo telefono passano all'account, in ogni modo di entrare (U16: un ospite vuoto le perdeva). */
+export function pushMove(db: D1Database, from: string, to: string) {
+  return db.prepare('UPDATE push_subscriptions SET user_id = ? WHERE user_id = ?').bind(to, from);
+}
+
 /** I dati iniziali hanno l'id con il suffisso dell'account: cat_food~usr_a ↔ cat_food~usr_b. */
 function swap(id: string, from: string, to: string): string {
   return id.endsWith(`~${from}`) ? `${id.slice(0, -from.length - 1)}~${to}` : id;
@@ -63,15 +78,15 @@ interface RuleRow { id: string; definition: string }
  */
 export async function adoptGuest(db: D1Database, g: string, a: string, mode: LoginChoice): Promise<void> {
   // Le notifiche attivate su questo telefono restano attive anche dopo l'accesso, in ogni caso.
-  const pushMove = db.prepare('UPDATE push_subscriptions SET user_id = ? WHERE user_id = ?').bind(a, g);
-  if (mode === 'account') return runBatch(db, [aiCopy(db, g, a), pushMove, ...deleteUserStatements(db, g)]);
+  const push = pushMove(db, g, a);
+  if (mode === 'account') return runBatch(db, [aiCopy(db, g, a), push, ...deleteUserStatements(db, g)]);
   const move = (t: string) => db.prepare(`UPDATE ${t} SET user_id = ? WHERE user_id = ?`).bind(a, g);
   if (mode === 'replace') {
     return runBatch(db, [
       ...deleteUserStatements(db, a, false),
       ...DATA_TABLES.slice().reverse().map(move), // prima conti e categorie, poi chi li usa
       aiCopy(db, g, a),
-      pushMove,
+      push,
       ...deleteUserStatements(db, g),
     ]);
   }
@@ -195,7 +210,7 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   for (const t of ['trips', 'trip_items']) stmts.push(move(t));
   // Ricarichi delle carte e nomi uniti dei negozi: se l'account ne ha già uno uguale vince quello dell'account.
   for (const t of ['card_settings', 'merchant_aliases']) stmts.push(db.prepare(`UPDATE OR IGNORE ${t} SET user_id = ? WHERE user_id = ?`).bind(a, g));
-  stmts.push(pushMove);
+  stmts.push(push);
   stmts.push(...deleteUserStatements(db, g));
   await runBatch(db, stmts);
   // La stessa ricevuta registrata nei due profili: la copia dell'ospite diventa un possibile doppione (caso 329).

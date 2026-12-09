@@ -469,7 +469,7 @@ export function PeriodBar() {
 /** Commissioni e prelievi del periodo, per carta. Nascosta se non ce ne sono. */
 function FeesCard({ from, to }: { from: string; to: string }) {
   const store = useStore();
-  const r = useApi<{ cards: Array<{ card: string; fees: number; fees_n: number; cash: number; cash_n: number; fx: number; fx_pct: number | null }>; fees: number; cash: number; fx: number }>(`/stats/fees?from=${from}&to=${to}`, [store.review_count]);
+  const r = useApi<{ cards: Array<{ card: string; fees: number; fees_n: number; cash: number; cash_n: number; fx: number; fx_pct: number | null }>; fees: number; cash: number; fx: number; fx_missing?: number }>(`/stats/fees?from=${from}&to=${to}`, [store.review_count]);
   if (!r.data || !r.data.cards.length) return null;
   return (
     <section className="card" style={{ padding: '16px 18px', gap: 10 }}>
@@ -478,6 +478,7 @@ function FeesCard({ from, to }: { from: string; to: string }) {
         <b className="num money">{eur(r.data.fees + r.data.fx)}</b>
       </div>
       <span className="muted" style={{ fontSize: 13, marginTop: -4 }}>Commissioni, costo del cambio stimato e contanti prelevati, per carta. Il costo del cambio si stima dalle carte di cui hai scritto un addebito.</span>
+      {!!r.data.fx_missing && <span className="muted" style={{ fontSize: 13 }}>Costo del cambio parziale: {r.data.fx_missing === 1 ? '1 spesa' : `${r.data.fx_missing} spese`} senza cambio non {r.data.fx_missing === 1 ? 'è contata' : 'sono contate'}.</span>}
       {r.data.cards.map((c) => (
         <div key={c.card} className="row between" style={{ fontSize: 15, alignItems: 'flex-start' }}>
           <span>{c.card || <span className="muted">Senza carta</span>}</span>

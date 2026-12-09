@@ -32,6 +32,8 @@ export function onLocalChange(fn: () => void) { listeners.add(fn); return () => 
 /** Rete: `ok` false se l'ultima sincronizzazione non ha raggiunto il server (`since` = ora dei dati mostrati). */
 export function onSyncStatus(fn: (ok: boolean, since: string | null) => void) { statusListeners.add(fn); return () => { statusListeners.delete(fn); }; }
 const emit = () => { version++; for (const l of listeners) l(); };
+/** Le spese in coda sono cambiate (src/outbox.ts, `saveNow`): le schermate rileggono, con la riga provvisoria o senza. */
+export const localChanged = () => emit();
 const status = (ok: boolean) => { for (const l of statusListeners) l(ok, ok ? null : lastOk); };
 
 // ---- IndexedDB (in una finestra privata può mancare: allora la copia vive solo in memoria) ----
