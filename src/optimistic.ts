@@ -6,20 +6,12 @@
 // telefono non ha (cambio di un altro giorno, etichette nuove, lati di un giroconto) non si anticipa niente.
 import { roundMilli, toMilli } from '../shared/money';
 import type { Row } from '../shared/local';
+// Gli stessi testi e le stesse regole del server: decidono se un movimento resta da rivedere.
+import { DUPLICATE, FX_MISSING, fxMissingRow as fxMissing, ORPHAN, reasonList, SOLVED_BY_CATEGORY as solvedByCategory } from '../shared/review';
 
 /** Ritocco: riceve i movimenti (mappa già copiata, le righe no: si sostituiscono, mai cambiate sul posto) e le categorie. */
 export type Change = { ids: string[]; apply: (txs: Map<string, Row>, categories: Map<string, Row>) => void };
 
-// Gli stessi testi del server (worker/transactions.ts): decidono se un movimento resta da rivedere.
-const FX_MISSING = 'Cambio non disponibile';
-const DUPLICATE = 'Possibile doppione';
-const PICK_SOURCE = 'Scegli il conto da cui hai prelevato';
-const AMBIGUOUS = 'Separatore ambiguo';
-const ARCHIVED_TARGET = 'Il conto scelto per questa fonte è archiviato: controlla il conto';
-const ORPHAN = 'Il movimento di cui sembrava un doppione è stato eliminato';
-const reasonList = (r: unknown) => String(r ?? '').split(' · ').map((x) => x.trim()).filter(Boolean);
-const solvedByCategory = (r: string) => !r.startsWith(FX_MISSING) && r !== DUPLICATE && r !== PICK_SOURCE && r !== AMBIGUOUS && r !== ARCHIVED_TARGET;
-const fxMissing = (t: Row) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
 const alive = (txs: Map<string, Row>, id: string) => { const t = txs.get(id); return t && t.deleted_at == null ? t : null; };
 
 function defaultNature(categories: Map<string, Row>, id: string | null | undefined): string | null {

@@ -1,6 +1,10 @@
 import { Hono } from 'hono';
 import { foldSearch, foldSql } from '../shared/text';
 import { roundMilli, toMilli } from '../shared/money';
+import { AMBIGUOUS, ARCHIVED_TARGET, DUPLICATE, FX_MISSING, fxMissing, ORPHAN, PICK_SOURCE, reasonList, SOLVED_BY_CATEGORY } from '../shared/review';
+
+// I motivi di revisione stanno in shared/review.ts (li usa anche l'app): da qui li prendono gli altri file del Worker.
+export { AMBIGUOUS, ARCHIVED_TARGET, DUPLICATE, FX_MISSING, fxMissing, ORPHAN, PICK_SOURCE, reasonList, SOLVED_BY_CATEGORY };
 import { cleanMerchantName } from '../shared/notification';
 import { canonicalMerchant } from './merchants';
 import { budgetPush } from './push';
@@ -82,12 +86,6 @@ export interface NewTx {
   phone_tz?: number | null;
 }
 
-/** Motivi di revisione indipendenti (caso 39): si tolgono solo quelli risolti, gli altri restano. */
-export const FX_MISSING = 'Cambio non disponibile';
-export const DUPLICATE = 'Possibile doppione';
-export const PICK_SOURCE = 'Scegli il conto da cui hai prelevato';
-/** Motivo che resta alla copia quando si elimina l'originale di un possibile doppione. */
-export const ORPHAN = 'Il movimento di cui sembrava un doppione è stato eliminato';
 /**
  * In SQL: i motivi di prima senza «Possibile doppione» (e senza un ORPHAN già presente), più ORPHAN. Gli altri motivi
  * (separatore ambiguo, conto archiviato, conto da scegliere…) restano: prima la frase li sostituiva tutti e «Conferma
@@ -98,16 +96,6 @@ const orphanReason = (col = 'review_reason') => {
   const rest = `trim(${strip(strip(`' · ' || COALESCE(${col}, '') || ' · '`, DUPLICATE), ORPHAN)}, ' ·')`;
   return `CASE WHEN ${rest} = '' THEN '${ORPHAN}' ELSE ${rest} || ' · ${ORPHAN}' END`;
 };
-export const reasonList = (r: string | null | undefined) => (r ?? '').split(' · ').map((x) => x.trim()).filter(Boolean);
-/** Motivi che la scelta della categoria (o la conferma dell'utente) risolve. */
-export const AMBIGUOUS = 'Separatore ambiguo';
-// Il dubbio sull'importo («1.234» mille o uno virgola due?) non lo risolve la categoria (caso 273).
-// Motivi che una categoria non risolve: il cambio, il doppione, il conto da scegliere, l'importo letto in modo ambiguo e
-// il conto archiviato di ripiego (caso 341: confermare la categoria approvava anche il conto).
-export const SOLVED_BY_CATEGORY = (r: string) => !r.startsWith(FX_MISSING) && r !== DUPLICATE && r !== PICK_SOURCE && r !== AMBIGUOUS && r !== ARCHIVED_TARGET;
-/** Controvalore in euro mancante: valuta diversa dall'euro e nessun cambio usato. */
-export const fxMissing = (t: { currency: string; fx_rate: number | null; amount: number; amount_eur?: number | null }) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
-
 /** Parti di un importo in centesimi interi che sommano esattamente al totale (resti più grandi), mai di segno opposto. */
 export function shareCents(totalMilli: number, weights: number[]): number[] {
   const sign = totalMilli < 0 ? -1 : 1;
@@ -149,7 +137,6 @@ export async function activeAccount(db: D1Database, userId: string, id: string |
   if (!id) return null;
   return (await db.prepare('SELECT id FROM accounts WHERE id = ? AND user_id = ? AND archived = 0').bind(id, userId).first<{ id: string }>())?.id ?? null;
 }
-export const ARCHIVED_TARGET = 'Il conto scelto per questa fonte è archiviato: controlla il conto';
 
 /** Categoria utilizzabile per un movimento di quel tipo: esiste, è del tipo giusto ed è accesa (lei e il suo gruppo). */
 export async function usableCategory(db: D1Database, userId: string, id: string, kind: 'expense' | 'income'): Promise<boolean> {

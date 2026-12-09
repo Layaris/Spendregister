@@ -4,6 +4,7 @@
 // cambia anche qui.
 import { displayValue, roundMilli } from './money';
 import { foldSearch } from './text';
+import { fxMissingRow } from './review';
 import { appLabel } from './apps';
 import { balanceRange, balanceSeries } from './balance';
 import { civilToday, DEFAULT_TIMEZONE, isDay, monthStart, periodForecast, previousPeriod, shiftDay, zonedIso } from './time';
@@ -66,9 +67,6 @@ const parseJson = <T>(s: unknown, fallback: T): T => {
   try { return JSON.parse(s) as T; } catch { return fallback; }
 };
 const live = (t: Row) => t.deleted_at == null && t.duplicate_of == null;
-/** Spesa in un'altra valuta senza cambio (il controvalore 0 non è uno zero vero). */
-// Senza cambio: né tasso né controvalore (un movimento importato da Wallet ha il controvalore senza tasso, caso 175).
-const fxMissingRow = (t: Row) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
 const sumBy = <T>(xs: T[], f: (x: T) => number) => xs.reduce((a, x) => a + f(x), 0);
 
 export class LocalDb {

@@ -11,7 +11,7 @@ import {
 import { getEurRate } from './fx';
 import { bad, body, getTimeZone, HttpError, newId, nowIso, uid, type AppContext, type AppEnv, type Env } from './lib';
 import { seedId } from './seed';
-import { convertToEur } from './transactions';
+import { convertToEur, FX_MISSING } from './transactions';
 import { accountBalance, incompleteBalance } from './catalog';
 import { addWrites, checkWrites, ROWS_PER_TX } from './quota';
 
@@ -273,7 +273,7 @@ walletApi.post('/page', async (c) => {
           WHERE c.id = ? AND c.user_id = ?), 'wallet', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .bind(id, u, amt.type, acc && accOk.has(acc) ? acc : null, amt.amount, amt.currency, fx?.amount_eur ?? 0, fx?.fx_rate ?? null, fx?.fx_date ?? null,
         occurred, new Date(r.recordDate).toISOString(), merchant, merchant, r.note?.trim().slice(0, 2000) || null, chosen, chosen, u,
-        fx ? 'confirmed' : 'review', fx ? null : 'Cambio non disponibile', r.transfer?.transferId ?? null, r.place?.name ?? null,
+        fx ? 'confirmed' : 'review', fx ? null : FX_MISSING, r.transfer?.transferId ?? null, r.place?.name ?? null,
         r.place?.latitude ?? null, r.place?.longitude ?? null, `wallet:${r.id}`, now, now));
     isTx.push(true);
     for (const l of r.labels ?? []) {

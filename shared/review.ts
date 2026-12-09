@@ -1,0 +1,29 @@
+// Motivi per cui un movimento resta «da rivedere». Gli stessi testi e le stesse regole per il server
+// (worker/transactions.ts) e per le modifiche mostrate subito sul telefono (src/optimistic.ts): stavano scritti due volte.
+
+/** Motivi di revisione indipendenti (caso 39): si tolgono solo quelli risolti, gli altri restano. */
+export const FX_MISSING = 'Cambio non disponibile';
+export const DUPLICATE = 'Possibile doppione';
+export const PICK_SOURCE = 'Scegli il conto da cui hai prelevato';
+/** Motivo che resta alla copia quando si elimina l'originale di un possibile doppione. */
+export const ORPHAN = 'Il movimento di cui sembrava un doppione è stato eliminato';
+export const AMBIGUOUS = 'Separatore ambiguo';
+export const ARCHIVED_TARGET = 'Il conto scelto per questa fonte è archiviato: controlla il conto';
+
+export const reasonList = (r: string | null | undefined) => (r ?? '').split(' · ').map((x) => x.trim()).filter(Boolean);
+
+// Motivi che la scelta della categoria (o la conferma dell'utente) risolve.
+// Il dubbio sull'importo («1.234» mille o uno virgola due?) non lo risolve la categoria (caso 273).
+// Motivi che una categoria non risolve: il cambio, il doppione, il conto da scegliere, l'importo letto in modo ambiguo e
+// il conto archiviato di ripiego (caso 341: confermare la categoria approvava anche il conto).
+export const SOLVED_BY_CATEGORY = (r: string) => !r.startsWith(FX_MISSING) && r !== DUPLICATE && r !== PICK_SOURCE && r !== AMBIGUOUS && r !== ARCHIVED_TARGET;
+
+/**
+ * Controvalore in euro mancante: valuta diversa dall'euro, né tasso né controvalore (il controvalore 0 non è uno zero
+ * vero; un movimento importato da Wallet ha il controvalore senza tasso, caso 175).
+ */
+type FxFields = { currency: string; fx_rate: number | null; amount: number; amount_eur?: number | null };
+export const fxMissing = (t: FxFields) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
+/** Lo stesso per una riga della copia sul telefono, che non ha i tipi delle colonne. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const fxMissingRow = (t: Record<string, any>) => fxMissing(t as FxFields);
