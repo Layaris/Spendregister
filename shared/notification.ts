@@ -47,11 +47,13 @@ const CURRENCY_ALT = [
 // davanti a un'altra lettera, così «12 USD at Kfc» resta com'è; `parseAmount` li moltiplica.
 const NUMBER = '(?:\\d[\\d.,\\u00A0\\u202F\'’ ]*\\d|\\d)(?:(?:k|\\s?(?:rb|ribu|jt|juta))(?![A-Za-z]))?';
 const PREFIX_RE = new RegExp(`(?:^|[^A-Za-z])(${CURRENCY_ALT})\\s?(${NUMBER})`, 'g');
-const SUFFIX_RE = new RegExp(`(${NUMBER})\\s?(${CURRENCY_ALT})(?![A-Za-z])`, 'g');
+// La valuta dopo un numero non vale se subito dopo c'è un'altra cifra: in «Kartu 6019****1234 Rp500.000» il «Rp» è
+// dell'importo che segue, non delle ultime cifre della carta (si leggevano 1.234 Rp invece di 500.000).
+const SUFFIX_RE = new RegExp(`(${NUMBER})\\s?(${CURRENCY_ALT})(?![A-Za-z]|\\s?\\d)`, 'g');
 
 // Anche storni («Storno di 15,00 EUR») e «terima/menerima» (ricevere); «terima kasih» è solo «grazie» (U10).
 const INCOME_WORDS =
-  /\b(ricevut[oi]|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary|storn|reversal|menerima|terima(?!\s*kasih))/i;
+  /\b(ricevut[oi]|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary|storn|reversal|sent you|ti ha inviato|menerima|terima(?!\s*kasih))/i;
 // "Cashback" da solo è un'entrata; dentro una notifica di pagamento è solo un dettaglio ("Card payment | Cashback: +$0.04").
 const CASHBACK = /\bcashback\b/i;
 const PAYMENT_WORDS =
@@ -114,7 +116,7 @@ export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL
 // «kepada» (a) e «a.n.»/«atas nama» (intestato a) in indonesiano; il nome finisce prima del mezzo di pagamento
 // («pakai GoPay», «menggunakan Kartu Debit», «sul conto *9012») e della data («tgl 09/12»); un punto chiude il nome solo
 // a fine frase («Netflix.com», «APPLE.COM/BILL» restano interi).
-const MERCHANT_PREP = 'a|at|to|presso|da|di|ke|kepada|pada|from|merchant:?|a\\.n\\.?|atas nama';
+const MERCHANT_PREP = 'a favore di|c\\/o|verso|a|at|to|presso|da|di|ke|kepada|pada|from|merchant:?|a\\.n\\.?|a\\/n|atas nama';
 const MERCHANT_RE = new RegExp(
   `(?:\\b(?:${MERCHANT_PREP})\\s+)([A-Za-z0-9*][^\\n,;]*?)(?=\\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|tgl|pada|alle|pakai|menggunakan|melalui|sul(?:la)?\\s+(?:conto|carta)|at\\s+\\d)\\b|[,;\\n]|\\.(?:\\s|$)|$)`, 'i');
 // «dari» (da, in indonesiano) introduce chi manda («+Rp 50.000 dari BUDI», U11), ma nei pagamenti è il conto di partenza
@@ -123,11 +125,14 @@ const MERCHANT_DARI = new RegExp(MERCHANT_RE.source.replace(MERCHANT_PREP, 'dari
 // Un nome che è un importo («di 12,50 EUR», «di EUR 45,00») non è il negozio: «di» davanti all'importo è «del valore di» (U01a).
 const AMOUNT_NAME = new RegExp(`^(?:(?:${CURRENCY_ALT})\\s?(?:${NUMBER})|(?:${NUMBER})(?:\\s?(?:${CURRENCY_ALT})(?![A-Za-z])|$))`);
 // Parole di esito in fondo al nome («WARUNG MADE berhasil», «STARBUCKS was successful»): non sono il negozio (U01b).
-const STATUS_TAIL = /(?:\s+(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|approved|eseguit[oa]|riuscit[oa]|completat[oa]|effettuat[oa]))+$/i;
+const STATUS_TAIL = /(?:\s+(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|approved|credited|eseguit[oa]|riuscit[oa]|completat[oa]|effettuat[oa]))+$/i;
 
 // Nemmeno il numero del conto («ke rekening 1234567890 a.n. KADEK»: il nome è dopo «a.n.») né l'inizio di una frase
 // inglese con l'articolo («A transaction of SGD 5.60 … at 7-ELEVEN»).
-const NOT_A_NAME = /^(?:(?:no\.?\s*)?(?:rekening|rek\.?|account|acct|conto|iban)\s+[\d*x-]{4,}|(?:transaction|payment|purchase|charge|refund|transfer|withdrawal)\s+of\b)/i;
+const NOT_A_NAME = /^(?:(?:no\.?\s*)?(?:rekening|rek\.?|account|acct|a\/c|conto|iban)\s+[\d*x-]{4,}|[A-Za-z]{2,10}\s+\d{8,}\b|(?:transaction|payment|purchase|charge|refund|transfer|withdrawal)\s+of\b)/i;
+
+// Data e ora in fondo al nome («GRAMEDIA 09/12/26 14:32», «AMAZON MKTP IT in data 09/12/2026»).
+const DATE_TAIL = /\s+(?:in data|del|on)?\s*\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?(?:\s+\d{1,2}[:.]\d{2})?$/i;
 
 /** Negozio dopo «a / at / presso…»: salta i nomi che sono importi e prova la preposizione dopo. */
 function findMerchant(text: string): { name: string; start: number } | null {
@@ -140,7 +145,7 @@ function findMerchant(text: string): { name: string; start: number } | null {
         re.lastIndex = start + 1;
         continue;
       }
-      const name = m[1].replace(STATUS_TAIL, '');
+      const name = m[1].replace(STATUS_TAIL, '').replace(DATE_TAIL, '');
       return { name: name.trim().length >= 2 ? name : m[1], start };
     }
   }
@@ -156,7 +161,7 @@ const FILLER = new Set(('you paid spent payment purchase card debit credit trans
   'anda membayar pembayaran transaksi berhasil sukses kartu bayar ' +
   'has pagado pago compra tarjeta vous avez payé paiement achat carte sie haben bezahlt zahlung kauf karte ' +
   'a at to for per di da ke ke: with con on via il la lo le the of de en sur bei an mit oleh untuk ok in at: from your tua il tuo ' +
-  'amount importo jumlah total totale sebesar rp cashback visa mastercard maestro amex').split(/\s+/));
+  'amount importo jumlah total totale sebesar rp cashback visa mastercard maestro amex sent').split(/\s+/));
 
 /** Ciò che resta sulla riga dell'importo, se sembra un nome: "50 AED restaurant" → "restaurant". */
 function merchantFromLine(text: string, start: number, end: number): string | null {

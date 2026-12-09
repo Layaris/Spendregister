@@ -1040,6 +1040,18 @@ describe('audit Fable medio del 9 dic 2026', () => {
     ['F12 punto nel nome', 'Hai pagato 9,99 € a Netflix.com', ['expense', 9.99, 'EUR', 'Netflix.com']],
     ['F12 punto e barra', 'Purchase of USD 12.34 at APPLE.COM/BILL. Thank you', ['expense', 12.34, 'USD', 'APPLE.COM/BILL']],
     ['F12 Google Wallet', 'Esselunga\n€ 23,40 con Visa ••1234', ['expense', 23.4, 'EUR', 'Esselunga']],
+    // F16: le ultime cifre della carta seguite da «Rp» non sono l'importo; la data in fondo non è il nome.
+    ['F16 carta prima dell’importo', 'BCA: Trx Kartu Debit 6019****1234 Rp500.000,00 di TOKO BUKU GRAMEDIA 09/12/26 14:32', ['expense', 500000, 'IDR', 'TOKO BUKU GRAMEDIA']],
+    ['F16 «in data»', 'Spesa con carta ****1234 di EUR 42,10 presso AMAZON MKTP IT in data 09/12/2026', ['expense', 42.1, 'EUR', 'AMAZON MKTP IT']],
+    ['F16 controllo: valuta dopo il numero', 'You spent 150,000 IDR at Circle K', ['expense', 150000, 'IDR', 'Circle K']],
+    // F17: altre preposizioni italiane e indonesiane; «sent you» è un'entrata.
+    ['F17 c/o', 'Pagamento POS di € 18,50 c/o TRATTORIA DA MARIO il 09/12 alle 13:05', ['expense', 18.5, 'EUR', 'TRATTORIA DA MARIO']],
+    ['F17 a favore di', 'Addebito SDD di 29,99 EUR a favore di FASTWEB SPA', ['expense', 29.99, 'EUR', 'FASTWEB SPA']],
+    ['F17 verso', 'Bonifico in uscita di 350,00 € verso Luca Bianchi', ['expense', 350, 'EUR', 'Luca Bianchi']],
+    ['F17 a/n', 'Transfer ke BCA 1234567890 a/n MADE SURYA sebesar Rp 1.000.000 berhasil', ['expense', 1000000, 'IDR', 'MADE SURYA']],
+    ['F17 A/c', '₹499 debited from A/c XX1234 to ZOMATO on 09-12-26. UPI Ref 434512345678', ['expense', 499, 'INR', 'ZOMATO']],
+    ['F17 credited', 'Refund of Rp 150.000 from Tokopedia has been credited', ['income', 150000, 'IDR', 'Tokopedia']],
+    ['F17 sent you', 'Marco sent you €35.00', ['income', 35, 'EUR', 'Marco']],
     // F7: «kepada» (a, in indonesiano) non era una preposizione.
     ['F7 kepada', 'Pembayaran QRIS sebesar Rp15.000 kepada BAKSO PAK DE berhasil', ['expense', 15000, 'IDR', 'BAKSO PAK DE']],
     // F8: nei bonifici il nome è dopo «a.n.» (atas nama), non il numero del conto.
