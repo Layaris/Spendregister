@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { foldSearch, foldSql } from '../shared/text';
 import { fxMissing, MAX_AMOUNT, roundMilli, toMilli } from '../shared/money';
-import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, solvedByCategory } from '../shared/review';
+import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, ORPHAN, PICK_SOURCE, keptReasons, reasonList, solvedByCategory } from '../shared/review';
 import { cleanMerchantName } from '../shared/notification';
 import { canonicalMerchant } from './merchants';
 import { budgetPush } from './push';
@@ -1172,9 +1172,7 @@ transactionsApi.post('/:id/not-duplicate', async (c) => {
   const u = uid(c);
   const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, u).first<TxRow>();
   if (!row) notFound();
-  const reasons = reasonList(row.review_reason).filter((r) => r !== DUPLICATE && !r.startsWith('Il movimento di cui'));
-  if (fxMissing(row) && !reasons.some((r) => r.startsWith(FX_MISSING))) reasons.push(FX_MISSING);
-  if (row.type !== 'transfer' && !row.category_id && !reasons.length) reasons.push(row.review_choices ? ASK_CATEGORY : NO_CATEGORY);
+  const reasons = keptReasons(row, fxMissing(row));
   const ready = !reasons.length;
   // Un prelievo resta un prelievo: si libera tutta la coppia (caso 51).
   // Solo se è ancora un possibile doppione: «Sono due» e «Unisci» scelti insieme su due dispositivi non riescono entrambi

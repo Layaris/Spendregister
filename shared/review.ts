@@ -18,3 +18,14 @@ export const reasonList = (r: unknown): string[] => String(r ?? '').split(' · '
 
 /** Motivi che la scelta della categoria (o la conferma dell'utente) risolve. */
 export const solvedByCategory = (r: string) => !r.startsWith(FX_MISSING) && r !== DUPLICATE && r !== PICK_SOURCE && r !== AMBIGUOUS && r !== ARCHIVED_TARGET;
+
+/**
+ * Motivi che restano a un possibile doppione tenuto come movimento a sé («Sono due»): via il doppione, il cambio che
+ * manca si ricorda, e senza categoria resta da scegliere. Lista vuota = confermato.
+ */
+export function keptReasons(row: { review_reason?: unknown; type: string; category_id?: string | null; review_choices?: unknown }, fxMissing: boolean): string[] {
+  const reasons = reasonList(row.review_reason).filter((r) => r !== DUPLICATE && !r.startsWith('Il movimento di cui'));
+  if (fxMissing && !reasons.some((r) => r.startsWith(FX_MISSING))) reasons.push(FX_MISSING);
+  if (row.type !== 'transfer' && !row.category_id && !reasons.length) reasons.push(row.review_choices ? ASK_CATEGORY : NO_CATEGORY);
+  return reasons;
+}

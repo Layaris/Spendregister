@@ -6,8 +6,8 @@ import { displayValue, fxMissing, roundMilli, type MovementAmount } from './mone
 import { foldSearch } from './text';
 import { appLabel } from './apps';
 import { balanceRange, balanceSeries } from './balance';
-import { civilToday, daysBetween, DEFAULT_TIMEZONE, historyDays, isDay, periodForecast, previousPeriod, shiftDay as shift, zonedIso } from './time';
-import { fxFeeEstimate, type CardFx } from './cardfx';
+import { civilToday, daysBetween, DEFAULT_TIMEZONE, historyDays, isDay, lastMonths, periodForecast, previousPeriod, shiftDay as shift, zonedIso } from './time';
+import { feesView, fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
 import { budgetAlerts, findDuplicates, hideDismissed, silentDevices, type Alert } from './insights';
@@ -450,18 +450,7 @@ export class LocalDb {
       }
       groups.set(k, g);
     }
-    const fxBy = new Map(this.rows('card_settings').map((f) => [f.card, f as CardFx]));
-    const by = new Map<string, { card: string; fees: number; fees_n: number; cash: number; cash_n: number; fx: number; fx_pct: number | null; fx_missing: number }>();
-    for (const r of [...groups.values()].sort((a, b) => cmp(a.card, b.card) || cmp(a.currency, b.currency))) {
-      const x = by.get(r.card) ?? { card: r.card, fees: 0, fees_n: 0, cash: 0, cash_n: 0, fx: 0, fx_pct: null, fx_missing: 0 };
-      x.fees += r.fees; x.fees_n += r.fees_n; x.cash += r.cash; x.cash_n += r.cash_n;
-      const f = fxBy.get(r.card);
-      const est = fxFeeEstimate(f, r.currency, r.paid);
-      if (est != null) { x.fx += est; x.fx_pct = (f!.markup_bp ?? 0) / 100; x.fx_missing += r.paid_missing; }
-      by.set(r.card, x);
-    }
-    const results = [...by.values()].filter((x) => x.fees > 0 || x.cash > 0 || x.fx > 0 || x.fx_missing > 0).sort((p, q) => q.fees + q.fx - (p.fees + p.fx));
-    return { cards: results, fees: sumBy(results, (r) => r.fees), cash: sumBy(results, (r) => r.cash), fx: sumBy(results, (r) => r.fx), fx_missing: sumBy(results, (r) => r.fx_missing) };
+    return feesView([...groups.values()].sort((a, b) => cmp(a.card, b.card) || cmp(a.currency, b.currency)), this.rows('card_settings') as CardFx[]);
   }
 
   /** Movimenti, viaggi e abbonamenti per sapere dove eri dal giorno `from` a `to` (worker/places.ts, loadPlaces). */
@@ -501,8 +490,7 @@ export class LocalDb {
   months(q: Record<string, string>, utcToday: string) {
     const today = isDay(q.today) ? q.today : utcToday;
     const n = Math.min(Math.max(Math.floor(Number(q.months)) || 6, 2), 12);
-    const [y, m] = today.split('-').map(Number);
-    const months = Array.from({ length: n }, (_, i) => new Date(Date.UTC(y, m - 1 - (n - 1 - i), 1)).toISOString().slice(0, 7));
+    const months = lastMonths(today, n);
     const parentOf = this.parentOf();
     const grouped = new Map<string, { m: string; category_id: string | null; total: number }>();
     for (const t of this.period(`${months[0]}-01`, plusDay(today))) {

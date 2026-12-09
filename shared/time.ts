@@ -173,3 +173,9 @@ export function movedOccurredAt(oldIso: string, local: string, timeZone: string)
   const wasAccountZone = !Number.isNaN(oldInstant.getTime()) && offsetString(zoneOffsetMinutes(oldInstant, timeZone)) === oldOffset;
   return wasAccountZone ? normalizePostedAt(`${local}:00`, timeZone) : `${local}:00${oldOffset}`;
 }
+
+/** Gli ultimi `n` mesi (YYYY-MM) fino a quello del giorno `today`, dal più vecchio. */
+export function lastMonths(today: string, n: number): string[] {
+  const [y, m] = today.split('-').map(Number);
+  return Array.from({ length: n }, (_, i) => new Date(Date.UTC(y, m - 1 - (n - 1 - i), 1)).toISOString().slice(0, 7));
+}

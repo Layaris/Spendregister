@@ -6,7 +6,7 @@
 // telefono non ha (cambio di un altro giorno, etichette nuove, lati di un giroconto) non si anticipa niente.
 import { fxMissing as fxMissingAmount, roundMilli, toMilli, type MovementAmount } from '../shared/money';
 import type { Row } from '../shared/local';
-import { ASK_CATEGORY, DUPLICATE, FX_MISSING, NO_CATEGORY, ORPHAN, reasonList, solvedByCategory } from '../shared/review';
+import { DUPLICATE, ORPHAN, keptReasons, reasonList, solvedByCategory } from '../shared/review';
 
 /** Ritocco: riceve i movimenti (mappa già copiata, le righe no: si sostituiscono, mai cambiate sul posto) e le categorie. */
 export type Change = { ids: string[]; apply: (txs: Map<string, Row>, categories: Map<string, Row>) => void };
@@ -122,9 +122,7 @@ export function keepTx(id: string): Change {
     apply(txs) {
       const row = alive(txs, id);
       if (!row?.duplicate_of) return;
-      const reasons = reasonList(row.review_reason).filter((r) => r !== DUPLICATE && !r.startsWith('Il movimento di cui'));
-      if (fxMissing(row) && !reasons.some((r) => r.startsWith(FX_MISSING))) reasons.push(FX_MISSING);
-      if (row.type !== 'transfer' && !row.category_id && !reasons.length) reasons.push(row.review_choices ? ASK_CATEGORY : NO_CATEGORY);
+      const reasons = keptReasons(row as Parameters<typeof keptReasons>[0], fxMissing(row));
       for (const t of groupOf(txs, row)) txs.set(t.id, { ...t, duplicate_of: null, status: reasons.length ? 'review' : 'confirmed', review_reason: reasons.join(' · ') || null });
     },
   };
