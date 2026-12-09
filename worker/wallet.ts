@@ -3,7 +3,7 @@
 // Wallet non accetta chiamate dirette dal browser (niente CORS), per questo passa da qui.
 // Tutto lavora a pagine guidate dal browser (limite di CPU): prepara → crea conti → pagine di movimenti → allinea saldi.
 import { Hono } from 'hono';
-import { isDay, isInstant, zonedIso } from '../shared/time';
+import { isDay, isInstant, shiftDay, zonedIso } from '../shared/time';
 import {
   skipWalletRecord, walletAmounts, walletCategoryCandidates,
   type WalletAccount, type WalletCategory, type WalletLabel, type WalletRecord,
@@ -57,7 +57,7 @@ async function all<T>(env: Env, token: string, path: string, key: string): Promi
   return out;
 }
 
-const nextDay = (d: string) => new Date(Date.parse(`${d}T12:00:00Z`) + 86400_000).toISOString().slice(0, 10);
+const nextDay = (d: string) => shiftDay(d, 1);
 // Wallet confronta le date in UTC: si chiede fino al giorno dopo e la pagina scarta nel fuso del bilancio (caso 100).
 const range = (before?: string | null) => (isDay(before) ? [`gte.${SINCE}`, `lt.${nextDay(before)}`] : [`gte.${SINCE}`]);
 

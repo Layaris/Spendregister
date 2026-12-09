@@ -6,7 +6,7 @@ import { displayValue, roundMilli } from './money';
 import { foldSearch } from './text';
 import { appLabel } from './apps';
 import { balanceRange, balanceSeries } from './balance';
-import { civilToday, DEFAULT_TIMEZONE, isDay, periodForecast, previousPeriod, zonedIso } from './time';
+import { civilToday, DEFAULT_TIMEZONE, isDay, monthStart, periodForecast, previousPeriod, shiftDay, zonedIso } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
@@ -60,12 +60,7 @@ const fold = foldSearch;
  */
 export const nocaseEq = (a: string | null | undefined, b: string | null | undefined) =>
   a != null && b != null && a.replace(/[A-Z]/g, (c) => c.toLowerCase()) === b.replace(/[A-Z]/g, (c) => c.toLowerCase());
-const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
-const plusDay = (day: string) => shift(day, 1);
-const monthStart = (day: string, add = 0) => {
-  const [y, m] = day.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1 + add, 1)).toISOString().slice(0, 10);
-};
+const plusDay = (day: string) => shiftDay(day, 1);
 const parseJson = <T>(s: unknown, fallback: T): T => {
   if (typeof s !== 'string' || !s) return fallback;
   try { return JSON.parse(s) as T; } catch { return fallback; }
@@ -556,10 +551,10 @@ export class LocalDb {
     if (features.alerts) {
       out.alerts.push(...silentDevices(this.extras.devices as Array<{ name: string; last_capture_at: string | null }>, today));
       // Spesa insolita: almeno il doppio della media dello stesso negozio (almeno 3 spese prima) e 10 € in più.
-      const recent = this.period(shift(today, -7), null).filter((t) => L(t) && t.type === 'expense' && t.merchant != null)
+      const recent = this.period(shiftDay(today, -7), null).filter((t) => L(t) && t.type === 'expense' && t.merchant != null)
         .sort((a, b) => cmp(b.occurred_at, a.occurred_at)).slice(0, 40).sort((a, b) => cmp(a.id, b.id));
       if (recent.length) {
-        const yearAgo = shift(today, -365);
+        const yearAgo = shiftDay(today, -365);
         const pool = this.period(yearAgo, null).filter((x) => L(x) && x.type === 'expense' && x.merchant != null && !fxMissingRow(x));
         for (const r of recent) {
           const xs = pool.filter((x) => x.id !== r.id && x.occurred_at < r.occurred_at && nocaseEq(x.merchant, r.merchant));
@@ -571,9 +566,9 @@ export class LocalDb {
           }
         }
       }
-      const dups = this.period(shift(today, -15), null).filter((t) => L(t) && t.type !== 'transfer').slice(0, 2000)
+      const dups = this.period(shiftDay(today, -15), null).filter((t) => L(t) && t.type !== 'transfer').slice(0, 2000)
         .map((t) => ({ id: t.id, merchant: t.merchant, amount: t.amount, currency: t.currency, type: t.type, amount_eur: t.amount_eur, occurred_utc: t.occurred_utc, split_group: t.split_group }));
-      for (const d of findDuplicates(dups, shift(today, -14))) out.alerts.push(d);
+      for (const d of findDuplicates(dups, shiftDay(today, -14))) out.alerts.push(d);
       const feeCats = this.withChildren(this.seed('cat_fin_fees'));
       const feeBy = new Map<string, number>();
       // Solo fino a oggi: una commissione con data futura non è «di questo mese» già pagata (caso 141).
@@ -632,19 +627,19 @@ export class LocalDb {
       } else out.forecast = { months, spent: null };
     }
     if (features.weekly_summary) {
-      const week = this.period(shift(today, -6), plusDay(today)).filter((t) => L(t) && t.type === 'expense');
-      const prev = this.period(shift(today, -13), shift(today, -6)).filter((t) => L(t) && t.type === 'expense');
+      const week = this.period(shiftDay(today, -6), plusDay(today)).filter((t) => L(t) && t.type === 'expense');
+      const prev = this.period(shiftDay(today, -13), shiftDay(today, -6)).filter((t) => L(t) && t.type === 'expense');
       const byCat = new Map<string | null, number>();
       for (const t of week) byCat.set(t.category_id, (byCat.get(t.category_id) ?? 0) - t.amount_eur);
       const top = [...byCat].map(([category_id, total]) => ({ category_id, total })).sort((a, b) => b.total - a.total || cmpNull(a.category_id, b.category_id)).slice(0, 3);
-      out.week = { from: shift(today, -6), to: today, spent: -sumBy(week, (t) => t.amount_eur) || 0, count: week.length, previous: -sumBy(prev, (t) => t.amount_eur) || 0, top };
+      out.week = { from: shiftDay(today, -6), to: today, spent: -sumBy(week, (t) => t.amount_eur) || 0, count: week.length, previous: -sumBy(prev, (t) => t.amount_eur) || 0, top };
     }
     return out;
   }
 
   // ---- /recurring (worker/recurring.ts) ----
   recurring(today: string) {
-    const since = shift(today, -800);
+    const since = shiftDay(today, -800);
     const end = plusDay(today);
     const saved = this.rows('recurring').map((r) => ({
       id: r.id, merchant: r.merchant, category_id: r.category_id, amount_eur: r.amount_eur, period: r.period as Period, every: r.every, status: r.status,
@@ -660,7 +655,7 @@ export class LocalDb {
     const confirmedNames = saved.filter((r) => r.status === 'confirmed').map((r) => r.merchant);
     const mine = this.txs().filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end && confirmedNames.some((n) => nocaseEq(n, t.merchant))).map(occ);
     // Rate di Ledgy tolte perché è arrivata la spesa vera (worker/recurring.ts).
-    const replaced = this.period(shift(today, -REPLACED_DAYS), null)
+    const replaced = this.period(shiftDay(today, -REPLACED_DAYS), null)
       .filter((t) => t.source === 'recurring' && t.deleted_at != null && t.note === REPLACED_NOTE)
       .map((t) => ({ external_id: t.external_id ?? null, day: t.occurred_at.slice(0, 10) }));
     const main = this.rows('accounts').filter((a) => !a.archived).sort((a, b) => a.position - b.position || (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0))[0];
@@ -697,7 +692,7 @@ export class LocalDb {
     const rows = this.rows('transactions').filter((t) => live(t) && inTrip(t));
     const exp = rows.filter((t) => t.type === 'expense');
     const days = Math.round((Date.parse(`${trip.end_date}T00:00:00Z`) - Date.parse(`${trip.start_date}T00:00:00Z`)) / 86400_000) + 1;
-    const before = shift(trip.start_date, -90);
+    const before = shiftDay(trip.start_date, -90);
     const spent = -sumBy(exp, (t) => t.amount_eur) || 0;
     const normal = -sumBy(this.rows('transactions').filter((t) => live(t) && t.type === 'expense' && t.occurred_at >= before && t.occurred_at < trip.start_date && !inTrip(t)), (t) => t.amount_eur) || 0;
     const byCat = new Map<string | null, { category_id: string | null; total: number; count: number }>();

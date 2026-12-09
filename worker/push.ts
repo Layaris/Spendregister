@@ -9,7 +9,7 @@ import { formatMoney } from '../shared/money';
 import { type SavedRecurring } from '../shared/recurring';
 import { nextChargeOf, SAVED_COLS } from './recurring';
 import { defaultAccountId } from './transactions';
-import { DEFAULT_TIMEZONE, zonedIso } from '../shared/time';
+import { DEFAULT_TIMEZONE, shiftDay, zonedIso } from '../shared/time';
 import { budgetView } from './budgets';
 import { getEurRate } from './fx';
 import { bad, body, getTimeZone, newId, nowIso, uid, type AppEnv, type Env } from './lib';
@@ -155,7 +155,7 @@ export async function dailyPush(env: Env): Promise<void> {
         }
       }
       if (f.sub_reminders) {
-        const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86400_000).toISOString().slice(0, 10);
+        const tomorrow = shiftDay(today, 1);
         const { results: subs } = await db.prepare(`SELECT ${SAVED_COLS} FROM recurring WHERE user_id = ? AND status = 'confirmed'`).bind(u.id).all<SavedRecurring>();
         const main = subs.length ? await defaultAccountId(db, u.id) : null;
         for (const s of subs) {

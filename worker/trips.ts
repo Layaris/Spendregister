@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { createOnce } from './catalog';
 import { bad, body, newId, notFound, uid, type AppEnv } from './lib';
 import { isCountryCode } from '../shared/countries';
-import { isDay } from '../shared/time';
+import { isDay, shiftDay } from '../shared/time';
 
 export const tripsApi = new Hono<AppEnv>();
 
@@ -73,7 +73,7 @@ tripsApi.get('/:id', async (c) => {
   const where = `${BASE} AND ${IN_TRIP}`;
   const days = Math.round((Date.parse(`${trip.end_date}T00:00:00Z`) - Date.parse(`${trip.start_date}T00:00:00Z`)) / 86400_000) + 1;
   // "Normale": la spesa media al giorno nei 90 giorni prima del viaggio, senza i movimenti di questo viaggio.
-  const before = new Date(Date.parse(`${trip.start_date}T00:00:00Z`) - 90 * 86400_000).toISOString().slice(0, 10);
+  const before = shiftDay(trip.start_date, -90);
   const [tot, byCat, byCur, normal, dups] = await Promise.all([
     db.prepare(`SELECT COUNT(*) AS count, COALESCE(-SUM(CASE WHEN t.type = 'expense' THEN t.amount_eur END), 0) AS spent,
         COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount_eur END), 0) AS income FROM transactions t WHERE ${where}`).bind(id, u).first<{ count: number; spent: number; income: number }>(),

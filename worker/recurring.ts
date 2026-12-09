@@ -4,7 +4,7 @@ import { domFor, firstDue, groupOccurrences, halfPeriodDays, lowerKey, matchWind
   similarAmount, type Occurrence, type Period, type ReplacedCopy, type SavedRecurring } from '../shared/recurring';
 import { sameMerchant } from '../shared/merchants';
 import { mergeMerchants } from './merchants';
-import { civilToday, DEFAULT_TIMEZONE, isDay, normalizePostedAt, zonedIso } from '../shared/time';
+import { civilToday, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
 import { bad, body, HttpError, newId, notFound, nowIso, optText, uid, type AppEnv, type Env } from './lib';
 import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, reasonList, SOLVED_BY_CATEGORY, splitStatements, type TxRow } from './transactions';
 import { roundMilli } from '../shared/money';
@@ -29,8 +29,8 @@ recurringApi.get('/', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
   const today = civilToday(c.req.query('today'));
-  const since = new Date(Date.parse(`${today}T00:00:00Z`) - 800 * 86400_000).toISOString().slice(0, 10);
-  const swapSince = new Date(Date.parse(`${today}T00:00:00Z`) - REPLACED_DAYS * 86400_000).toISOString().slice(0, 10);
+  const since = shiftDay(today, -800);
+  const swapSince = shiftDay(today, -REPLACED_DAYS);
   const [saved, rows, mine, replaced] = await Promise.all([
     db.prepare('SELECT id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, updated_at, day, rejected_tx FROM recurring WHERE user_id = ?').bind(u)
       .all<SavedRecurring>(),
@@ -254,7 +254,6 @@ export const rejectedIds = (s: string | null | undefined): string[] => {
   try { const v = JSON.parse(s); return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
 };
 
-const shiftDay = (d: string, n: number) => new Date(Date.parse(`${d}T12:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 /**
  * Pagamenti (parti di una divisa sommate) di un negozio nei giorni indicati, tolti i doppioni e le rate di altri abbonamenti.
  * Niente LIKE con l'id della ricorrente: dopo due passaggi tra profili («rec_…~usr_…~usr_…») il modello supera i 50 byte

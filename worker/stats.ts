@@ -6,7 +6,7 @@ import { cardFxAll, fxFeeEstimate } from './cards';
 import { bad, uid, type AppEnv } from './lib';
 import { countriesView, isCountryCode, placeView } from '../shared/countries';
 import { countryFilter, loadPlaces } from './places';
-import { civilToday, isDay, periodForecast, previousPeriod } from '../shared/time';
+import { civilToday, isDay, periodForecast, previousPeriod, shiftDay } from '../shared/time';
 
 export const statsApi = new Hono<AppEnv>();
 
@@ -203,8 +203,7 @@ statsApi.get('/countries', async (c) => {
 statsApi.get('/place', async (c) => {
   const day = c.req.query('day');
   if (!isDay(day)) bad('Serve il giorno');
-  const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86400_000).toISOString().slice(0, 10);
-  const { rows, trips } = await loadPlaces(c.env.DB, uid(c), day, next);
+  const { rows, trips } = await loadPlaces(c.env.DB, uid(c), day, shiftDay(day, 1));
   return c.json(placeView(rows, trips, day));
 });
 

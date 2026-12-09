@@ -45,6 +45,15 @@ export function isInstant(s: unknown): s is string {
   return Number.isFinite(Date.parse(s.trim()));
 }
 
+/** Il giorno `n` giorni dopo (o prima, con `n` negativo). I giorni sono date UTC: nessun fuso può spostarli. */
+export const shiftDay = (day: string, n: number): string => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
+
+/** Il primo giorno del mese di `day`, spostato di `add` mesi. */
+export function monthStart(day: string, add = 0): string {
+  const [y, m] = day.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1 + add, 1)).toISOString().slice(0, 10);
+}
+
 /** Un giorno civile indicato dal telefono, con fallback UTC per i chiamanti precedenti. */
 export function civilToday(day?: string, now = new Date()): string {
   return isDay(day) ? day : now.toISOString().slice(0, 10);
