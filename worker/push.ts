@@ -12,7 +12,7 @@ import { defaultAccountId } from './transactions';
 import { DEFAULT_TIMEZONE, shiftDay, zonedIso } from '../shared/time';
 import { budgetView } from './budgets';
 import { getEurRate } from './fx';
-import { bad, body, getTimeZone, newId, nowIso, uid, type AppEnv, type Env } from './lib';
+import { bad, body, getTimeZone, newId, nowIso, parseJson, uid, type AppEnv, type Env } from './lib';
 import { FEATURE_DEFAULTS } from './auth';
 
 const enc = new TextEncoder();
@@ -81,11 +81,7 @@ async function notifyCount(env: Env, userId: string, n: Note): Promise<number | 
 
 interface PushUser { id: string; features: string | null; display_currency: string | null; timezone: string | null }
 
-const featuresOf = (u: PushUser): Record<string, boolean> => {
-  let f: Record<string, boolean> = {};
-  try { f = u.features ? (JSON.parse(u.features) as Record<string, boolean>) : {}; } catch { f = {}; }
-  return { ...FEATURE_DEFAULTS, ...f };
-};
+const featuresOf = (u: PushUser): Record<string, boolean> => ({ ...FEATURE_DEFAULTS, ...parseJson<Record<string, boolean>>(u.features, {}) });
 
 /** Importo in euro (millesimi) scritto nella valuta di visualizzazione. */
 async function money(db: D1Database, eurMilli: number, currency: string | null, day: string): Promise<string> {

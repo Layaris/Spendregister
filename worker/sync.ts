@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import { accountInfo } from './auth';
 import { drainInbound, pendingHints } from './capture';
 import { getEurRate } from './fx';
-import { bad, getSetting, uid, type AppEnv, type Env } from './lib';
+import { bad, getSetting, parseJson, uid, type AppEnv, type Env } from './lib';
 import { upgradeCatalog } from './seed';
 
 /** Tabelle copiate sul telefono: come si legge una riga dalla sua chiave del registro. */
@@ -133,8 +133,7 @@ syncApi.get('/full', async (c) => {
 export async function pruneSyncLog(db: D1Database): Promise<void> {
   const top = (await db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM sync_log').first<{ s: number }>())?.s ?? 0;
   const today = new Date().toISOString().slice(0, 10);
-  let marks: Array<[string, number]> = [];
-  try { marks = JSON.parse((await getSetting(db, 'sync_marks')) ?? '[]') as Array<[string, number]>; } catch { marks = []; }
+  let marks = parseJson<Array<[string, number]>>(await getSetting(db, 'sync_marks'), []);
   if (!marks.length || marks[marks.length - 1][0] !== today) marks.push([today, top]);
   const cut = new Date(Date.now() - 45 * 86400_000).toISOString().slice(0, 10);
   const old = marks.filter(([d]) => d < cut);
