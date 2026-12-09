@@ -48,7 +48,7 @@ function CardTitle({ icon, title, right }: { icon: string; title: ReactNode; rig
 }
 
 const CURRENT_LABEL: Record<string, string> = {
-  day: 'Speso oggi', week: 'Speso questa settimana', month: 'Speso questo mese', year: 'Speso quest’anno', ytd: 'Speso da inizio anno', custom: 'Speso nel periodo',
+  day: 'Speso oggi', week: 'Speso questa settimana', month: 'Speso questo mese', year: 'Speso quest’anno', ytd: 'Speso da inizio anno', since: 'Speso nel periodo', custom: 'Speso nel periodo',
 };
 
 export function Home() {
@@ -149,7 +149,7 @@ export function Home() {
   const [prevShort, prevWord] = spec.kind === 'month' ? ['sul mese prima', 'allo stesso periodo del mese prima']
     : spec.kind === 'year' ? ['sull’anno prima', 'all’anno prima'] : ['sul periodo prima', 'al periodo precedente della stessa durata'];
   const sub = !s || spec.kind === 'day' ? '' : today < period.from ? 'Deve ancora iniziare'
-    : spec.kind === 'ytd' ? countOf(s.days.elapsed, 'giorno', 'giorni') : ongoing ? (daysLeft === 1 ? 'Ultimo giorno' : `Mancano ${daysLeft} giorni`) : `${countOf(s.days.total, 'giorno', 'giorni')} · concluso`;
+    : spec.kind === 'ytd' || spec.kind === 'since' ? countOf(s.days.elapsed, 'giorno', 'giorni') : ongoing ? (daysLeft === 1 ? 'Ultimo giorno' : `Mancano ${daysLeft} giorni`) : `${countOf(s.days.total, 'giorno', 'giorni')} · concluso`;
   // Nome concreto del periodo (la scheda sotto dice già "questo mese").
   const year = Number(period.from.slice(0, 4));
   const title = spec.kind === 'month' ? monthPeriod(spec.offset).label : spec.kind === 'year' ? String(year) : spec.kind === 'ytd' ? `Da inizio ${year}` : period.label;

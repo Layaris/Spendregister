@@ -5,10 +5,11 @@ import { getEurRate } from './fx';
 import { seedCategoryId } from './seed';
 import { cardFxAll } from './cards';
 import { feesView } from '../shared/cardfx';
-import { bad, fxMissingSql, intBetween, uid, utcToday, type AppContext, type AppEnv } from './lib';
+import { bad, fxMissingSql, intBetween, requestDay, uid, utcToday, type AppContext, type AppEnv } from './lib';
+import { computeIncome, defaultPlan, incomeRange, readPlan, resolvePlan, type AccRow, type CatRow, type IncomeRow, type TransferRow } from '../shared/income';
 import { countriesView, isCountryCode, placeView } from '../shared/countries';
 import { countryFilter, loadPlaces } from './places';
-import { civilToday, isDay, periodForecast, previousPeriod, shiftDay } from '../shared/time';
+import { civilToday, DEFAULT_TIMEZONE, isDay, periodForecast, previousPeriod, shiftDay } from '../shared/time';
 
 export const statsApi = new Hono<AppEnv>();
 
@@ -227,4 +228,45 @@ statsApi.get('/months', async (c) => {
     .sort((a, b) => b.total - a.total || (id(a) < id(b) ? -1 : id(a) > id(b) ? 1 : 0));
   const totals = months.map((_, i) => categories.reduce((a, x) => a + x.values[i], 0));
   return c.json({ months, categories, totals, current_partial: true });
+});
+
+/**
+ * Ripartizione del reddito del periodo (shared/income.ts): entrate che contano come reddito, spese nei gruppi del piano,
+ * messo via. Solo fino a oggi compreso (`today` dell'app). Due letture raggruppate: movimenti per mese, categoria, conto e
+ * tipo; lati dei giroconti nei conti di destinazione (solo se il piano ne ha). I dettagli si aprono dai Movimenti.
+ */
+statsApi.get('/income', async (c) => {
+  const { from, to } = period(c);
+  if (to <= from) bad('Periodo vuoto');
+  const today = await requestDay(c);
+  const u = uid(c);
+  const db = c.env.DB;
+  const [user, cats, accs] = await Promise.all([
+    db.prepare('SELECT income_plan, timezone FROM users WHERE id = ?').bind(u).first<{ income_plan: string | null; timezone: string | null }>(),
+    db.prepare('SELECT id, parent_id, kind, nature, archived FROM categories WHERE user_id = ?').bind(u).all<CatRow>(),
+    db.prepare('SELECT id, type FROM accounts WHERE user_id = ?').bind(u).all<AccRow>(),
+  ]);
+  const saved = readPlan(user?.income_plan ?? null);
+  const plan = saved ? resolvePlan(saved, cats.results, accs.results) : defaultPlan(cats.results, accs.results);
+  const range = incomeRange(from, to, today);
+  const MISSING = fxMissingSql();
+  const marked = Object.keys(plan.accounts).filter((a) => accs.results.some((x) => x.id === a)).slice(0, 90);
+  const [rows, transfers] = await Promise.all([
+    db.prepare(`SELECT substr(occurred_at, 1, 7) AS month, category_id, account_id, type, SUM(amount_eur) AS total, COUNT(*) AS count,
+                       COUNT(CASE WHEN ${MISSING} THEN 1 END) AS missing, COUNT(CASE WHEN status = 'review' THEN 1 END) AS review
+                FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND type <> 'transfer'
+                  AND occurred_at >= ? AND occurred_at < ? GROUP BY month, category_id, account_id, type`)
+      .bind(u, range.from, range.to).all<IncomeRow>(),
+    marked.length
+      ? db.prepare(`SELECT substr(t.occurred_at, 1, 7) AS month, t.account_id, t.amount, t.amount_eur,
+                         CASE WHEN ${fxMissingSql('t')} THEN 1 ELSE 0 END AS missing,
+                         (SELECT o.account_id FROM transactions o WHERE o.user_id = t.user_id AND o.transfer_group = t.transfer_group
+                            AND o.id <> t.id AND o.deleted_at IS NULL ORDER BY o.id LIMIT 1) AS other
+                  FROM transactions t WHERE t.user_id = ? AND t.deleted_at IS NULL AND t.duplicate_of IS NULL AND t.type = 'transfer'
+                    AND t.source <> 'adjustment' AND t.occurred_at >= ? AND t.occurred_at < ? AND t.account_id IN (${marked.map(() => '?').join(', ')})
+                  ORDER BY t.occurred_at, t.id`)
+        .bind(u, range.from, range.to, ...marked).all<TransferRow>()
+      : { results: [] as TransferRow[] },
+  ]);
+  return c.json(computeIncome({ from, to, today, plan, saved: !!saved, categories: cats.results, rows: rows.results, transfers: transfers.results, timezone: user?.timezone ?? DEFAULT_TIMEZONE }));
 });

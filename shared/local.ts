@@ -11,6 +11,7 @@ import { cardsView, feesView, fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
 import { budgetAlerts, findDuplicates, hideDismissed, monthForecast, silentDevices, type Alert } from './insights';
+import { computeIncome, defaultPlan, resolvePlan, incomeRange, readPlan, type AccRow, type CatRow, type IncomeRow, type TransferRow } from './income';
 import { groupOccurrences, recurringView, REPLACED_DAYS, REPLACED_NOTE, type Period } from './recurring';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -158,6 +159,10 @@ export class LocalDb {
       case '/stats/countries': return isDay(q.from) && isDay(q.to) ? this.countries(q.from, q.to) : undefined;
       case '/stats/place': return isDay(q.day) ? this.place(q.day) : undefined;
       case '/stats/months': return this.months(q, utcToday);
+      case '/stats/income': {
+        if (!isDay(q.from) || !isDay(q.to) || q.to <= q.from) return undefined;
+        return this.income(q.from, q.to, isDay(q.today) ? q.today : zonedIso(now, this.extras.settings.timezone ?? DEFAULT_TIMEZONE).slice(0, 10));
+      }
       case '/budgets': {
         // Come il server: senza la data dell'app vale il giorno nel fuso del bilancio.
         const today = isDay(q.today) ? q.today : zonedIso(now, this.extras.settings.timezone ?? DEFAULT_TIMEZONE).slice(0, 10);
@@ -183,6 +188,44 @@ export class LocalDb {
         return undefined;
       }
     }
+  }
+
+  // ---- /stats/income (worker/stats.ts): le stesse due letture raggruppate del server ----
+  income(from: string, to: string, today: string) {
+    const categories = this.rows('categories').map((c) => ({ id: c.id, parent_id: c.parent_id ?? null, kind: c.kind, nature: c.nature ?? null, archived: c.archived })) as CatRow[];
+    const accounts = this.rows('accounts').map((a) => ({ id: a.id, type: a.type ?? null })) as AccRow[];
+    const saved = readPlan(this.extras.settings.income_plan ?? null);
+    const plan = saved ? resolvePlan(saved, categories, accounts) : defaultPlan(categories, accounts);
+    const range = incomeRange(from, to, today);
+    const groups = new Map<string, IncomeRow>();
+    const marked = new Set(Object.keys(plan.accounts).filter((a) => this.tables.accounts.has(a)).slice(0, 90));
+    const transfers: TransferRow[] = [];
+    // Lati dei giroconti per gruppo, letti una volta (come l'indice tx_transfer del server).
+    let legs: Map<string, Row[]> | null = null;
+    const otherLeg = (t: Row) => {
+      if (t.transfer_group == null) return null;
+      if (!legs) {
+        legs = new Map();
+        for (const o of this.rows('transactions')) if (o.transfer_group != null && o.deleted_at == null) legs.set(o.transfer_group, [...(legs.get(o.transfer_group) ?? []), o]);
+      }
+      return (legs.get(t.transfer_group) ?? []).filter((o) => o.id !== t.id).sort((a, b) => cmp(a.id, b.id))[0]?.account_id ?? null;
+    };
+    const rows = this.period(range.from, range.to).filter(live);
+    for (const t of rows) {
+      const month = String(t.occurred_at).slice(0, 7);
+      if (t.type === 'transfer') {
+        if (t.source === 'adjustment' || !marked.has(t.account_id)) continue;
+        transfers.push({ month, account_id: t.account_id, amount: t.amount, amount_eur: t.amount_eur, missing: fxMissingRow(t) ? 1 : 0, other: otherLeg(t) });
+        continue;
+      }
+      const k = JSON.stringify([month, t.category_id ?? null, t.account_id ?? null, t.type]);
+      const g = groups.get(k) ?? { month, category_id: t.category_id ?? null, account_id: t.account_id ?? null, type: t.type, total: 0, count: 0, missing: 0, review: 0 };
+      g.total += t.amount_eur; g.count += 1;
+      if (fxMissingRow(t)) g.missing += 1;
+      if (t.status === 'review') g.review += 1;
+      groups.set(k, g);
+    }
+    return computeIncome({ from, to, today, plan, saved: !!saved, categories, rows: [...groups.values()], transfers, timezone: this.extras.settings.timezone ?? DEFAULT_TIMEZONE });
   }
 
   // ---- /bootstrap (worker/catalog.ts) ----

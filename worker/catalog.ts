@@ -1,3 +1,4 @@
+import { checkPlan } from '../shared/income';
 import { Hono } from 'hono';
 import { drainInbound, pendingHints } from './capture';
 import { isCurrencyCode, roundMilli, toMilli } from '../shared/money';
@@ -82,7 +83,7 @@ catalogApi.get('/bootstrap', async (c) => {
     archived_accounts: offAccs.results,
     labels: labels.results,
     review_count: review?.n ?? 0,
-    settings: { timezone: account.timezone, recovery_created_at: account.recovery_created_at, display_currency: account.display_currency, theme: account.theme, home_layout: account.home_layout, home_layout_v: account.home_layout_v, features: account.features, dismissed_alerts: account.dismissed_alerts },
+    settings: { timezone: account.timezone, recovery_created_at: account.recovery_created_at, display_currency: account.display_currency, theme: account.theme, home_layout: account.home_layout, home_layout_v: account.home_layout_v, features: account.features, dismissed_alerts: account.dismissed_alerts, income_plan: account.income_plan },
     account: { email: account.email },
   });
 });
@@ -684,7 +685,7 @@ catalogApi.post('/rules/:id/apply', async (c) => {
 
 catalogApi.get('/settings', async (c) => {
   const a = await accountInfo(c.env.DB, uid(c));
-  return c.json({ timezone: a.timezone, recovery_created_at: a.recovery_created_at, display_currency: a.display_currency, theme: a.theme, home_layout: a.home_layout, home_layout_v: a.home_layout_v, features: a.features });
+  return c.json({ timezone: a.timezone, recovery_created_at: a.recovery_created_at, display_currency: a.display_currency, theme: a.theme, home_layout: a.home_layout, home_layout_v: a.home_layout_v, features: a.features, income_plan: a.income_plan });
 });
 
 /** Valute in cui si possono vedere totali e saldi (Impostazioni). */
@@ -693,7 +694,7 @@ export const DISPLAY_CURRENCIES = ['EUR', 'USD', 'AED', 'PHP', 'IDR', 'SGD', 'CN
 export const HOME_WIDGETS = ['hero', 'alerts', 'week', 'budget', 'review', 'recurring', 'forecast', 'accounts', 'cashflow', 'balance', 'top', 'cards', 'recent'];
 
 catalogApi.put('/settings', async (c) => {
-  const b = await body<{ timezone?: string; display_currency?: string; theme?: string; home_layout?: string[] | null; features?: Record<string, boolean>; dismiss_alerts?: string[] }>(c);
+  const b = await body<{ timezone?: string; display_currency?: string; theme?: string; home_layout?: string[] | null; features?: Record<string, boolean>; dismiss_alerts?: string[]; income_plan?: unknown }>(c);
   const db = c.env.DB;
   if (b.timezone !== undefined) {
     if (!isValidTimeZone(b.timezone)) bad('Fuso orario non valido');
@@ -723,6 +724,15 @@ catalogApi.put('/settings', async (c) => {
     if (set.length) {
       const expr = set.reduce((e) => `json_set(${e}, ?, json(?))`, "COALESCE(CASE WHEN json_valid(features) THEN features END, '{}')");
       await db.prepare(`UPDATE users SET features = ${expr} WHERE id = ?`).bind(...set.flatMap(([k, v]) => [`$.${k}`, v ? 'true' : 'false']), uid(c)).run();
+    }
+  }
+  if (b.income_plan !== undefined) {
+    // Piano della Ripartizione del reddito: null torna al piano consigliato; i movimenti non si toccano.
+    if (b.income_plan === null) await db.prepare('UPDATE users SET income_plan = NULL WHERE id = ? AND income_plan IS NOT NULL').bind(uid(c)).run();
+    else {
+      const plan = checkPlan(b.income_plan);
+      if (typeof plan === 'string') bad(plan);
+      await db.prepare('UPDATE users SET income_plan = ? WHERE id = ?').bind(JSON.stringify({ ...plan, updated_at: nowIso() }), uid(c)).run();
     }
   }
   if (b.dismiss_alerts !== undefined) {

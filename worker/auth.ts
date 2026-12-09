@@ -1,5 +1,6 @@
 // Account come in Multifolio: si usa subito l'app come ospite, poi si crea un account (email e password)
 // o si entra in uno esistente. Codice di recupero, niente email inviate.
+import { readPlan } from '../shared/income';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import type { MiddlewareHandler } from 'hono';
 import { sha256Hex } from '../shared/dedupe';
@@ -329,7 +330,7 @@ export const FEATURE_DEFAULTS: Record<string, boolean> = {
 
 export async function accountInfo(db: D1Database, userId: string) {
   const u = await userById(db, userId);
-  const x = u as (typeof u & { display_currency?: string; theme?: string; home_layout?: string | null; home_layout_v?: number | null; features?: string | null; dismissed_alerts?: string | null }) | null;
+  const x = u as (typeof u & { display_currency?: string; theme?: string; home_layout?: string | null; home_layout_v?: number | null; features?: string | null; dismissed_alerts?: string | null; income_plan?: string | null }) | null;
   const home = parseJson<string[] | null>(x?.home_layout, null);
   const features = parseJson<Record<string, boolean>>(x?.features, {});
   const dismissed = stringList(x?.dismissed_alerts);
@@ -341,6 +342,8 @@ export async function accountInfo(db: D1Database, userId: string) {
     features: { ...FEATURE_DEFAULTS, ...Object.fromEntries(Object.entries(features).filter(([k]) => k in FEATURE_DEFAULTS)) },
     // Avvisi chiusi con la X (migrazione 0024): /insights non li restituisce più, su nessun telefono.
     dismissed_alerts: dismissed,
+    // Piano della Ripartizione del reddito (migrazione 0030): null = piano consigliato (shared/income.ts).
+    income_plan: readPlan(x?.income_plan ?? null),
   };
 }
 

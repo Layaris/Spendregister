@@ -27,7 +27,8 @@ function hashFilters(): Filters {
   const q = new URLSearchParams(location.hash.split('?')[1] ?? '');
   const day = (k: string) => (/^\d{4}-\d{2}-\d{2}$/.test(q.get(k) ?? '') ? q.get(k)! : undefined);
   // Dalle Statistiche: tipo della vista (caso 257) e categoria esatta, senza figlie (caso 256).
-  const type = ['expense', 'income'].includes(q.get('type') ?? '') ? q.get('type')! : undefined;
+  // Dalla Ripartizione del reddito anche i giroconti del periodo (#/movimenti?type=transfer&from=…&to=…).
+  const type = ['expense', 'income', 'transfer'].includes(q.get('type') ?? '') ? q.get('type')! : undefined;
   const exact = q.get('exact') === '1' ? '1' : undefined;
   return Object.fromEntries(Object.entries({ from: day('from'), to: day('to'), type, exact }).filter(([, v]) => v)) as Filters;
 }
@@ -71,7 +72,7 @@ function movementQuery(search: string, filters: Filters) {
 export function Movements({ category }: { category?: string }) {
   const store = useStore();
   const [q, setQ] = useState('');
-  const [filters, setFilters] = useState<Filters>(() => (category ? hashFilters() : readSaved()));
+  const [filters, setFilters] = useState<Filters>(() => (category || location.hash.includes('?') ? hashFilters() : readSaved()));
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Tx[] | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -122,8 +123,19 @@ export function Movements({ category }: { category?: string }) {
     }
   }, [query]);
 
+  // Filtri arrivati dall'indirizzo (giroconti della Ripartizione del reddito): valgono solo lì, non si salvano, e
+  // tornando a #/movimenti dalla barra si riprendono quelli salvati.
+  const fromUrl = useRef(!category && location.hash.includes('?'));
   useEffect(() => {
-    if (!category) try { sessionStorage.setItem('ledgy-filters', JSON.stringify(filters)); } catch { /* ignora */ }
+    if (category) return;
+    const back = () => {
+      if (fromUrl.current && !location.hash.includes('?') && /^#\/movimenti\/?$/.test(location.hash)) { fromUrl.current = false; setFilters(readSaved()); }
+    };
+    window.addEventListener('hashchange', back);
+    return () => window.removeEventListener('hashchange', back);
+  }, [category]);
+  useEffect(() => {
+    if (!category && !fromUrl.current) try { sessionStorage.setItem('ledgy-filters', JSON.stringify(filters)); } catch { /* ignora */ }
   }, [category, filters]);
   const delay = q.trim() ? 250 : 0;
   useEffect(() => {
