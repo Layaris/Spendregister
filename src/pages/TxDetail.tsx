@@ -171,9 +171,9 @@ export function TxDetail({ id }: { id: string }) {
 
       {suggest && (
         <section className="card" style={{ boxShadow: 'inset 0 0 0 1.5px var(--accent-soft)' }}>
-          <span>Metto <b>{store.catName(suggest.category)}</b> anche alle altre {suggest.others} {suggest.others === 1 ? 'spesa' : 'spese'} di <b>{suggest.merchant}</b>?</span>
+          <span>Metto <b>{store.catName(suggest.category)}</b> anche {suggest.others === 1 ? 'all’altra spesa' : `alle altre ${suggest.others} spese`} di <b>{suggest.merchant}</b>?</span>
           <div className="row" style={{ gap: 8 }}>
-            <button className="btn primary grow" onClick={applyAll}>Sì, a tutte</button>
+            <button className="btn primary grow" onClick={applyAll}>{suggest.others === 1 ? 'Sì, anche a quella' : 'Sì, a tutte'}</button>
             <button className="btn grow" onClick={() => setSuggest(null)}>No, solo questa</button>
           </div>
         </section>
