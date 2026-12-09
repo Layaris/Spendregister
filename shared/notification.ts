@@ -53,7 +53,7 @@ const SUFFIX_RE = new RegExp(`(${NUMBER})\\s?(${CURRENCY_ALT})(?![A-Za-z]|\\s?\\
 
 // Anche storni («Storno di 15,00 EUR») e «terima/menerima» (ricevere); «terima kasih» è solo «grazie» (U10).
 const INCOME_WORDS =
-  /\b(ricevut[oi]|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary|storn|reversal|sent you|ti ha inviato|menerima|terima(?!\s*kasih))/i;
+  /\b(ricevut[oi]|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary|storn|reversal|sent you|ti ha inviato|in entrata|pengembalian|dikreditkan|gaji\b|menerima|terima(?!\s*kasih))/i;
 // "Cashback" da solo è un'entrata; dentro una notifica di pagamento è solo un dettaglio ("Card payment | Cashback: +$0.04").
 const CASHBACK = /\bcashback\b/i;
 const PAYMENT_WORDS =
@@ -118,7 +118,7 @@ export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL
 // a fine frase («Netflix.com», «APPLE.COM/BILL» restano interi).
 const MERCHANT_PREP = 'a favore di|c\\/o|verso|al|alla|allo|a|at|to|presso|da|di|ke|kepada|pada|from|merchant:?|a\\.n\\.?|a\\/n|atas nama';
 const MERCHANT_RE = new RegExp(
-  `(?:\\b(?:${MERCHANT_PREP})\\s+)([A-Za-z0-9*][^\\n,;]*?)(?=\\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|tgl|pada|alle|pakai|menggunakan|melalui|sul(?:la)?\\s+(?:conto|carta)|at\\s+\\d)\\b|[,;\\n]|\\.(?:\\s|$)|$)`, 'i');
+  `(?:\\b(?:${MERCHANT_PREP})\\s+)([A-Za-z0-9*][^\\n,;]*?)(?=\\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|tgl|pada|alle|pakai|menggunakan|melalui|sul(?:la)?\\s+(?:conto|carta)|at\\s+\\d)\\b|[,;\\n]|[.:](?:\\s|$)|$)`, 'i');
 // «dari» (da, in indonesiano) introduce chi manda («+Rp 50.000 dari BUDI», U11), ma nei pagamenti è il conto di partenza
 // («dari rekening 1234 ke TOKO»): si prova solo se le altre preposizioni non trovano un nome.
 const MERCHANT_DARI = new RegExp(MERCHANT_RE.source.replace(MERCHANT_PREP, 'dari'), 'i');
@@ -163,7 +163,7 @@ const FILLER = new Set(('you paid spent payment purchase card debit credit trans
   'anda membayar pembayaran transaksi berhasil sukses kartu bayar ' +
   'has pagado pago compra tarjeta vous avez payé paiement achat carte sie haben bezahlt zahlung kauf karte ' +
   'a at to for per di da ke ke: with con on via il la lo le the of de en sur bei an mit oleh untuk ok in at: from your tua il tuo ' +
-  'amount importo jumlah total totale sebesar rp cashback visa mastercard maestro amex sent saldo balance bal trx').split(/\s+/));
+  'amount importo jumlah total totale sebesar rp cashback visa mastercard maestro amex sent saldo balance bal trx accreditato accreditati').split(/\s+/));
 
 /** Ciò che resta sulla riga dell'importo, se sembra un nome: "50 AED restaurant" → "restaurant". */
 function merchantFromLine(text: string, start: number, end: number): string | null {

@@ -1061,6 +1061,11 @@ describe('audit Fable medio del 9 dic 2026', () => {
     // F10: un cashback che cita l'acquisto («dari transaksi di …») è un'entrata.
     ['F10 cashback da un acquisto', 'Cashback Rp 5.000 dari transaksi di Indomaret', ['income', 5000, 'IDR', 'Indomaret']],
     ['F10 cashback con l’importo dell’acquisto', 'Cashback Rp 2.500 dari pembayaran Rp 50.000 di Alfamart', ['income', 2500, 'IDR', 'Alfamart']],
+    // F19: entrate lette come spese.
+    ['F19 bonifico in entrata', 'Bonifico in entrata di 800,00 EUR da ACME SRL', ['income', 800, 'EUR', 'ACME SRL']],
+    ['F19 pengembalian dana', 'Pengembalian dana Rp 89.000 dari Shopee berhasil', ['income', 89000, 'IDR', 'Shopee']],
+    ['F19 gaji dikreditkan', 'Gaji bulan Desember Rp 12.000.000 telah dikreditkan', ['income', 12000000, 'IDR', null]],
+    ['F19 nome prima dei due punti', 'Pagamento ricevuto da Mario: 30,00 €', ['income', 30, 'EUR', 'Mario']],
     // F18: parole che non sono il negozio.
     ['F18 «di cui»', 'Hai pagato 12,00 € (di cui 2,00 € di mancia) presso Ristorante Roma', ['expense', 12, 'EUR', 'Ristorante Roma']],
     ['F18 saldo in fondo', 'Pembayaran Rp 35.000 berhasil. Saldo: Rp 1.215.000', ['expense', 35000, 'IDR', null]],
