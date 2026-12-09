@@ -1004,3 +1004,59 @@ describe('copia sul telefono: stessi controlli del server (U19, U09)', () => {
     expect(db.get(path)).toBeUndefined();
   });
 });
+
+describe('audit Fable medio del 9 dic 2026', () => {
+  // F1: una data dopo «Rif.» («Rif. operazione del 09-12-2026») diventava il riferimento della banca: il secondo
+  // pagamento uguale dello stesso giorno era scartato come reinvio.
+  it.each([
+    ['data italiana', 'Pagamento di 3,00 EUR presso BAR SPORT. Rif. operazione del 09-12-2026', null],
+    ['data ISO', 'Payment of 3.00 EUR at BAR SPORT. Ref date 2026-12-09', null],
+    ['data e poi il codice vero', 'Pagamento di 3,00 EUR. Rif. del 09-12-2026 RRN 805300192745', '805300192745'],
+    ['controllo: codice con trattini', 'Payment of 80.00 EUR. Ref: AB-123456-7', 'AB-123456-7'],
+  ])('F1 riferimento della banca: %s', async (_n, text, want) => {
+    const { bankReference } = await import('../shared/dedupe');
+    expect(bankReference(text)).toBe(want);
+  });
+
+  // F4: il segno si decideva prima dell'arrotondamento: «−0,00 €» e «+0 Rp» per importi che a video sono zero.
+  it.each([
+    [-4, 'EUR', false, '0,00 €'],
+    [-400, 'IDR', false, '0 Rp'],
+    [4, 'EUR', true, '0,00 €'],
+    [-5, 'EUR', false, '−0,01 €'],
+  ])('F4 formatMoney(%i %s) senza segno sullo zero', (milli, cur, sign, want) => {
+    expect(formatMoney(milli, cur, { sign })).toBe(want);
+  });
+
+  const read = (t: string) => { const p = parseGeneric(t); return p && [p.direction, p.amount, p.currency, p.merchant]; };
+  it.each([
+    // F6: «pakai/menggunakan <mezzo>» e «sul conto» restavano nel nome del negozio.
+    ['F6 pakai', 'Kamu berhasil bayar Rp25.000 ke Warung Bu Made pakai GoPay', ['expense', 25000, 'IDR', 'Warung Bu Made']],
+    ['F6 menggunakan', 'Pembayaran Rp 32.000 di KOPI KENANGAN menggunakan Kartu Debit', ['expense', 32000, 'IDR', 'KOPI KENANGAN']],
+    ['F6 sul conto', 'Addebito di 9,99 € da SPOTIFY AB sul conto *9012', ['expense', 9.99, 'EUR', 'SPOTIFY AB']],
+    ['F6 controllo: «sul» nel nome', 'Pagamento di 20,00 EUR presso BAR SUL MARE', ['expense', 20, 'EUR', 'BAR SUL MARE']],
+    // F7: «kepada» (a, in indonesiano) non era una preposizione.
+    ['F7 kepada', 'Pembayaran QRIS sebesar Rp15.000 kepada BAKSO PAK DE berhasil', ['expense', 15000, 'IDR', 'BAKSO PAK DE']],
+    // F8: nei bonifici il nome è dopo «a.n.» (atas nama), non il numero del conto.
+    ['F8 a.n.', 'Transfer keluar Rp 500.000 ke rekening 1234567890 a.n. KADEK SUARTA berhasil', ['expense', 500000, 'IDR', 'KADEK SUARTA']],
+    // F9: «A transaction of SGD 5.60 …» non è il negozio: vale «at 7-ELEVEN».
+    ['F9 a transaction of', 'DBS: A transaction of SGD 5.60 was made with your DBS card ending 7788 on 09 Dec at 7-ELEVEN.', ['expense', 5.6, 'SGD', '7-ELEVEN']],
+    // F10: un cashback che cita l'acquisto («dari transaksi di …») è un'entrata.
+    ['F10 cashback da un acquisto', 'Cashback Rp 5.000 dari transaksi di Indomaret', ['income', 5000, 'IDR', 'Indomaret']],
+    ['F10 controllo: cashback dentro un pagamento', 'Card payment 12.00 USD at Shop\nCashback: $0.04', ['expense', 12, 'USD', 'Shop']],
+  ])('lettura generica: %s', (_n, text, want) => {
+    expect(read(text)).toEqual(want);
+  });
+
+  // F11: promemoria e pubblicità con un importo non sono pagamenti.
+  it.each([
+    ['bolletta in scadenza', 'Tagihan kartu kredit Anda Rp 3.450.000 jatuh tempo 15/12/2026'],
+    ['saldo basso', 'Your GoPay balance is low: Rp 12.000'],
+    ['pubblicità', 'Promo! Diskon 50% hingga Rp 30.000 di GoFood'],
+  ])('F11 non è un pagamento: %s', (_n, text) => {
+    expect(parseGeneric(text)).toBeNull();
+  });
+  it('F11 controllo: una bolletta pagata resta un pagamento', () => {
+    expect(read('Pembayaran tagihan Rp 3.450.000 ke PLN berhasil')).toEqual(['expense', 3450000, 'IDR', 'PLN']);
+  });
+});

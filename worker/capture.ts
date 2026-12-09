@@ -923,8 +923,15 @@ captureAdminApi.put('/parsers/:id', async (c) => {
       b.enabled === undefined ? cur.enabled : b.enabled ? 1 : 0, c.req.param('id'), uid(c))
     .run();
   // Lettore rinominato: anche la carta delle spese che portavano il vecchio nome.
+  // Come «Rinomina» in Carte: anche la fonte imparata (la notifica dopo riprendeva il nome di prima) e il costo del cambio.
   if (f.name && f.name !== cur.name) {
-    await c.env.DB.prepare('UPDATE transactions SET card = ? WHERE user_id = ? AND card = ?').bind(f.name, uid(c), cur.name).run();
+    const db = c.env.DB;
+    await db.batch([
+      db.prepare('UPDATE transactions SET card = ? WHERE user_id = ? AND card = ?').bind(f.name, uid(c), cur.name),
+      db.prepare('UPDATE capture_sources SET card = ?, updated_at = ? WHERE user_id = ? AND card = ?').bind(f.name, nowIso(), uid(c), cur.name),
+      db.prepare('UPDATE OR IGNORE card_settings SET card = ? WHERE user_id = ? AND card = ?').bind(f.name, uid(c), cur.name),
+      db.prepare('DELETE FROM card_settings WHERE user_id = ? AND card = ?').bind(uid(c), cur.name),
+    ]);
   }
   return c.json({ ok: true });
 });

@@ -5,7 +5,7 @@ import { api } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar, type CardInfo } from '../ui';
-import { eur, localDay } from '../util';
+import { countOf, eur, localDay } from '../util';
 
 export function Cards() {
   const store = useStore();
@@ -19,7 +19,7 @@ export function Cards() {
     setErr(null);
     try {
       const r = await api<{ changed: number }>('/cards/rename', { method: 'POST', json: { from, to } });
-      store.toast(to ? `${from} ora si chiama ${to} (${r.changed} spese)` : `Carta ${from} tolta da ${r.changed} spese`);
+      store.toast(to ? `${from} ora si chiama ${to} (${countOf(r.changed, 'spesa', 'spese')})` : `Carta ${from} tolta da ${countOf(r.changed, 'spesa', 'spese')}`);
       setOpen(null);
       setConfirm(null);
       reload();

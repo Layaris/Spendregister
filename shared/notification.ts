@@ -104,17 +104,29 @@ const PRICE_ALERT = new RegExp([
 ].join('|'), 'i');
 const PRICE_ALERT_CJK = /(跌破|突破|涨破|价格提醒|行情提醒|价格预警)/;
 export const isPriceAlert = (text: string) => (PRICE_ALERT.test(text) || PRICE_ALERT_CJK.test(text)) && !PAID.test(text) && !PAYMENT_WORDS.test(text);
+// Promemoria di una scadenza («Tagihan … jatuh tempo 15/12») e pubblicità («Diskon 50% hingga Rp 30.000»): l'importo
+// non è stato pagato. Valgono solo se il testo non dice anche che un pagamento è fatto.
+const DUE_REMINDER = /\b(jatuh tempo|payment due|due (?:on|date|by|in)|in scadenza|scade (?:il|tra|oggi|domani))\b/i;
+const PROMO = /\b(promo|diskon|discount|sconto|voucher|kupon|coupon)\b[^\n]*\b(hingga|up to|fino a)\b/i;
+const isReminderOrPromo = (text: string) => !PAID.test(text) && (DUE_REMINDER.test(text) || (PROMO.test(text) && !PAYMENT_WORDS.test(text)));
 export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text) || PASSWORD_ONLY(text)
-  || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text)) || isPriceAlert(text);
-const MERCHANT_RE =
-  /(?:\b(?:a|at|to|presso|da|di|ke|pada|from|merchant:?)\s+)([A-Za-z0-9*][^\n,;]*?)(?=\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|pada|alle|at\s+\d)\b|[.,;\n]|$)/i;
+  || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text)) || isPriceAlert(text) || isReminderOrPromo(text);
+// «kepada» (a) e «a.n.»/«atas nama» (intestato a) in indonesiano; il nome finisce prima del mezzo di pagamento
+// («pakai GoPay», «menggunakan Kartu Debit», «sul conto *9012»).
+const MERCHANT_PREP = 'a|at|to|presso|da|di|ke|kepada|pada|from|merchant:?|a\\.n\\.?|atas nama';
+const MERCHANT_RE = new RegExp(
+  `(?:\\b(?:${MERCHANT_PREP})\\s+)([A-Za-z0-9*][^\\n,;]*?)(?=\\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|pada|alle|pakai|menggunakan|melalui|sul(?:la)?\\s+(?:conto|carta)|at\\s+\\d)\\b|[.,;\\n]|$)`, 'i');
 // «dari» (da, in indonesiano) introduce chi manda («+Rp 50.000 dari BUDI», U11), ma nei pagamenti è il conto di partenza
 // («dari rekening 1234 ke TOKO»): si prova solo se le altre preposizioni non trovano un nome.
-const MERCHANT_DARI = new RegExp(MERCHANT_RE.source.replace('a|at|to|presso|da|di|ke|pada|from|merchant:?', 'dari'), 'i');
+const MERCHANT_DARI = new RegExp(MERCHANT_RE.source.replace(MERCHANT_PREP, 'dari'), 'i');
 // Un nome che è un importo («di 12,50 EUR», «di EUR 45,00») non è il negozio: «di» davanti all'importo è «del valore di» (U01a).
 const AMOUNT_NAME = new RegExp(`^(?:(?:${CURRENCY_ALT})\\s?(?:${NUMBER})|(?:${NUMBER})(?:\\s?(?:${CURRENCY_ALT})(?![A-Za-z])|$))`);
 // Parole di esito in fondo al nome («WARUNG MADE berhasil», «STARBUCKS was successful»): non sono il negozio (U01b).
 const STATUS_TAIL = /(?:\s+(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|approved|eseguit[oa]|riuscit[oa]|completat[oa]|effettuat[oa]))+$/i;
+
+// Nemmeno il numero del conto («ke rekening 1234567890 a.n. KADEK»: il nome è dopo «a.n.») né l'inizio di una frase
+// inglese con l'articolo («A transaction of SGD 5.60 … at 7-ELEVEN»).
+const NOT_A_NAME = /^(?:(?:no\.?\s*)?(?:rekening|rek\.?|account|acct|conto|iban)\s+[\d*x-]{4,}|(?:transaction|payment|purchase|charge|refund|transfer|withdrawal)\s+of\b)/i;
 
 /** Negozio dopo «a / at / presso…»: salta i nomi che sono importi e prova la preposizione dopo. */
 function findMerchant(text: string): { name: string; start: number } | null {
@@ -122,7 +134,7 @@ function findMerchant(text: string): { name: string; start: number } | null {
     const re = new RegExp(source.source, 'gi');
     for (let m = re.exec(text); m; m = re.exec(text)) {
       const start = m.index + m[0].length - m[1].length;
-      if (AMOUNT_NAME.test(m[1].trim())) {
+      if (AMOUNT_NAME.test(m[1].trim()) || NOT_A_NAME.test(m[1].trim())) {
         // Le preposizioni dentro il pezzo scartato («di 12 EUR presso BAR») restano da provare.
         re.lastIndex = start + 1;
         continue;
@@ -197,7 +209,7 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   const before = (i: number) => text.slice(Math.max(0, i - 40), i + (text.slice(i).match(/^[^\d]*/)?.[0].length ?? 0));
   // Anche in cinese: «当前余额：800.00 CNY» è il saldo, non il prezzo (caso 310).
   // Anche «Saldo Anda Rp …», «Your balance is EUR …» (U03): solo parole brevi note fra «saldo» e l'importo.
-  const isBalance = (i: number) => /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|limit|limite|余额|余額|可用额度|剩余额度)(?:\s+(?:anda|kamu|is|now|akhir|tersedia|sekarang|attuale|residuo|ora))*\s*[:：]?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
+  const isBalance = (i: number) => /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|limit|limite|余额|余額|可用额度|剩余额度)(?:\s+(?:anda|kamu|is|now|akhir|tersedia|sekarang|attuale|residuo|ora|low|rendah|menipis|basso))*\s*[:：]?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
   // La commissione scritta prima del pagamento («Biaya admin Rp 6.500 untuk transfer Rp 500.000») non è l'importo (U12):
   // vale solo se c'è un altro importo, come il cashback.
   const notAmount = (i: number) => isBalance(i) || /\b(cashback|biaya(?: admin)?|admin(?: fee)?|fee|commission[ei]?)\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
@@ -230,7 +242,9 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
     currency: best.cur,
     merchant,
     // «+Rp 50.000 dari BUDI», «+€25.00 from John»: il «+» davanti all'importo scelto è un'entrata (U11).
-    direction: /\+\s?$/.test(text.slice(0, best.start)) ? 'income' : directionOf(text),
+    // Se l'unico importo è quello del cashback («Cashback Rp 5.000 dari transaksi di …») è un'entrata anche se il
+    // testo cita l'acquisto.
+    direction: /\+\s?$/.test(text.slice(0, best.start)) || /\bcashback\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(best.index)) ? 'income' : directionOf(text),
     confidence: merchant ? 'medium' : 'low',
     ambiguous: best.parsed.ambiguous,
     via: 'generica',

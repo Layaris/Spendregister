@@ -77,9 +77,12 @@ export function relativeTime(iso: string | null): string {
   if (min < 1) return 'adesso';
   if (min < 60) return `${min} min fa`;
   const h = Math.round(min / 60);
-  if (h < 48) return `${h} ore fa`;
+  if (h < 48) return h === 1 ? '1 ora fa' : `${h} ore fa`;
   return `${Math.round(h / 24)} giorni fa`;
 }
+
+/** «1 movimento», «3 movimenti»: il numero con la parola al singolare o al plurale. */
+export const countOf = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export const NATURE_LABEL: Record<string, string> = { must: 'Devo', need: 'Ho bisogno', want: 'Voglio' };
 

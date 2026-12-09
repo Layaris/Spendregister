@@ -25,3 +25,16 @@ describe('dopo «Salva» in Aggiungi (U36)', () => {
     expect(afterSave(result as never, kind)).toMatchObject(want);
   });
 });
+
+describe('audit Fable medio del 9 dic 2026', () => {
+  // F3: fra 60 e 89 minuti si leggeva «1 ore fa» (Altro › Cattura, AI, telefoni).
+  it('F3 relativeTime: un’ora al singolare', async () => {
+    const { relativeTime } = await import('../../src/util');
+    const ago = (min: number) => relativeTime(new Date(Date.now() - min * 60_000).toISOString());
+    expect(ago(70)).toBe('1 ora fa');
+    expect(ago(130)).toBe('2 ore fa');
+    expect(ago(60 * 24 * 2 + 5)).toBe('2 giorni fa');
+    const { countOf } = await import('../../src/util');
+    expect([countOf(1, 'movimento', 'movimenti'), countOf(3, 'movimento', 'movimenti')]).toEqual(['1 movimento', '3 movimenti']);
+  });
+});

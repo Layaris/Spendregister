@@ -477,3 +477,46 @@ describe('«Salva spesa»: poche query in fila (8 dic 2026, salvataggio lento da
     expect((await g.get('/transactions/attesa-abcdefgh-1234')).json.id).toBe(t.id);
   });
 });
+
+describe('audit Fable medio del 9 dic 2026', () => {
+  const device = async (g: Awaited<ReturnType<typeof guest>>) => new URL((await g.post('/capture/devices', { name: 'T', platform: 'android' })).json.url).pathname.replace(/^\/api/, '');
+
+  // F1: la data dopo «Rif.» valeva come riferimento della banca e il secondo caffè uguale del giorno spariva.
+  it('F1 due pagamenti uguali nello stesso giorno con una data dopo «Rif.» sono due movimenti', async () => {
+    const g = await guest();
+    const path = await device(g);
+    const text = 'Pagamento di 3,00 EUR presso BAR SPORT. Rif. operazione del 09-12-2026';
+    await g.post(path, { title: 'Banca', text, posted_at: '2026-12-09 08:00:00' });
+    const second = await g.post(path, { title: 'Banca', text, posted_at: '2026-12-09 16:30:00' });
+    expect(second.json.status).not.toBe('duplicate');
+    expect((await g.get('/transactions?limit=10')).json.items).toHaveLength(2);
+  });
+
+  // F2: rinominando un lettore cambiava solo la carta dei movimenti: la calibrazione del cambio restava sul vecchio
+  // nome (persa) e la notifica dopo riprendeva la carta di prima dalla fonte imparata.
+  it('F2 lettore rinominato: calibrazione e fonte imparata seguono il nome nuovo', async () => {
+    const g = await guest();
+    const path = await device(g);
+    const p = await g.post('/capture/parsers', { name: 'Jago', app: 'jago', pattern: 'Bayar (?<currency>USD) (?<amount>[\\d.,]+) di (?<merchant>.+)' });
+    const first = await g.post(path, { title: 'Jago', app: 'com.jago', text: 'Bayar USD 10.00 di AMAZON' });
+    expect((await g.post('/cards/calibrate', { tx_id: first.json.transaction_id, charged: 9.2, currency: 'EUR' })).status).toBe(200);
+    await g.post(`/capture/captures/${first.json.capture_id}/card`, { card: 'Jago' });
+    expect((await g.put(`/capture/parsers/${p.json.id}`, { name: 'Jago Visa' })).status).toBe(200);
+    const cards = (await g.get('/cards')).json.items as Array<{ name: string; fx: unknown }>;
+    expect(cards.map((x) => x.name)).toEqual(['Jago Visa']);
+    expect(cards[0].fx).toBeTruthy();
+    const next = await g.post(path, { title: 'Jago', app: 'com.jago', text: 'Bayar USD 20.00 di AMAZON' });
+    expect((await g.get(`/transactions/${next.json.transaction_id}`)).json.card).toBe('Jago Visa');
+  });
+
+  // F5: il nome da tenere si tagliava a 80 caratteri mentre un negozio ne ha fino a 200: ne nascevano tre nomi.
+  it('F5 unire negozi con un nome lungo tiene il nome intero', async () => {
+    const g = await guest();
+    const long = `Ristorante ${'N'.repeat(110)}`;
+    await g.post('/transactions', { amount: 1, currency: 'EUR', merchant: long });
+    await g.post('/transactions', { amount: 1, currency: 'EUR', merchant: 'Altro nome' });
+    expect((await g.post('/merchants/merge', { into: long, names: ['Altro nome'] })).status).toBe(200);
+    const names = (await g.get('/transactions?limit=10')).json.items.map((x: { merchant: string }) => x.merchant);
+    expect(new Set(names)).toEqual(new Set([long]));
+  });
+});

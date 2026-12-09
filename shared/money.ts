@@ -166,7 +166,9 @@ export function formatMoney(milli: number, currency: string, opts: { sign?: bool
   const fixed = (Math.abs(milli) / 1000).toFixed(decimals);
   const [int, dec] = fixed.split('.');
   const body = `${int.replace(/\B(?=(\d{3})+(?!\d))/g, '.')}${dec ? `,${dec}` : ''}`;
-  const sign = milli < 0 ? '−' : opts.sign && milli > 0 ? '+' : '';
+  // Il segno solo se resta qualcosa dopo l'arrotondamento: mai «−0,00 €».
+  const zero = !/[1-9]/.test(fixed);
+  const sign = zero ? '' : milli < 0 ? '−' : opts.sign && milli > 0 ? '+' : '';
   return `${sign}${body}\u00a0${currencySymbol(currency)}`;
 }
 

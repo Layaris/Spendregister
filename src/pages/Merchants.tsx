@@ -5,6 +5,7 @@ import { api } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar } from '../ui';
+import { countOf } from '../util';
 
 interface Data {
   items: { merchant: string; n: number; spent: number }[];
@@ -32,7 +33,7 @@ export function Merchants() {
     setBusy(true);
     try {
       const r = await api<{ changed: number }>('/merchants/merge', { method: 'POST', json: { into: target, names } });
-      store.toast(`Uniti in “${target}” (${r.changed} movimenti)`);
+      store.toast(`Uniti in “${target}” (${countOf(r.changed, 'movimento', 'movimenti')})`);
       setPicked([]);
       setInto('');
       reload();
