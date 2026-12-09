@@ -2,8 +2,7 @@
 // Quello che una categoria spende oltre il suo budget si toglie da "tutto il resto" (scelta del proprietario):
 // così "ti restano" = totale − speso, sempre.
 import { Hono } from 'hono';
-import { bad, body, fxMissingSql, getTimeZone, nowIso, text, uid, type AppEnv } from './lib';
-import { isDay, zonedIso } from '../shared/time';
+import { bad, body, fxMissingSql, nowIso, text, todayOf, uid, type AppEnv } from './lib';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type BudgetView, type SpendSums } from '../shared/budget';
 
 export const budgetsApi = new Hono<AppEnv>();
@@ -42,8 +41,7 @@ export async function budgetView(db: D1Database, u: string, month: string, today
 }
 
 budgetsApi.get('/', async (c) => {
-  // Senza la data dell'app vale il giorno nel fuso del bilancio, non quello UTC (a Bali il 1° del mese fino alle 8 era ancora il mese prima).
-  const today = isDay(c.req.query('today')) ? c.req.query('today')! : zonedIso(new Date(), await getTimeZone(c.env.DB, uid(c))).slice(0, 10);
+  const today = await todayOf(c);
   const month = monthOf(c.req.query('month')) ?? today.slice(0, 7);
   return c.json(await budgetView(c.env.DB, uid(c), month, today));
 });

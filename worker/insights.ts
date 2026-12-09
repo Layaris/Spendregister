@@ -3,10 +3,10 @@
 import { Hono } from 'hono';
 import { accountInfo } from './auth';
 import { budgetView } from './budgets';
-import { fxMissingSql, getTimeZone, uid, type AppEnv } from './lib';
-import { isDay, shiftDay as shift, zonedIso } from '../shared/time';
+import { fxMissingSql, todayOf, uid, type AppEnv } from './lib';
+import { shiftDay as shift } from '../shared/time';
 import { seedCategoryId } from './seed';
-import { budgetAlerts, findDuplicates, hideDismissed, silentDevices, type Alert } from '../shared/insights';
+import { budgetAlerts, findDuplicates, hideDismissed, monthForecast, silentDevices, type Alert } from '../shared/insights';
 export { findDuplicates, type Alert };
 
 export const insightsApi = new Hono<AppEnv>();
@@ -21,7 +21,7 @@ const LIVE = "t.user_id = ?1 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL
 insightsApi.get('/', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
-  const today = isDay(c.req.query('today')) ? c.req.query('today')! : zonedIso(new Date(), await getTimeZone(c.env.DB, uid(c))).slice(0, 10);
+  const today = await todayOf(c);
   const { features, dismissed_alerts } = await accountInfo(db, u);
   const out: { alerts: Alert[]; forecast: unknown; week: unknown } = { alerts: [], forecast: null, week: null };
 
@@ -79,28 +79,7 @@ insightsApi.get('/', async (c) => {
         WHERE ${LIVE} AND t.type <> 'transfer' AND t.occurred_at >= ?2 AND t.occurred_at < date(?3, '+1 day')
         GROUP BY t.type, t.category_id`).bind(u, cur, today).all<{ type: string; category_id: string | null; total: number }>(),
     ]);
-    const months = new Set(past.results.map((r) => r.m)).size;
-    if (months >= 2) {
-      const avg = new Map<string, number>();
-      let avgIncome = 0;
-      for (const r of past.results) {
-        if (r.type === 'income') avgIncome += r.total / months;
-        else avg.set(r.category_id ?? '', (avg.get(r.category_id ?? '') ?? 0) - r.total / months);
-      }
-      const spentNow = new Map<string, number>();
-      let incomeNow = 0;
-      for (const r of now.results) {
-        if (r.type === 'income') incomeNow += r.total;
-        else spentNow.set(r.category_id ?? '', (spentNow.get(r.category_id ?? '') ?? 0) - r.total);
-      }
-      let expected = 0;
-      let spent = 0;
-      for (const k of new Set([...avg.keys(), ...spentNow.keys()])) {
-        expected += Math.max(avg.get(k) ?? 0, spentNow.get(k) ?? 0);
-        spent += spentNow.get(k) ?? 0;
-      }
-      out.forecast = { months, spent: Math.round(spent), expected_spend: Math.round(expected), income: Math.round(incomeNow), expected_income: Math.round(Math.max(avgIncome, incomeNow)) };
-    } else out.forecast = { months, spent: null };
+    out.forecast = monthForecast(past.results, now.results);
   }
 
   if (features.weekly_summary) {

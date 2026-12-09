@@ -10,7 +10,7 @@ import { civilToday, daysBetween, DEFAULT_TIMEZONE, historyDays, isDay, lastMont
 import { feesView, fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
-import { budgetAlerts, findDuplicates, hideDismissed, silentDevices, type Alert } from './insights';
+import { budgetAlerts, findDuplicates, hideDismissed, monthForecast, silentDevices, type Alert } from './insights';
 import { groupOccurrences, recurringView, REPLACED_DAYS, REPLACED_NOTE, type Period } from './recurring';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -593,28 +593,7 @@ export class LocalDb {
       }
       const past = [...pastG.values()].sort((a, b) => cmp(a.m, b.m) || cmp(a.type, b.type) || cmpNull(a.category_id, b.category_id));
       const nowRows = [...nowG.values()].sort((a, b) => cmp(a.type, b.type) || cmpNull(a.category_id, b.category_id));
-      const months = new Set(past.map((r) => r.m)).size;
-      if (months >= 2) {
-        const avg = new Map<string, number>();
-        let avgIncome = 0;
-        for (const r of past) {
-          if (r.type === 'income') avgIncome += r.total / months;
-          else avg.set(r.category_id ?? '', (avg.get(r.category_id ?? '') ?? 0) - r.total / months);
-        }
-        const spentNow = new Map<string, number>();
-        let incomeNow = 0;
-        for (const r of nowRows) {
-          if (r.type === 'income') incomeNow += r.total;
-          else spentNow.set(r.category_id ?? '', (spentNow.get(r.category_id ?? '') ?? 0) - r.total);
-        }
-        let expected = 0;
-        let spent = 0;
-        for (const k of new Set([...avg.keys(), ...spentNow.keys()])) {
-          expected += Math.max(avg.get(k) ?? 0, spentNow.get(k) ?? 0);
-          spent += spentNow.get(k) ?? 0;
-        }
-        out.forecast = { months, spent: Math.round(spent), expected_spend: Math.round(expected), income: Math.round(incomeNow), expected_income: Math.round(Math.max(avgIncome, incomeNow)) };
-      } else out.forecast = { months, spent: null };
+      out.forecast = monthForecast(past, nowRows);
     }
     if (features.weekly_summary) {
       const week = this.period(shift(today, -6), plusDay(today)).filter((t) => L(t) && t.type === 'expense');
