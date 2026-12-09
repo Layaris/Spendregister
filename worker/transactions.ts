@@ -13,7 +13,7 @@ import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type 
 import { getEurRate } from './fx';
 import { civilToday, DEFAULT_TIMEZONE, isDay, isInstant, normalizePostedAt } from '../shared/time';
 import { fxFeeEstimate, learnSource, type CardFx } from './cards';
-import { bad, body, fxMissingSql, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
+import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
 import { seedCategory } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
@@ -340,9 +340,7 @@ async function withLabels(db: D1Database, rows: TxRow[]) {
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
   // D1 accetta al massimo 100 valori per richiesta: a gruppi di 90.
-  const chunks: string[][] = [];
-  for (let i = 0; i < ids.length; i += 90) chunks.push(ids.slice(i, i + 90));
-  const results = (await Promise.all(chunks.map((part) => db
+  const results = (await Promise.all(groupsOf(ids).map((part) => db
     .prepare(`SELECT tl.transaction_id, l.name FROM transaction_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.transaction_id IN (${part.map(() => '?').join(',')})`)
     .bind(...part)
     .all<{ transaction_id: string; name: string }>()))).flatMap((r) => r.results);
@@ -1203,8 +1201,7 @@ transactionsApi.post('/confirm-ready', async (c) => {
       AND o.amount < 0 AND o.account_id IS NULL AND o.deleted_at IS NULL))`;
   let confirmed = 0;
   if (ids) {
-    for (let i = 0; i < ids.length; i += 90) {
-      const part = ids.slice(i, i + 90);
+    for (const part of groupsOf(ids)) {
       confirmed += (await c.env.DB.prepare(`${base} AND id IN (${part.map(() => '?').join(',')}) RETURNING 1`).bind(nowIso(), uid(c), ...part).all()).results.length;
     }
   } else confirmed = (await c.env.DB.prepare(`${base} RETURNING 1`).bind(nowIso(), uid(c)).all()).results.length;

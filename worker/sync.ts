@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import { accountInfo } from './auth';
 import { drainInbound, pendingHints } from './capture';
 import { getEurRate } from './fx';
-import { bad, getSetting, parseJson, uid, type AppEnv, type Env } from './lib';
+import { bad, getSetting, groupsOf, parseJson, uid, type AppEnv, type Env } from './lib';
 import { upgradeCatalog } from './seed';
 
 /** Tabelle copiate sul telefono: come si legge una riga dalla sua chiave del registro. */
@@ -95,8 +95,7 @@ syncApi.get('/', async (c) => {
     const all = [...set];
     const found: Array<Record<string, unknown> & { _k: string }> = [];
     // D1 accetta al massimo 100 parametri per query: a gruppi di 90.
-    for (let i = 0; i < all.length; i += 90) {
-      const part = all.slice(i, i + 90);
+    for (const part of groupsOf(all)) {
       const { results } = await db.prepare(`SELECT ${t.select}, ${t.key} AS _k FROM ${t.from} WHERE ${t.from.endsWith(' t') ? 't.' : ''}user_id = ? AND ${t.key} IN (${part.map(() => '?').join(',')})`)
         .bind(u, ...part).all<Record<string, unknown> & { _k: string }>();
       found.push(...results);

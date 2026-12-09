@@ -9,7 +9,7 @@ import {
   type WalletAccount, type WalletCategory, type WalletLabel, type WalletRecord,
 } from '../shared/wallet';
 import { getEurRate } from './fx';
-import { bad, body, getTimeZone, HttpError, newId, nowIso, uid, type AppContext, type AppEnv, type Env } from './lib';
+import { bad, body, getTimeZone, groupsOf, HttpError, newId, nowIso, uid, type AppContext, type AppEnv, type Env } from './lib';
 import { seedId } from './seed';
 import { convertToEur, FX_MISSING } from './transactions';
 import { accountBalance, incompleteBalance } from './catalog';
@@ -225,8 +225,7 @@ walletApi.post('/page', async (c) => {
   // movimenti «che c'erano già» (caso 313: su un profilo vuoto ne dichiarava 90).
   const thisRun = new Set<string>();
   const since = typeof b.since === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(b.since) ? b.since : null;
-  for (let i = 0; i < ext.length; i += 90) {
-    const part = ext.slice(i, i + 90);
+  for (const part of groupsOf(ext)) {
     for (const r of (await db.prepare(`SELECT external_id, created_at FROM transactions WHERE user_id = ? AND external_id IN (${part.map(() => '?').join(',')})`).bind(u, ...part)
       .all<{ external_id: string; created_at: string }>()).results) {
       seen.add(r.external_id);
@@ -316,8 +315,7 @@ walletApi.post('/prune', async (c) => {
     .bind(u, b.since).all<{ id: string; external_id: string }>();
   const gone = results.filter((r) => !keep.has(r.external_id)).map((r) => r.id);
   const now = nowIso();
-  for (let i = 0; i < gone.length; i += 90) {
-    const part = gone.slice(i, i + 90);
+  for (const part of groupsOf(gone)) {
     await db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND id IN (${part.map(() => '?').join(',')})`).bind(now, now, u, ...part).run();
   }
   return c.json({ removed: gone.length });

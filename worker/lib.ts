@@ -114,3 +114,17 @@ export const fxMissingSql = (alias = ''): string => {
 export async function runBatch(db: D1Database, stmts: D1PreparedStatement[], size = 50): Promise<void> {
   for (let i = 0; i < stmts.length; i += size) await db.batch(stmts.slice(i, i + size));
 }
+
+/** Come `runBatch`, e conta le righe restituite (istruzioni con `RETURNING 1`: con i trigger `meta.changes` conta anche il registro). */
+export async function runBatchCount(db: D1Database, stmts: D1PreparedStatement[], size = 50): Promise<number> {
+  let n = 0;
+  for (let i = 0; i < stmts.length; i += size) for (const res of await db.batch(stmts.slice(i, i + size))) n += res.results?.length ?? 0;
+  return n;
+}
+
+/** Una lista a gruppi: D1 accetta al massimo 100 parametri per query, quindi gli elenchi lunghi si passano 90 per volta. */
+export function groupsOf<T>(list: T[], size = 90): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}

@@ -12,7 +12,7 @@ import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
 import { isCurrencyCode } from '../shared/money';
 import { stringList } from '../shared/text';
-import { bad, body, nowIso, parseJson, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { bad, body, groupsOf, nowIso, parseJson, runBatchCount, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
@@ -172,8 +172,7 @@ function pick(row: Row, cols: string[]): unknown[] {
 async function foreignIds(db: D1Database, table: Owned, ids: unknown[], userId: string): Promise<Set<string>> {
   const list = [...new Set(ids.filter((x): x is string => typeof x === 'string' && x.length > 0))];
   const out = new Set<string>();
-  for (let i = 0; i < list.length; i += 90) {
-    const part = list.slice(i, i + 90);
+  for (const part of groupsOf(list)) {
     const { results } = await db
       .prepare(`SELECT id FROM ${table} WHERE user_id <> ? AND id IN (${part.map(() => '?').join(',')})`)
       .bind(userId, ...part)
@@ -240,7 +239,7 @@ async function insertAll(db: D1Database, table: string, cols: string[], rows: Ro
   const sql = `INSERT OR IGNORE INTO ${table} (user_id, ${cols.join(', ')}) VALUES (?, ${cols.map(() => '?').join(', ')}) RETURNING 1`;
   const stmts = rows.map((r) => db.prepare(sql).bind(userId, ...pick(r, cols)));
   let inserted = 0;
-  for (let i = 0; i < stmts.length; i += 50) for (const res of await db.batch(stmts.slice(i, i + 50))) inserted += res.results?.length ?? 0;
+  inserted += await runBatchCount(db, stmts);
   return inserted;
 }
 
@@ -253,8 +252,7 @@ async function upsertAll(env: Env, db: D1Database, table: string, cols: string[]
   const keyCol = KEY_COLUMN[table] ?? 'id';
   const keys = [...new Set(rows.map((r) => r[keyCol]).filter((k): k is string => typeof k === 'string' && k.length > 0))];
   const existing = new Map<string, Row>();
-  for (let i = 0; i < keys.length; i += 90) {
-    const part = keys.slice(i, i + 90);
+  for (const part of groupsOf(keys)) {
     const { results } = await db.prepare(`SELECT ${keyCol} AS _k, ${cols.join(', ')} FROM ${table} WHERE user_id = ? AND ${keyCol} IN (${part.map(() => '?').join(',')})`)
       .bind(userId, ...part).all<Row & { _k: string }>();
     for (const r of results) existing.set(r._k, r);
@@ -274,7 +272,7 @@ async function upsertAll(env: Env, db: D1Database, table: string, cols: string[]
   const inserted = await insertAll(db, table, cols, inserts, userId);
   const stmts = updates.map((x) => db.prepare(`UPDATE OR IGNORE ${table} SET ${x.cols.map((col) => `${col} = ?`).join(', ')} WHERE user_id = ? AND ${keyCol} = ? RETURNING 1`).bind(...x.vals, userId, x.key));
   let updated = 0;
-  for (let i = 0; i < stmts.length; i += 50) for (const res of await db.batch(stmts.slice(i, i + 50))) updated += res.results?.length ?? 0;
+  updated += await runBatchCount(db, stmts);
   await addWrites(env, inserted * insertCost(table) + updated * updateCost(table));
   // Chiavi con cui le righe stanno nell'account (dopo un eventuale cambio di id): il browser le tiene alla fine.
   return { inserted, updated, unchanged, skipped: rows.length - inserted - updated - unchanged, keys: rows.map((r) => String(r[keyCol])) };
@@ -287,7 +285,7 @@ const REMOVABLE = new Set([...ACCOUNT_DATA, 'transaction_labels']);
 async function removeRows(db: D1Database, table: string, keys: Array<string | [string, string]>, u: string): Promise<number> {
   const run = async (stmts: D1PreparedStatement[]) => {
     let n = 0;
-    for (let i = 0; i < stmts.length; i += 50) for (const r of await db.batch(stmts.slice(i, i + 50))) n += r.results?.length ?? 0;
+    n += await runBatchCount(db, stmts);
     return n;
   };
   const pairs = keys as Array<[string, string]>;
@@ -298,8 +296,7 @@ async function removeRows(db: D1Database, table: string, keys: Array<string | [s
   const col = KEY_COLUMN[table] ?? 'id';
   const ids = keys as string[];
   let removed = 0;
-  for (let i = 0; i < ids.length; i += 90) {
-    const part = ids.slice(i, i + 90);
+  for (const part of groupsOf(ids)) {
     const q = part.map(() => '?').join(',');
     const first: D1PreparedStatement[] = [];
     let del: D1PreparedStatement;
@@ -519,8 +516,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     // etichette e viaggi del backup si agganciano a lei (caso 95).
     const ext = rows.map((r) => r.external_id).filter((x): x is string => typeof x === 'string' && !!x);
     const known = new Map<string, string>();
-    for (let i = 0; i < ext.length; i += 90) {
-      const part = ext.slice(i, i + 90);
+    for (const part of groupsOf(ext)) {
       for (const r of (await db.prepare(`SELECT id, external_id FROM transactions WHERE user_id = ? AND external_id IN (${part.map(() => '?').join(',')})`).bind(u, ...part)
         .all<{ id: string; external_id: string }>()).results) known.set(r.external_id, r.id);
     }
@@ -565,15 +561,13 @@ async function importChunk(c: AppContext): Promise<Response> {
       // contato, la quota non si aggiunge (caso 333: dopo un backup intero, quello diviso aggiungeva 40 € a 100 €).
       const heads = [...new Set(out.filter((r) => r.split_group != null && r.split_group !== r.id).map((r) => String(r.split_group)))];
       const have = new Set<string>();
-      for (let i = 0; i < heads.length; i += 90) {
-        const part = heads.slice(i, i + 90);
+      for (const part of groupsOf(heads)) {
         // Intero nell'account (non diviso): un originale scritto da un blocco precedente di questo stesso file è già diviso.
         for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND split_group IS NULL AND deleted_at IS NULL AND id IN (${part.map(() => '?').join(',')})`).bind(u, ...part).all<{ id: string }>()).results) have.add(r.id);
       }
       const ownIds = new Set(out.map((r) => String(r.id)));
       const existing = new Set<string>();
-      for (let i = 0; i < ownIds.size; i += 90) {
-        const part = [...ownIds].slice(i, i + 90);
+      for (const part of groupsOf([...ownIds])) {
         for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND id IN (${part.map(() => '?').join(',')})`).bind(u, ...part).all<{ id: string }>()).results) existing.add(r.id);
       }
       for (const r of out) if (r.split_group != null && r.split_group !== r.id && have.has(String(r.split_group)) && !existing.has(String(r.id))) skip.add(String(r.id));
@@ -620,7 +614,7 @@ async function importChunk(c: AppContext): Promise<Response> {
         : `INSERT OR IGNORE ${sql} RETURNING 1`).bind(u, t, x, r.mode, r.mode, t, u, x, u);
     });
     let inserted = 0;
-    for (let i = 0; i < stmts.length; i += 50) for (const res of await db.batch(stmts.slice(i, i + 50))) inserted += res.results?.length ?? 0;
+    inserted += await runBatchCount(db, stmts);
     return c.json({ inserted, skipped: rows.length - inserted });
   } else if (table === 'card_settings') {
     const txId = await translator(db, 'transactions', rows.map((r) => r.sample_tx_id), u);
@@ -651,7 +645,7 @@ async function importChunk(c: AppContext): Promise<Response> {
       ).bind(t, l, t, u, l, u);
     });
     let inserted = 0;
-    for (let i = 0; i < stmts.length; i += 50) for (const res of await db.batch(stmts.slice(i, i + 50))) inserted += res.results?.length ?? 0;
+    inserted += await runBatchCount(db, stmts);
     return c.json({ inserted, skipped: rows.length - inserted });
   }
 
