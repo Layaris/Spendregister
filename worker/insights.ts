@@ -3,8 +3,8 @@
 import { Hono } from 'hono';
 import { accountInfo } from './auth';
 import { budgetView } from './budgets';
-import { fxMissingSql, getTimeZone, uid, type AppEnv } from './lib';
-import { isDay, monthStart, shiftDay, zonedIso } from '../shared/time';
+import { fxMissingSql, requestDay, uid, type AppEnv } from './lib';
+import { monthStart, shiftDay } from '../shared/time';
 import { seedCategoryId } from './seed';
 import { budgetAlerts, findDuplicates, hideDismissed, silentDevices, type Alert } from '../shared/insights';
 export { findDuplicates, type Alert };
@@ -16,7 +16,7 @@ const LIVE = "t.user_id = ?1 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL
 insightsApi.get('/', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
-  const today = isDay(c.req.query('today')) ? c.req.query('today')! : zonedIso(new Date(), await getTimeZone(c.env.DB, uid(c))).slice(0, 10);
+  const today = await requestDay(c);
   const { features, dismissed_alerts } = await accountInfo(db, u);
   const out: { alerts: Alert[]; forecast: unknown; week: unknown } = { alerts: [], forecast: null, week: null };
 

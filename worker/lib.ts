@@ -1,5 +1,5 @@
 import type { Context } from 'hono';
-import { DEFAULT_TIMEZONE } from '../shared/time';
+import { DEFAULT_TIMEZONE, isDay, zonedIso } from '../shared/time';
 
 export interface Env {
   DB: D1Database;
@@ -38,6 +38,12 @@ export type AppContext = Context<AppEnv>;
 
 /** L'account della richiesta (impostato dal controllo della sessione). */
 export const uid = (c: AppContext): string => c.get('userId');
+
+/** Il giorno di «oggi» per la richiesta: quello mandato dall'app (`today`), altrimenti il giorno nel fuso del bilancio. */
+export async function requestDay(c: AppContext): Promise<string> {
+  const day = c.req.query('today');
+  return isDay(day) ? day : zonedIso(new Date(), await getTimeZone(c.env.DB, uid(c))).slice(0, 10);
+}
 
 export const nowIso = (): string => new Date().toISOString();
 

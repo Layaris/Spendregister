@@ -2,6 +2,7 @@
 // Le letture che la copia completa sul telefono sa fare (src/localcopy.ts) non vanno al server.
 import { clearLocal, confirmedIdFor, localGet, onSyncStatus, optimistic, sync, touched } from './localcopy';
 import type { Change } from './optimistic';
+import type { CardFx } from '../shared/cardfx';
 
 export class ApiError extends Error {
   /** `write`: era una modifica (non una lettura). */
@@ -241,7 +242,7 @@ export interface Tx {
   split_group?: string | null;
 }
 
-export interface CardFx { card: string; currency: string | null; markup_bp: number | null; sample_tx_id: string | null; sample_charged: number | null; updated_at: string }
+export type { CardFx };
 export interface TxDetail extends Tx {
   capture: { id: string; app: string | null; title: string | null; text: string; received_at: string; detail: string | null } | null;
   rules: Array<{ id: string; name: string }>;
