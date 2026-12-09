@@ -7,7 +7,7 @@ import { onLocalChange } from '../localcopy';
 import { useApi, useStore } from '../store';
 import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow } from '../ui';
 import { subscriptionTest, useRecurring } from './Recurring';
-import { displayCurrency, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod } from '../util';
+import { addDays, displayCurrency, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod } from '../util';
 
 const PAGE = 60;
 
@@ -59,7 +59,7 @@ function movementQuery(search: string, filters: Filters) {
   }
   if (filters.country && filters.from) params.set('country', filters.country);
   // «Fino al» include tutto il giorno locale, l’API usa un estremo escluso.
-  if (filters.to) params.set('to', localDay(new Date(new Date(`${filters.to}T12:00:00`).getTime() + 86400_000)));
+  if (filters.to) params.set('to', addDays(filters.to, 1));
   for (const key of ['min', 'max'] as const) {
     const { milli } = amountFilter(filters[key], displayCurrency());
     if (milli != null) params.set(key, String(milli));
@@ -227,7 +227,7 @@ function FilterSheet({ value, onApply, onClose, lockCategory, cards, trips }: { 
   const [f, setF] = useState<Filters>(value);
   const set = (patch: Partial<Filters>) => setF({ ...f, ...patch });
   const amountError = amountFilter(f.min, displayCurrency()).error ?? amountFilter(f.max, displayCurrency()).error;
-  const month = (offset: number) => { const p = monthPeriod(offset); return { from: p.from, to: localDay(new Date(new Date(`${p.to}T12:00:00`).getTime() - 86400_000)) }; };
+  const month = (offset: number) => { const p = monthPeriod(offset); return { from: p.from, to: addDays(p.to, -1) }; };
   const year = new Date().getFullYear();
   const quick: Array<[string, Filters]> = [
     ['Questo mese', month(0)], ['Mese scorso', month(-1)], ['Ultimi 3 mesi', { from: month(-2).from, to: localDay() }], ['Quest’anno', { from: `${year}-01-01`, to: localDay() }],

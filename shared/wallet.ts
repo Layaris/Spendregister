@@ -1,6 +1,7 @@
 // Import da Wallet by BudgetBakers (API REST ufficiale, https://rest.budgetbakers.com/wallet).
 // Qui solo la parte pura: categoria di Ledgy suggerita per ogni categoria di Wallet e movimento convertito.
 import { categoryFromKeywords } from './keywords';
+import { toMilli } from './money';
 
 export interface WalletAmount { value: number; currencyCode: string }
 export interface WalletCategory {
@@ -150,8 +151,6 @@ export function walletCategoryCandidates(c: Pick<WalletCategory, 'name' | 'paren
   add([income ? 'cat_income_other' : 'cat_other']);
   return out;
 }
-
-export const toMilli = (value: number) => Math.round(value * 1000);
 
 /** Tipo, importo con segno e controvalore in euro (se Wallet lo dà) di un movimento di Wallet. */
 export function walletAmounts(r: WalletRecord): { type: 'expense' | 'income' | 'transfer'; amount: number; currency: string; amount_eur: number | null; fx_rate?: number | null } {

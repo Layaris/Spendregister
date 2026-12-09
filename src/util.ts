@@ -96,7 +96,8 @@ export type PeriodKind = 'day' | 'week' | 'month' | 'year' | 'ytd' | 'custom';
 export interface PeriodSpec { kind: PeriodKind; offset: number; from?: string; to?: string }
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
-const addDays = (day: string, n: number) => localDay(new Date(new Date(`${day}T12:00:00`).getTime() + n * 86400_000));
+/** Il giorno `n` giorni dopo, nel calendario del telefono (mezzogiorno: il cambio dell'ora non sposta il giorno). */
+export const addDays = (day: string, n: number) => localDay(new Date(new Date(`${day}T12:00:00`).getTime() + n * 86400_000));
 
 /** Da una scelta (mese, anno, date libere…) alle date `from` incluso e `to` escluso, con un nome leggibile. */
 export function periodOf(spec: PeriodSpec, base = new Date()): Period {
