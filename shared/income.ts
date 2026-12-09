@@ -12,8 +12,7 @@
 // - Messo via = spese nelle categorie scelte per Risparmio o Investimenti (non da un conto di destinazione: lì sono
 //   operazioni dentro il broker) + giroconti verso i conti scelti da conti normali − giroconti da quei conti verso conti
 //   normali. Da Risparmio a Investimenti = riclassifica: una quota cala e l'altra cresce, il totale no.
-// - Entrate del reddito arrivate in un conto scelto restano messe via; spese di consumo pagate da lì ne escono (le
-//   entrate fuori dal reddito arrivate lì le compensano, senza far crescere la quota).
+// - Entrate arrivate in un conto scelto (anche rimborsi) restano messe via; spese di consumo pagate da lì ne escono.
 // - Le righe raggruppate (mese, categoria, conto) si arrotondano al centesimo prima di sommare: mesi e totale tornano,
 //   ma su molti mesi il totale può scostarsi di qualche centesimo dalla somma esatta di Statistiche.
 // - Correzioni del saldo (rivalutazioni), prelievi e giroconti tra conti normali non contano.
@@ -189,7 +188,7 @@ export interface GroupLine {
   /** Solo per Risparmio e Investimenti. */
   alloc?: {
     configured: boolean; from_categories: number; transfers_in: number; withdrawn: number; moved_in: number; moved_out: number;
-    /** Entrate del reddito arrivate in un conto scelto (restano messe via), più quelle fuori dal reddito fino alle spese pagate da lì. */
+    /** Entrate arrivate in un conto scelto, anche fuori dal reddito (restano messe via). */
     income_in: number;
     /** Spese di consumo pagate da un conto scelto (escono da quanto messo via). */
     spent_from: number;
@@ -330,9 +329,9 @@ export function computeIncome(args: { from: string; to: string; today: string; p
     let income = 0, incomeCount = 0, incomeMissing = 0, missing = 0, review = 0;
     const unmapped = { amount: 0, count: 0, missing: 0, cats: [] as CatAmount[] };
     const out = { amount: 0, count: 0, cats: [] as CatAmount[] };
-    const raw: Record<AllocId, { transfers_in: number; withdrawn: number; moved_in: number; moved_out: number; income_in: number; spent_from: number; extra_in: number }> = {
-      save: { transfers_in: 0, withdrawn: 0, moved_in: 0, moved_out: 0, income_in: 0, spent_from: 0, extra_in: 0 },
-      inv: { transfers_in: 0, withdrawn: 0, moved_in: 0, moved_out: 0, income_in: 0, spent_from: 0, extra_in: 0 },
+    const raw: Record<AllocId, { transfers_in: number; withdrawn: number; moved_in: number; moved_out: number; income_in: number; spent_from: number }> = {
+      save: { transfers_in: 0, withdrawn: 0, moved_in: 0, moved_out: 0, income_in: 0, spent_from: 0 },
+      inv: { transfers_in: 0, withdrawn: 0, moved_in: 0, moved_out: 0, income_in: 0, spent_from: 0 },
     };
     for (const r0 of rows) {
       // Ogni riga raggruppata (mese, categoria, conto) al centesimo prima di sommare: mesi e totale tornano uguali.
@@ -347,12 +346,11 @@ export function computeIncome(args: { from: string; to: string; today: string; p
         if (inBase) {
           income += r.total; incomeCount += r.count; incomeMissing += r.missing;
         } else addCat('income_out', cat && kindOf.get(cat) === 'income' ? cat : null, r.total, r.count);
-        // Entrata arrivata in un conto di risparmio: se è reddito (stipendio, interessi) è già messa via; se non lo è
-        // (rimborso, vendita, senza categoria) serve solo a coprire le spese pagate da lì, così la quota non va sotto
-        // zero ma non cresce con soldi che non erano nella base.
+        // Ogni entrata arrivata in un conto di risparmio (stipendio, interessi, ma anche un rimborso) è messa via: i soldi
+        // sono lì, e le spese pagate da lì la tolgono. Si sommano mese per mese senza scarti (niente tetti per periodo).
         if (acc) {
           const l = lines.get(acc)!;
-          if (inBase) raw[acc].income_in += r.total; else raw[acc].extra_in += r.total;
+          raw[acc].income_in += r.total;
           l.count += r.count; l.missing += r.missing; l.review += r.review;
         }
         missing += r.missing; review += r.review;
@@ -370,7 +368,7 @@ export function computeIncome(args: { from: string; to: string; today: string; p
         continue;
       }
       // Una spesa pagata da un conto di risparmio o investimento esce da quanto messo via (e conta come sempre).
-      if (acc) { raw[acc].spent_from += spent; lines.get(acc)!.count += r.count; }
+      if (acc) { const l = lines.get(acc)!; raw[acc].spent_from += spent; l.count += r.count; l.missing += r.missing; l.review += r.review; }
       if (g === 'out') {
         out.count += r.count;
         addCat('out', cat, spent, r.count);
@@ -415,9 +413,7 @@ export function computeIncome(args: { from: string; to: string; today: string; p
       l.cats = catsOf(l.id);
       l.target = targets ? targets[l.id] : null;
       if (l.id === 'save' || l.id === 'inv') {
-        const { extra_in, ...a } = raw[l.id];
-        // Entrate fuori dal reddito arrivate qui: contano solo fino alle spese pagate da qui.
-        a.income_in += Math.min(Math.max(0, extra_in), Math.max(0, a.spent_from));
+        const a = raw[l.id];
         const from_categories = total(l.cats);
         l.amount = from_categories + a.transfers_in + a.moved_in - a.moved_out - a.withdrawn + a.income_in - a.spent_from;
         l.alloc = { configured: configured(l.id), from_categories, ...a };
