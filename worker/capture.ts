@@ -11,7 +11,7 @@ import { cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, ty
 import { hasZoneOffset, normalizePostedAt } from '../shared/time';
 import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, randomToken, text, uid, type AppEnv, type Env } from './lib';
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
-import { learnSource } from './cards';
+import { learnSource, renameCardStatements } from './cards';
 import { accountInfo } from './auth';
 import { AMBIGUOUS, ASK_CATEGORY, FX_MISSING, NO_CATEGORY, PICK_SOURCE } from '../shared/review';
 import { isSeed } from './seed';
@@ -230,16 +230,10 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   // sul suo conto (caso 253: entrambi finivano su Lavoro).
   // Ancora prima la carta scritta nella notifica: due carte della stessa banca sullo stesso telefono (caso 300).
   const ending = cardEnding(text);
-  const byCard = ending && (precise || key)
-    ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, `card:${precise ?? key}|${ending}`).first<{ card: string | null; account_id: string | null }>()
-    : null;
-  const byDevice = byCard ?? (deviceId && (precise || key)
-    ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, `dev:${deviceId}|${precise ?? key}`).first<{ card: string | null; account_id: string | null }>()
-    : null);
-  const general = (precise
-    ? (await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, precise).first<{ card: string | null; account_id: string | null }>())
-      ?? (key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null)
-    : key ? await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>() : null);
+  const learned = (k: string) => db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, k).first<{ card: string | null; account_id: string | null }>();
+  const byCard = ending && (precise || key) ? await learned(`card:${precise ?? key}|${ending}`) : null;
+  const byDevice = byCard ?? (deviceId && (precise || key) ? await learned(`dev:${deviceId}|${precise ?? key}`) : null);
+  const general = (precise ? await learned(precise) : null) ?? (key ? await learned(key) : null);
   // Il telefono decide il conto; la carta resta quella scelta per la banca (il telefono ne impara solo il conto).
   const source = byDevice ? { card: general?.card ?? null, account_id: byDevice.account_id } : general;
   // Ordine: carta scritta dall'utente per questa fonte ('' = nessuna carta, scelta), poi il lettore per banca, poi l'app.
@@ -925,15 +919,7 @@ captureAdminApi.put('/parsers/:id', async (c) => {
     .run();
   // Lettore rinominato: anche la carta delle spese che portavano il vecchio nome.
   // Come «Rinomina» in Carte: anche la fonte imparata (la notifica dopo riprendeva il nome di prima) e il costo del cambio.
-  if (f.name && f.name !== cur.name) {
-    const db = c.env.DB;
-    await db.batch([
-      db.prepare('UPDATE transactions SET card = ? WHERE user_id = ? AND card = ?').bind(f.name, uid(c), cur.name),
-      db.prepare('UPDATE capture_sources SET card = ?, updated_at = ? WHERE user_id = ? AND card = ?').bind(f.name, nowIso(), uid(c), cur.name),
-      db.prepare('UPDATE OR IGNORE card_settings SET card = ? WHERE user_id = ? AND card = ?').bind(f.name, uid(c), cur.name),
-      db.prepare('DELETE FROM card_settings WHERE user_id = ? AND card = ?').bind(uid(c), cur.name),
-    ]);
-  }
+  if (f.name && f.name !== cur.name) await c.env.DB.batch(renameCardStatements(c.env.DB, uid(c), cur.name as string, f.name));
   return c.json({ ok: true });
 });
 

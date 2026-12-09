@@ -68,6 +68,20 @@ cardsApi.get('/', async (c) => {
 });
 
 /** Rinomina una carta ovunque (movimenti, fonti, lettori). Con `to` vuoto la carta si toglie. */
+/**
+ * Una carta cambia nome (o si toglie, `to` nullo) ovunque: movimenti (prima istruzione, con `RETURNING 1` per contarli),
+ * fonti imparate e costo del cambio. Usata da «Rinomina» in Carte e dal lettore rinominato in Cattura.
+ */
+export function renameCardStatements(db: D1Database, u: string, from: string, to: string | null): D1PreparedStatement[] {
+  return [
+    db.prepare('UPDATE transactions SET card = ? WHERE user_id = ? AND card = ? RETURNING 1').bind(to, u, from),
+    db.prepare('UPDATE capture_sources SET card = ?, updated_at = ? WHERE user_id = ? AND card = ?').bind(to, nowIso(), u, from),
+    to ? db.prepare('UPDATE OR IGNORE card_settings SET card = ? WHERE user_id = ? AND card = ?').bind(to, u, from) : db.prepare('DELETE FROM card_settings WHERE user_id = ? AND card = ?').bind(u, from),
+    // Unendo due carte già calibrate vince quella di destinazione: il vecchio nome non conserva una tariffa orfana (caso 49).
+    db.prepare('DELETE FROM card_settings WHERE user_id = ? AND card = ?').bind(u, from),
+  ];
+}
+
 cardsApi.post('/rename', async (c) => {
   const b = await body<{ from?: string; to?: string | null }>(c);
   const from = clean(b.from);
@@ -76,12 +90,8 @@ cardsApi.post('/rename', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
   const res = await db.batch([
-    db.prepare('UPDATE transactions SET card = ? WHERE user_id = ? AND card = ? RETURNING 1').bind(to, u, from),
-    db.prepare('UPDATE capture_sources SET card = ?, updated_at = ? WHERE user_id = ? AND card = ?').bind(to, nowIso(), u, from),
+    ...renameCardStatements(db, u, from, to),
     ...(to ? [db.prepare('UPDATE parsers SET name = ? WHERE user_id = ? AND name = ?').bind(to, u, from)] : []),
-    to ? db.prepare('UPDATE OR IGNORE card_settings SET card = ? WHERE user_id = ? AND card = ?').bind(to, u, from) : db.prepare('DELETE FROM card_settings WHERE user_id = ? AND card = ?').bind(u, from),
-    // Unendo due carte già calibrate vince quella di destinazione: il vecchio nome non conserva una tariffa orfana (caso 49).
-    db.prepare('DELETE FROM card_settings WHERE user_id = ? AND card = ?').bind(u, from),
   ]);
   return c.json({ ok: true, changed: res[0].results?.length ?? 0 });
 });

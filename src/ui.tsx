@@ -73,6 +73,12 @@ export function TopBar({ title, right, backTo = '/' }: { title?: string; right?:
 }
 
 /** Scelta della categoria: un pannello dal basso con ricerca, gruppi, sottocategorie e "+ nuova" con un tap. */
+/** Le voci «Nome · valuta» dei conti attivi, per un `<select>`. */
+export function AccountOptions() {
+  const store = useStore();
+  return <>{store.accounts.map((a) => <option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</>;
+}
+
 export function CategorySelect({ value, onChange, kind = 'expense', id, placeholder = 'Senza categoria' }: { value: string | null; onChange: (v: string | null) => void; kind?: 'expense' | 'income' | 'all'; id?: string; placeholder?: string }) {
   const store = useStore();
   const [open, setOpen] = useState(false);
