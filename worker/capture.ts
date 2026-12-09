@@ -14,7 +14,7 @@ import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource } from './cards';
 import { accountInfo } from './auth';
 import { isSeed } from './seed';
-import { activeAccount, AMBIGUOUS, ARCHIVED_TARGET, categoryFromWords, DUPLICATE, FX_MISSING, PICK_SOURCE, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, ruleInputFromTx, type NewTx, type TxRow } from './transactions';
+import { activeAccount, AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, NO_CATEGORY, categoryFromWords, DUPLICATE, FX_MISSING, PICK_SOURCE, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, ruleInputFromTx, type NewTx, type TxRow } from './transactions';
 
 interface CapturePayload {
   text?: string;
@@ -305,10 +305,10 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const reasons: string[] = [];
   if (wantedAccount && !chosenAccount) reasons.push(ARCHIVED_TARGET);
   if (twin) reasons.push(DUPLICATE);
-  if (rules.ask) reasons.push('Scegli la categoria');
+  if (rules.ask) reasons.push(ASK_CATEGORY);
   if (parsed.ambiguous) reasons.push(AMBIGUOUS);
   if (!conv) reasons.push(FX_MISSING);
-  if (!category && !rules.ask) reasons.push(isQrMerchant(finalMerchant) ? 'Pagato a un QR: scegli la categoria (la prossima volta allo stesso QR va da sola)' : 'Categoria da scegliere');
+  if (!category && !rules.ask) reasons.push(isQrMerchant(finalMerchant) ? 'Pagato a un QR: scegli la categoria (la prossima volta allo stesso QR va da sola)' : NO_CATEGORY);
   if (parsed.confidence === 'low') reasons.push('Lettura incerta');
   if (rules.review) reasons.push('Da controllare per regola');
   const status = reasons.length ? 'review' : 'confirmed';

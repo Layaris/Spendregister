@@ -1,10 +1,10 @@
 import { Hono } from 'hono';
 import { foldSearch, foldSql } from '../shared/text';
 import { isCurrencyCode, roundMilli, toMilli } from '../shared/money';
-import { AMBIGUOUS, ARCHIVED_TARGET, DUPLICATE, FX_MISSING, fxMissing, ORPHAN, PICK_SOURCE, reasonList, SOLVED_BY_CATEGORY } from '../shared/review';
+import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, SOLVED_BY_CATEGORY } from '../shared/review';
 
 // I motivi di revisione stanno in shared/review.ts (li usa anche l'app): da qui li prendono gli altri file del Worker.
-export { AMBIGUOUS, ARCHIVED_TARGET, DUPLICATE, FX_MISSING, fxMissing, ORPHAN, PICK_SOURCE, reasonList, SOLVED_BY_CATEGORY };
+export { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, SOLVED_BY_CATEGORY };
 import { cleanMerchantName } from '../shared/notification';
 import { canonicalMerchant } from './merchants';
 import { budgetPush } from './push';
@@ -623,7 +623,7 @@ transactionsApi.post('/', async (c) => {
       ...(ruleArchived ? { status: 'review' as const, review_reason: ARCHIVED_TARGET } : {}),
       type, account_id: b.account_id ?? ruleAccount ?? firstAccount, amount: milli, currency, occurred_at: occurred, merchant_raw: merchantRaw, ...(conv ?? {}),
       merchant: renamed ?? merchant ?? merchantRaw, note: b.note ?? null, category_id: category, nature, source: 'manual', labels, rule_ids: ruleIds, place: b.place ?? null,
-      external_id: externalId, ...(ask && !category ? { status: 'review' as const, review_reason: 'Scegli la categoria', review_choices: ask } : {}),
+      external_id: externalId, ...(ask && !category ? { status: 'review' as const, review_reason: ASK_CATEGORY, review_choices: ask } : {}),
     });
   } catch (e) {
     // Due invii simultanei della stessa spesa in coda (caso 97): il secondo trova il codice già usato e riceve lo stesso movimento.
@@ -1177,7 +1177,7 @@ transactionsApi.post('/:id/not-duplicate', async (c) => {
   if (!row) notFound();
   const reasons = reasonList(row.review_reason).filter((r) => r !== DUPLICATE && !r.startsWith('Il movimento di cui'));
   if (fxMissing(row) && !reasons.some((r) => r.startsWith(FX_MISSING))) reasons.push(FX_MISSING);
-  if (row.type !== 'transfer' && !row.category_id && !reasons.length) reasons.push(row.review_choices ? 'Scegli la categoria' : 'Categoria da scegliere');
+  if (row.type !== 'transfer' && !row.category_id && !reasons.length) reasons.push(row.review_choices ? ASK_CATEGORY : NO_CATEGORY);
   const ready = !reasons.length;
   // Un prelievo resta un prelievo: si libera tutta la coppia (caso 51).
   // Solo se è ancora un possibile doppione: «Sono due» e «Unisci» scelti insieme su due dispositivi non riescono entrambi

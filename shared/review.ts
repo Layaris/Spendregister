@@ -8,6 +8,9 @@ export const PICK_SOURCE = 'Scegli il conto da cui hai prelevato';
 /** Motivo che resta alla copia quando si elimina l'originale di un possibile doppione. */
 export const ORPHAN = 'Il movimento di cui sembrava un doppione è stato eliminato';
 export const AMBIGUOUS = 'Separatore ambiguo';
+/** Manca la categoria: con le scelte di una regola «Chiedimi» (`review_choices`), oppure senza proposte. */
+export const ASK_CATEGORY = 'Scegli la categoria';
+export const NO_CATEGORY = 'Categoria da scegliere';
 export const ARCHIVED_TARGET = 'Il conto scelto per questa fonte è archiviato: controlla il conto';
 
 export const reasonList = (r: string | null | undefined) => (r ?? '').split(' · ').map((x) => x.trim()).filter(Boolean);

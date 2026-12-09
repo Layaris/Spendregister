@@ -7,7 +7,7 @@
 import { roundMilli, toMilli } from '../shared/money';
 import type { Row } from '../shared/local';
 // Gli stessi testi e le stesse regole del server: decidono se un movimento resta da rivedere.
-import { DUPLICATE, FX_MISSING, fxMissingRow as fxMissing, ORPHAN, reasonList, SOLVED_BY_CATEGORY as solvedByCategory } from '../shared/review';
+import { ASK_CATEGORY, DUPLICATE, FX_MISSING, NO_CATEGORY, fxMissingRow as fxMissing, ORPHAN, reasonList, SOLVED_BY_CATEGORY as solvedByCategory } from '../shared/review';
 
 /** Ritocco: riceve i movimenti (mappa già copiata, le righe no: si sostituiscono, mai cambiate sul posto) e le categorie. */
 export type Change = { ids: string[]; apply: (txs: Map<string, Row>, categories: Map<string, Row>) => void };
@@ -124,7 +124,7 @@ export function keepTx(id: string): Change {
       if (!row?.duplicate_of) return;
       const reasons = reasonList(row.review_reason).filter((r) => r !== DUPLICATE && !r.startsWith('Il movimento di cui'));
       if (fxMissing(row) && !reasons.some((r) => r.startsWith(FX_MISSING))) reasons.push(FX_MISSING);
-      if (row.type !== 'transfer' && !row.category_id && !reasons.length) reasons.push(row.review_choices ? 'Scegli la categoria' : 'Categoria da scegliere');
+      if (row.type !== 'transfer' && !row.category_id && !reasons.length) reasons.push(row.review_choices ? ASK_CATEGORY : NO_CATEGORY);
       for (const t of groupOf(txs, row)) txs.set(t.id, { ...t, duplicate_of: null, status: reasons.length ? 'review' : 'confirmed', review_reason: reasons.join(' · ') || null });
     },
   };
