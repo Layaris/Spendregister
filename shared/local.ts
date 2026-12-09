@@ -251,6 +251,9 @@ export class LocalDb {
     const inCountry = isCountryCode(q.country) ? this.inCountry(q.country, q.from || COUNTRY_FROM, q.to || COUNTRY_TO) : null;
     const min = q.min && Number.isFinite(Number(q.min)) ? Number(q.min) : null;
     const max = q.max && Number.isFinite(Number(q.max)) ? Number(q.max) : null;
+    // Filtri validi decisi una volta, non per ogni movimento.
+    const currency = q.currency && isCurrencyCode(q.currency) ? q.currency : null;
+    const type = q.type && ['expense', 'income', 'transfer'].includes(q.type) ? q.type : null;
     const rows = (q.from ? this.period(q.from, q.to || null) : this.rows('transactions')).filter((t) => {
       if (t.deleted_at != null) return false;
       if (q.to && !(t.occurred_at < q.to)) return false;
@@ -259,16 +262,18 @@ export class LocalDb {
       if (q.category === '-' && t.category_id != null) return false;
       if (cats && !cats.has(t.category_id)) return false;
       if (q.merchant && t.merchant !== q.merchant) return false;
-      if (q.currency && isCurrencyCode(q.currency) && t.currency !== q.currency) return false;
+      if (currency && t.currency !== currency) return false;
       if (inCountry && !inCountry(t)) return false;
-      if (like && ![t.merchant, t.merchant_raw, t.note, t.card, t.place].some((v) => v != null && fold(String(v)).includes(like))) return false;
-      if (q.type && ['expense', 'income', 'transfer'].includes(q.type) && t.type !== q.type) return false;
+      if (type && t.type !== type) return false;
       if (q.card) { if (q.card === '-' ? t.card != null : t.card !== q.card) return false; }
       if (q.label && !String(t.label_ids ?? '').split(',').includes(q.label)) return false;
       if ((min != null || max != null) && unknown(t)) return false;
       if (min != null && !(Math.abs(val(t)) >= min)) return false;
       if (max != null && !(Math.abs(val(t)) <= max)) return false;
       if (trip && !trip(t)) return false;
+      // La ricerca nel testo per ultima: è il controllo più caro (cinque campi da piegare) e così tocca solo alle righe
+      // che hanno già passato gli altri filtri. Sono tutte condizioni in «e»: l'ordine non cambia il risultato.
+      if (like && ![t.merchant, t.merchant_raw, t.note, t.card, t.place].some((v) => v != null && fold(String(v)).includes(like))) return false;
       return true;
     });
     rows.sort((a, b) => cmp(b.occurred_utc, a.occurred_utc) || cmp(b.created_at, a.created_at) || cmp(b.id, a.id));
