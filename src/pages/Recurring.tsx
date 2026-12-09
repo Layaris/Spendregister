@@ -295,7 +295,6 @@ function AddRecurring({ onDone }: { onDone: () => void }) {
 
 /** Come si paga una ricorrente: scelta del pannello, uguale nel dettaglio e nell'aggiunta a mano. */
 export function PayModeChoice({ auto, onChange, account, onAccount }: { auto: boolean; onChange: (auto: boolean) => void; account: string | null; onAccount: (id: string | null) => void }) {
-  const store = useStore();
   return (
     <div className="stack" style={{ gap: 6 }}>
       <span className="label">Come la paghi?</span>

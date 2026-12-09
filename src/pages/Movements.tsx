@@ -7,7 +7,7 @@ import { onLocalChange } from '../localcopy';
 import { useApi, useStore } from '../store';
 import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow } from '../ui';
 import { subscriptionTest, useRecurring } from './Recurring';
-import { displayCurrency, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod } from '../util';
+import { countOf, displayCurrency, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod } from '../util';
 
 const PAGE = 60;
 
@@ -195,14 +195,14 @@ export function Movements({ category }: { category?: string }) {
       )}
       {filtering && summary && (
         <span className="muted" style={{ fontSize: 14, padding: '0 4px' }}>
-          {summary.count === 1 ? '1 movimento' : `${summary.count} movimenti`}
+          {countOf(summary.count, 'movimento', 'movimenti')}
           {summary.spent ? <> · spesi <b className="num money" style={{ color: 'var(--ink)' }}>{money(summary.spent)}</b></> : null}
           {summary.income ? <> · entrate <b className="num money" style={{ color: 'var(--pos)' }}>{money(summary.income)}</b></> : null}
         </span>
       )}
       {!filtering && store.review_count > 0 && <a className="btn" href="#/rivedere" style={{ alignSelf: 'flex-start' }}>Da rivedere · {store.review_count}</a>}
       {/* Dalla prima pagina, per tutto il filtro (caso 25: prima dipendeva dalle righe caricate). */}
-      {summary?.missing_fx ? <p className="muted" style={{ margin: 0 }}>Totali parziali: {summary.missing_fx === 1 ? '1 movimento' : `${summary.missing_fx} movimenti`} senza cambio non {summary.missing_fx === 1 ? 'è contato' : 'sono contati'}.</p> : null}
+      {summary?.missing_fx ? <p className="muted" style={{ margin: 0 }}>Totali parziali: {countOf(summary.missing_fx, 'movimento', 'movimenti')} senza cambio non {summary.missing_fx === 1 ? 'è contato' : 'sono contati'}.</p> : null}
       <ErrorBox error={error} />
       {!items ? (error ? <button className="btn" onClick={() => load()}>Riprova</button> : <Loading />) : !items.length ? <p className="empty">Nessun movimento trovato.</p> : days.map((day) => (
         <section key={day} className="movement-day">

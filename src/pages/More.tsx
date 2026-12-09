@@ -9,7 +9,7 @@ import { useApi, useStore } from '../store';
 import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
 import { ErrorBox, Loading } from '../ui';
-import { CURRENCIES, displayCurrency, formatMoney, localDay, relativeTime } from '../util';
+import { countOf, CURRENCIES, displayCurrency, formatMoney, localDay, relativeTime } from '../util';
 
 const DISPLAY_CURRENCIES: Array<[string, string]> = [
   ['EUR', 'Euro'], ['USD', 'Dollaro USA'], ['AED', 'Dirham emiratino'], ['PHP', 'Peso filippino'], ['IDR', 'Rupia indonesiana'],
@@ -40,7 +40,7 @@ function useCaptureStatus(): { text: string; warn: boolean } | null {
   const stale = items.filter((d) => !d.last_seen_at || Date.now() - Date.parse(d.last_seen_at) > 26 * 3600_000);
   if (stale.length) return { text: `${stale.map((d) => d.name).join(', ')}: nessun segnale da oltre un giorno`, warn: true };
   const last = items.map((d) => d.last_capture_at).filter(Boolean).sort().pop() ?? null;
-  return { text: `Attiva su ${items.length} ${items.length === 1 ? 'dispositivo' : 'dispositivi'} · ultima spesa ${relativeTime(last)}`, warn: false };
+  return { text: `Attiva su ${countOf(items.length, 'dispositivo', 'dispositivi')} · ultima spesa ${relativeTime(last)}`, warn: false };
 }
 
 export function More({ onAuthChange }: { onAuthChange: () => void }) {

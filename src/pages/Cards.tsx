@@ -50,7 +50,7 @@ export function Cards() {
                   <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="card" size={18} /></span>
                   <span className="grow stack" style={{ gap: 0, minWidth: 0 }}>
                     <span style={{ fontWeight: 600 }}>{c.name}</span>
-                    <span className="muted" style={{ fontSize: 13 }}>{c.count} {c.count === 1 ? 'spesa' : 'spese'}{c.sources.length ? ` · da “${c.sources.join('”, “')}”` : ''}</span>
+                    <span className="muted" style={{ fontSize: 13 }}>{countOf(c.count, 'spesa', 'spese')}{c.sources.length ? ` · da “${c.sources.join('”, “')}”` : ''}</span>
                   </span>
                   <span className="num money" style={{ fontWeight: 600 }}>{eur(c.month_spent)}</span>
                   <Icon name={open === c.name ? 'down' : 'next'} size={18} />

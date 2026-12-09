@@ -6,7 +6,7 @@ import { Icon } from '../icons';
 import { go } from '../router';
 import { useStore } from '../store';
 import { CategorySelect, ErrorBox, TopBar } from '../ui';
-import { formatDayShort, formatMoney } from '../util';
+import { countOf, formatDayShort, formatMoney } from '../util';
 
 interface WAccount { id: string; name: string; currency: string; type: string; archived: boolean; balance: number | null; suggest: string }
 interface WCategory { id: string; name: string; parent: string | null; group: string | null; suggest: string | null }
@@ -164,7 +164,7 @@ export function WalletImport() {
             <span className="muted" style={{ fontSize: 14, marginTop: -6 }}>{prep.first ? `Dal ${formatDayShort(prep.first)} ${prep.first.slice(0, 4)} a oggi` : 'Nessun movimento'} · {prep.accounts.length} conti · {prep.categories.length} categorie</span>
             {prep.ledgy.count > 0 && prep.ledgy.first && (
               <div className="stack" style={{ gap: 6 }}>
-                <span style={{ fontSize: 14 }}>In Ledgy hai già {prep.ledgy.count === 1 ? '1 movimento' : `${prep.ledgy.count} movimenti`}, dal {formatDayShort(prep.ledgy.first)}.</span>
+                <span style={{ fontSize: 14 }}>In Ledgy hai già {countOf(prep.ledgy.count, 'movimento', 'movimenti')}, dal {formatDayShort(prep.ledgy.first)}.</span>
                 <div className="seg" role="group" aria-label="Quali movimenti importare">
                   <button aria-pressed={onlyBefore} onClick={() => setOnlyBefore(true)}>Fino al {formatDayShort(prep.ledgy.first)}</button>
                   <button aria-pressed={!onlyBefore} onClick={() => setOnlyBefore(false)}>Tutti</button>

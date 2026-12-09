@@ -63,7 +63,7 @@ function Overview() {
           <Tile to="flusso" label="Flusso di cassa" value={eur(flow, true)} tone={flow >= 0 ? 'pos' : 'neg'}
             chart={<MiniBars income={s.income} spent={s.spent} />} extra={<Delta now={flow} before={prevFlow} up="good" />} />
           {ongoing && <Tile to="spese" label="Previsione a fine periodo" value={eur(s.forecast)} note={`Spesa finora ${eur(s.spent_to_date)} in ${s.days.elapsed} di ${s.days.total} giorni${s.planned ? ` · già fissati ${eur(s.planned)} nei prossimi giorni` : ''}`} />}
-          {s.missing_fx > 0 && <p className="muted" style={{ margin: 0 }}>Totali parziali: {s.missing_fx === 1 ? '1 movimento' : `${s.missing_fx} movimenti`} senza cambio {s.missing_fx === 1 ? 'vale' : 'valgono'} 0 € finché il cambio non arriva (Da rivedere).</p>}
+          {s.missing_fx > 0 && <p className="muted" style={{ margin: 0 }}>Totali parziali: {countOf(s.missing_fx, 'movimento', 'movimenti')} senza cambio {s.missing_fx === 1 ? 'vale' : 'valgono'} 0 € finché il cambio non arriva (Da rivedere).</p>}
           {s.by_card.some((x) => x.card) && (
             <a href="#/statistiche/spese" onClick={() => setTimeout(() => document.getElementById('per-carta')?.scrollIntoView({ behavior: 'smooth' }), 400)} className="card" style={{ textDecoration: 'none', color: 'inherit', padding: '16px 18px', gap: 8 }}>
               <span className="label">Per carta</span>
@@ -479,14 +479,14 @@ function FeesCard({ from, to }: { from: string; to: string }) {
         <b className="num money">{eur(r.data.fees + r.data.fx)}</b>
       </div>
       <span className="muted" style={{ fontSize: 13, marginTop: -4 }}>Commissioni, costo del cambio stimato e contanti prelevati, per carta. Il costo del cambio si stima dalle carte di cui hai scritto un addebito.</span>
-      {!!r.data.fx_missing && <span className="muted" style={{ fontSize: 13 }}>Costo del cambio parziale: {r.data.fx_missing === 1 ? '1 spesa' : `${r.data.fx_missing} spese`} senza cambio non {r.data.fx_missing === 1 ? 'è contata' : 'sono contate'}.</span>}
+      {!!r.data.fx_missing && <span className="muted" style={{ fontSize: 13 }}>Costo del cambio parziale: {countOf(r.data.fx_missing, 'spesa', 'spese')} senza cambio non {r.data.fx_missing === 1 ? 'è contata' : 'sono contate'}.</span>}
       {r.data.cards.map((c) => (
         <div key={c.card} className="row between" style={{ fontSize: 15, alignItems: 'flex-start' }}>
           <span>{c.card || <span className="muted">Senza carta</span>}</span>
           <span className="stack" style={{ gap: 2, alignItems: 'flex-end' }}>
             {c.fees > 0 && <span className="num money">{eur(c.fees)} <span className="muted" style={{ fontSize: 13 }}>{c.fees_n === 1 ? 'commissione' : `${c.fees_n} commissioni`}</span></span>}
             {c.fx > 0 && <span className="num money">{eur(c.fx)} <span className="muted" style={{ fontSize: 13 }}>cambio ({(c.fx_pct ?? 0).toLocaleString('it-IT', { maximumFractionDigits: 2 })}%)</span></span>}
-            {c.cash > 0 && <span className="num money muted" style={{ fontSize: 13 }}>{c.cash_n === 1 ? '1 prelievo' : `${c.cash_n} prelievi`} · {eur(c.cash)}</span>}
+            {c.cash > 0 && <span className="num money muted" style={{ fontSize: 13 }}>{countOf(c.cash_n, 'prelievo', 'prelievi')} · {eur(c.cash)}</span>}
           </span>
         </div>
       ))}
@@ -604,7 +604,7 @@ function Countries() {
           <button className="row between" style={{ background: 'none', border: 0, padding: 0, color: 'inherit', textAlign: 'left' }} onClick={() => setOpen(open === c.country ? null : c.country)} aria-expanded={open === c.country}>
             <span className="stack" style={{ gap: 2 }}>
               <b style={{ fontSize: 17 }}>{c.flag} {c.name}{c.home && <span className="muted" style={{ fontWeight: 400 }}> · casa</span>}</b>
-              <span className="muted" style={{ fontSize: 13 }}>{c.days} {c.days === 1 ? 'giorno' : 'giorni'} con spese · {eur(c.per_day)} al giorno · {countOf(c.count, 'spesa', 'spese')}</span>
+              <span className="muted" style={{ fontSize: 13 }}>{countOf(c.days, 'giorno', 'giorni')} con spese · {eur(c.per_day)} al giorno · {countOf(c.count, 'spesa', 'spese')}</span>
               {(c.subscriptions > 0 || c.estimated_days > 0) && (
                 <span className="muted" style={{ fontSize: 13 }}>
                   {c.subscriptions > 0 && <>di cui abbonamenti <span className="num money">{eur(c.subscriptions)}</span></>}

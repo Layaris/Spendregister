@@ -6,7 +6,7 @@ import { Icon } from '../icons';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, ErrorBox, Loading, TopBar } from '../ui';
-import { eur, fitSize, formatDayShort, formatMoney, localDay, pct, tripPerDay } from '../util';
+import { countOf, eur, fitSize, formatDayShort, formatMoney, localDay, pct, tripPerDay } from '../util';
 
 interface TripRow { id: string; name: string; place: string | null; start_date: string; end_date: string; spent: number; missing?: number; country?: string | null }
 interface TripView extends TripRow {
@@ -118,7 +118,7 @@ export function TripDetail({ id }: { id: string }) {
       <TopBar backTo="/viaggi" right={<button className="btn small" onClick={() => setEditing(!editing)}>Modifica</button>} />
       <div className="stack" style={{ gap: 2 }}>
         <h1 className="page-title" style={{ margin: 0 }}>{t.name}</h1>
-        <span className="muted">{range(t.start_date, t.end_date)} · {t.days} {t.days === 1 ? 'giorno' : 'giorni'}{t.place ? ` · ${t.place}` : ''}{t.country ? ` · ${countryInfo(t.country).flag} ${countryInfo(t.country).name}` : ''}</span>
+        <span className="muted">{range(t.start_date, t.end_date)} · {countOf(t.days, 'giorno', 'giorni')}{t.place ? ` · ${t.place}` : ''}{t.country ? ` · ${countryInfo(t.country).flag} ${countryInfo(t.country).name}` : ''}</span>
       </div>
       {editing && <TripForm initial={t} onSaved={() => { setEditing(false); v.reload(); }} onCancel={() => setEditing(false)} />}
       <section className="card">
