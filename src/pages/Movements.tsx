@@ -5,6 +5,7 @@ import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { onLocalChange } from '../localcopy';
 import { useApi, useStore } from '../store';
+import { isReturning } from '../router';
 import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow } from '../ui';
 import { subscriptionTest, useRecurring } from './Recurring';
 import { addDays, displayCurrency, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod, readStored, countOf } from '../util';
@@ -72,9 +73,17 @@ function movementQuery(search: string, filters: Filters) {
   return params.toString();
 }
 
+/**
+ * Ricerca e righe caricate dell'ultimo elenco aperto, per riprenderli tornando indietro (per esempio dopo aver
+ * eliminato una spesa dal dettaglio): l'elenco si ridisegna da zero e senza queste la posizione salvata non ci sarebbe.
+ */
+let lastList: { key: string; q: string; count: number } | null = null;
+
 export function Movements({ category }: { category?: string }) {
   const store = useStore();
-  const [q, setQ] = useState('');
+  const listKey = category ?? '';
+  const [resume] = useState(() => (isReturning() && lastList?.key === listKey ? lastList : null));
+  const [q, setQ] = useState(resume?.q ?? '');
   const [filters, setFilters] = useState<Filters>(() => (category || location.hash.includes('?') ? hashFilters() : readSaved()));
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Tx[] | null>(null);
@@ -92,6 +101,7 @@ export function Movements({ category }: { category?: string }) {
   const [net, setNet] = useState<Record<string, number>>({});
   const generation = useRef(0);
   const visibleCount = useRef(0);
+  const resumeCount = useRef(Math.max(PAGE, resume?.count ?? 0));
   const query = movementQuery(q.trim(), { ...filters, ...(category ? { category } : {}) });
 
   const load = useCallback(async (offset = 0, count = PAGE) => {
@@ -115,6 +125,7 @@ export function Movements({ category }: { category?: string }) {
         hasMore = r.items.length > batch;
       }
       visibleCount.current = offset + rows.length;
+      lastList = { key: listKey, q: q.trim(), count: visibleCount.current };
       setItems((prev) => offset ? [...(prev ?? []), ...rows] : rows);
       setNet((prev) => offset ? { ...prev, ...totals } : totals);
       if (!offset) setSummary(summary);
@@ -147,7 +158,10 @@ export function Movements({ category }: { category?: string }) {
     setSummary(null);
     setError(null);
     visibleCount.current = 0;
-    const timer = setTimeout(() => { void load(); }, delay);
+    // Tornando indietro si ricaricano le righe che c'erano (anche quelle di «Carica altri»), una volta sola.
+    const count = resumeCount.current;
+    resumeCount.current = PAGE;
+    const timer = setTimeout(() => { void load(0, count); }, delay);
     const unsubscribe = onLocalChange(() => { void load(0, Math.max(PAGE, visibleCount.current)); });
     return () => { clearTimeout(timer); unsubscribe(); ++generation.current; };
   }, [load, delay]);
