@@ -4,6 +4,7 @@
 // Sicurezza tra account: l'import non sovrascrive mai righe esistenti. Se un id del file appartiene
 // già a un altro account, la riga riceve un id nuovo (id~account) e i riferimenti seguono lo stesso cambio.
 import { markReceiptTwins } from './capture';
+import { readPlan } from '../shared/income';
 import { DISPLAY_CURRENCIES } from './catalog';
 import { Hono } from 'hono';
 import { addDismissed } from '../shared/insights';
@@ -86,7 +87,7 @@ backupApi.get('/export', async (c) => {
   if (!cols) bad('Tabella sconosciuta');
   const u = uid(c);
   if (table === 'settings') {
-    const s = await c.env.DB.prepare('SELECT timezone, display_currency, theme, home_layout, home_layout_v, features, dismissed_alerts FROM users WHERE id = ?').bind(u).first<{ timezone: string; display_currency: string; theme: string; home_layout: string | null; home_layout_v: number | null; features: string | null; dismissed_alerts: string | null }>();
+    const s = await c.env.DB.prepare('SELECT timezone, display_currency, theme, home_layout, home_layout_v, features, dismissed_alerts, income_plan FROM users WHERE id = ?').bind(u).first<{ timezone: string; display_currency: string; theme: string; home_layout: string | null; home_layout_v: number | null; features: string | null; dismissed_alerts: string | null; income_plan: string | null }>();
     // Chiavi e scelte dell'AI: nel backup, così passano a un altro account o a un'installazione nuova (scelta del proprietario).
     const ai = await c.env.DB.prepare('SELECT enabled, gemini_key, nanogpt_key, gemini_model, nanogpt_model FROM ai_settings WHERE user_id = ?').bind(u).first();
     return c.json({ rows: [
@@ -95,6 +96,7 @@ backupApi.get('/export', async (c) => {
       { key: 'features', value: s?.features ?? null },
       { key: 'home_layout_v', value: s?.home_layout_v ?? null },
       { key: 'dismissed_alerts', value: s?.dismissed_alerts ?? null },
+      { key: 'income_plan', value: s?.income_plan ?? null },
     ], next: null });
   }
   const after = Number(c.req.query('after')) || 0;
@@ -424,8 +426,14 @@ async function importChunk(c: AppContext): Promise<Response> {
       if (typeof theme === 'string' && ['light', 'aqua1', 'blue', 'navy', 'minimal', 'sakura', 'dark', 'system'].includes(theme)) await db.prepare('UPDATE users SET theme = ? WHERE id = ? AND theme IS NOT ?').bind(theme, u, theme).run();
       // Valore predefinito dichiarato nel file (null): si rimette il predefinito; una chiave assente non tocca niente (caso 90).
       const has = (k: string) => rows.some((r) => r.key === k);
-      for (const k of ['home_layout', 'features', 'dismissed_alerts']) {
+      for (const k of ['home_layout', 'features', 'dismissed_alerts', 'income_plan']) {
         if (has(k) && get(k) === null) await db.prepare(`UPDATE users SET ${k} = NULL WHERE id = ? AND ${k} IS NOT NULL`).bind(u).run();
+      }
+      // Piano della Ripartizione del reddito: solo se leggibile (un piano rovinato lascia quello di adesso).
+      const plan = get('income_plan');
+      if (typeof plan === 'string') {
+        const p = readPlan(plan);
+        if (p) { const v = JSON.stringify(p); await db.prepare('UPDATE users SET income_plan = ? WHERE id = ? AND income_plan IS NOT ?').bind(v, u, v).run(); }
       }
       const home = get('home_layout');
       if (typeof home === 'string') {

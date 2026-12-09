@@ -29,7 +29,8 @@ export const movementAmount = (t: MovementAmount) => maskAmount(formatMovementAm
 /** Carattere più piccolo per gli importi lunghi, così stanno su una riga: base fino a 9 caratteri, poi scende. */
 export const fitSize = (text: string, base: number, min = Math.round(base * 0.6)) => Math.max(min, Math.min(base, Math.round(base * (10 / Math.max(text.length, 10)))));
 
-const MONTHS = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
+export const MONTH_NAMES = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
+const MONTHS = MONTH_NAMES;
 const MONTHS_SHORT = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
 const DAYS = ['dom', 'lun', 'mar', 'mer', 'gio', 'ven', 'sab'];
 
@@ -109,7 +110,8 @@ export function pct(part: number, total: number): number {
 
 // ---- Periodi (Statistiche) ----
 
-export type PeriodKind = 'day' | 'week' | 'month' | 'year' | 'ytd' | 'custom';
+/** `since`: dal primo giorno del mese `from` (YYYY-MM-01) fino a oggi compreso; la fine si sposta da sola ogni giorno. */
+export type PeriodKind = 'day' | 'week' | 'month' | 'year' | 'ytd' | 'since' | 'custom';
 export interface PeriodSpec { kind: PeriodKind; offset: number; from?: string; to?: string }
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
@@ -139,6 +141,9 @@ export function periodOf(spec: PeriodSpec, base = new Date()): Period {
     return { from: `${y}-01-01`, to: `${y + 1}-01-01`, label: o === 0 ? 'Quest’anno' : String(y) };
   }
   if (spec.kind === 'ytd') return { from: `${base.getFullYear()}-01-01`, to: addDays(today, 1), label: 'Da inizio anno' };
+  if (spec.kind === 'since' && spec.from && /^\d{4}-\d{2}-01$/.test(spec.from) && spec.from <= today) {
+    return { from: spec.from, to: addDays(today, 1), label: `Da ${MONTHS[Number(spec.from.slice(5, 7)) - 1]} ${spec.from.slice(0, 4)} a oggi` };
+  }
   const from = spec.from ?? today;
   const last = spec.to ?? today;
   return { from, to: addDays(last, 1), label: `${formatDayShort(from)} – ${formatDayShort(last)} ${last.slice(0, 4)}` };

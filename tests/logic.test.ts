@@ -1171,3 +1171,201 @@ describe('audit Fable medio del 9 dic 2026', () => {
     expect(read('Pembayaran tagihan Rp 3.450.000 ke PLN berhasil')).toEqual(['expense', 3450000, 'IDR', 'PLN']);
   });
 });
+
+describe('ripartizione del reddito (9 dic 2026)', async () => {
+  const { checkPlan, computeIncome, defaultPlan, incomeRange, parsePercent, readPlan, splitTargets, DEFAULT_PCT } = await import('../shared/income');
+  type Row = import('../shared/income').IncomeRow;
+  type Tr = import('../shared/income').TransferRow;
+  const E = 1000; // un euro in millesimi
+  const cats = [
+    { id: 'cat_home~u', parent_id: null, kind: 'expense', nature: 'must' },
+    { id: 'cat_home_rent~u', parent_id: 'cat_home~u', kind: 'expense', nature: 'must' },
+    { id: 'cat_home_internet~u', parent_id: 'cat_home~u', kind: 'expense', nature: 'need' },
+    { id: 'cat_food~u', parent_id: null, kind: 'expense', nature: 'want' },
+    { id: 'cat_food_groceries~u', parent_id: 'cat_food~u', kind: 'expense', nature: 'need' },
+    { id: 'cat_food_restaurant~u', parent_id: 'cat_food~u', kind: 'expense', nature: 'want' },
+    { id: 'cat_transport~u', parent_id: null, kind: 'expense', nature: 'need' },
+    { id: 'cat_shopping~u', parent_id: null, kind: 'expense', nature: 'want' },
+    { id: 'cat_invest~u', parent_id: null, kind: 'expense', nature: null },
+    { id: 'cat_fin_atm~u', parent_id: null, kind: 'expense', nature: null },
+    { id: 'cat_work~u', parent_id: null, kind: 'expense', nature: null },
+    { id: 'cat_income~u', parent_id: null, kind: 'income', nature: null },
+    { id: 'cat_income_salary~u', parent_id: 'cat_income~u', kind: 'income', nature: null },
+    { id: 'cat_income_refund~u', parent_id: 'cat_income~u', kind: 'income', nature: null },
+  ];
+  const accounts = [{ id: 'main', type: 'general' }, { id: 'save', type: 'savings' }, { id: 'broker', type: 'investment' }];
+  const plan = defaultPlan(cats, accounts);
+  const row = (month: string, category_id: string | null, total: number, type = 'expense', extra: Partial<Row> = {}): Row =>
+    ({ month, category_id, account_id: 'main', type, total, count: 1, missing: 0, review: 0, ...extra });
+  const tr = (month: string, account_id: string, other: string | null, amount: number): Tr => ({ month, account_id, other, amount, amount_eur: amount, missing: 0 });
+  const run = (from: string, to: string, today: string, rows: Row[], transfers: Tr[] = [], p = plan) =>
+    computeIncome({ from, to, today, plan: p, saved: false, categories: cats, rows, transfers });
+  const line = (s: { groups: Array<{ id: string }> }, id: string) => s.groups.find((g) => g.id === id) as any;
+
+  // Il caso dell'esempio: 4.000 € di entrate, novembre chiuso.
+  const nov: Row[] = [
+    row('2026-11', 'cat_income_salary~u', 4000 * E, 'income'),
+    row('2026-11', 'cat_home_rent~u', -1100 * E),
+    row('2026-11', 'cat_food_groceries~u', -350 * E),
+    row('2026-11', 'cat_transport~u', -450 * E),
+    row('2026-11', 'cat_food_restaurant~u', -600 * E),
+    row('2026-11', 'cat_shopping~u', -300 * E),
+    row('2026-11', 'cat_invest~u', -500 * E),
+  ];
+  const novTr = [tr('2026-11', 'save', 'main', 300 * E), tr('2026-11', 'main', 'save', -300 * E)];
+
+  it('piano consigliato: quote 25/10/10/25/10/20, figlie che seguono la madre, conti di Wallet già scelti', () => {
+    expect(plan.pct).toEqual(DEFAULT_PCT);
+    expect(plan.cats['cat_home~u']).toBe('home');
+    expect(plan.cats['cat_home_internet~u']).toBeUndefined(); // segue Casa
+    expect(plan.cats['cat_food_groceries~u']).toBe('food');
+    expect(plan.cats['cat_food~u']).toBe('fun');
+    expect(plan.cats['cat_transport~u']).toBe('ess');
+    expect(plan.cats['cat_invest~u']).toBe('inv');
+    expect(plan.cats['cat_fin_atm~u']).toBe('out');
+    expect(plan.cats['cat_work~u']).toBeUndefined();
+    expect(plan.income_off).toEqual(['cat_income_refund~u']);
+    expect(plan.accounts).toEqual({ save: 'save', broker: 'inv' });
+  });
+
+  it('esempio da 4.000 €: margini, sforamenti, consumi, differenza e messo via', () => {
+    const v = run('2026-11-01', '2026-12-01', '2026-12-09', nov, novTr);
+    const s = v.total;
+    expect(s.open).toBe(false);
+    expect(s.partial).toBe(false);
+    expect(s.income).toBe(4000 * E);
+    expect(line(s, 'home')).toMatchObject({ amount: 1100 * E, target: 1000 * E });
+    expect(line(s, 'food')).toMatchObject({ amount: 350 * E, target: 400 * E });
+    expect(line(s, 'ess')).toMatchObject({ amount: 450 * E, target: 400 * E });
+    expect(line(s, 'fun')).toMatchObject({ amount: 900 * E, target: 1000 * E });
+    expect(line(s, 'save')).toMatchObject({ amount: 300 * E, target: 400 * E });
+    expect(line(s, 'inv')).toMatchObject({ amount: 500 * E, target: 800 * E });
+    expect(s.consumption).toBe(2800 * E);
+    expect(s.before).toBe(1200 * E);
+    expect(s.saved).toBe(800 * E);
+    expect(s.unassigned).toBe(400 * E);
+    expect(s.base_ok).toBe(true);
+    expect(v.months).toEqual([]); // un mese solo: niente dettaglio mese per mese
+  });
+
+  it('senza entrate: niente quote né obiettivi, le spese restano visibili', () => {
+    const s = run('2026-11-01', '2026-12-01', '2026-12-09', nov.slice(1)).total;
+    expect(s.base_ok).toBe(false);
+    expect(s.groups.every((g) => g.target === null)).toBe(true);
+    expect(line(s, 'home').amount).toBe(1100 * E);
+  });
+
+  it('spese ed entrate senza cambio: contano 0 ma rendono il periodo provvisorio', () => {
+    const rows = [...nov, row('2026-11', 'cat_transport~u', 0, 'expense', { missing: 1 }), row('2026-11', 'cat_income_salary~u', 0, 'income', { missing: 1, review: 1 })];
+    const s = run('2026-11-01', '2026-12-01', '2026-12-09', rows).total;
+    expect(s.missing).toBe(2);
+    expect(s.review).toBe(1);
+    expect(s.income_missing).toBe(1);
+    expect(line(s, 'ess').missing).toBe(1);
+    expect(s.income).toBe(4000 * E);
+  });
+
+  it('mese in corso: fino a oggi compreso, parziale e aperto; niente date dopo oggi', () => {
+    expect(incomeRange('2026-12-01', '2027-01-01', '2026-12-09')).toEqual({ from: '2026-12-01', to: '2026-12-10', open: true });
+    const v = run('2026-12-01', '2027-01-01', '2026-12-09', [row('2026-12', 'cat_income_salary~u', 1000 * E, 'income')]);
+    expect(v.to).toBe('2026-12-10');
+    expect(v.total).toMatchObject({ open: true, partial: true, income: 1000 * E });
+  });
+
+  it('anno e intervallo a cavallo di dicembre e gennaio: mesi separati, totale uguale alla somma', () => {
+    const rows = [
+      row('2025-12', 'cat_income_salary~u', 3000 * E, 'income'), row('2025-12', 'cat_home_rent~u', -900 * E),
+      row('2026-01', 'cat_income_salary~u', 3100 * E, 'income'), row('2026-01', 'cat_home_rent~u', -950 * E),
+    ];
+    const v = run('2025-12-01', '2026-02-01', '2026-12-09', rows);
+    expect(v.months.map((m) => m.month)).toEqual(['2025-12', '2026-01']);
+    expect(v.total.income).toBe(6100 * E);
+    expect(line(v.total, 'home').amount).toBe(1850 * E);
+    expect(v.months.map((m) => line(m, 'home').target)).toEqual([750 * E, 775 * E]);
+    expect(v.months.every((m) => !m.partial)).toBe(true);
+    // Da metà dicembre: il primo mese è parziale.
+    const half = run('2025-12-15', '2026-02-01', '2026-12-09', rows);
+    expect(half.months[0]).toMatchObject({ from: '2025-12-15', partial: true });
+  });
+
+  it('figlia associata a un altro gruppo: conta una volta sola, nel gruppo della figlia', () => {
+    const p = { ...plan, cats: { ...plan.cats, 'cat_home_internet~u': 'ess' as const } };
+    const s = run('2026-11-01', '2026-12-01', '2026-12-09', [...nov, row('2026-11', 'cat_home_internet~u', -35 * E)], [], p).total;
+    expect(line(s, 'home').amount).toBe(1100 * E);
+    expect(line(s, 'ess').amount).toBe(485 * E);
+    expect(s.consumption).toBe(2835 * E);
+  });
+
+  it('obiettivi al centesimo: righe e subtotali tornano sempre alla base', () => {
+    const pct = { home: 3333, food: 3333, ess: 3334, fun: 0, save: 0, inv: 0 };
+    const t = splitTargets(1000 * E + 10, pct); // 1.000,01 €
+    expect(Object.values(t).reduce((a, b) => a + b, 0)).toBe(1000 * E + 10);
+    expect(Object.values(t).every((x) => x % 10 === 0)).toBe(true);
+    const odd = splitTargets(3333, DEFAULT_PCT); // 3,333 € → 3,33 €
+    expect(Object.values(odd).reduce((a, b) => a + b, 0)).toBe(3330);
+  });
+
+  it('rimborso, entrate escluse, spese divise e giroconti: nessuno conta due volte', () => {
+    const rows = [
+      ...nov,
+      row('2026-11', 'cat_income_refund~u', 50 * E, 'income'), // rimborso: fuori dal reddito
+      row('2026-11', null, 20 * E, 'income'), // entrata senza categoria: fuori
+      row('2026-11', 'cat_shopping~u', 40 * E), // reso registrato nella categoria: riduce gli Sfizi
+      row('2026-11', 'cat_fin_atm~u', -200 * E), // prelievo in categoria: fuori dai consumi
+      row('2026-11', 'cat_work~u', -60 * E), // senza gruppo: da classificare, conta nei consumi
+    ];
+    const s = run('2026-11-01', '2026-12-01', '2026-12-09', rows, [tr('2026-11', 'main', null, -100 * E)]).total;
+    expect(s.income).toBe(4000 * E);
+    expect(s.income_out).toEqual([{ category_id: 'cat_income_refund~u', amount: 50 * E, count: 1 }, { category_id: null, amount: 20 * E, count: 1 }]);
+    expect(line(s, 'fun').amount).toBe(860 * E);
+    expect(s.out.amount).toBe(200 * E);
+    expect(s.unmapped).toMatchObject({ amount: 60 * E, count: 1 });
+    expect(s.consumption).toBe(2820 * E);
+  });
+
+  it('dal risparmio al broker: riclassifica senza contare due volte; prelievi e operazioni nel broker non contano', () => {
+    const transfers = [
+      ...novTr,
+      tr('2026-11', 'broker', 'save', 200 * E), tr('2026-11', 'save', 'broker', -200 * E), // risparmio → broker
+      tr('2026-11', 'save', 'main', -50 * E), tr('2026-11', 'main', 'save', 50 * E), // ripresi 50 dal risparmio
+    ];
+    const rows = [...nov, row('2026-11', 'cat_invest~u', -999 * E, 'expense', { account_id: 'broker' })]; // acquisto ETF dentro il broker
+    const s = run('2026-11-01', '2026-12-01', '2026-12-09', rows, transfers).total;
+    expect(line(s, 'save').amount).toBe(50 * E); // 300 − 200 spostati − 50 ripresi
+    expect(line(s, 'inv').amount).toBe(700 * E); // 500 dalla categoria + 200 dal risparmio
+    expect(s.saved).toBe(750 * E);
+    expect(line(s, 'inv').alloc).toMatchObject({ from_categories: 500 * E, moved_in: 200 * E, transfers_in: 0 });
+    expect(line(s, 'save').alloc).toMatchObject({ transfers_in: 300 * E, moved_out: 200 * E, withdrawn: 50 * E });
+  });
+
+  it('Risparmio liquido senza conto né categoria: «Da configurare», non zero', () => {
+    const p = defaultPlan(cats, [{ id: 'main', type: 'general' }]);
+    const s = run('2026-11-01', '2026-12-01', '2026-12-09', nov, [], p).total;
+    expect(line(s, 'save').alloc.configured).toBe(false);
+    expect(line(s, 'inv').alloc.configured).toBe(true);
+  });
+
+  it('percentuali scritte a mano e piano salvato', () => {
+    expect(parsePercent('12,5')).toBe(1250);
+    expect(parsePercent(' 25 % ')).toBe(2500);
+    expect(parsePercent('0')).toBe(0);
+    expect(parsePercent('100')).toBe(10000);
+    expect(parsePercent('100,01')).toBe('Al massimo 100%');
+    expect(typeof parsePercent('-5')).toBe('string');
+    expect(typeof parsePercent('12,555')).toBe('string');
+    expect(typeof parsePercent('abc')).toBe('string');
+    expect(checkPlan({ pct: { ...DEFAULT_PCT, home: 2250 } })).toBe('Il totale è 97,5%: deve fare esattamente 100%');
+    expect(checkPlan({ pct: { ...DEFAULT_PCT, home: 25.5 } })).toBe('Ogni quota va da 0 a 100%');
+    expect(checkPlan({ pct: DEFAULT_PCT, cats: { x: 'nowhere' } })).toBe('Associazioni non valide');
+    expect(readPlan('{rotto')).toBeNull();
+    expect(readPlan(JSON.stringify({ ...plan, updated_at: '2026-12-02T10:00:00Z' }))).toMatchObject({ pct: DEFAULT_PCT, updated_at: '2026-12-02T10:00:00Z' });
+  });
+
+  it('«Calcolato con il piano attuale» per i periodi iniziati prima dell’ultima modifica', () => {
+    const saved = { ...plan, updated_at: '2026-12-02T10:00:00Z' };
+    expect(computeIncome({ from: '2026-11-01', to: '2026-12-01', today: '2026-12-09', plan: saved, saved: true, categories: cats, rows: [], transfers: [] }).plan_newer).toBe(true);
+    expect(computeIncome({ from: '2026-12-03', to: '2026-12-10', today: '2026-12-09', plan: saved, saved: true, categories: cats, rows: [], transfers: [] }).plan_newer).toBe(false);
+    expect(run('2026-12-01', '2027-01-01', '2026-12-09', []).plan_newer).toBe(false);
+    expect(run('2026-11-01', '2026-12-01', '2026-12-09', []).plan_newer).toBe(true);
+  });
+});

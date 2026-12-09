@@ -3,6 +3,7 @@
 import { clearLocal, confirmedIdFor, localGet, onSyncStatus, optimistic, sync, touched } from './localcopy';
 import type { Change } from './optimistic';
 import type { CardFx } from '../shared/cardfx';
+import type { IncomePlan } from '../shared/income';
 
 export class ApiError extends Error {
   /** `write`: era una modifica (non una lettura). */
@@ -203,7 +204,7 @@ export interface Account { id: string; name: string; type: string; currency: str
 export interface Category { id: string; name: string; parent_id: string | null; kind: 'expense' | 'income'; nature: string | null; color: string | null; icon: string | null }
 export interface Label { id: string; name: string }
 export type Theme = 'light' | 'aqua1' | 'blue' | 'navy' | 'minimal' | 'sakura' | 'dark' | 'system';
-export interface Settings { timezone: string; recovery_created_at: string | null; display_currency: string; theme: Theme; home_layout: string[] | null; home_layout_v?: number | null; features?: Record<string, boolean>; dismissed_alerts?: string[] }
+export interface Settings { timezone: string; recovery_created_at: string | null; display_currency: string; theme: Theme; home_layout: string[] | null; home_layout_v?: number | null; features?: Record<string, boolean>; dismissed_alerts?: string[]; income_plan?: IncomePlan | null }
 export type HomeAppearance = Partial<Pick<Settings, 'theme' | 'home_layout'>>;
 export interface Bootstrap {
   accounts: Account[]; categories: Category[]; labels: Label[]; review_count: number; settings: Settings; account: { email: string | null };
