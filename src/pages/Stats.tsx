@@ -9,7 +9,7 @@ import { go } from '../router';
 import { shiftDay } from '../../shared/time';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar, TxRow } from '../ui';
-import { bucketize, displayCurrency, eur, formatMoney, localDay, NATURE_LABEL, pct, periodOf } from '../util';
+import { bucketize, displayCurrency, eur, formatMoney, formatPercent, localDay, NATURE_LABEL, pct, periodOf } from '../util';
 
 const NATURE_COLOR: Record<string, string> = { must: '#D9483B', need: '#F09A2E', want: '#2BB673', none: '#A9B6C7' };
 const GREY = '#A9B6C7';
@@ -485,7 +485,7 @@ function FeesCard({ from, to }: { from: string; to: string }) {
           <span>{c.card || <span className="muted">Senza carta</span>}</span>
           <span className="stack" style={{ gap: 2, alignItems: 'flex-end' }}>
             {c.fees > 0 && <span className="num money">{eur(c.fees)} <span className="muted" style={{ fontSize: 13 }}>{c.fees_n === 1 ? 'commissione' : `${c.fees_n} commissioni`}</span></span>}
-            {c.fx > 0 && <span className="num money">{eur(c.fx)} <span className="muted" style={{ fontSize: 13 }}>cambio ({(c.fx_pct ?? 0).toLocaleString('it-IT', { maximumFractionDigits: 2 })}%)</span></span>}
+            {c.fx > 0 && <span className="num money">{eur(c.fx)} <span className="muted" style={{ fontSize: 13 }}>cambio ({formatPercent(c.fx_pct ?? 0)}%)</span></span>}
             {c.cash > 0 && <span className="num money muted" style={{ fontSize: 13 }}>{c.cash_n === 1 ? '1 prelievo' : `${c.cash_n} prelievi`} · {eur(c.cash)}</span>}
           </span>
         </div>

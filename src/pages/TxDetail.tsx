@@ -13,7 +13,7 @@ import { parseTypedAmount } from '../../shared/money';
 import { detailForm } from '../txForm';
 import { movedOccurredAt } from '../../shared/time';
 import { COUNTRY_CHOICES, countryInfo, type PlaceHow } from '../../shared/countries';
-import { eur, fitSize, formatMoney, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL } from '../util';
+import { eur, fitSize, formatMoney, formatPercent, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL } from '../util';
 
 export function TxDetail({ id }: { id: string }) {
   const store = useStore();
@@ -396,14 +396,14 @@ function FxCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   const known = fx && fx.markup_bp != null;
   const same = known && fx!.currency === t.currency;
   const isSample = known && fx!.sample_tx_id === t.id;
-  const pct = known ? (fx!.markup_bp! / 100).toLocaleString('it-IT', { maximumFractionDigits: 2 }) : '';
+  const pct = known ? formatPercent(fx!.markup_bp! / 100) : '';
   const send = async () => {
     setErr(null);
     const v = parseTypedAmount(charged, currency);
     if (!v) { setErr("Scrivi l'importo addebitato"); return; }
     try {
       const r = await api<{ markup_bp: number }>('/cards/calibrate', { method: 'POST', json: { tx_id: t.id, charged: v, currency } });
-      store.toast(`${t.card}: ricarico sul cambio ${(r.markup_bp / 100).toLocaleString('it-IT', { maximumFractionDigits: 2 })}%`);
+      store.toast(`${t.card}: ricarico sul cambio ${formatPercent(r.markup_bp / 100)}%`);
       setOpen(false);
       onSaved();
     } catch (e) { setErr((e as Error).message); }

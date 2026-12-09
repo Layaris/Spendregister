@@ -5,7 +5,7 @@ import { api } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar, type CardInfo } from '../ui';
-import { eur, localDay } from '../util';
+import { eur, formatPercent, localDay } from '../util';
 
 export function Cards() {
   const store = useStore();
@@ -59,7 +59,7 @@ export function Cards() {
                   <div className="stack" style={{ gap: 8, padding: '4px 16px 16px 60px' }}>
                     <span className="muted" style={{ fontSize: 13 }}>
                       {c.fx?.markup_bp != null
-                        ? <>Ricarico sul cambio: <b style={{ color: 'var(--ink)' }}>{(c.fx.markup_bp / 100).toLocaleString('it-IT', { maximumFractionDigits: 2 })}%</b> (carta in {c.fx.currency}). {c.fx.sample_tx_id && <a href={`#/m/${c.fx.sample_tx_id}`}>Spesa usata per il calcolo</a>}</>
+                        ? <>Ricarico sul cambio: <b style={{ color: 'var(--ink)' }}>{formatPercent(c.fx.markup_bp / 100)}%</b> (carta in {c.fx.currency}). {c.fx.sample_tx_id && <a href={`#/m/${c.fx.sample_tx_id}`}>Spesa usata per il calcolo</a>}</>
                         : <>Costo del cambio: apri una spesa in un'altra valuta pagata con {c.name} e scrivi quanto ha addebitato la carta.</>}
                     </span>
                     <div className="row" style={{ gap: 6 }}>

@@ -86,6 +86,9 @@ export const NATURE_LABEL: Record<string, string> = { must: 'Devo', need: 'Ho bi
 // Tutte quelle scelte per i totali ci sono anche per spese e conti (caso 147: lo yuan mancava).
 export const CURRENCIES = ['EUR', 'IDR', 'USD', 'SGD', 'MYR', 'THB', 'VND', 'PHP', 'CNY', 'AED', 'HKD', 'KRW', 'INR', 'AUD', 'NZD', 'GBP', 'JPY', 'CHF', 'CAD', 'KHR', 'LAK', 'MMK', 'TWD', 'KWD'];
 
+/** Percentuale scritta all'italiana, al massimo due decimali («1,75»): ricarico sul cambio delle carte. */
+export const formatPercent = (value: number): string => value.toLocaleString('it-IT', { maximumFractionDigits: 2 });
+
 export function pct(part: number, total: number): number {
   return total > 0 ? Math.round((part / total) * 100) : 0;
 }
