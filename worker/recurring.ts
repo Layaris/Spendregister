@@ -7,7 +7,7 @@ import { stringList } from '../shared/text';
 import { mergeMerchants } from './merchants';
 import { civilToday, daysBetween, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
 import { bad, body, HttpError, newId, notFound, nowIso, optText, uid, type AppEnv, type Env } from './lib';
-import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, reasonList, SOLVED_BY_CATEGORY, splitStatements, type TxRow } from './transactions';
+import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, liveTx, reasonList, SOLVED_BY_CATEGORY, splitStatements } from './transactions';
 import { isCurrencyCode, roundMilli } from '../shared/money';
 
 /**
@@ -447,7 +447,7 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
   ];
   let splitDone = false;
   if (split.length >= 2) {
-    const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(t.id, userId).first<TxRow>();
+    const row = await liveTx(db, userId, t.id);
     const total = split.reduce((a, p) => a + Math.abs(p.amount), 0);
     if (row && total > 0) {
       const abs = Math.abs(row.amount);

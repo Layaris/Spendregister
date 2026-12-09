@@ -361,6 +361,10 @@ export function ruleInputFromTx(t: TxRow, text: string | null = null, app: strin
   };
 }
 
+/** Un movimento dell'account, non eliminato. */
+export const liveTx = (db: D1Database, userId: string, id: string) =>
+  db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, userId).first<TxRow>();
+
 export const transactionsApi = new Hono<AppEnv>();
 
 transactionsApi.get('/', async (c) => {
@@ -454,7 +458,7 @@ transactionsApi.get('/:id', async (c) => {
   const held = /^attesa-(.+)$/.exec(c.req.param('id'));
   const row = held
     ? await c.env.DB.prepare('SELECT * FROM transactions WHERE user_id = ? AND external_id = ? AND deleted_at IS NULL').bind(uid(c), `app:${held[1]}`).first<TxRow>()
-    : await c.env.DB.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(c.req.param('id'), uid(c)).first<TxRow>();
+    : await liveTx(c.env.DB, uid(c), c.req.param('id'));
   if (!row) notFound();
   const [tx] = await withLabels(c.env.DB, [row]);
   const capture = row.capture_id
@@ -660,7 +664,7 @@ transactionsApi.put('/:id', async (c) => {
   const asked = c.req.param('id');
   const held = /^attesa-(.+)$/.exec(asked);
   const id = held ? (await db.prepare('SELECT id FROM transactions WHERE user_id = ? AND external_id = ? AND deleted_at IS NULL').bind(userId, `app:${held[1]}`).first<{ id: string }>())?.id ?? asked : asked;
-  const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, userId).first<TxRow>();
+  const row = await liveTx(db, userId, id);
   if (!row) notFound();
   const b = await body<TxInput>(c);
   checkInput(b);
@@ -952,7 +956,7 @@ transactionsApi.post('/:id/split', async (c) => {
   const id = c.req.param('id');
   const userId = uid(c);
   const b = await body<{ parts?: Array<{ amount?: number | string; category_id?: string | null }> }>(c);
-  const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, userId).first<TxRow>();
+  const row = await liveTx(db, userId, id);
   if (!row) notFound();
   const parts = b.parts ?? [];
   if (!Array.isArray(parts) || parts.some((p) => !p || typeof p !== 'object')) bad('Parti non valide');
@@ -1101,7 +1105,7 @@ transactionsApi.post('/:id/confirm', async (c) => {
   const u = uid(c);
   const b = await body<{ category_id?: string | null }>(c).catch(() => ({} as { category_id?: string | null }));
   b.category_id = optText(b.category_id, 120, 'Categoria');
-  const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, u).first<TxRow>();
+  const row = await liveTx(db, u, id);
   if (!row) notFound();
   await checkOwned(db, 'categories', b.category_id, u);
   const category = b.category_id ?? row.category_id;
@@ -1169,7 +1173,7 @@ transactionsApi.post('/:id/not-duplicate', async (c) => {
   const id = c.req.param('id');
   const db = c.env.DB;
   const u = uid(c);
-  const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, u).first<TxRow>();
+  const row = await liveTx(db, u, id);
   if (!row) notFound();
   const reasons = reasonList(row.review_reason).filter((r) => r !== DUPLICATE && !r.startsWith('Il movimento di cui'));
   if (fxMissing(row) && !reasons.some((r) => r.startsWith(FX_MISSING))) reasons.push(FX_MISSING);
