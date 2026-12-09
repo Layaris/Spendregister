@@ -224,3 +224,13 @@ export function ErrorBox({ error }: { error: string | null }) {
 export function Loading({ error }: { error?: string | null }) {
   return error ? <ErrorBox error={error} /> : <div className="empty">Caricamento…</div>;
 }
+
+/** Interruttore acceso/spento (regole, funzioni, notifiche). */
+export function Toggle({ on, onChange, label }: { on: boolean; onChange: () => void; label: string }) {
+  return (
+    <button role="switch" aria-checked={on} aria-label={label} onClick={onChange}
+      style={{ width: 51, height: 31, borderRadius: 16, border: 0, position: 'relative', flexShrink: 0, cursor: 'pointer', background: on ? 'var(--accent)' : 'var(--line)' }}>
+      <span style={{ position: 'absolute', top: 2, left: on ? 22 : 2, width: 27, height: 27, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,.2)', transition: 'left .15s' }} />
+    </button>
+  );
+}

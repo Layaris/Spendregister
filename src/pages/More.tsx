@@ -8,7 +8,7 @@ import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
-import { ErrorBox, Loading } from '../ui';
+import { ErrorBox, Loading, Toggle } from '../ui';
 import { CURRENCIES, displayCurrency, formatMoney, localDay, relativeTime } from '../util';
 
 const DISPLAY_CURRENCIES: Array<[string, string]> = [
@@ -437,10 +437,7 @@ function FeatureRows({ items }: { items: Array<[string, string, string]> }) {
       {items.map(([k, title, text]) => (
         <div key={k} className="lrow" style={{ cursor: 'default' }}>
           <span className="grow stack" style={{ gap: 0, minWidth: 0 }}><span style={{ fontWeight: 600 }}>{title}</span><span className="muted" style={{ fontSize: 13 }}>{text}</span></span>
-          <button role="switch" aria-checked={!!on[k]} aria-label={`${on[k] ? 'Spegni' : 'Accendi'} ${title}`} onClick={() => toggle(k)}
-            style={{ width: 51, height: 31, borderRadius: 16, border: 0, position: 'relative', flexShrink: 0, cursor: 'pointer', background: on[k] ? 'var(--accent)' : 'var(--line)' }}>
-            <span style={{ position: 'absolute', top: 2, left: on[k] ? 22 : 2, width: 27, height: 27, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,.2)', transition: 'left .15s' }} />
-          </button>
+          <Toggle on={!!on[k]} onChange={() => toggle(k)} label={`${on[k] ? 'Spegni' : 'Accendi'} ${title}`} />
         </div>
       ))}
     </div>
