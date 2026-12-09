@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { api } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
-import { ErrorBox, Loading, TopBar, type CardInfo } from '../ui';
+import { ErrorBox, Loading, RowIcon, TopBar, type CardInfo } from '../ui';
 import { eur, formatPercent, localDay } from '../util';
 
 export function Cards() {
@@ -47,7 +47,7 @@ export function Cards() {
             {data.items.map((c) => (
               <div key={c.name}>
                 <button className="lrow" onClick={() => { setOpen(open === c.name ? null : c.name); setName(c.name); setConfirm(null); }} aria-expanded={open === c.name}>
-                  <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="card" size={18} /></span>
+                  <RowIcon name="card" />
                   <span className="grow stack" style={{ gap: 0, minWidth: 0 }}>
                     <span style={{ fontWeight: 600 }}>{c.name}</span>
                     <span className="muted" style={{ fontSize: 13 }}>{c.count} {c.count === 1 ? 'spesa' : 'spese'}{c.sources.length ? ` · da “${c.sources.join('”, “')}”` : ''}</span>

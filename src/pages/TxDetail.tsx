@@ -8,7 +8,7 @@ import { confirmTx, deleteTx, editTx } from '../optimistic';
 import { back } from '../router';
 import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
-import { CategoryIcon, CategorySelect, CategorySheet, ErrorBox, Loading, TopBar, type CardInfo } from '../ui';
+import { CategoryIcon, CategorySelect, CategorySheet, ErrorBox, Loading, RowIcon, TopBar, type CardInfo } from '../ui';
 import { parseTypedAmount } from '../../shared/money';
 import { detailForm } from '../txForm';
 import { movedOccurredAt } from '../../shared/time';
@@ -413,7 +413,7 @@ function FxCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
     return (
       <div className="list">
         <button className="lrow" onClick={() => setOpen(true)}>
-          <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="card" size={18} /></span>
+          <RowIcon name="card" />
           <span className="grow stack" style={{ gap: 0, textAlign: 'left', minWidth: 0 }}>
             <span style={{ fontWeight: 600 }}>Costo del cambio di {t.card}</span>
             <span className="muted" style={{ fontSize: 13 }}>Scrivi quanto ha addebitato la carta nella sua valuta</span>
@@ -537,7 +537,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
     return (
       <div className="list">
         <button className="lrow" onClick={start}>
-          <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="inout" size={18} /></span>
+          <RowIcon name="inout" />
           <span className="grow stack" style={{ gap: 0, textAlign: 'left', minWidth: 0 }}>
             <span style={{ fontWeight: 600 }}>Dividi in più categorie</span>
             <span className="muted" style={{ fontSize: 13 }}>Es. supermercato: una parte cibo, una parte casa</span>

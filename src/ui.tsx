@@ -195,7 +195,7 @@ export function CardSheet({ value, onPick, onClose, extra }: { value: string | n
         <div className="list" style={{ overflowY: 'auto', flexShrink: 1 }}>
           {data?.items.map((c) => (
             <button key={c.name} className="lrow" onClick={() => onPick(c.name)}>
-              <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="card" size={18} /></span>
+              <RowIcon name="card" />
               <span className="grow" style={{ fontWeight: 600 }}>{c.name}</span>
               {value === c.name ? <Icon name="check" size={20} /> : <span className="muted" style={{ fontSize: 13 }}>{c.count} spese</span>}
             </button>
@@ -234,4 +234,9 @@ export function Toggle({ on, onChange, label }: { on: boolean; onChange: () => v
       <span style={{ position: 'absolute', top: 2, left: on ? 22 : 2, width: 27, height: 27, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,.2)', transition: 'left .15s' }} />
     </button>
   );
+}
+
+/** Icona nel riquadro colorato all'inizio di una riga d'elenco. */
+export function RowIcon({ name }: { name: string }) {
+  return <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name={name} size={18} /></span>;
 }

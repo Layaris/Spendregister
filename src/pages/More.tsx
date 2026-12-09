@@ -8,7 +8,7 @@ import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
-import { ErrorBox, Loading, Toggle } from '../ui';
+import { ErrorBox, Loading, RowIcon, Toggle } from '../ui';
 import { CURRENCIES, displayCurrency, formatMoney, localDay, relativeTime } from '../util';
 
 const DISPLAY_CURRENCIES: Array<[string, string]> = [
@@ -188,7 +188,7 @@ function Accounts() {
         {store.accounts.map((a) => (
           <div key={a.id}>
             <button className="lrow" onClick={() => toggle(a.id)} aria-expanded={open === a.id}>
-              <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="wallet" size={18} /></span>
+              <RowIcon name="wallet" />
               <span className="lrow-label">{a.name} <span className="muted" style={{ fontSize: 14 }}>· {a.currency}</span></span>
               <span className="lrow-value set num money" style={{ fontWeight: 600 }}>{formatMoney(a.balance, a.currency)}</span>
               <Icon name={open === a.id ? 'down' : 'next'} size={18} />

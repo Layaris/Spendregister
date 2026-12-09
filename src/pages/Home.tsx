@@ -8,7 +8,7 @@ import { useApi, useStore } from '../store';
 import { outboxOwner } from '../outbox';
 import { confirmTx } from '../optimistic';
 import { ThemePicker } from '../ThemePicker';
-import { CategoryIcon, TxRow } from '../ui';
+import { CategoryIcon, RowIcon, TxRow } from '../ui';
 import { eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, movementAmount, readStored } from '../util';
 import { BudgetBar, budgetTone, type BudgetView } from './Budget';
 import { SuggestionCard, useRecurring } from './Recurring';
@@ -237,7 +237,7 @@ export function Home() {
       </a>
     ) : null) : !budget.data.total ? (
       <a href="#/budget" className="card" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: '14px 16px', textDecoration: 'none', color: 'inherit' }}>
-        <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name="wallet" size={18} /></span>
+        <RowIcon name="wallet" />
         <span className="grow stack" style={{ gap: 2 }}><b>Imposta un budget mensile</b><span className="muted" style={{ fontSize: 13 }}>Un tetto per il mese e, se vuoi, per alcune categorie</span></span>
         <Icon name="next" size={18} />
       </a>
