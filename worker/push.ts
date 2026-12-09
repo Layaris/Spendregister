@@ -12,7 +12,7 @@ import { defaultAccountId } from './transactions';
 import { DEFAULT_TIMEZONE, shiftDay, zonedIso } from '../shared/time';
 import { budgetView } from './budgets';
 import { getEurRate } from './fx';
-import { bad, body, getTimeZone, newId, nowIso, parseJson, uid, type AppEnv, type Env } from './lib';
+import { bad, body, getTimeZone, isoInDays, newId, nowIso, parseJson, uid, type AppEnv, type Env } from './lib';
 import { FEATURE_DEFAULTS } from './auth';
 
 const enc = new TextEncoder();
@@ -166,7 +166,7 @@ export async function dailyPush(env: Env): Promise<void> {
   // Gli avvisi «una volta sola» che restano veri a lungo (budget annuale superato, telefono fermo) tengono la loro chiave
   // più di un anno: tolta dopo 30 giorni l'avviso tornava ogni mese (audit Fable del 9 dic).
   await db.prepare(`DELETE FROM notify_queue WHERE created_at < ?1 AND (created_at < ?2 OR NOT (kind = 'capture_silent' OR instr(dedupe, ':anno:') > 0))`)
-    .bind(new Date(Date.now() - 30 * 86400_000).toISOString(), new Date(Date.now() - 400 * 86400_000).toISOString()).run();
+    .bind(isoInDays(-30), isoInDays(-400)).run();
 }
 
 export const pushApi = new Hono<AppEnv>();
@@ -238,7 +238,7 @@ pushPublicApi.post('/pending', async (c) => {
   const db = c.env.DB;
   const sub = await db.prepare('SELECT id, user_id, last_ok_at FROM push_subscriptions WHERE endpoint = ?').bind(sameEndpoint(b.endpoint)).first<{ id: string; user_id: string; last_ok_at: string | null }>();
   if (!sub) return c.json({ items: [] });
-  const since = sub.last_ok_at ?? new Date(Date.now() - 86400_000).toISOString();
+  const since = sub.last_ok_at ?? isoInDays(-1);
   const { results } = await db.prepare('SELECT id, title, body, url, created_at FROM notify_queue WHERE user_id = ? AND created_at > ? ORDER BY created_at LIMIT 5')
     .bind(sub.user_id, since).all<{ id: string; title: string; body: string; url: string; created_at: string }>();
   const last = results.at(-1)?.created_at ?? null;

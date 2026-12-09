@@ -47,6 +47,12 @@ export async function requestDay(c: AppContext): Promise<string> {
 
 export const nowIso = (): string => new Date().toISOString();
 
+/** L'istante fra `days` giorni (prima di adesso se negativo), in ISO: scadenze e soglie delle pulizie. */
+export const isoInDays = (days: number): string => new Date(Date.now() + days * 86400_000).toISOString();
+
+/** I segnaposto «?,?,?» per un elenco in `IN (…)`. */
+export const placeholders = (list: readonly unknown[]): string => list.map(() => '?').join(',');
+
 export function newId(prefix = ''): string {
   const bytes = crypto.getRandomValues(new Uint8Array(12));
   const s = [...bytes].map((b) => b.toString(36).padStart(2, '0')).join('').slice(0, 16);

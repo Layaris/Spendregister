@@ -11,7 +11,7 @@ import { accountInfo } from './auth';
 import { budgetView } from './budgets';
 import { accountBalance } from './catalog';
 import { getEurRate } from './fx';
-import { bad, body, groupsOf, HttpError, uid, type AppEnv } from './lib';
+import { bad, body, groupsOf, HttpError, placeholders, uid, type AppEnv } from './lib';
 
 export const assistantApi = new Hono<AppEnv>();
 
@@ -54,7 +54,7 @@ async function contextFor(db: D1Database, u: string, today: string, display: str
   const names = new Map<string, string>();
   const ids = budget.categories.map((b) => b.category_id);
   for (const part of groupsOf(ids)) {
-    const { results } = await db.prepare(`SELECT id, name FROM categories WHERE user_id = ? AND id IN (${part.map(() => '?').join(',')})`).bind(u, ...part).all<{ id: string; name: string }>();
+    const { results } = await db.prepare(`SELECT id, name FROM categories WHERE user_id = ? AND id IN (${placeholders(part)})`).bind(u, ...part).all<{ id: string; name: string }>();
     for (const r of results) names.set(r.id, r.name);
   }
   return {

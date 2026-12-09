@@ -13,7 +13,7 @@ import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type 
 import { getEurRate } from './fx';
 import { civilToday, DEFAULT_TIMEZONE, isDay, isInstant, normalizePostedAt } from '../shared/time';
 import { fxFeeEstimate, learnSource, type CardFx } from './cards';
-import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
+import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, placeholders, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
 import { seedCategory } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
@@ -341,7 +341,7 @@ async function withLabels(db: D1Database, rows: TxRow[]) {
   const ids = rows.map((r) => r.id);
   // D1 accetta al massimo 100 valori per richiesta: a gruppi di 90.
   const results = (await Promise.all(groupsOf(ids).map((part) => db
-    .prepare(`SELECT tl.transaction_id, l.name FROM transaction_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.transaction_id IN (${part.map(() => '?').join(',')})`)
+    .prepare(`SELECT tl.transaction_id, l.name FROM transaction_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.transaction_id IN (${placeholders(part)})`)
     .bind(...part)
     .all<{ transaction_id: string; name: string }>()))).flatMap((r) => r.results);
   const map = new Map<string, string[]>();
@@ -465,7 +465,7 @@ transactionsApi.get('/:id', async (c) => {
     ? await c.env.DB.prepare('SELECT id, app, title, text, received_at, posted_at, detail, device_id FROM captures WHERE id = ? AND user_id = ?').bind(row.capture_id, uid(c)).first()
     : null;
   const ruleNames = tx.rule_ids.length
-    ? (await c.env.DB.prepare(`SELECT id, name FROM rules WHERE user_id = ? AND id IN (${tx.rule_ids.map(() => '?').join(',')})`).bind(uid(c), ...tx.rule_ids).all()).results
+    ? (await c.env.DB.prepare(`SELECT id, name FROM rules WHERE user_id = ? AND id IN (${placeholders(tx.rule_ids)})`).bind(uid(c), ...tx.rule_ids).all()).results
     : [];
   const fx = row.card ? await c.env.DB.prepare('SELECT card, currency, markup_bp, sample_tx_id, sample_charged, updated_at FROM card_settings WHERE user_id = ? AND card = ?').bind(uid(c), row.card).first<CardFx>() : null;
   // Parti di una spesa divisa: le altre righe dello stesso gruppo.
@@ -1050,7 +1050,7 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   // Parti in giorni diversi: riunirle sposterebbe una spesa in un altro mese (caso 171).
   if (new Set(parts.map((p) => p.occurred_at.slice(0, 10))).size > 1) bad('Le parti hanno date diverse: riportale allo stesso giorno prima di riunirle');
   // Parti messe in viaggi diversi (o una sì e una no): riunirle cambierebbe la spesa del viaggio (caso 220).
-  const trips = (await db.prepare(`SELECT transaction_id, group_concat(trip_id || ':' || mode) AS t FROM (SELECT * FROM trip_items WHERE user_id = ? AND transaction_id IN (${parts.map(() => '?').join(',')}) ORDER BY trip_id) GROUP BY transaction_id`)
+  const trips = (await db.prepare(`SELECT transaction_id, group_concat(trip_id || ':' || mode) AS t FROM (SELECT * FROM trip_items WHERE user_id = ? AND transaction_id IN (${placeholders(parts)}) ORDER BY trip_id) GROUP BY transaction_id`)
     .bind(userId, ...parts.map((p) => p.id)).all<{ transaction_id: string; t: string }>()).results;
   const tripOf = new Map(trips.map((r) => [r.transaction_id, r.t]));
   if (new Set(parts.map((p) => tripOf.get(p.id) ?? '')).size > 1) bad('Le parti sono in viaggi diversi: mettile nello stesso viaggio (o toglile) prima di riunirle');
@@ -1084,7 +1084,7 @@ transactionsApi.post('/:id/unsplit', async (c) => {
     ]),
     // L'addebito della carta scritto su una parte valeva per quella parte: sulla spesa riunita (o su una parte tolta) non è
     // più un campione valido, come quando si cambia l'importo (caso 347). Il ricarico stimato resta.
-    db.prepare(`UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id IN (${parts.map(() => '?').join(',')})`).bind(userId, ...parts.map((p) => p.id)),
+    db.prepare(`UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id IN (${placeholders(parts)})`).bind(userId, ...parts.map((p) => p.id)),
   ];
   try {
     await db.batch(stmts);
@@ -1206,7 +1206,7 @@ transactionsApi.post('/confirm-ready', async (c) => {
   let confirmed = 0;
   if (ids) {
     for (const part of groupsOf(ids)) {
-      confirmed += (await c.env.DB.prepare(`${base} AND id IN (${part.map(() => '?').join(',')}) RETURNING 1`).bind(nowIso(), uid(c), ...part).all()).results.length;
+      confirmed += (await c.env.DB.prepare(`${base} AND id IN (${placeholders(part)}) RETURNING 1`).bind(nowIso(), uid(c), ...part).all()).results.length;
     }
   } else confirmed = (await c.env.DB.prepare(`${base} RETURNING 1`).bind(nowIso(), uid(c)).all()).results.length;
   return c.json({ confirmed });

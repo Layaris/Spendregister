@@ -3,7 +3,7 @@
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import type { MiddlewareHandler } from 'hono';
 import { sha256Hex } from '../shared/dedupe';
-import { HttpError, newId, nowIso, parseJson, randomToken, runBatch, type AppContext, type AppEnv } from './lib';
+import { HttpError, isoInDays, newId, nowIso, parseJson, randomToken, runBatch, type AppContext, type AppEnv } from './lib';
 import { adoptGuest, aiCopy, deleteUserStatements, pushMove, hasData, localData, type LocalData, type LoginChoice, type RegisterChoice } from './guest';
 import { seedUser } from './seed';
 import { DEFAULT_TIMEZONE } from '../shared/time';
@@ -105,7 +105,7 @@ async function recordFailure(c: AppContext, email: string | null) {
 
 async function startSession(c: AppContext, userId: string) {
   const token = randomToken(32);
-  const expires = new Date(Date.now() + DAYS * 86400_000).toISOString();
+  const expires = isoInDays(DAYS);
   await c.env.DB.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
     .bind(await sha256Hex(token), userId, nowIso(), expires).run();
   setCookie(c, COOKIE, token, { httpOnly: true, secure: true, sameSite: 'Lax', path: '/', maxAge: DAYS * 86400 });
@@ -137,8 +137,8 @@ export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (!row || row.expires_at < nowIso()) return c.json({ error: 'Sessione scaduta' }, 401);
   c.set('userId', row.user_id);
   // Rinnovo al massimo una volta a settimana: chi usa l'app non resta mai fuori.
-  if (row.expires_at < new Date(Date.now() + (DAYS - 7) * 86400_000).toISOString()) {
-    await c.env.DB.prepare('UPDATE sessions SET expires_at = ? WHERE id = ?').bind(new Date(Date.now() + DAYS * 86400_000).toISOString(), id).run();
+  if (row.expires_at < isoInDays(DAYS - 7)) {
+    await c.env.DB.prepare('UPDATE sessions SET expires_at = ? WHERE id = ?').bind(isoInDays(DAYS), id).run();
     setCookie(c, COOKIE, getCookie(c, COOKIE)!, { httpOnly: true, secure: true, sameSite: 'Lax', path: '/', maxAge: DAYS * 86400 });
   }
   await next();

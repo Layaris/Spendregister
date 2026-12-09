@@ -12,7 +12,7 @@ import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
 import { isCurrencyCode } from '../shared/money';
 import { stringList } from '../shared/text';
-import { bad, body, groupsOf, intBetween, nowIso, parseJson, runBatchCount, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { bad, body, groupsOf, intBetween, placeholders, nowIso, parseJson, runBatchCount, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
@@ -174,13 +174,13 @@ async function foreignIds(db: D1Database, table: Owned, ids: unknown[], userId: 
   const out = new Set<string>();
   for (const part of groupsOf(list)) {
     const { results } = await db
-      .prepare(`SELECT id FROM ${table} WHERE user_id <> ? AND id IN (${part.map(() => '?').join(',')})`)
+      .prepare(`SELECT id FROM ${table} WHERE user_id <> ? AND id IN (${placeholders(part)})`)
       .bind(userId, ...part)
       .all<{ id: string }>();
     for (const r of results) out.add(r.id);
     // Già tradotto in un'importazione precedente (id~account): si continua a usare quello, anche se l'account d'origine
     // ha poi tolto la riga e l'id originale è libero (caso 199: la stessa rettifica entrava due volte).
-    const own = await db.prepare(`SELECT id FROM ${table} WHERE user_id = ? AND id IN (${part.map(() => '?').join(',')})`)
+    const own = await db.prepare(`SELECT id FROM ${table} WHERE user_id = ? AND id IN (${placeholders(part)})`)
       .bind(userId, ...part.map((x) => `${x}~${userId}`)).all<{ id: string }>();
     for (const r of own.results) out.add(r.id.slice(0, -(`~${userId}`).length));
   }
@@ -253,7 +253,7 @@ async function upsertAll(env: Env, db: D1Database, table: string, cols: string[]
   const keys = [...new Set(rows.map((r) => r[keyCol]).filter((k): k is string => typeof k === 'string' && k.length > 0))];
   const existing = new Map<string, Row>();
   for (const part of groupsOf(keys)) {
-    const { results } = await db.prepare(`SELECT ${keyCol} AS _k, ${cols.join(', ')} FROM ${table} WHERE user_id = ? AND ${keyCol} IN (${part.map(() => '?').join(',')})`)
+    const { results } = await db.prepare(`SELECT ${keyCol} AS _k, ${cols.join(', ')} FROM ${table} WHERE user_id = ? AND ${keyCol} IN (${placeholders(part)})`)
       .bind(userId, ...part).all<Row & { _k: string }>();
     for (const r of results) existing.set(r._k, r);
   }
@@ -297,7 +297,7 @@ async function removeRows(db: D1Database, table: string, keys: Array<string | [s
   const ids = keys as string[];
   let removed = 0;
   for (const part of groupsOf(ids)) {
-    const q = part.map(() => '?').join(',');
+    const q = placeholders(part);
     const first: D1PreparedStatement[] = [];
     let del: D1PreparedStatement;
     if (table === 'transactions') {
@@ -517,7 +517,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     const ext = rows.map((r) => r.external_id).filter((x): x is string => typeof x === 'string' && !!x);
     const known = new Map<string, string>();
     for (const part of groupsOf(ext)) {
-      for (const r of (await db.prepare(`SELECT id, external_id FROM transactions WHERE user_id = ? AND external_id IN (${part.map(() => '?').join(',')})`).bind(u, ...part)
+      for (const r of (await db.prepare(`SELECT id, external_id FROM transactions WHERE user_id = ? AND external_id IN (${placeholders(part)})`).bind(u, ...part)
         .all<{ id: string; external_id: string }>()).results) known.set(r.external_id, r.id);
     }
     const txMap: Record<string, string> = { ...(maps.transactions ?? {}) };
@@ -563,12 +563,12 @@ async function importChunk(c: AppContext): Promise<Response> {
       const have = new Set<string>();
       for (const part of groupsOf(heads)) {
         // Intero nell'account (non diviso): un originale scritto da un blocco precedente di questo stesso file è già diviso.
-        for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND split_group IS NULL AND deleted_at IS NULL AND id IN (${part.map(() => '?').join(',')})`).bind(u, ...part).all<{ id: string }>()).results) have.add(r.id);
+        for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND split_group IS NULL AND deleted_at IS NULL AND id IN (${placeholders(part)})`).bind(u, ...part).all<{ id: string }>()).results) have.add(r.id);
       }
       const ownIds = new Set(out.map((r) => String(r.id)));
       const existing = new Set<string>();
       for (const part of groupsOf([...ownIds])) {
-        for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND id IN (${part.map(() => '?').join(',')})`).bind(u, ...part).all<{ id: string }>()).results) existing.add(r.id);
+        for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND id IN (${placeholders(part)})`).bind(u, ...part).all<{ id: string }>()).results) existing.add(r.id);
       }
       for (const r of out) if (r.split_group != null && r.split_group !== r.id && have.has(String(r.split_group)) && !existing.has(String(r.id))) skip.add(String(r.id));
       const inserted = await insertAll(db, table, cols, (await keepRefs(db, u, out)).filter((r) => !known.has(String(r.external_id ?? '')) && !skip.has(String(r.id))), u);

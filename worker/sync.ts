@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import { accountInfo } from './auth';
 import { drainInbound, pendingHints } from './capture';
 import { getEurRate } from './fx';
-import { bad, getSetting, groupsOf, intBetween, parseJson, uid, type AppEnv, type Env } from './lib';
+import { bad, getSetting, groupsOf, intBetween, isoInDays, placeholders, parseJson, uid, type AppEnv, type Env } from './lib';
 import { upgradeCatalog } from './seed';
 
 /** Tabelle copiate sul telefono: come si legge una riga dalla sua chiave del registro. */
@@ -96,7 +96,7 @@ syncApi.get('/', async (c) => {
     const found: Array<Record<string, unknown> & { _k: string }> = [];
     // D1 accetta al massimo 100 parametri per query: a gruppi di 90.
     for (const part of groupsOf(all)) {
-      const { results } = await db.prepare(`SELECT ${t.select}, ${t.key} AS _k FROM ${t.from} WHERE ${t.from.endsWith(' t') ? 't.' : ''}user_id = ? AND ${t.key} IN (${part.map(() => '?').join(',')})`)
+      const { results } = await db.prepare(`SELECT ${t.select}, ${t.key} AS _k FROM ${t.from} WHERE ${t.from.endsWith(' t') ? 't.' : ''}user_id = ? AND ${t.key} IN (${placeholders(part)})`)
         .bind(u, ...part).all<Record<string, unknown> & { _k: string }>();
       found.push(...results);
     }
@@ -134,7 +134,7 @@ export async function pruneSyncLog(db: D1Database): Promise<void> {
   const today = new Date().toISOString().slice(0, 10);
   let marks = parseJson<Array<[string, number]>>(await getSetting(db, 'sync_marks'), []);
   if (!marks.length || marks[marks.length - 1][0] !== today) marks.push([today, top]);
-  const cut = new Date(Date.now() - 45 * 86400_000).toISOString().slice(0, 10);
+  const cut = isoInDays(-45).slice(0, 10);
   const old = marks.filter(([d]) => d < cut);
   marks = marks.filter(([d]) => d >= cut);
   const floor = old.length ? old[old.length - 1][1] : 0;

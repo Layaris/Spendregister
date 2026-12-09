@@ -9,7 +9,7 @@ import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
 import { cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
 import { hasZoneOffset, normalizePostedAt } from '../shared/time';
-import { bad, body, getTimeZone, HttpError, intBetween, newId, notFound, nowIso, optText, randomToken, text, uid, type AppEnv, type Env } from './lib';
+import { bad, body, getTimeZone, HttpError, intBetween, isoInDays, placeholders, newId, notFound, nowIso, optText, randomToken, text, uid, type AppEnv, type Env } from './lib';
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource } from './cards';
 import { accountInfo } from './auth';
@@ -277,7 +277,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const groupTotal = new Map<string, { sum: number; head: string }>();
   if (groups.length) {
     for (const g of (await db.prepare(`SELECT split_group AS g, SUM(amount) AS sum, MIN(CASE WHEN id = split_group THEN id END) AS head, MIN(id) AS any_id FROM transactions
-        WHERE user_id = ? AND deleted_at IS NULL AND split_group IN (${groups.map(() => '?').join(',')}) GROUP BY split_group`)
+        WHERE user_id = ? AND deleted_at IS NULL AND split_group IN (${placeholders(groups)}) GROUP BY split_group`)
       .bind(userId, ...groups).all<{ g: string; sum: number; head: string | null; any_id: string }>()).results) groupTotal.set(g.g, { sum: g.sum, head: g.head ?? g.any_id });
   }
   const wholes = new Map<string, Near>();
@@ -292,7 +292,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const refs = new Map<string, string | null>();
   const capIds = [...new Set([...wholes.values()].map((w) => w.capture_id).filter((x): x is string => !!x))].slice(0, 90);
   if (bankRef && capIds.length) {
-    for (const r of (await db.prepare(`SELECT id, text FROM captures WHERE user_id = ? AND id IN (${capIds.map(() => '?').join(',')})`).bind(userId, ...capIds)
+    for (const r of (await db.prepare(`SELECT id, text FROM captures WHERE user_id = ? AND id IN (${placeholders(capIds)})`).bind(userId, ...capIds)
       .all<{ id: string; text: string | null }>()).results) refs.set(r.id, r.text ? bankReference(r.text) : null);
   }
   const distinct = (n: Near) => !!bankRef && !!n.capture_id && !!refs.get(n.capture_id) && refs.get(n.capture_id) !== bankRef;
@@ -563,7 +563,7 @@ inboundApi.post('/:token/hint', async (c) => {
 
 /** Spese che aspettavano Apple Intelligence da più di 3 minuti (il comando si è fermato prima): ci pensa l'AI del server. */
 export async function pendingHints(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, userId?: string): Promise<void> {
-  const from = new Date(Date.now() - 2 * 86400_000).toISOString();
+  const from = isoInDays(-2);
   const to = new Date(Date.now() - 3 * 60_000).toISOString();
   const { results } = await env.DB.prepare(`SELECT id, user_id, transaction_id FROM captures WHERE ${userId ? 'user_id = ? AND ' : ''}received_at >= ? AND received_at < ?
       AND detail LIKE '%' || ? || '%' AND transaction_id IS NOT NULL LIMIT 10`)
@@ -802,7 +802,7 @@ captureAdminApi.delete('/devices/:id', async (c) => {
 /** Quante notifiche dalla data indicata (riepilogo «Ultime 24 ore»): tutte, non solo le ultime 30 dell'elenco (caso 324). */
 captureAdminApi.get('/summary', async (c) => {
   const since = c.req.query('since') ?? '';
-  const from = /^\d{4}-\d{2}-\d{2}T/.test(since) ? since : new Date(Date.now() - 86400_000).toISOString();
+  const from = /^\d{4}-\d{2}-\d{2}T/.test(since) ? since : isoInDays(-1);
   const r = await c.env.DB.prepare(`SELECT COUNT(*) AS total, COALESCE(SUM(status = 'created'), 0) AS created, COALESCE(SUM(status = 'review'), 0) AS review
       FROM captures WHERE user_id = ? AND received_at >= ?`).bind(uid(c), from).first<{ total: number; created: number; review: number }>();
   return c.json({ total: r?.total ?? 0, created: r?.created ?? 0, review: r?.review ?? 0 });
