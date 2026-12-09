@@ -6,7 +6,7 @@ import { Icon } from '../icons';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, ErrorBox, Loading, TopBar } from '../ui';
-import { eur, fitSize, formatDayShort, formatMoney, localDay, pct } from '../util';
+import { eur, fitSize, formatDayShort, formatMoney, localDay, pct, tripPerDay } from '../util';
 
 interface TripRow { id: string; name: string; place: string | null; start_date: string; end_date: string; spent: number; missing?: number; country?: string | null }
 interface TripView extends TripRow {
@@ -107,7 +107,8 @@ export function TripDetail({ id }: { id: string }) {
   if (v.error) return <div className="stack"><TopBar backTo="/viaggi" /><ErrorBox error={v.error} /></div>;
   if (!v.data) return <Loading error={v.error} />;
   const t = v.data;
-  const diff = t.normal_per_day ? Math.round(((t.per_day - t.normal_per_day) / t.normal_per_day) * 100) : null;
+  const perDay = tripPerDay(t);
+  const diff = t.normal_per_day ? Math.round(((perDay - t.normal_per_day) / t.normal_per_day) * 100) : null;
   const showMovements = () => {
     try { sessionStorage.setItem('ledgy-filters', JSON.stringify({ trip: t.id })); } catch { /* ignora */ }
     go('/movimenti');
@@ -124,7 +125,7 @@ export function TripDetail({ id }: { id: string }) {
         <span className="label">Speso in viaggio</span>
         <span className="num money" style={{ font: `700 ${fitSize(eur(t.spent), 32)}px var(--f-display)` }}>{eur(t.spent)}</span>
         <span className="muted" style={{ fontSize: 14 }}>
-          <b className="num money" style={{ color: 'var(--ink)' }}>{eur(t.per_day)}</b> al giorno
+          <b className="num money" style={{ color: 'var(--ink)' }}>{eur(perDay)}</b> al giorno
           {diff != null && <> · {diff >= 0 ? `+${diff}%` : `${diff}%`} rispetto ai giorni normali ({eur(t.normal_per_day!)} al giorno)</>}
         </span>
         {/* Spese senza cambio: non sono gratis, si mostra l'importo originale (caso 136). */}

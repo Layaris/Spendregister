@@ -509,6 +509,15 @@ describe('audit Fable medio del 9 dic 2026', () => {
     expect((await g.get(`/transactions/${next.json.transaction_id}`)).json.card).toBe('Jago Visa');
   });
 
+  // F13: la spesa «normale» al giorno divideva sempre per 90, anche con un bilancio cominciato 10 giorni prima.
+  it('F13 viaggio: i giorni normali si contano sullo storico che c’è', async () => {
+    const g = await guest();
+    for (const day of ['2026-10-22', '2026-10-27', '2026-10-31']) await g.post('/transactions', { amount: 30, currency: 'EUR', merchant: 'Spesa', occurred_at: `${day}T12:00:00+08:00` });
+    const trip = await g.post('/trips', { name: 'Lombok', start_date: '2026-11-01', end_date: '2026-11-05' });
+    // 90 € in 10 giorni di storico: 9 € al giorno (prima 1 €).
+    expect((await g.get(`/trips/${trip.json.id}`)).json.normal_per_day).toBe(9000);
+  });
+
   // F5: il nome da tenere si tagliava a 80 caratteri mentre un negozio ne ha fino a 200: ne nascevano tre nomi.
   it('F5 unire negozi con un nome lungo tiene il nome intero', async () => {
     const g = await guest();

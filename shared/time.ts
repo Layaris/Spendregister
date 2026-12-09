@@ -134,6 +134,15 @@ export function previousPeriod(from: string, to: string): [string, string] {
 }
 
 /**
+ * Giorni di storico negli ultimi `max` prima di `end` (escluso): un bilancio cominciato 10 giorni prima ne ha 10, non
+ * `max`. `first` = giorno o istante del primo movimento; senza storico prima di `end` sono zero.
+ */
+export function historyDays(first: string | null | undefined, end: string, max: number): number {
+  if (!first || first.slice(0, 10) >= end) return 0;
+  return Math.min(max, Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${first.slice(0, 10)}T00:00:00Z`)) / 86400_000));
+}
+
+/**
  * Spesa maturata fino a oggi, spese con data futura del periodo e previsione a fine periodo (caso 28: una spesa
  * futura contava come già fatta e gonfiava la media). La previsione non scende sotto quanto già fissato.
  */

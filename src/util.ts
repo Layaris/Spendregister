@@ -84,6 +84,16 @@ export function relativeTime(iso: string | null): string {
 /** «1 movimento», «3 movimenti»: il numero con la parola al singolare o al plurale. */
 export const countOf = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+/**
+ * Spesa al giorno di un viaggio: a viaggio in corso conta i giorni passati fin qui, non tutti quelli previsti (al
+ * secondo giorno di dieci la media sembrava un quinto del vero).
+ */
+export function tripPerDay(t: { spent: number; days: number; start_date: string; end_date: string; per_day: number }, today = localDay()): number {
+  if (today < t.start_date || today >= t.end_date) return t.per_day;
+  const elapsed = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${t.start_date}T00:00:00Z`)) / 86400_000) + 1;
+  return Math.round(t.spent / Math.max(1, Math.min(elapsed, t.days)));
+}
+
 export const NATURE_LABEL: Record<string, string> = { must: 'Devo', need: 'Ho bisogno', want: 'Voglio' };
 
 // Tutte quelle scelte per i totali ci sono anche per spese e conti (caso 147: lo yuan mancava).

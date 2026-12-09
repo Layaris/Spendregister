@@ -1035,6 +1035,11 @@ describe('audit Fable medio del 9 dic 2026', () => {
     ['F6 menggunakan', 'Pembayaran Rp 32.000 di KOPI KENANGAN menggunakan Kartu Debit', ['expense', 32000, 'IDR', 'KOPI KENANGAN']],
     ['F6 sul conto', 'Addebito di 9,99 € da SPOTIFY AB sul conto *9012', ['expense', 9.99, 'EUR', 'SPOTIFY AB']],
     ['F6 controllo: «sul» nel nome', 'Pagamento di 20,00 EUR presso BAR SUL MARE', ['expense', 20, 'EUR', 'BAR SUL MARE']],
+    ['F6 tgl', 'm-BCA: Transaksi Debit Rp 150.000,00 di ALFAMART tgl 09/12', ['expense', 150000, 'IDR', 'ALFAMART']],
+    // F12: il punto dentro il nome non lo taglia; il circuito della carta non è il negozio (Google Wallet).
+    ['F12 punto nel nome', 'Hai pagato 9,99 € a Netflix.com', ['expense', 9.99, 'EUR', 'Netflix.com']],
+    ['F12 punto e barra', 'Purchase of USD 12.34 at APPLE.COM/BILL. Thank you', ['expense', 12.34, 'USD', 'APPLE.COM/BILL']],
+    ['F12 Google Wallet', 'Esselunga\n€ 23,40 con Visa ••1234', ['expense', 23.4, 'EUR', 'Esselunga']],
     // F7: «kepada» (a, in indonesiano) non era una preposizione.
     ['F7 kepada', 'Pembayaran QRIS sebesar Rp15.000 kepada BAKSO PAK DE berhasil', ['expense', 15000, 'IDR', 'BAKSO PAK DE']],
     // F8: nei bonifici il nome è dopo «a.n.» (atas nama), non il numero del conto.

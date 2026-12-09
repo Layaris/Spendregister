@@ -6,7 +6,7 @@ import { displayValue, roundMilli } from './money';
 import { foldSearch } from './text';
 import { appLabel } from './apps';
 import { balanceRange, balanceSeries } from './balance';
-import { civilToday, DEFAULT_TIMEZONE, isDay, periodForecast, previousPeriod, zonedIso } from './time';
+import { civilToday, DEFAULT_TIMEZONE, historyDays, isDay, periodForecast, previousPeriod, zonedIso } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
@@ -700,6 +700,7 @@ export class LocalDb {
     const before = shift(trip.start_date, -90);
     const spent = -sumBy(exp, (t) => t.amount_eur) || 0;
     const normal = -sumBy(this.rows('transactions').filter((t) => live(t) && t.type === 'expense' && t.occurred_at >= before && t.occurred_at < trip.start_date && !inTrip(t)), (t) => t.amount_eur) || 0;
+    const normalDays = historyDays(this.rows('transactions').filter(live).reduce<string | null>((a, t) => (a == null || t.occurred_at < a ? t.occurred_at : a), null), trip.start_date, 90);
     const byCat = new Map<string | null, { category_id: string | null; total: number; count: number }>();
     for (const t of exp) { const x = byCat.get(t.category_id) ?? { category_id: t.category_id, total: 0, count: 0 }; x.total -= t.amount_eur; x.count++; byCat.set(t.category_id, x); }
     const byCur = new Map<string, { currency: string; amount: number; eur: number; missing: number; pending: number }>();
@@ -707,7 +708,7 @@ export class LocalDb {
     const by_currency = [...byCur.values()].sort((a, b) => b.eur - a.eur || cmp(a.currency, b.currency));
     return {
       id: trip.id, name: trip.name, place: trip.place, start_date: trip.start_date, end_date: trip.end_date, country: trip.country ?? null, days, count: rows.length, spent,
-      income: sumBy(rows.filter((t) => t.type === 'income'), (t) => t.amount_eur) || 0, per_day: Math.round(spent / days), normal_per_day: normal ? Math.round(normal / 90) : null,
+      income: sumBy(rows.filter((t) => t.type === 'income'), (t) => t.amount_eur) || 0, per_day: Math.round(spent / days), normal_per_day: normal && normalDays ? Math.round(normal / normalDays) : null,
       by_category: [...byCat.values()].sort((a, b) => b.total - a.total || cmpNull(a.category_id, b.category_id)), by_currency,
       duplicates: this.rows('transactions').filter((t) => t.deleted_at == null && t.duplicate_of != null && inTrip(t)).length,
       missing: by_currency.reduce((a, r) => a + r.missing, 0),

@@ -112,10 +112,11 @@ const isReminderOrPromo = (text: string) => !PAID.test(text) && (DUE_REMINDER.te
 export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text) || PASSWORD_ONLY(text)
   || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text)) || isPriceAlert(text) || isReminderOrPromo(text);
 // «kepada» (a) e «a.n.»/«atas nama» (intestato a) in indonesiano; il nome finisce prima del mezzo di pagamento
-// («pakai GoPay», «menggunakan Kartu Debit», «sul conto *9012»).
+// («pakai GoPay», «menggunakan Kartu Debit», «sul conto *9012») e della data («tgl 09/12»); un punto chiude il nome solo
+// a fine frase («Netflix.com», «APPLE.COM/BILL» restano interi).
 const MERCHANT_PREP = 'a|at|to|presso|da|di|ke|kepada|pada|from|merchant:?|a\\.n\\.?|atas nama';
 const MERCHANT_RE = new RegExp(
-  `(?:\\b(?:${MERCHANT_PREP})\\s+)([A-Za-z0-9*][^\\n,;]*?)(?=\\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|pada|alle|pakai|menggunakan|melalui|sul(?:la)?\\s+(?:conto|carta)|at\\s+\\d)\\b|[.,;\\n]|$)`, 'i');
+  `(?:\\b(?:${MERCHANT_PREP})\\s+)([A-Za-z0-9*][^\\n,;]*?)(?=\\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|tgl|pada|alle|pakai|menggunakan|melalui|sul(?:la)?\\s+(?:conto|carta)|at\\s+\\d)\\b|[,;\\n]|\\.(?:\\s|$)|$)`, 'i');
 // «dari» (da, in indonesiano) introduce chi manda («+Rp 50.000 dari BUDI», U11), ma nei pagamenti è il conto di partenza
 // («dari rekening 1234 ke TOKO»): si prova solo se le altre preposizioni non trovano un nome.
 const MERCHANT_DARI = new RegExp(MERCHANT_RE.source.replace(MERCHANT_PREP, 'dari'), 'i');
@@ -155,7 +156,7 @@ const FILLER = new Set(('you paid spent payment purchase card debit credit trans
   'anda membayar pembayaran transaksi berhasil sukses kartu bayar ' +
   'has pagado pago compra tarjeta vous avez payé paiement achat carte sie haben bezahlt zahlung kauf karte ' +
   'a at to for per di da ke ke: with con on via il la lo le the of de en sur bei an mit oleh untuk ok in at: from your tua il tuo ' +
-  'amount importo jumlah total totale sebesar rp cashback').split(/\s+/));
+  'amount importo jumlah total totale sebesar rp cashback visa mastercard maestro amex').split(/\s+/));
 
 /** Ciò che resta sulla riga dell'importo, se sembra un nome: "50 AED restaurant" → "restaurant". */
 function merchantFromLine(text: string, start: number, end: number): string | null {
