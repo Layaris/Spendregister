@@ -48,6 +48,12 @@ export function isInstant(s: unknown): s is string {
 /** Il giorno `n` giorni dopo (o prima, con `n` negativo). I giorni sono date UTC: nessun fuso può spostarli. */
 export const shiftDay = (day: string, n: number): string => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 
+/** Numero del giorno (giorni dal 1970): per contare e scorrere i giorni senza passare dalle date. */
+export const dayNumber = (day: string): number => Math.round(Date.parse(`${day}T00:00:00Z`) / 86400_000);
+
+/** Giorni da `from` a `to` (negativo se `to` viene prima). */
+export const daysBetween = (from: string, to: string): number => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000);
+
 /** Il primo giorno del mese di `day`, spostato di `add` mesi. */
 export function monthStart(day: string, add = 0): string {
   const [y, m] = day.split('-').map(Number);
@@ -147,8 +153,8 @@ export function previousPeriod(from: string, to: string): [string, string] {
  * futura contava come già fatta e gonfiava la media). La previsione non scende sotto quanto già fissato.
  */
 export function periodForecast(daily: Array<{ day: string; spent: number }>, from: string, to: string, today: string) {
-  const totalDays = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000);
-  const elapsed = today < from ? 0 : today >= to ? totalDays : Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000) + 1;
+  const totalDays = daysBetween(from, to);
+  const elapsed = today < from ? 0 : today >= to ? totalDays : daysBetween(from, today) + 1;
   let toDate = 0;
   let planned = 0;
   for (const d of daily) { if (d.day <= today) toDate += d.spent; else planned += d.spent; }

@@ -10,6 +10,7 @@
 // Gli acquisti online fatti sul posto (Tokopedia a Bali, Amazon a Dubai) restano del paese in cui eri.
 // Stesso codice sul server (worker/stats.ts, worker/transactions.ts) e nella copia sul telefono (shared/local.ts).
 
+import { dayNumber, shiftDay } from './time';
 import { subscriptionMatcher } from './recurring';
 
 export interface Country { name: string; flag: string }
@@ -147,9 +148,8 @@ export function currencyCountry(currency: string, offset: number | null): { code
 
 export interface Stay { from: string; to: string; days: number; spent: number; count: number }
 
-const dayNum = (d: string) => Math.round(Date.parse(`${d}T00:00:00Z`) / 86400_000);
+const dayNum = dayNumber;
 const numDay = (n: number) => new Date(n * 86400_000).toISOString().slice(0, 10);
-const shiftDay = (d: string, n: number) => numDay(dayNum(d) + n);
 
 /**
  * Soggiorni in un paese: giorni con spese nel paese, uniti se tra uno e l'altro passano al massimo `gap` giorni.

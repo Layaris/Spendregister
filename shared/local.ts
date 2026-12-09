@@ -7,7 +7,7 @@ import { foldSearch } from './text';
 import { fxMissingRow } from './review';
 import { appLabel } from './apps';
 import { balanceRange, balanceSeries } from './balance';
-import { civilToday, DEFAULT_TIMEZONE, isDay, monthStart, periodForecast, previousPeriod, shiftDay, zonedIso } from './time';
+import { civilToday, daysBetween, DEFAULT_TIMEZONE, isDay, monthStart, periodForecast, previousPeriod, shiftDay, zonedIso } from './time';
 import { fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
@@ -689,7 +689,7 @@ export class LocalDb {
     const inTrip = this.inTrip(id);
     const rows = this.rows('transactions').filter((t) => live(t) && inTrip(t));
     const exp = rows.filter((t) => t.type === 'expense');
-    const days = Math.round((Date.parse(`${trip.end_date}T00:00:00Z`) - Date.parse(`${trip.start_date}T00:00:00Z`)) / 86400_000) + 1;
+    const days = daysBetween(trip.start_date, trip.end_date) + 1;
     const before = shiftDay(trip.start_date, -90);
     const spent = -sumBy(exp, (t) => t.amount_eur) || 0;
     const normal = -sumBy(this.rows('transactions').filter((t) => live(t) && t.type === 'expense' && t.occurred_at >= before && t.occurred_at < trip.start_date && !inTrip(t)), (t) => t.amount_eur) || 0;

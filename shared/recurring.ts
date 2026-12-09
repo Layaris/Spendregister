@@ -1,5 +1,6 @@
 import { sameMerchant } from './merchants';
 import { stringList } from './text';
+import { daysBetween } from './time';
 
 // Spese ricorrenti: l'app propone, l'utente conferma o scarta. Per evitare errori una proposta nasce solo se:
 // stesso negozio (nome pulito), importo simile (entro il 15%), intervallo regolare (settimana, mese o anno,
@@ -27,7 +28,7 @@ const PERIODS: Array<{ period: Period; every: number; min: number; max: number; 
 ];
 
 const dayMs = (d: string) => Date.parse(`${d}T00:00:00Z`);
-const between = (a: string, b: string) => Math.round((dayMs(b) - dayMs(a)) / 86400_000);
+const between = daysBetween;
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 /** Prossima data attesa: N settimane dopo, oppure stesso giorno N mesi/anni dopo (l'ultimo giorno se il mese è più corto). */

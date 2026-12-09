@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { createOnce } from './catalog';
 import { bad, body, newId, notFound, uid, type AppEnv } from './lib';
 import { isCountryCode } from '../shared/countries';
-import { isDay, shiftDay } from '../shared/time';
+import { daysBetween, isDay, shiftDay } from '../shared/time';
 
 export const tripsApi = new Hono<AppEnv>();
 
@@ -71,7 +71,7 @@ tripsApi.get('/:id', async (c) => {
     .first<{ id: string; name: string; place: string | null; start_date: string; end_date: string; country: string | null }>();
   if (!trip) notFound('Viaggio non trovato');
   const where = `${BASE} AND ${IN_TRIP}`;
-  const days = Math.round((Date.parse(`${trip.end_date}T00:00:00Z`) - Date.parse(`${trip.start_date}T00:00:00Z`)) / 86400_000) + 1;
+  const days = daysBetween(trip.start_date, trip.end_date) + 1;
   // "Normale": la spesa media al giorno nei 90 giorni prima del viaggio, senza i movimenti di questo viaggio.
   const before = shiftDay(trip.start_date, -90);
   const [tot, byCat, byCur, normal, dups] = await Promise.all([
