@@ -13,7 +13,7 @@ import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type 
 import { getEurRate } from './fx';
 import { civilToday, DEFAULT_TIMEZONE, isDay, isInstant, normalizePostedAt } from '../shared/time';
 import { fxFeeEstimate, learnSource, type CardFx } from './cards';
-import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
+import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
 import { seedCategory } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
@@ -422,7 +422,7 @@ transactionsApi.get('/', async (c) => {
     args.push(q.trip, q.trip, q.trip, q.trip);
   }
   // Mai negativi: per SQLite «LIMIT -1» vuol dire tutte le righe (tutto lo storico letto in una richiesta).
-  const limit = Math.min(Math.max(Math.floor(Number(q.limit)) || 100, 1), 500);
+  const limit = intBetween(q.limit, 100, 1, 500);
   const offset = Math.max(Math.floor(Number(q.offset)) || 0, 0);
   const sql = where.join(' AND ');
   // Con una data d'inizio si legge solo quel periodo (senza, l'ordine per data porterebbe a scorrere dal più recente in giù).

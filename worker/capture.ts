@@ -9,7 +9,7 @@ import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
 import { cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
 import { hasZoneOffset, normalizePostedAt } from '../shared/time';
-import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, randomToken, text, uid, type AppEnv, type Env } from './lib';
+import { bad, body, getTimeZone, HttpError, intBetween, newId, notFound, nowIso, optText, randomToken, text, uid, type AppEnv, type Env } from './lib';
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource } from './cards';
 import { accountInfo } from './auth';
@@ -810,7 +810,7 @@ captureAdminApi.get('/summary', async (c) => {
 
 captureAdminApi.get('/captures', async (c) => {
   const status = c.req.query('status');
-  const limit = Math.min(Math.max(Math.floor(Number(c.req.query('limit'))) || 50, 1), 200);
+  const limit = intBetween(c.req.query('limit'), 50, 1, 200);
   const stmt = status
     ? c.env.DB.prepare('SELECT * FROM captures WHERE user_id = ? AND status = ? ORDER BY received_at DESC LIMIT ?').bind(uid(c), status, limit)
     : c.env.DB.prepare('SELECT c.*, t.card AS card FROM captures c LEFT JOIN transactions t ON t.id = c.transaction_id WHERE c.user_id = ? ORDER BY c.received_at DESC LIMIT ?').bind(uid(c), limit);

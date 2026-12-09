@@ -12,7 +12,7 @@ import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
 import { isCurrencyCode } from '../shared/money';
 import { stringList } from '../shared/text';
-import { bad, body, groupsOf, nowIso, parseJson, runBatchCount, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { bad, body, groupsOf, intBetween, nowIso, parseJson, runBatchCount, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
@@ -98,7 +98,7 @@ backupApi.get('/export', async (c) => {
     ], next: null });
   }
   const after = Number(c.req.query('after')) || 0;
-  const limit = Math.min(Math.max(Math.floor(Number(c.req.query('limit'))) || 500, 1), 1000);
+  const limit = intBetween(c.req.query('limit'), 500, 1, 1000);
   const owner = table === 'transaction_labels' ? 'transaction_id IN (SELECT id FROM transactions WHERE user_id = ?)' : 'user_id = ?';
   const { results } = await c.env.DB
     .prepare(`SELECT rowid AS _rowid, ${cols.join(', ')} FROM ${table} WHERE ${owner} AND rowid > ? ORDER BY rowid LIMIT ?`)

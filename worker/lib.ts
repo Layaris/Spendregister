@@ -134,3 +134,9 @@ export function groupsOf<T>(list: T[], size = 90): T[][] {
   for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
   return out;
 }
+
+/**
+ * Numero intero di una richiesta (`limit`, `months`…) fra `min` e `max`; assente, zero o illeggibile vale `fallback`.
+ * Sempre intero e mai negativo: SQLite rifiuta «LIMIT 1.5» e per lui «LIMIT -1» vuol dire tutte le righe.
+ */
+export const intBetween = (v: unknown, fallback: number, min: number, max: number): number => Math.min(Math.max(Math.floor(Number(v)) || fallback, min), max);

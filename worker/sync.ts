@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import { accountInfo } from './auth';
 import { drainInbound, pendingHints } from './capture';
 import { getEurRate } from './fx';
-import { bad, getSetting, groupsOf, parseJson, uid, type AppEnv, type Env } from './lib';
+import { bad, getSetting, groupsOf, intBetween, parseJson, uid, type AppEnv, type Env } from './lib';
 import { upgradeCatalog } from './seed';
 
 /** Tabelle copiate sul telefono: come si legge una riga dalla sua chiave del registro. */
@@ -115,7 +115,7 @@ syncApi.get('/full', async (c) => {
   if (!t) bad('Tabella sconosciuta');
   const after = Number(c.req.query('after')) || 0;
   // Numeri interi: per SQLite «LIMIT 1.5» è un errore (500, e l'app riproverebbe uguale).
-  const limit = Math.min(Math.max(Math.floor(Number(c.req.query('limit'))) || 1000, 1), 2000);
+  const limit = intBetween(c.req.query('limit'), 1000, 1, 2000);
   const alias = t.from.endsWith(' t') ? 't.' : '';
   // NOT INDEXED: si scorre la tabella in ordine di rowid e ci si ferma a `limit` righe. Con l'indice per utente
   // SQLite rileggeva e riordinava tutte le righe dell'account a ogni pagina (45.000 righe lette per 5.000 movimenti).
