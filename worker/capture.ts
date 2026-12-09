@@ -151,12 +151,13 @@ async function bankVariant(db: D1Database, userId: string, seen: { transaction_i
   const parsers = await loadParsers(db, userId);
   const now = parseNotification(n, parsers);
   if (!now) return null; // anche questa non è un pagamento: niente da registrare
-  const key = `${now.currency}|${now.direction === 'income' ? '' : '-'}${toMilli(now.amount)}`;
+  // Valuta e importo con segno: ciò che distingue due avvisi con lo stesso riferimento.
+  const keyOf = (p: { currency: string; direction: string; amount: number }) => `${p.currency}|${p.direction === 'income' ? '' : '-'}${toMilli(p.amount)}`;
+  const key = keyOf(now);
   if (!seen.transaction_id && seen.status === 'unrecognized') return key;
   const before = seen.text ? parseNotification({ app: n.app, title: n.title, text: seen.text, hint: null }, parsers) : null;
   if (!before) return null;
-  const keyBefore = `${before.currency}|${before.direction === 'income' ? '' : '-'}${toMilli(before.amount)}`;
-  return keyBefore === key ? null : key;
+  return keyOf(before) === key ? null : key;
 }
 
 /** Toglie una notifica già elaborata (movimenti, notifica ricevuta e prenotazione) per rifarla da capo al reinvio. */

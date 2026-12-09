@@ -397,6 +397,8 @@ catalogApi.delete('/categories/:id', async (c) => {
       .bind(into, intoNature, nowIso(), u, ...gone),
   ];
   const goneSet = new Set(gone);
+  // Un elenco di categorie (scelte di «Chiedimi») dopo l'eliminazione: quelle tolte diventano la destinazione, senza doppioni.
+  const moved = (list: string[]) => [...new Set(list.map((x) => (goneSet.has(x) ? into : x)).filter((x): x is string => !!x))];
   const fix = (v: unknown): unknown => {
     if (Array.isArray(v)) return v.map(fix);
     if (!v || typeof v !== 'object') return v;
@@ -406,7 +408,7 @@ catalogApi.delete('/categories/:id', async (c) => {
       else delete o.category_id;
     }
     if (Array.isArray(o.ask)) {
-      const ask = [...new Set((o.ask as string[]).map((x) => (goneSet.has(x) ? into : x)).filter((x): x is string => !!x))];
+      const ask = moved(o.ask as string[]);
       if (ask.length > 1) o.ask = ask;
       else {
         delete o.ask;
@@ -450,7 +452,7 @@ catalogApi.delete('/categories/:id', async (c) => {
   for (const t of choices) {
     const list = parseJson<string[]>(t.review_choices, []);
     if (!list.some((x) => goneSet.has(x))) continue;
-    const next = [...new Set(list.map((x) => (goneSet.has(x) ? into : x)).filter((x): x is string => !!x))];
+    const next = moved(list);
     if (next.length === 1 && !t.category_id) {
       // Una sola scelta rimasta: la spesa la prende, come toccando quel pulsante (audit dell'8 dic sera, B2). Restano solo
       // i motivi che la categoria non risolve (cambio, doppione, conto…).
