@@ -11,7 +11,7 @@ import { cardsView, feesView, fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
 import { budgetAlerts, findDuplicates, hideDismissed, monthForecast, silentDevices, type Alert } from './insights';
-import { computeIncome, defaultPlan, incomeRange, readPlan, type AccRow, type CatRow, type IncomeRow, type TransferRow } from './income';
+import { computeIncome, defaultPlan, resolvePlan, incomeRange, readPlan, type AccRow, type CatRow, type IncomeRow, type TransferRow } from './income';
 import { groupOccurrences, recurringView, REPLACED_DAYS, REPLACED_NOTE, type Period } from './recurring';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -195,7 +195,7 @@ export class LocalDb {
     const categories = this.rows('categories').map((c) => ({ id: c.id, parent_id: c.parent_id ?? null, kind: c.kind, nature: c.nature ?? null, archived: c.archived })) as CatRow[];
     const accounts = this.rows('accounts').map((a) => ({ id: a.id, type: a.type ?? null })) as AccRow[];
     const saved = readPlan(this.extras.settings.income_plan ?? null);
-    const plan = saved ?? defaultPlan(categories, accounts);
+    const plan = saved ? resolvePlan(saved, categories, accounts) : defaultPlan(categories, accounts);
     const range = incomeRange(from, to, today);
     const groups = new Map<string, IncomeRow>();
     const marked = new Set(Object.keys(plan.accounts).filter((a) => this.tables.accounts.has(a)).slice(0, 90));
@@ -225,7 +225,7 @@ export class LocalDb {
       if (t.status === 'review') g.review += 1;
       groups.set(k, g);
     }
-    return computeIncome({ from, to, today, plan, saved: !!saved, categories, rows: [...groups.values()], transfers });
+    return computeIncome({ from, to, today, plan, saved: !!saved, categories, rows: [...groups.values()], transfers, timezone: this.extras.settings.timezone ?? DEFAULT_TIMEZONE });
   }
 
   // ---- /bootstrap (worker/catalog.ts) ----

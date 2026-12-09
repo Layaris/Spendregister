@@ -1173,7 +1173,7 @@ describe('audit Fable medio del 9 dic 2026', () => {
 });
 
 describe('ripartizione del reddito (9 dic 2026)', async () => {
-  const { checkPlan, computeIncome, defaultPlan, incomeRange, parsePercent, readPlan, splitTargets, DEFAULT_PCT } = await import('../shared/income');
+  const { checkPlan, computeIncome, defaultPlan, incomeRange, parsePercent, readPlan, resolvePlan, splitTargets, DEFAULT_PCT } = await import('../shared/income');
   type Row = import('../shared/income').IncomeRow;
   type Tr = import('../shared/income').TransferRow;
   const E = 1000; // un euro in millesimi
@@ -1367,5 +1367,43 @@ describe('ripartizione del reddito (9 dic 2026)', async () => {
     expect(computeIncome({ from: '2026-12-03', to: '2026-12-10', today: '2026-12-09', plan: saved, saved: true, categories: cats, rows: [], transfers: [] }).plan_newer).toBe(false);
     expect(run('2026-12-01', '2027-01-01', '2026-12-09', []).plan_newer).toBe(false);
     expect(run('2026-11-01', '2026-12-01', '2026-12-09', []).plan_newer).toBe(true);
+  });
+  it('caccia ai bug: provvisorio, centesimi, piano con id cambiati, mesi lunghi, id strani, fuso del piano', () => {
+    // Un'entrata senza categoria da rivedere (forse lo stipendio) rende provvisoria la base.
+    const s1 = run('2026-11-01', '2026-12-01', '2026-12-09', [...nov, row('2026-11', null, 2500 * E, 'income', { review: 1 })]).total;
+    expect(s1.review).toBe(1);
+    // Ogni numero è in centesimi interi: tre spese da 1,005 € fanno 1,01 € l'una e 3,03 € in tutto.
+    const odd = [row('2026-11', 'cat_income_salary~u', 1000 * E + 5, 'income'),
+      row('2026-11', 'cat_home_rent~u', -1005), row('2026-11', 'cat_food_groceries~u', -1005), row('2026-11', 'cat_transport~u', -1005), row('2026-11', 'cat_work~u', -3)];
+    const s2 = run('2026-11-01', '2026-12-01', '2026-12-09', odd).total;
+    const all = [s2.income, s2.consumption, s2.before, s2.unassigned, s2.saved, ...s2.groups.flatMap((g) => [g.amount, g.target ?? 0, ...g.cats.map((c) => c.amount)])];
+    expect(all.every((x) => x % 10 === 0)).toBe(true);
+    expect(['home', 'food', 'ess'].map((id) => line(s2, id).amount)).toEqual([1010, 1010, 1010]);
+    expect(s2.consumption).toBe(3030); // i 0,003 € senza gruppo si arrotondano a zero
+    expect(s2.before).toBe(s2.income - s2.consumption);
+    // Giroconto tra due conti dello stesso gruppo senza cambio: non conta, quindi non rende nulla provvisorio.
+    const tw = { ...tr('2026-11', 'save', 'save', 0), missing: 1 };
+    expect(run('2026-11-01', '2026-12-01', '2026-12-09', nov, [tw, { ...tw, amount: -1, amount_eur: 0 }]).total.missing).toBe(0);
+    // Dal 1900: gli ultimi 36 mesi, fino al mese di oggi.
+    const long = run('1900-01-01', '2026-12-10', '2026-12-09', []);
+    expect([long.months[0].month, long.months.at(-1)!.month, long.months.length, long.months_hidden]).toEqual(['2024-01', '2026-12', 36, 1488]);
+    // Un id come «constructor» (backup scritto a mano) non fa saltare i conti.
+    const weird = [...cats, { id: 'constructor', parent_id: null, kind: 'expense', nature: null }];
+    const pw = defaultPlan(weird, accounts);
+    expect(Object.prototype.hasOwnProperty.call(pw.cats, 'constructor')).toBe(false);
+    expect(computeIncome({ from: '2026-11-01', to: '2026-12-01', today: '2026-12-09', plan: pw, saved: false, categories: weird, rows: [row('2026-11', 'constructor', -5 * E)], transfers: [] }).total.unmapped.amount).toBe(5 * E);
+    expect(checkPlan({ pct: DEFAULT_PCT, cats: JSON.parse('{"__proto__": "home"}') })).toBe('Associazioni non valide');
+    // Backup in un altro profilo: gli id prendono un suffisso, il piano li ritrova; quelli spariti si tolgono.
+    const moved = cats.map((c) => ({ ...c, id: `${c.id}~v`, parent_id: c.parent_id ? `${c.parent_id}~v` : null }));
+    const r = resolvePlan({ ...plan, cats: { ...plan.cats, gone: 'fun' }, accounts: { save: 'save', lost: 'inv' } }, moved, [{ id: 'save~v' }]);
+    expect(r.cats['cat_home~u~v']).toBe('home');
+    expect(r.cats.gone).toBeUndefined();
+    expect(r.income_off).toEqual(['cat_income_refund~u~v']);
+    expect(r.accounts).toEqual({ 'save~v': 'save' });
+    // «Calcolato con il piano attuale» col giorno della modifica nel fuso: a Bali il 1° dic alle 7 è già dicembre.
+    const bali = { ...plan, updated_at: '2026-11-30T23:00:00Z' };
+    const args = { from: '2026-12-01', to: '2027-01-01', today: '2026-12-09', plan: bali, saved: true, categories: cats, rows: [], transfers: [] };
+    expect(computeIncome({ ...args, timezone: 'Asia/Makassar' }).plan_newer).toBe(false);
+    expect(computeIncome({ ...args, from: '2026-11-30', timezone: 'Asia/Makassar' }).plan_newer).toBe(true);
   });
 });

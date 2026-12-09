@@ -11,7 +11,7 @@ const tx = async (c: Client, body: Record<string, unknown>) => {
   return r.json.id as string;
 };
 const leg = (id: string, account: string, amount: number, at: string, group: string) => ({
-  id, type: 'transfer', account_id: account, amount, currency: 'EUR', amount_eur: amount * 1000, fx_rate: 1, occurred_at: at, merchant: 'Giroconto', source: 'wallet', status: 'confirmed', transfer_group: group,
+  id, type: 'transfer', account_id: account, amount: amount * 1000, currency: 'EUR', amount_eur: amount * 1000, fx_rate: 1, occurred_at: at, merchant: 'Giroconto', source: 'wallet', status: 'confirmed', transfer_group: group,
 });
 
 /** Un account con stipendio, spese in più mesi, una cancellata, una divisa, giroconti verso risparmio e broker. */

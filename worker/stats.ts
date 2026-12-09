@@ -6,10 +6,10 @@ import { seedCategoryId } from './seed';
 import { cardFxAll } from './cards';
 import { feesView } from '../shared/cardfx';
 import { bad, fxMissingSql, intBetween, requestDay, uid, utcToday, type AppContext, type AppEnv } from './lib';
-import { computeIncome, defaultPlan, incomeRange, readPlan, type AccRow, type CatRow, type IncomeRow, type TransferRow } from '../shared/income';
+import { computeIncome, defaultPlan, incomeRange, readPlan, resolvePlan, type AccRow, type CatRow, type IncomeRow, type TransferRow } from '../shared/income';
 import { countriesView, isCountryCode, placeView } from '../shared/countries';
 import { countryFilter, loadPlaces } from './places';
-import { civilToday, isDay, periodForecast, previousPeriod, shiftDay } from '../shared/time';
+import { civilToday, DEFAULT_TIMEZONE, isDay, periodForecast, previousPeriod, shiftDay } from '../shared/time';
 
 export const statsApi = new Hono<AppEnv>();
 
@@ -242,12 +242,12 @@ statsApi.get('/income', async (c) => {
   const u = uid(c);
   const db = c.env.DB;
   const [user, cats, accs] = await Promise.all([
-    db.prepare('SELECT income_plan FROM users WHERE id = ?').bind(u).first<{ income_plan: string | null }>(),
+    db.prepare('SELECT income_plan, timezone FROM users WHERE id = ?').bind(u).first<{ income_plan: string | null; timezone: string | null }>(),
     db.prepare('SELECT id, parent_id, kind, nature, archived FROM categories WHERE user_id = ?').bind(u).all<CatRow>(),
     db.prepare('SELECT id, type FROM accounts WHERE user_id = ?').bind(u).all<AccRow>(),
   ]);
   const saved = readPlan(user?.income_plan ?? null);
-  const plan = saved ?? defaultPlan(cats.results, accs.results);
+  const plan = saved ? resolvePlan(saved, cats.results, accs.results) : defaultPlan(cats.results, accs.results);
   const range = incomeRange(from, to, today);
   const MISSING = fxMissingSql();
   const marked = Object.keys(plan.accounts).filter((a) => accs.results.some((x) => x.id === a)).slice(0, 90);
@@ -268,5 +268,5 @@ statsApi.get('/income', async (c) => {
         .bind(u, range.from, range.to, ...marked).all<TransferRow>()
       : { results: [] as TransferRow[] },
   ]);
-  return c.json(computeIncome({ from, to, today, plan, saved: !!saved, categories: cats.results, rows: rows.results, transfers: transfers.results }));
+  return c.json(computeIncome({ from, to, today, plan, saved: !!saved, categories: cats.results, rows: rows.results, transfers: transfers.results, timezone: user?.timezone ?? DEFAULT_TIMEZONE }));
 });

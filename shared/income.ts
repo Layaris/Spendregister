@@ -16,7 +16,7 @@
 // - Importi in millesimi di euro (interi); obiettivi = base × quota divisa al centesimo (`splitTargets`), quote in
 //   centesimi di punto.
 
-import { shiftDay } from './time';
+import { shiftDay, zonedIso } from './time';
 
 export type GroupId = 'home' | 'food' | 'ess' | 'fun' | 'save' | 'inv';
 export type CatTarget = GroupId | 'out';
@@ -61,6 +61,8 @@ export interface CatRow { id: string; parent_id: string | null; kind: string; na
 export interface AccRow { id: string; type?: string | null }
 
 const baseId = (id: string) => id.split('~')[0];
+/** Solo le chiavi proprie: un id come «constructor» (backup scritto a mano) non deve trovare i membri di Object. */
+const own = <T>(o: Record<string, T>, k: string): T | undefined => (Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined);
 export const DEFAULT_PCT: Record<GroupId, number> = Object.fromEntries(INCOME_GROUPS.map((g) => [g.id, g.pct])) as Record<GroupId, number>;
 /** Entrate che di base non contano come reddito: non sono soldi nuovi guadagnati. */
 const INCOME_OFF = ['cat_income_refund', 'cat_income_gifts', 'cat_income_sales'];
@@ -78,11 +80,11 @@ export function defaultPlan(categories: CatRow[], accounts: AccRow[]): IncomePla
   const fromNature = (n: string | null): CatTarget | null => (n === 'want' ? 'fun' : n === 'must' || n === 'need' ? 'ess' : null);
   for (const c of [...categories].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
     if (c.kind !== 'expense') continue;
-    const own = fixed[baseId(c.id)];
-    if (own) { cats[c.id] = own; continue; }
+    const mine = own(fixed, baseId(c.id));
+    if (mine) { cats[c.id] = mine; continue; }
     const parent = c.parent_id ? byId.get(c.parent_id) : undefined;
     // Figlia di un gruppo con una scelta fissa (es. Casa): segue la madre.
-    if (parent && fixed[baseId(parent.id)]) continue;
+    if (parent && own(fixed, baseId(parent.id))) continue;
     const t = fromNature(c.nature);
     const pt = parent ? fromNature(parent.nature) : null;
     if (t && t !== pt) cats[c.id] = t;
@@ -116,7 +118,7 @@ export function checkPlan(v: unknown): Omit<IncomePlan, 'updated_at'> & { update
     sum += x;
   }
   if (sum !== 10000) return `Il totale è ${formatBp(sum)}: deve fare esattamente 100%`;
-  const id = (k: unknown) => typeof k === 'string' && k.length > 0 && k.length <= 200;
+  const id = (k: unknown) => typeof k === 'string' && k.length > 0 && k.length <= 200 && k !== '__proto__';
   const catsIn = p.cats ?? {};
   if (typeof catsIn !== 'object' || Array.isArray(catsIn) || Object.keys(catsIn).length > 1000) return 'Associazioni non valide';
   const cats: Record<string, CatTarget> = {};
@@ -150,10 +152,10 @@ export const formatBp = (bp: number) => `${(bp / 100).toLocaleString('it-IT', { 
 /** Gruppo di una categoria di spesa: la sua scelta, altrimenti quella della madre; null = da classificare. */
 export function groupOf(plan: Pick<IncomePlan, 'cats'>, parentOf: Map<string, string | null>, cat: string | null): CatTarget | null {
   if (!cat) return null;
-  const own = plan.cats[cat];
-  if (own) return own;
+  const mine = own(plan.cats, cat);
+  if (mine) return mine;
   const p = parentOf.get(cat);
-  return (p && plan.cats[p]) || null;
+  return (p && own(plan.cats, p)) || null;
 }
 const incomeCounts = (plan: Pick<IncomePlan, 'income_off'>, parentOf: Map<string, string | null>, cat: string) => {
   const off = new Set(plan.income_off);
@@ -260,15 +262,48 @@ export function splitTargets(base: number, pct: Record<GroupId, number>): Record
 }
 
 /**
- * Conti della ripartizione. `rows` e `transfers` coprono [range.from, range.to) (`incomeRange`); `categories` e il piano
- * dicono gruppo e reddito di ogni riga.
+ * Il piano sulle categorie e sui conti di adesso. Un backup rimesso in un altro profilo o l'unione di un ospite
+ * aggiungono un suffisso agli id (`cat_home~usr_a` → `cat_home~usr_a~usr_b`): una chiave che non c'è più vale per
+ * l'unica categoria (o conto) con la stessa radice; le chiavi che non trovano niente si tolgono. Così le associazioni
+ * non finiscono in «Da classificare» e un conto sparito non fa sembrare «configurato» il risparmio.
  */
-export function computeIncome(args: { from: string; to: string; today: string; plan: IncomePlan; saved: boolean; categories: CatRow[]; rows: IncomeRow[]; transfers: TransferRow[] }): IncomeView {
+export function resolvePlan(plan: IncomePlan, categories: Array<{ id: string }>, accounts: Array<{ id: string }>): IncomePlan {
+  const remap = <T>(map: Record<string, T>, ids: string[]): Record<string, T> => {
+    const have = new Set(ids);
+    const byRoot = new Map<string, string[]>();
+    for (const id of ids) byRoot.set(baseId(id), [...(byRoot.get(baseId(id)) ?? []), id]);
+    const out: Record<string, T> = {};
+    // Prima le chiavi esatte, poi quelle tradotte (non sostituiscono una scelta esatta).
+    for (const [k, v] of Object.entries(map)) if (have.has(k)) out[k] = v;
+    for (const [k, v] of Object.entries(map)) {
+      if (have.has(k)) continue;
+      const c = byRoot.get(baseId(k));
+      if (c?.length === 1 && !Object.prototype.hasOwnProperty.call(out, c[0])) out[c[0]] = v;
+    }
+    return out;
+  };
+  const catIds = categories.map((c) => c.id);
+  const off = Object.keys(remap(Object.fromEntries(plan.income_off.map((k) => [k, true])), catIds)).sort();
+  return { ...plan, cats: remap(plan.cats, catIds), income_off: off, accounts: remap(plan.accounts, accounts.map((a) => a.id)) };
+}
+
+/** Millesimi al centesimo, metà lontano dallo zero: i numeri mostrati si sommano senza scarti. */
+const cents = (milli: number) => (milli < 0 ? -1 : 1) * Math.round(Math.abs(milli) / 10) * 10;
+const monthIndex = (m: string) => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7)) - 1;
+const monthOf = (i: number) => `${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`;
+
+/**
+ * Conti della ripartizione. `rows` e `transfers` coprono [range.from, range.to) (`incomeRange`); `categories` e il piano
+ * (già passato da `resolvePlan`) dicono gruppo e reddito di ogni riga. Ogni importo mostrato è in centesimi interi:
+ * le categorie e i giroconti si arrotondano uno per uno e gruppi, subtotali, consumi e differenze sono le loro somme.
+ */
+export function computeIncome(args: { from: string; to: string; today: string; plan: IncomePlan; saved: boolean; categories: CatRow[]; rows: IncomeRow[]; transfers: TransferRow[]; timezone?: string }): IncomeView {
   const { plan, today } = args;
   const range = incomeRange(args.from, args.to, today);
   const parentOf = new Map(args.categories.map((c) => [c.id, c.parent_id]));
   const kindOf = new Map(args.categories.map((c) => [c.id, c.kind]));
-  const accGroup = (a: string | null) => (a ? plan.accounts[a] ?? null : null);
+  const accGroup = (a: string | null) => (a ? own(plan.accounts, a) ?? null : null);
+  const configured = (g: AllocId) => Object.values(plan.accounts).includes(g) || Object.values(plan.cats).includes(g);
 
   const scope = (from: string, to: string, month: string | null, rows: IncomeRow[], transfers: TransferRow[]): IncomeScope => {
     const lines = new Map<GroupId, GroupLine>(INCOME_GROUPS.map((g) => [g.id, { id: g.id, pct: plan.pct[g.id], target: null, amount: 0, count: 0, missing: 0, review: 0, cats: [] }]));
@@ -279,21 +314,26 @@ export function computeIncome(args: { from: string; to: string; today: string; p
       x.amount += amount; x.count += count;
       m.set(cat, x); catMaps.set(key, m);
     };
+    // Categorie arrotondate al centesimo, dalla più grande; la somma è quella del gruppo.
+    const catsOf = (key: string) => [...(catMaps.get(key)?.values() ?? [])].map((c) => ({ ...c, amount: cents(c.amount) })).sort(byAmount);
+    const total = (list: CatAmount[]) => list.reduce((a, c) => a + c.amount, 0);
     let income = 0, incomeCount = 0, incomeMissing = 0, missing = 0, review = 0;
     const unmapped = { amount: 0, count: 0, missing: 0, cats: [] as CatAmount[] };
     const out = { amount: 0, count: 0, cats: [] as CatAmount[] };
-    const alloc: Record<AllocId, NonNullable<GroupLine['alloc']>> = {
-      save: { configured: false, from_categories: 0, transfers_in: 0, withdrawn: 0, moved_in: 0, moved_out: 0 },
-      inv: { configured: false, from_categories: 0, transfers_in: 0, withdrawn: 0, moved_in: 0, moved_out: 0 },
+    const raw: Record<AllocId, { transfers_in: number; withdrawn: number; moved_in: number; moved_out: number }> = {
+      save: { transfers_in: 0, withdrawn: 0, moved_in: 0, moved_out: 0 },
+      inv: { transfers_in: 0, withdrawn: 0, moved_in: 0, moved_out: 0 },
     };
     for (const r of rows) {
       const cat = r.category_id;
       if (r.type === 'income') {
-        // Reddito: categoria di entrata che conta. Il resto (rimborsi, senza categoria…) si mostra a parte.
+        // Reddito: categoria di entrata che conta. Il resto (rimborsi, senza categoria…) si mostra a parte, ma un'entrata
+        // da rivedere o senza cambio rende provvisoria anche la base: potrebbe essere reddito (stipendio non ancora
+        // classificato) o valere di più.
         if (cat && kindOf.get(cat) === 'income' && incomeCounts(plan, parentOf, cat)) {
           income += r.total; incomeCount += r.count; incomeMissing += r.missing;
-          missing += r.missing; review += r.review;
         } else addCat('income_out', cat && kindOf.get(cat) === 'income' ? cat : null, r.total, r.count);
+        missing += r.missing; review += r.review;
         continue;
       }
       if (r.type !== 'expense') continue;
@@ -303,19 +343,18 @@ export function computeIncome(args: { from: string; to: string; today: string; p
         // Spesa nella categoria del risparmio da un conto di destinazione: è un'operazione dentro il broker, non conta.
         if (accGroup(r.account_id)) continue;
         const l = lines.get(g)!;
-        l.amount += spent; l.count += r.count; l.missing += r.missing; l.review += r.review;
-        alloc[g].from_categories += spent;
+        l.count += r.count; l.missing += r.missing; l.review += r.review;
         addCat(g, cat, spent, r.count);
       } else if (g === 'out') {
-        out.amount += spent; out.count += r.count;
+        out.count += r.count;
         addCat('out', cat, spent, r.count);
         continue;
       } else if (g) {
         const l = lines.get(g)!;
-        l.amount += spent; l.count += r.count; l.missing += r.missing; l.review += r.review;
+        l.count += r.count; l.missing += r.missing; l.review += r.review;
         addCat(g, cat, spent, r.count);
       } else {
-        unmapped.amount += spent; unmapped.count += r.count; unmapped.missing += r.missing;
+        unmapped.count += r.count; unmapped.missing += r.missing;
         addCat('none', cat && kindOf.has(cat) ? cat : null, spent, r.count);
       }
       missing += r.missing; review += r.review;
@@ -324,39 +363,46 @@ export function computeIncome(args: { from: string; to: string; today: string; p
       const g = accGroup(t.account_id);
       if (!g) continue;
       const other = accGroup(t.other);
-      const v = Math.abs(t.amount_eur);
-      missing += t.missing;
+      const v = cents(Math.abs(t.amount_eur));
       if (t.amount > 0) {
         if (other === g) continue;
         const l = lines.get(g)!;
-        l.amount += v; l.count += 1; l.missing += t.missing;
+        l.count += 1; l.missing += t.missing; missing += t.missing;
         if (other) {
           // Da una quota all'altra: riclassifica, il totale messo via non cambia.
           const o = lines.get(other)!;
-          o.amount -= v; o.count += 1; o.missing += t.missing;
-          alloc[g].moved_in += v; alloc[other].moved_out += v;
-        } else alloc[g].transfers_in += v;
+          o.count += 1; o.missing += t.missing;
+          raw[g].moved_in += v; raw[other].moved_out += v;
+        } else raw[g].transfers_in += v;
       } else if (t.amount < 0 && !other) {
         // Ripreso verso un conto normale: si toglie da quanto messo via.
         const l = lines.get(g)!;
-        l.amount -= v; l.count += 1; l.missing += t.missing;
-        alloc[g].withdrawn += v;
+        l.count += 1; l.missing += t.missing; missing += t.missing;
+        raw[g].withdrawn += v;
       }
     }
-    const configured = (g: AllocId) => Object.values(plan.accounts).includes(g) || Object.values(plan.cats).includes(g);
-    alloc.save.configured = configured('save');
-    alloc.inv.configured = configured('inv');
+    income = cents(income);
     const base_ok = income > 0;
-    let consumption = unmapped.amount;
     const targets = base_ok ? splitTargets(income, plan.pct) : null;
+    let consumption = 0;
     for (const l of lines.values()) {
+      l.cats = catsOf(l.id);
       l.target = targets ? targets[l.id] : null;
-      l.cats = [...(catMaps.get(l.id)?.values() ?? [])].sort(byAmount);
-      if (l.id === 'save' || l.id === 'inv') l.alloc = alloc[l.id];
-      else consumption += l.amount;
+      if (l.id === 'save' || l.id === 'inv') {
+        const a = raw[l.id];
+        const from_categories = total(l.cats);
+        l.amount = from_categories + a.transfers_in + a.moved_in - a.moved_out - a.withdrawn;
+        l.alloc = { configured: configured(l.id), from_categories, ...a };
+      } else {
+        l.amount = total(l.cats);
+        consumption += l.amount;
+      }
     }
-    unmapped.cats = [...(catMaps.get('none')?.values() ?? [])].sort(byAmount);
-    out.cats = [...(catMaps.get('out')?.values() ?? [])].sort(byAmount);
+    unmapped.cats = catsOf('none');
+    unmapped.amount = total(unmapped.cats);
+    consumption += unmapped.amount;
+    out.cats = catsOf('out');
+    out.amount = total(out.cats);
     const saved = lines.get('save')!.amount + lines.get('inv')!.amount;
     const isOpen = to > today;
     const monthStart = month ? `${month}-01` : from;
@@ -364,28 +410,32 @@ export function computeIncome(args: { from: string; to: string; today: string; p
     return {
       from, to, month, open: isOpen, partial: from !== monthStart || to !== monthEnd || isOpen,
       income, income_count: incomeCount, income_missing: incomeMissing,
-      income_out: [...(catMaps.get('income_out')?.values() ?? [])].sort(byAmount),
+      income_out: catsOf('income_out'),
       consumption, groups: [...lines.values()], unmapped, out, saved,
       before: income - consumption, unassigned: income - consumption - saved, missing, review, base_ok,
     };
   };
 
   const total = scope(range.from, range.to, null, args.rows, args.transfers);
-  // Mese per mese: solo i mesi già iniziati, ognuno tagliato sul periodo.
+  // Mese per mese: solo i mesi già iniziati, ognuno tagliato sul periodo; con intervalli lunghi gli ultimi 36.
+  const first = monthIndex(range.from);
+  const last = monthIndex(shiftDay(range.to, -1));
+  const count = Math.max(0, last - first + 1);
   const months: IncomeScope[] = [];
-  let m = range.from.slice(0, 7);
-  const allMonths: string[] = [];
-  while (`${m}-01` < range.to && allMonths.length < 1200) { allMonths.push(m); m = nextMonth(m); }
-  const shown = allMonths.slice(-MAX_MONTHS);
-  for (const mo of shown) {
-    const from = `${mo}-01` < range.from ? range.from : `${mo}-01`;
-    const end = `${nextMonth(mo)}-01`;
-    const to = end > range.to ? range.to : end;
-    months.push(scope(from, to, mo, args.rows.filter((r) => r.month === mo), args.transfers.filter((t) => t.month === mo)));
+  if (count > 1) {
+    for (let i = Math.max(first, last - MAX_MONTHS + 1); i <= last; i++) {
+      const mo = monthOf(i);
+      const from = `${mo}-01` < range.from ? range.from : `${mo}-01`;
+      const end = `${nextMonth(mo)}-01`;
+      const to = end > range.to ? range.to : end;
+      months.push(scope(from, to, mo, args.rows.filter((r) => r.month === mo), args.transfers.filter((t) => t.month === mo)));
+    }
   }
-  const planNewer = plan.updated_at ? plan.updated_at.slice(0, 10) > range.from : range.from < today.slice(0, 7) + '-01';
+  // Giorno della modifica nel fuso del bilancio (a Bali il 1° dicembre alle 7 è ancora il 30 novembre in UTC).
+  const changed = plan.updated_at ? (args.timezone && !Number.isNaN(Date.parse(plan.updated_at)) ? zonedIso(new Date(plan.updated_at), args.timezone).slice(0, 10) : plan.updated_at.slice(0, 10)) : null;
+  const planNewer = changed ? changed > range.from : range.from < today.slice(0, 7) + '-01';
   return {
     from: range.from, to: range.to, today, plan, saved_plan: args.saved,
-    plan_newer: planNewer, total, months: allMonths.length > 1 ? months : [], months_hidden: allMonths.length > 1 ? allMonths.length - shown.length : 0,
+    plan_newer: planNewer, total, months, months_hidden: count > 1 ? count - months.length : 0,
   };
 }

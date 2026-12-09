@@ -27,7 +27,8 @@ function hashFilters(): Filters {
   const q = new URLSearchParams(location.hash.split('?')[1] ?? '');
   const day = (k: string) => (/^\d{4}-\d{2}-\d{2}$/.test(q.get(k) ?? '') ? q.get(k)! : undefined);
   // Dalle Statistiche: tipo della vista (caso 257) e categoria esatta, senza figlie (caso 256).
-  const type = ['expense', 'income'].includes(q.get('type') ?? '') ? q.get('type')! : undefined;
+  // Dalla Ripartizione del reddito anche i giroconti del periodo (#/movimenti?type=transfer&from=…&to=…).
+  const type = ['expense', 'income', 'transfer'].includes(q.get('type') ?? '') ? q.get('type')! : undefined;
   const exact = q.get('exact') === '1' ? '1' : undefined;
   return Object.fromEntries(Object.entries({ from: day('from'), to: day('to'), type, exact }).filter(([, v]) => v)) as Filters;
 }
@@ -71,7 +72,7 @@ function movementQuery(search: string, filters: Filters) {
 export function Movements({ category }: { category?: string }) {
   const store = useStore();
   const [q, setQ] = useState('');
-  const [filters, setFilters] = useState<Filters>(() => (category ? hashFilters() : readSaved()));
+  const [filters, setFilters] = useState<Filters>(() => (category || location.hash.includes('?') ? hashFilters() : readSaved()));
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Tx[] | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);

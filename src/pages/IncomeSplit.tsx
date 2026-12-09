@@ -31,6 +31,8 @@ const dayLabel = (day: string) => `${Number(day.slice(8, 10))} ${MONTH_NAMES[Num
 const sumOf = (lines: GroupLine[], ids: GroupId[]) => lines.filter((l) => ids.includes(l.id)).reduce((a, l) => a + l.amount, 0);
 const targetOf = (lines: GroupLine[], ids: GroupId[]) => lines.filter((l) => ids.includes(l.id)).reduce((a, l) => a + (l.target ?? 0), 0);
 const pctOf = (lines: GroupLine[], ids: GroupId[]) => lines.filter((l) => ids.includes(l.id)).reduce((a, l) => a + l.pct, 0);
+/** Almeno una quota da mettere via ha un conto o una categoria: altrimenti «da configurare», mai 0 €. */
+const awayConfigured = (s: IncomeScope) => s.groups.some((l) => l.alloc?.configured);
 
 function useIncome() {
   const store = useStore();
@@ -71,6 +73,7 @@ export function IncomeTile({ from, to }: { from: string; to: string }) {
   const s = r.data?.total;
   const over = s?.base_ok ? s.groups.filter((l) => l.id !== 'save' && l.id !== 'inv' && l.target != null && l.amount > l.target).length : 0;
   const awayPct = s ? pctOf(s.groups, ['save', 'inv']) : 0;
+  const awayOk = s ? awayConfigured(s) : false;
   return (
     <a href="#/statistiche/reddito" className="card" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, textDecoration: 'none', color: 'inherit', padding: '16px 18px' }}>
       <span className="grow stack" style={{ gap: 4 }}>
@@ -78,7 +81,7 @@ export function IncomeTile({ from, to }: { from: string; to: string }) {
         {!s ? <span className="muted" style={{ fontSize: 15 }}>{r.error ? 'Non disponibile' : 'Caricamento…'}</span>
           : s.base_ok ? (
             <>
-              <span className="big" style={{ fontSize: 24 }}>{shareText(s.saved, s.income)} messo via</span>
+              <span className="big" style={{ fontSize: 24 }}>{awayOk ? `${shareText(s.saved, s.income)} messo via` : 'Messo via da configurare'}</span>
               <span className="muted" style={{ fontSize: 13 }}>obiettivo {formatBp(awayPct)}{over ? ` · ${countOf(over, 'gruppo', 'gruppi')} oltre soglia` : ' · consumi sotto soglia'}</span>
             </>
           ) : <span style={{ fontSize: 15 }}>Nessuna entrata nel reddito in questo periodo</span>}
@@ -142,7 +145,7 @@ function IncomeBody({ v, title, today, onOpen }: { v: IncomeView; title: string;
           <button className="btn small" onClick={() => go('/statistiche/piano-reddito?tab=cat')}>Associa</button>
         </div>
       )}
-      <BlockHead title="Da mettere via" pct={pctOf(s.groups, ['save', 'inv'])} spent={s.saved} target={s.base_ok ? targetOf(s.groups, ['save', 'inv']) : null} open={s.open} alloc />
+      <BlockHead title="Da mettere via" pct={pctOf(s.groups, ['save', 'inv'])} spent={s.saved} target={s.base_ok ? targetOf(s.groups, ['save', 'inv']) : null} open={s.open} alloc unset={!awayConfigured(s)} />
       <div className="list">{(['save', 'inv'] as AllocId[]).map((id) => <AllocRow key={id} l={s.groups.find((x) => x.id === id)!} s={s} onOpen={onOpen} />)}</div>
       {(moved > 0 || movedBack > 0) && (
         <div className="card" style={{ background: 'var(--blue-soft)', boxShadow: 'none', border: 0, gap: 6, padding: '14px 16px' }}>
@@ -158,7 +161,7 @@ function IncomeBody({ v, title, today, onOpen }: { v: IncomeView; title: string;
           <Icon name="next" size={16} />
         </button>
       )}
-      <p className="muted" style={{ margin: 0, padding: '0 6px', fontSize: 13 }}>Non contano come reddito né come consumo: giroconti tra i tuoi conti, correzioni del saldo, operazioni dentro i conti di investimento.</p>
+      <p className="muted" style={{ margin: 0, padding: '0 6px', fontSize: 13 }}>Non contano come reddito né come consumo: giroconti tra i tuoi conti, correzioni del saldo e le spese nelle categorie del risparmio pagate da un conto di risparmio o investimento (operazioni dentro il broker).</p>
       {multi && <MonthsCard v={v} today={today} />}
       {multi && <GroupsTrend v={v} />}
     </>
@@ -197,7 +200,9 @@ function SummaryCard({ s, v, title, today }: { s: IncomeScope; v: IncomeView; ti
       <div className="metrics">
         <div className="metric"><span>Uscite di consumo</span><b className="num money">{eur(-s.consumption)}{s.base_ok && <span className="muted" style={{ fontWeight: 500, fontSize: 13 }}> {shareText(s.consumption, s.income)}</span>}</b></div>
         <div className="metric"><span>Differenza prima di accantonare</span><b className="num money" style={{ color: s.before >= 0 ? 'var(--pos)' : 'var(--neg)' }}>{eur(s.before, true)}</b></div>
-        <div className="metric"><span>Messo via</span><b className="num money">{eur(s.saved)}{awayT != null && <span className="muted" style={{ fontWeight: 500, fontSize: 13 }}> su {eur(awayT)}</span>}</b></div>
+        <div className="metric"><span>Messo via</span>{awayConfigured(s)
+          ? <b className="num money">{eur(s.saved)}{awayT != null && <span className="muted" style={{ fontWeight: 500, fontSize: 13 }}> su {eur(awayT)}</span>}</b>
+          : <b style={{ color: 'var(--warn)' }}>Da configurare</b>}</div>
         <div className="metric"><span>Non ancora assegnato</span><b className="num money" style={{ color: s.unassigned < 0 ? 'var(--neg)' : undefined }}>{eur(s.unassigned, s.unassigned < 0)}</b></div>
       </div>
       {(s.missing > 0 || s.review > 0) && (
@@ -211,13 +216,13 @@ function SummaryCard({ s, v, title, today }: { s: IncomeScope; v: IncomeView; ti
   );
 }
 
-function BlockHead({ title, pct, spent, target, open, alloc = false }: { title: string; pct: number; spent: number; target: number | null; open: boolean; alloc?: boolean }) {
+function BlockHead({ title, pct, spent, target, open, alloc = false, unset = false }: { title: string; pct: number; spent: number; target: number | null; open: boolean; alloc?: boolean; unset?: boolean }) {
   const diff = target == null ? 0 : target - spent;
   return (
     <div className="row between" style={{ padding: '0 6px', margin: '10px 0 -4px', alignItems: 'flex-end', gap: 8 }}>
       <span className="stack" style={{ gap: 0 }}><span className="section-title" style={{ margin: 0, padding: 0 }}>{title}</span><span className="muted" style={{ fontSize: 12.5 }}>obiettivo {formatBp(pct)} · subtotale</span></span>
       <span className="muted num" style={{ fontSize: 12.5, textAlign: 'right', lineHeight: 1.35 }}>
-        {target == null ? eur(spent) : <>{eur(spent)} su {eur(target)}<br />
+        {unset ? <b style={{ color: 'var(--warn)' }}>da configurare</b> : target == null ? eur(spent) : <>{eur(spent)} su {eur(target)}<br />
           {alloc ? <b style={{ color: diff > 0 ? 'var(--blue-ink)' : 'var(--pos)' }}>{diff > 0 ? `mancano ${eur(diff)}` : diff < 0 ? `${eur(-diff)} in più` : 'raggiunto'}</b> : statusText(diff, open)}</>}
       </span>
     </div>
