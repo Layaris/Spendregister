@@ -144,7 +144,9 @@ check(true, 'apre il dettaglio del flusso di cassa');
 // Cattura: lettore creato da una notifica arrivata, già compilato; si scrive solo il nome della carta.
 await page.goto(`${BASE}/#/cattura`);
 // Carta scelta direttamente dalla notifica: vale per tutte quelle con lo stesso titolo.
-await page.click('button[aria-label^="Carta della notifica"] >> nth=0');
+const firstNotice = page.locator('.capture-notification').first();
+await firstNotice.locator('summary').click();
+await firstNotice.getByRole('button', { name: /^Carta della notifica:/ }).click();
 await page.fill('input[placeholder="Nuova carta, es. Xplace"]', 'Banca E2E');
 await page.click('[aria-label="Carta o banca"] button:has-text("Usa")');
 await page.waitForSelector('button[aria-label="Carta della notifica: Banca E2E"]');
@@ -156,7 +158,9 @@ await page.goto(`${BASE}/#/statistiche/spese`);
 await page.waitForSelector('text=Per categoria');
 check(await page.isVisible('text=Per carta') || (await api('/api/transactions?limit=500')).items.every((t) => !t.card || t.occurred_at.slice(0, 7) !== new Date().toISOString().slice(0, 7)), 'statistiche: spesa per carta');
 await page.goto(`${BASE}/#/cattura`);
-await page.click('button[aria-label="Carta della notifica: Banca E2E"] >> nth=0');
+const bankNotice = page.locator('.capture-notification').filter({ has: page.locator('button[aria-label="Carta della notifica: Banca E2E"]') }).first();
+await bankNotice.locator('summary').click();
+await bankNotice.getByRole('button', { name: 'Carta della notifica: Banca E2E' }).click();
 await page.click('button:has-text("Formato strano? Crea un lettore")');
 await page.waitForSelector('input[placeholder="Es. Xplace, Jago"]');
 check((await page.inputValue('input.mono')).includes('(?<amount>') && (await page.inputValue('textarea.input')).length > 10, 'il lettore da una notifica arriva già compilato');

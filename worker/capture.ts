@@ -816,7 +816,9 @@ captureAdminApi.get('/captures', async (c) => {
   const limit = intBetween(c.req.query('limit'), 50, 1, 200);
   const stmt = status
     ? c.env.DB.prepare('SELECT * FROM captures WHERE user_id = ? AND status = ? ORDER BY received_at DESC LIMIT ?').bind(uid(c), status, limit)
-    : c.env.DB.prepare('SELECT c.*, t.card AS card FROM captures c LEFT JOIN transactions t ON t.id = c.transaction_id WHERE c.user_id = ? ORDER BY c.received_at DESC LIMIT ?').bind(uid(c), limit);
+    : c.env.DB.prepare(`SELECT c.*, t.card, t.merchant AS tx_merchant, t.amount AS tx_amount, t.currency AS tx_currency
+        FROM captures c LEFT JOIN transactions t ON t.id = c.transaction_id AND t.user_id = c.user_id
+        WHERE c.user_id = ? ORDER BY c.received_at DESC LIMIT ?`).bind(uid(c), limit);
   const { results } = await stmt.all();
   return c.json({ items: results });
 });

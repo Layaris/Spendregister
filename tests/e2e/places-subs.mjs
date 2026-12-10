@@ -59,6 +59,7 @@ export async function checkPlacesAndSubscriptions(browser, base, storageState) {
     await page.getByText('Palestra E2E: pagato').waitFor();
     assert.equal(await page.getByText('È il rinnovo di Palestra E2E?').count(), 0, 'la domanda non resta dopo la risposta');
     const paid = page.locator(`a[href="#/m/${encodeURIComponent(pay)}"]`);
+    await page.locator('.subscription-row').filter({ has: paid }).locator('summary').click();
     await paid.waitFor();
     assert.match(await paid.innerText(), /^Pagato il /);
     assert.equal((await call('GET', `/api/transactions/${pay}`)).merchant, 'Palestra E2E');
