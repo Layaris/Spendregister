@@ -103,9 +103,14 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
     const take = (h: string) => db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?) RETURNING 1').bind(userId, h, received).all();
     const seenOf = (h: string) => db.prepare('SELECT id, transaction_id, status, text FROM captures WHERE user_id = ? AND hash = ? ORDER BY received_at LIMIT 1').bind(userId, h)
       .first<{ id: string; transaction_id: string | null; status: string; text: string | null }>();
-    let got = await take(hash);
+    // La prenotazione e la notifica già ricevuta con la stessa impronta si leggono insieme: dopo l'unione di un ospite, un
+    // ripristino o i 90 giorni della pulizia notturna la prenotazione non c'è più ma la ricevuta sì, e senza il codice del
+    // telefono il controllo dopo guarda solo 30 minuti (audit del 10 dic, D18: 31 € addebitati due volte). Vale come
+    // prenotata: stessa ricevuta = doppione, altrimenti la variante come sotto.
+    const [took, known] = await Promise.all([take(hash), seenOf(hash)]);
+    let got = known ? { results: [] } : took;
     if (!got.results.length) {
-      let seen = await seenOf(hash);
+      let seen = known ?? await seenOf(hash);
       // Prenotazione rimasta senza la sua notifica (es. dopo «Sostituisci» col backup di prima): non è un doppione, la
       // ricevuta si registra (caso 305). Solo se la prenotazione ha più di un minuto: una consegna contemporanea ancora
       // in corso non ha ancora scritto la notifica.

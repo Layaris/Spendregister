@@ -257,6 +257,27 @@ describe('audit Opus medio dell’8 dic (sera)', () => {
   });
 });
 
+// D18: dopo l'unione di un ospite, un ripristino o i 90 giorni della pulizia notturna la prenotazione della ricevuta non
+// c'è più, la ricevuta sì (arrivata più di 30 minuti fa). Il reinvio non è un secondo pagamento.
+describe('ricevuta reinviata senza la sua prenotazione (audit del 10 dic: D18)', () => {
+  it.each([
+    ['riferimento della banca, ora del nuovo inoltro', 'Hai pagato 31,00 EUR a Cartoleria Sole\nRRN 993471028542', '2026-12-01T10:40:00+08:00', 'duplicate', 1],
+    ['riferimento della banca, stessa ora', 'Hai pagato 31,00 EUR a Cartoleria Sole\nRRN 993471028542', '2026-12-01T10:00:00+08:00', 'duplicate', 1],
+    ['senza riferimento, stessa ora', 'Hai pagato 31,00 EUR a Cartoleria Sole', '2026-12-01T10:00:00+08:00', 'duplicate', 1],
+    ['controllo: senza riferimento, un altro pagamento più tardi', 'Hai pagato 31,00 EUR a Cartoleria Sole', '2026-12-01T18:00:00+08:00', 'created', 2],
+  ])('%s', async (_n, text, again, status, count) => {
+    const g = await guest();
+    const dev = (await g.post('/capture/devices', { name: 'Telefono', platform: 'ios' })).json;
+    const path = new URL(dev.url).pathname.replace(/^\/api/, '');
+    expect((await g.post(path, { title: 'Revolut', text, posted_at: '2026-12-01T10:00:00+08:00' })).json.status).toBe('created');
+    await g.db.prepare('DELETE FROM capture_claims').run();
+    await g.db.prepare('UPDATE captures SET received_at = ?').bind(new Date(Date.now() - 2 * 3600_000).toISOString()).run();
+    expect((await g.post(path, { title: 'Revolut', text, posted_at: again })).json.status).toBe(status);
+    const live = (await g.get('/transactions?limit=10')).json.items;
+    expect(live).toHaveLength(count);
+  });
+});
+
 describe('categoria del tipo giusto anche nelle divisioni e nelle ricorrenti (U06, U17)', () => {
   it('U06 una parte di una spesa divisa non va in una categoria di entrata', async () => {
     const g = await guest();
