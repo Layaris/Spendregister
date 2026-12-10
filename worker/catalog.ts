@@ -173,11 +173,22 @@ export async function incompleteBalance(db: D1Database, accountId: string, userI
  * sola (caso 44): l'aggiustamento si inserisce solo se i totali del conto sono ancora quelli letti.
  */
 catalogApi.post('/accounts/:id/adjust', async (c) => {
-  const b = await body<{ balance?: number; currency?: string }>(c);
+  const b = await body<{ balance?: number; currency?: string; in_flight?: unknown }>(c);
   const db = c.env.DB;
   const u = uid(c);
   const accountId = c.req.param('id');
   const nowUtc = new Date().toISOString();
+  // Spese partite dall'app senza risposta (codici `client_id`): già registrate, il saldo letto sotto le conta e si
+  // corregge; non ancora arrivate, conterebbero due volte quando arrivano (audit del 10 dic, D26). Si guarda prima dei
+  // totali: una spesa scritta in mezzo li cambia e l'inserimento sotto risponde 409.
+  const inFlight = b.in_flight ?? [];
+  if (!Array.isArray(inFlight) || inFlight.length > 50 || !inFlight.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 100)) bad('Spese in viaggio non valide');
+  if (inFlight.length) {
+    const codes = [...new Set(inFlight as string[])].map((x) => `app:${x}`);
+    const found = await db.prepare('SELECT COUNT(*) AS n FROM transactions WHERE user_id = ? AND external_id IS NOT NULL AND external_id IN (SELECT value FROM json_each(?))')
+      .bind(u, JSON.stringify(codes)).first<{ n: number }>();
+    if ((found?.n ?? 0) < codes.length) throw new HttpError(409, 'C’è un movimento di questo conto ancora sul telefono (partito, ma il server non l’ha ancora ricevuto): correggi il saldo quando è arrivato');
+  }
   const totals = await db.prepare('SELECT COALESCE(SUM(amount), 0) AS a, COALESCE(SUM(amount_eur), 0) AS e, COALESCE(SUM(n), 0) AS n FROM account_totals WHERE user_id = ? AND account_id = ?')
     .bind(u, accountId).first<{ a: number; e: number; n: number }>();
   const now = await accountBalance(db, accountId, u, nowUtc);

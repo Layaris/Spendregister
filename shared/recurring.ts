@@ -228,20 +228,26 @@ const parseIds = stringList;
  * finito non si ripropone sulle stesse date (caso 82).
  */
 export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine: Occurrence[], today: string, replaced: ReplacedCopy[] = [], defaultAccount: string | null = null) {
+  // Chiavi dei nomi calcolate una volta per pagamento e pagamenti raggruppati per nome: prima ogni abbonamento rileggeva
+  // tutti i pagamenti (con 20.000 movimenti e 50 abbonamenti mezzo secondo sul telefono, audit del 10 dic, P02).
+  const keyOf = new Map<Occurrence, string>();
+  for (const r of rows) keyOf.set(r, lowerKey(r.merchant));
   const lastOcc = new Map<string, string>();
-  for (const r of rows) if (r.merchant) lastOcc.set(lowerKey(r.merchant), r.day > (lastOcc.get(lowerKey(r.merchant)) ?? '') ? r.day : lastOcc.get(lowerKey(r.merchant))!);
+  for (const r of rows) if (r.merchant) { const k = keyOf.get(r)!; const d = lastOcc.get(k); if (d === undefined || r.day > d) lastOcc.set(k, r.day); }
   const known = new Set(saved.filter((r) => r.status === 'confirmed' || !r.updated_at || (lastOcc.get(lowerKey(r.merchant)) ?? '') <= iso(dayMs(r.updated_at.slice(0, 10)) + 86400_000))
     .map((r) => lowerKey(r.merchant)));
   const seen = new Map<string, number>();
-  for (const r of rows) seen.set(lowerKey(r.merchant), (seen.get(lowerKey(r.merchant)) ?? 0) + 1);
-  const suggestions = detectRecurring(rows.filter((r) => (seen.get(lowerKey(r.merchant)) ?? 0) >= 2), today, known);
+  for (const r of rows) { const k = keyOf.get(r)!; seen.set(k, (seen.get(k) ?? 0) + 1); }
+  const suggestions = detectRecurring(rows.filter((r) => (seen.get(keyOf.get(r)!) ?? 0) >= 2), today, known);
+  const mineByName = new Map<string, Occurrence[]>();
+  for (const o of mine) { const k = lowerKey(o.merchant); const list = mineByName.get(k); if (list) list.push(o); else mineByName.set(k, [o]); }
   const confirmed = saved.filter((r) => r.status === 'confirmed').map((r) => {
     const every = r.every || 1;
     // Il conto della rata (anche «Conto principale», per quelle che registra Ledgy): un pagamento omonimo da un altro conto
     // non la paga, come nel cron (casi 319, 336). I pagamenti per cui hai detto «No» non contano.
     const acc = r.account_id ?? (r.auto_add ? defaultAccount : null);
     const no = new Set(parseIds(r.rejected_tx));
-    const own = mine.filter((o) => lowerKey(o.merchant) === lowerKey(r.merchant) && similarAmount(o, r, paymentTolerance(r))
+    const own = (mineByName.get(lowerKey(r.merchant)) ?? []).filter((o) => similarAmount(o, r, paymentTolerance(r))
       && (!acc || !o.account_id || o.account_id === acc) && !no.has(o.id ?? ''));
     const l = own.length ? own.reduce((a, b) => (b.day >= a.day ? b : a)) : undefined;
     // Registrata da Ledgy e mai pagata: la prima data, anche se è già passata, è quella che il cron registrerà (caso 320).
@@ -274,12 +280,14 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
   // simile, dopo l'ultimo pagamento riconosciuto. Solo se l'addebito di adesso non è già pagato con una spesa vera.
   const names = new Set(saved.filter((r) => r.status === 'confirmed').map((r) => lowerKey(r.merchant)));
   const from = iso(dayMs(today) - CHECK_DAYS * 86400_000);
+  // Pagamenti degli ultimi 45 giorni con un nome che non è già di un abbonamento: gli stessi per tutti gli abbonamenti.
+  const recent = rows.filter((o) => o.id && o.source !== 'recurring' && o.day >= from && o.day <= today && !names.has(keyOf.get(o)!));
   const checks: Array<{ id: string; merchant: string; tx_id: string; tx_merchant: string; day: string; amount_eur: number; amount: number | null; currency: string | null }> = [];
   for (const c of confirmed) {
     if (c.state === 'paid' && !c.last_auto) continue;
     const no = new Set(parseIds(saved.find((r) => r.id === c.id)?.rejected_tx));
-    const cands = rows.filter((o) => o.id && !no.has(o.id) && o.source !== 'recurring' && o.day >= from && o.day <= today && (!c.last_date || o.day > c.last_date)
-      && !names.has(lowerKey(o.merchant)) && sameMerchant(o.merchant, c.merchant) && similarAmount(o, c, paymentTolerance(c)));
+    const cands = recent.filter((o) => !no.has(o.id!) && (!c.last_date || o.day > c.last_date)
+      && sameMerchant(o.merchant, c.merchant) && similarAmount(o, c, paymentTolerance(c)));
     const o = cands.reduce<Occurrence | null>((a, x) => (!a || x.day > a.day || (x.day === a.day && x.id! < a.id!) ? x : a), null);
     if (o) checks.push({ id: c.id, merchant: c.merchant, tx_id: o.id!, tx_merchant: o.merchant, day: o.day, amount_eur: o.amount_eur, amount: o.amount ?? null, currency: o.currency ?? null });
   }

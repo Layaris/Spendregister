@@ -8,8 +8,21 @@ const LEGAL = new Set(['pt', 'cv', 'tbk', 'ud', 'srl', 'snc', 'sas', 'ltd', 'llc
 /** Nomi che si uniscono in una volta sola (un gruppo di scritture: tre per nome). Oltre, la richiesta è rifiutata. */
 export const MAX_MERGE = 50;
 
+// Chiavi già calcolate: Abbonamenti confronta ogni pagamento recente con ogni abbonamento, sempre con gli stessi nomi
+// (audit del 10 dic, P02). Si svuota oltre 5.000 nomi.
+const keyMemo = new Map<string, string>();
+
 export function merchantKey(name: string | null | undefined): string {
   if (!name) return '';
+  const known = keyMemo.get(name);
+  if (known !== undefined) return known;
+  if (keyMemo.size >= 5000) keyMemo.clear();
+  const key = computeKey(name);
+  keyMemo.set(name, key);
+  return key;
+}
+
+function computeKey(name: string): string {
   const words = name
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')

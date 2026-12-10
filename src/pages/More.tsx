@@ -157,20 +157,21 @@ function Accounts() {
   const correct = async (id: string, currency: string, balance: number) => {
     const target = parseSignedAmount(edit.target, currency);
     if (target == null) { setError('Importo non valido'); return; }
-    // Una spesa appena salvata e ancora in viaggio: si aspetta la risposta. Registrata, il saldo del server la conta;
-    // non arrivata, resta in attesa e ferma la correzione. Prima la correzione partiva subito e, arrivata la spesa,
-    // la differenza contava due volte (audit del 10 dic, D26).
-    // Una spesa senza conto scelto va dove dice una regola o sul conto principale: può essere questo.
+    // Una spesa appena salvata e ancora in viaggio: si aspetta la risposta. Registrata, il saldo del server la conta.
+    // Senza risposta dopo 4 secondi decide il server: se l'ha già registrata (risposta solo in ritardo) corregge, se non
+    // è ancora arrivata rifiuta. Prima la correzione partiva subito e, arrivata la spesa, la differenza contava due volte
+    // (audit del 10 dic, D26). Una spesa senza conto scelto va dove dice una regola o sul conto principale: può essere questo.
     const here = (p: { json: Record<string, unknown> }) => !p.json.account_id || p.json.account_id === id;
     if (outboxState().sending.some(here)) await settleSending();
+    const inFlight = outboxState().sending.filter(here).map((p) => p.client_id);
     // Spese di questo conto ancora sul telefono, anche quelle rifiutate da correggere: la correzione si farebbe su un
     // saldo che non le conta e, recuperate, conterebbero due volte (casi 45, 182).
-    const held = heldHere().filter(here);
+    const held = heldHere().filter((p) => here(p) && !inFlight.includes(p.client_id));
     if (held.length) { setError(`${held.length === 1 ? 'C’è 1 movimento' : `Ci sono ${held.length} movimenti`} di questo conto ancora sul telefono (in attesa, in invio o da correggere): correggi il saldo quando sono partiti.`); return; }
     // Il confronto col saldo lo fa il server, con il saldo di adesso: quello mostrato conta anche le spese future e
     // uguale non vuol dire già giusto (caso 173: 70 € con una spesa di 30 € domani).
     void balance;
-    run(() => api('/accounts/' + id + '/adjust', { method: 'POST', json: { balance: target, currency } }), 'Saldo corretto: non conta come spesa né come entrata')
+    run(() => api('/accounts/' + id + '/adjust', { method: 'POST', json: { balance: target, currency, in_flight: inFlight } }), 'Saldo corretto: non conta come spesa né come entrata')
       .then((ok) => ok && setEdit({ ...edit, target: '' }));
   };
   const accKey = useRef(newClientId());

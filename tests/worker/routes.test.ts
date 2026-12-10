@@ -737,3 +737,21 @@ describe('spesa eliminata dalla riga provvisoria senza la risposta del server (a
     expect((await g.get('/transactions?limit=5')).json.items).toHaveLength(0);
   });
 });
+
+describe('correzione del saldo con una spesa partita senza risposta (audit del 10 dic: D26)', () => {
+  // Il telefono manda i codici delle spese in viaggio: già registrate (risposta solo in ritardo) il saldo le conta e si
+  // corregge; non ancora arrivate, la correzione si ferma, altrimenti la differenza conterebbe due volte.
+  it.each([
+    ['già registrata, risposta in ritardo', true, 200, 100_000],
+    ['non ancora arrivata al server', false, 409, 83_000],
+  ])('%s', async (_n, arrived, status, balance) => {
+    const g = await guest();
+    expect((await g.post(`/accounts/${g.account}/adjust`, { balance: 100 })).status).toBe(200);
+    if (arrived) expect((await g.post('/transactions', { amount: 17, currency: 'EUR', merchant: 'Bar D26', account_id: g.account, client_id: 'viaggio-d26' })).status).toBe(201);
+    expect((await g.post(`/accounts/${g.account}/adjust`, { balance: 100, in_flight: ['viaggio-d26'] })).status).toBe(status);
+    // Arrivata dopo il rifiuto: conta una volta sola.
+    if (!arrived) expect((await g.post('/transactions', { amount: 17, currency: 'EUR', merchant: 'Bar D26', account_id: g.account, client_id: 'viaggio-d26' })).status).toBe(201);
+    const acc = (await g.get('/bootstrap')).json.accounts.find((a: { id: string }) => a.id === g.account);
+    expect(acc.balance).toBe(balance);
+  });
+});
