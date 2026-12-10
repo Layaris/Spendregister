@@ -64,9 +64,26 @@ function SplitBar({ s, height = 12 }: { s: IncomeScope; height?: number }) {
     </div>
   );
 }
-const Legend = ({ color, text }: { color: string; text: string }) => (
-  <span className="row" style={{ gap: 6, fontSize: 13 }}><span style={{ width: 10, height: 10, borderRadius: 3, background: color, flexShrink: 0 }} />{text}</span>
-);
+function IncomeComposition({ s }: { s: IncomeScope }) {
+  const [expanded, setExpanded] = useState(false);
+  const entries = [
+    { name: 'Essenziali', color: ESS_COLOR, value: eur(sumOf(s.groups, ['home', 'food', 'ess'])) },
+    { name: 'Sfizi', color: G.fun.color, value: eur(sumOf(s.groups, ['fun'])) },
+    ...(s.unmapped.amount > 0 ? [{ name: 'Da classificare', color: GREY, value: eur(s.unmapped.amount) }] : []),
+    { name: 'Messo via', color: AWAY_COLOR, value: awayConfigured(s) ? eur(s.saved) : 'Da configurare' },
+    { name: 'Non assegnato', color: 'var(--sunken)', value: eur(s.unassigned) },
+  ];
+  return <div className="income-composition" data-expanded={expanded}>
+    <h3>Composizione del reddito</h3>
+    <button className="composition-toggle" aria-expanded={expanded} aria-controls="income-legend" onClick={() => setExpanded(!expanded)}>
+      Composizione del reddito<span className="disclosure-chevron" aria-hidden="true" />
+    </button>
+    <SplitBar s={s} />
+    <dl id="income-legend">{entries.map(({ name, color, value }) => <div key={name}>
+      <dt><i aria-hidden="true" style={{ backgroundColor: color }} />{name}</dt><dd className="num">{value}</dd>
+    </div>)}</dl>
+  </div>;
+}
 
 /** Scheda nella pagina Statistiche, dopo «Flusso di cassa». */
 export function IncomeTile({ from, to }: { from: string; to: string }) {
@@ -98,8 +115,8 @@ export function IncomePage() {
   const { store, period, today, data, error } = useIncome();
   const [open, setOpen] = useState<GroupId | 'none' | 'out' | null>(null);
   return (
-    <div className={`stack income-page ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
-      <TopBar title="Ripartizione del reddito" backTo="/statistiche"
+    <div className={`stack finance-page income-page ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
+      <TopBar heading title="Ripartizione del reddito" backTo="/statistiche"
         right={<button className="iconbtn" aria-label="Il tuo piano" onClick={() => go('/statistiche/piano-reddito')}><Icon name="filters" size={20} /></button>} />
       <ErrorBox error={error} />
       {!data ? <Loading error={error} /> : (
@@ -133,23 +150,29 @@ function IncomeBody({ v, title, today, onOpen }: { v: IncomeView; title: string;
           <span className="muted" style={{ fontSize: 13.5 }}>Senza una base non si calcolano quote, obiettivi né margini: qui sotto vedi solo quanto hai speso per gruppo.{s.income_missing ? ' Alcune entrate aspettano il cambio.' : ''}</span>
         </div>
       )}
-      <BlockHead title="Essenziali" pct={pctOf(s.groups, essIds)} spent={sumOf(s.groups, essIds)} target={s.base_ok ? targetOf(s.groups, essIds) : null} open={s.open} />
-      <div className="list">{essIds.map((id) => <SpendRow key={id} l={s.groups.find((x) => x.id === id)!} s={s} onOpen={onOpen} />)}</div>
-      <BlockHead title="Sfizi" pct={pctOf(s.groups, ['fun'])} spent={sumOf(s.groups, ['fun'])} target={s.base_ok ? targetOf(s.groups, ['fun']) : null} open={s.open} />
-      <div className="list"><SpendRow l={s.groups.find((x) => x.id === 'fun')!} s={s} onOpen={onOpen} /></div>
-      {s.unmapped.count > 0 && (
-        <div className="card warn" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: '14px 16px' }}>
-          <span className="lrow-ic" style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}><Icon name="question" size={18} /></span>
-          <button className="grow stack" style={{ gap: 2, background: 'none', border: 0, padding: 0, textAlign: 'left', color: 'inherit', cursor: 'pointer' }} onClick={() => onOpen('none')}>
-            <b>Da classificare · <span className="num money">{eur(s.unmapped.amount)}</span></b>
-            <span className="muted" style={{ fontSize: 13 }}>{countOf(s.unmapped.count, 'spesa', 'spese')} in categorie senza gruppo. Contano nei consumi, non in un gruppo.</span>
-          </button>
-          <button className="btn small" onClick={() => go('/statistiche/piano-reddito?tab=cat')}>Associa</button>
+      <div className="income-groups">
+        <div className="income-group-column">
+          <BlockHead title="Essenziali" pct={pctOf(s.groups, essIds)} spent={sumOf(s.groups, essIds)} target={s.base_ok ? targetOf(s.groups, essIds) : null} open={s.open} />
+          <div className="list">{essIds.map((id) => <SpendRow key={id} l={s.groups.find((x) => x.id === id)!} s={s} onOpen={onOpen} />)}</div>
+          <BlockHead title="Sfizi" pct={pctOf(s.groups, ['fun'])} spent={sumOf(s.groups, ['fun'])} target={s.base_ok ? targetOf(s.groups, ['fun']) : null} open={s.open} />
+          <div className="list"><SpendRow l={s.groups.find((x) => x.id === 'fun')!} s={s} onOpen={onOpen} /></div>
+          {s.unmapped.count > 0 && (
+            <div className="card warn" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: '14px 16px' }}>
+              <span className="lrow-ic" style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}><Icon name="question" size={18} /></span>
+              <button className="grow stack" style={{ gap: 2, background: 'none', border: 0, padding: 0, textAlign: 'left', color: 'inherit', cursor: 'pointer' }} onClick={() => onOpen('none')}>
+                <b>Da classificare · <span className="num money">{eur(s.unmapped.amount)}</span></b>
+                <span className="muted" style={{ fontSize: 13 }}>{countOf(s.unmapped.count, 'spesa', 'spese')} in categorie senza gruppo. Contano nei consumi, non in un gruppo.</span>
+              </button>
+              <button className="btn small" onClick={() => go('/statistiche/piano-reddito?tab=cat')}>Associa</button>
+            </div>
+          )}
         </div>
-      )}
-      <BlockHead title="Da mettere via" pct={awayConfigured(s) ? pctOf(s.groups.filter((l) => !isUnset(l)), ['save', 'inv']) : pctOf(s.groups, ['save', 'inv'])} spent={s.saved} target={s.base_ok ? targetOf(s.groups, ['save', 'inv']) : null} open={s.open} alloc unset={!awayConfigured(s)}
-        note={awayConfigured(s) ? s.groups.filter(isUnset).map((l) => `${G[l.id].name} da configurare: fuori dal subtotale`).join(' · ') : undefined} />
-      <div className="list">{(['save', 'inv'] as AllocId[]).map((id) => <AllocRow key={id} l={s.groups.find((x) => x.id === id)!} s={s} onOpen={onOpen} />)}</div>
+        <div className="income-group-column">
+          <BlockHead title="Da mettere via" pct={awayConfigured(s) ? pctOf(s.groups.filter((l) => !isUnset(l)), ['save', 'inv']) : pctOf(s.groups, ['save', 'inv'])} spent={s.saved} target={s.base_ok ? targetOf(s.groups, ['save', 'inv']) : null} open={s.open} alloc unset={!awayConfigured(s)}
+            note={awayConfigured(s) ? s.groups.filter(isUnset).map((l) => `${G[l.id].name} da configurare: fuori dal subtotale`).join(' · ') : undefined} />
+          <div className="list">{(['save', 'inv'] as AllocId[]).map((id) => <AllocRow key={id} l={s.groups.find((x) => x.id === id)!} s={s} onOpen={onOpen} />)}</div>
+        </div>
+      </div>
       {(moved > 0 || movedBack > 0) && (
         <div className="card" style={{ background: 'var(--blue-soft)', boxShadow: 'none', border: 0, gap: 6, padding: '14px 16px' }}>
           <span className="row" style={{ gap: 8, color: 'var(--blue-ink)' }}><Icon name="transfer" size={18} />
@@ -177,42 +200,31 @@ function SummaryCard({ s, v, title, today }: { s: IncomeScope; v: IncomeView; ti
   const closedMonths = v.months.filter((m) => !m.partial);
   const avg = closedMonths.length ? Math.round(closedMonths.reduce((a, m) => a + m.income, 0) / closedMonths.length) : null;
   const outText = s.income_out.slice(0, 3).map((c) => `${c.category_id ? store.catName(c.category_id) : 'senza categoria'} ${eur(c.amount)}`).join(' · ');
-  const chip = s.open
-    ? <span className="chip ok">In corso · fino a oggi, {dayLabel(today)}</span>
-    : <span className="chip">Chiuso</span>;
   return (
-    <section className="card hero" style={{ gap: 10 }}>
-      <div className="row between" style={{ gap: 8, alignItems: 'flex-start' }}><span className="label">{title}</span>{chip}</div>
-      <div className="stack" style={{ gap: 2 }}>
-        <span className="muted" style={{ fontSize: 14 }}>Entrate nel reddito</span>
-        <span className="hero-amount money" style={{ color: s.income > 0 ? 'var(--pos)' : undefined }}>{eur(s.income)}</span>
-        {(avg != null || outText) && (
-          <span className="muted" style={{ fontSize: 13 }}>
-            {avg != null && `Media dei mesi chiusi ${eur(avg)}`}{avg != null && outText ? ' · ' : ''}{outText && `fuori: ${outText}`}
-          </span>
-        )}
-      </div>
-      {s.base_ok && <SplitBar s={s} />}
-      {s.base_ok && (
-        <div className="row wrap" style={{ gap: '6px 14px' }}>
-          <Legend color={ESS_COLOR} text="Essenziali" /><Legend color={G.fun.color} text="Sfizi" />
-          {s.unmapped.amount > 0 && <Legend color={GREY} text="Da classificare" />}
-          <Legend color={AWAY_COLOR} text="Messo via" /><Legend color="var(--line)" text="Non assegnato" />
-        </div>
-      )}
-      <div className="metrics">
-        <div className="metric"><span>Uscite di consumo</span><b className="num money">{eur(-s.consumption)}{s.base_ok && <span className="muted" style={{ fontWeight: 500, fontSize: 13 }}> {shareText(s.consumption, s.income)}</span>}</b></div>
-        <div className="metric"><span>Differenza prima di accantonare</span><b className="num money" style={{ color: s.before >= 0 ? 'var(--pos)' : 'var(--neg)' }}>{eur(s.before, true)}</b></div>
-        <div className="metric"><span>Messo via</span>{awayConfigured(s)
-          ? <b className="num money">{eur(s.saved)}{awayT != null && <span className="muted" style={{ fontWeight: 500, fontSize: 13 }}> su {eur(awayT)}</span>}</b>
-          : <b style={{ color: 'var(--warn)' }}>Da configurare</b>}</div>
-        <div className="metric"><span>Non ancora assegnato</span><b className="num money" style={{ color: s.unassigned < 0 ? 'var(--neg)' : undefined }}>{eur(s.unassigned, s.unassigned < 0)}</b></div>
-      </div>
+    <section className="card finance-card income-summary">
+      <div className="income-period"><b>{title}</b><span>{s.open ? `In corso · fino a oggi, ${dayLabel(today)}` : 'Chiuso'}</span></div>
       {(s.missing > 0 || s.review > 0) && (
-        <span className="chip warn" style={{ whiteSpace: 'normal', width: 'auto', alignSelf: 'flex-start' }}>
-          <Icon name="warn" size={12} /> {[s.missing ? `${countOf(s.missing, 'movimento', 'movimenti')} senza cambio (contano 0)` : '', s.review ? `${countOf(s.review, 'da rivedere', 'da rivedere')}` : ''].filter(Boolean).join(' · ')}: numeri provvisori
+        <span className="income-warning">
+          <Icon name="warn" size={15} /> {[s.missing ? `${countOf(s.missing, 'movimento', 'movimenti')} senza cambio (contano 0)` : '', s.review ? `${countOf(s.review, 'da rivedere', 'da rivedere')}` : ''].filter(Boolean).join(' · ')}: numeri provvisori
         </span>
       )}
+      <div className={s.base_ok ? 'income-flow with-composition' : 'income-flow'}>
+        <div className="income-ledger">
+          <span className="muted">Entrate nel reddito</span>
+          <b className="hero-amount money" style={{ color: s.income > 0 ? 'var(--pos)' : undefined }}>{eur(s.income)}</b>
+          {(avg != null || outText) && <small>{avg != null && `Media dei mesi chiusi ${eur(avg)}`}{avg != null && outText ? ' · ' : ''}{outText && `fuori: ${outText}`}</small>}
+          <dl>
+            <div><dt>Uscite di consumo{s.base_ok && <small>{shareText(s.consumption, s.income)} del reddito</small>}</dt><dd className="num money">{eur(-s.consumption)}</dd></div>
+            <div className="income-subtotal"><dt>Differenza prima di accantonare</dt>
+              <dd className="num money" style={{ color: s.before < 0 ? 'var(--neg)' : undefined }}>{eur(s.before, true)}</dd></div>
+            <div><dt>Messo via{awayConfigured(s) && awayT != null && <small>obiettivo {eur(awayT)}</small>}</dt>
+              {awayConfigured(s) ? <dd className="num money">{eur(s.saved)}</dd> : <dd className="finance-warning">Da configurare</dd>}</div>
+            <div className="income-unassigned"><dt>Non ancora assegnato</dt>
+              <dd className="num money" style={{ color: s.unassigned < 0 ? 'var(--neg)' : undefined }}>{eur(s.unassigned, s.unassigned < 0)}</dd></div>
+          </dl>
+        </div>
+        {s.base_ok && <IncomeComposition s={s} />}
+      </div>
       {s.open && <span className="muted" style={{ fontSize: 13 }}>Il margine è rispetto alla tua quota: non è il saldo in banca né un invito a spendere. Le entrate future non si contano.</span>}
       {v.plan_newer && <span className="muted" style={{ fontSize: 13 }}>{v.saved_plan ? 'Il piano è stato cambiato dopo l’inizio del periodo' : 'Il piano non è mai stato salvato'}: i mesi passati sono rifatti con le quote di oggi. I margini di un mese non passano al mese dopo.</span>}
     </section>

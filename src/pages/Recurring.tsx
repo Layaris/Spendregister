@@ -8,7 +8,7 @@ import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { AccountOptions, CategoryIcon, CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
-import { draftUnit, eur, fitSize, formatDayShort, formatMoney, localDay, unitToEur } from '../util';
+import { draftUnit, eur, formatDayShort, formatMoney, localDay, unitToEur } from '../util';
 
 type Period = 'week' | 'month' | 'year';
 export interface Suggestion { merchant: string; period: Period; every: number; amount_eur: number; last_date: string; next_date: string; count: number; category_id: string | null }
@@ -159,27 +159,26 @@ export function Recurring() {
   const store = useStore();
   const r = useRecurring();
   const [error, setError] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  // Il cambio si fissa all’apertura del modulo (casi 286, 306).
+  const [unit, setUnit] = useState(draftUnit);
   if (r.error) return <div className="stack"><TopBar backTo="/altro" /><ErrorBox error={r.error} /></div>;
   if (!r.data) return <Loading error={r.error} />;
   const d = r.data;
   const act = async (fn: () => Promise<unknown>) => { setError(null); try { await fn(); r.reload(); } catch (e) { setError((e as Error).message); } };
   const perYear = d.per_year ?? d.per_month * 12;
   return (
-    <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 14 }}>
-      <TopBar backTo="/altro" />
-      <h1 className="page-title">Abbonamenti</h1>
-      <p className="lead">Abbonamenti, affitto, palestra… Ledgy ne propone uno solo se lo stesso negozio torna almeno 3 volte con importo simile e a intervalli regolari: decidi tu se lo è.</p>
+    <div className={`stack finance-page ${store.discreet ? 'discreet' : ''}`}>
+      <TopBar backTo="/altro" title="Abbonamenti" heading right={!adding &&
+        <button className="btn primary finance-action" aria-label="Aggiungi un abbonamento o una spesa fissa" onClick={() => { setUnit(draftUnit()); setAdding(true); }}>
+          <Icon name="plus" size={17} />Aggiungi
+        </button>} />
       <ErrorBox error={error} />
+      <AddRecurring open={adding} unit={unit} onClose={() => setAdding(false)} onDone={r.reload} />
       {d.confirmed.length > 0 && (
-        <section className="card" style={{ flexDirection: 'row', gap: 12 }} aria-label="Totale degli abbonamenti">
-          <div className="grow stack" style={{ gap: 2, minWidth: 0 }}>
-            <span className="label">Al mese</span>
-            <b className="num money" style={{ font: `700 ${fitSize(eur(-d.per_month), 24)}px var(--f-display)` }}>{eur(-d.per_month)}</b>
-          </div>
-          <div className="grow stack" style={{ gap: 2, minWidth: 0 }}>
-            <span className="label">All’anno</span>
-            <b className="num money" style={{ font: `700 ${fitSize(eur(-perYear), 24)}px var(--f-display)` }}>{eur(-perYear)}</b>
-          </div>
+        <section className="card finance-card subscription-totals" aria-label="Totale degli abbonamenti">
+          <div><span>Al mese</span><b className="num money">{eur(-d.per_month)}</b></div>
+          <div><span>All’anno</span><b className="num money">{eur(-perYear)}</b></div>
         </section>
       )}
       {(d.checks?.length ?? 0) > 0 && (
@@ -195,15 +194,30 @@ export function Recurring() {
         </section>
       )}
       {d.confirmed.length > 0 ? (
-        <>
-          <span className="section-title">I tuoi abbonamenti</span>
-          <div className="list">
-            {d.confirmed.map((c) => (
-              <div key={c.id} className="lrow" style={{ cursor: 'default', alignItems: 'flex-start' }}>
-                <CategoryIcon id={c.category_id} size={32} />
-                <div className="grow stack" style={{ gap: 5, minWidth: 0 }}>
-                  <span className="row between" style={{ gap: 8 }}><b>{c.merchant}</b><b className="num money">{eur(-c.amount_eur)}</b></span>
-                  <StateLine c={c} />
+        <section className="card finance-card">
+          <h2 className="h2">Scadenze</h2>
+          <div className="subscription-columns" aria-hidden="true"><span>Scadenza</span><span>Abbonamento</span><span>Importo</span></div>
+          <div>{d.confirmed.map((c) => {
+            const amount = eur(-c.amount_eur);
+            const [day, month] = c.next_date ? formatDayShort(c.next_date).split(' ') : ['—', ''];
+            return (
+              <details key={c.id} className="subscription-row" data-wide={amount.length > 12}>
+                <summary>
+                  <time className="subscription-date" dateTime={c.next_date ?? undefined} aria-label={c.next_date ? `Scadenza ${formatDayShort(c.next_date)} ${c.next_date.slice(0, 4)}` : 'Scadenza sconosciuta'}>
+                    <b>{day}</b><small>{month}</small>
+                  </time>
+                  <span className="subscription-name"><CategoryIcon id={c.category_id} size={32} />
+                    <span><b>{c.merchant}</b><small>{everyLabel(c.period, c.every)} · {c.auto_add ? 'Automatico' : 'Dalla carta'}</small>
+                      {c.state === 'paid' && c.last_date && <small className="subscription-paid">Pagato il {formatDayShort(c.last_date)}{c.last_auto ? ' · registrato da Ledgy' : ''}</small>}
+                      {c.state !== 'paid' && c.state !== 'upcoming' && <StateLine c={c} />}
+                      {c.new_amount != null && <small className="finance-warning">Prezzo da verificare</small>}
+                    </span>
+                  </span>
+                  <b className="subscription-amount num money">{amount}</b>
+                  <span className="disclosure-chevron" aria-hidden="true" />
+                </summary>
+                <div className="subscription-edit">
+                  {c.state === 'paid' && <StateLine c={c} />}
                   <span className="row wrap" style={{ gap: 6, fontSize: 13 }}>
                     <select className="chip" style={{ border: 0, font: 'inherit', fontSize: 13 }} aria-label={`Ogni quanto: ${c.merchant}`} value={`${c.period}:${c.every}`}
                       onChange={(e) => { const [period, every] = e.target.value.split(':'); act(() => api(`/recurring/${c.id}`, { method: 'PUT', json: { period, every: Number(every) } })); }}>
@@ -226,29 +240,26 @@ export function Recurring() {
                       <button className="btn small" onClick={() => act(() => api(`/recurring/${c.id}`, { method: 'PUT', json: { amount_eur: c.new_amount, amount: c.new_amount_original ?? null, currency: c.new_currency ?? null } }))}>Aggiorna</button>
                     </span>
                   )}
+                  <button className="btn" aria-label={`Non è più ricorrente: ${c.merchant}`} onClick={() => act(() => api(`/recurring/${c.id}`, { method: 'DELETE' }))}>Non è più ricorrente</button>
                 </div>
-                <button className="iconbtn" aria-label={`Non è più ricorrente: ${c.merchant}`} onClick={() => act(() => api(`/recurring/${c.id}`, { method: 'DELETE' }))}><Icon name="close" size={16} /></button>
-              </div>
-            ))}
-          </div>
-          <p className="muted" style={{ fontSize: 13, margin: 0, padding: '0 6px' }}>
-            «Dalla carta»: Ledgy aspetta la notifica della carta. «Automatico» (PayPal, bonifico, contanti…): la registra Ledgy il giorno previsto; se poi arriva anche la spesa vera, tiene quella e toglie la sua.
-          </p>
-        </>
-      ) : !d.suggestions.length && <p className="empty">Nessun abbonamento per ora. Aggiungine uno qui sotto o dal dettaglio di un movimento.</p>}
-      <AddRecurring onDone={r.reload} />
+              </details>
+            );
+          })}</div>
+        </section>
+      ) : !d.suggestions.length && <p className="empty">Nessun abbonamento per ora. Usa Aggiungi o apri il dettaglio di un movimento.</p>}
+      <details className="subscription-help"><summary>Come funzionano gli abbonamenti</summary>
+        <p>Ledgy propone un abbonamento se lo stesso negozio torna almeno 3 volte con importo simile e a intervalli regolari. Decidi tu se lo è.</p>
+        <p>«Dalla carta» aspetta la notifica della carta. Con «Automatico» (PayPal, bonifico, contanti…), Ledgy registra la spesa il giorno previsto. Se arriva anche la spesa vera, tiene quella e toglie la sua copia.</p>
+      </details>
     </div>
   );
 }
 
 /** Aggiunta a mano: un abbonamento o una spesa fissa anche senza movimenti registrati. */
-function AddRecurring({ onDone }: { onDone: () => void }) {
+function AddRecurring({ open, unit, onClose, onDone }: { open: boolean; unit: ReturnType<typeof draftUnit>; onClose: () => void; onDone: () => void }) {
   const store = useStore();
-  const [open, setOpen] = useState(false);
   const [f, setF] = useState({ merchant: '', amount: '', freq: 'month:1', next: localDay(), category: null as string | null, auto: false, account: null as string | null });
   const [error, setError] = useState<string | null>(null);
-  // Valuta del campo fissata quando si comincia a scrivere (caso 286).
-  const [unit, setUnit] = useState(draftUnit);
   const save = async () => {
     setError(null);
     const v = parseAmount(f.amount, unit.currency);
@@ -262,19 +273,17 @@ function AddRecurring({ onDone }: { onDone: () => void }) {
       } });
       store.toast(`${f.merchant.trim()}: aggiunta`);
       setF({ merchant: '', amount: '', freq: 'month:1', next: localDay(), category: null, auto: false, account: null });
-      setOpen(false);
+      onClose();
       onDone();
     } catch (e) {
       setError((e as Error).message);
     }
   };
-  // La valuta del campo è quella mostrata quando si apre il modulo e non cambia mentre si scrive (casi 286, 306: il cambio
-  // arrivato prima del primo carattere faceva diventare SGD i 100 scritti accanto a «EUR»).
-  if (!open) return <button className="btn" onClick={() => { setUnit(draftUnit()); setOpen(true); }}><Icon name="plus" size={18} />Aggiungi un abbonamento o una spesa fissa</button>;
+  if (!open) return null;
   return (
     <section className="card">
       <h2 className="h2">Nuovo abbonamento o spesa fissa</h2>
-      <label className="field"><span>Nome (come appare nelle spese)</span><input className="input" value={f.merchant} onChange={(e) => setF({ ...f, merchant: e.target.value })} placeholder="Es. Netflix, Affitto villa, Assicurazione" /></label>
+      <label className="field"><span>Nome (come appare nelle spese)</span><input autoFocus className="input" value={f.merchant} onChange={(e) => setF({ ...f, merchant: e.target.value })} placeholder="Es. Netflix, Affitto villa, Assicurazione" /></label>
       <div className="row" style={{ gap: 8 }}>
         <label className="field grow"><span>Importo ({unit.currency})</span><input className="input num" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></label>
         <label className="field grow"><span>Ogni quanto</span>
@@ -287,7 +296,7 @@ function AddRecurring({ onDone }: { onDone: () => void }) {
       <PayModeChoice auto={f.auto} onChange={(auto) => setF({ ...f, auto })} account={f.account} onAccount={(account) => setF({ ...f, account })} />
       <ErrorBox error={error} />
       <div className="row" style={{ gap: 8 }}>
-        <button className="btn grow" onClick={() => setOpen(false)}>Annulla</button>
+        <button className="btn grow" onClick={onClose}>Annulla</button>
         <button className="btn primary grow" onClick={save}>Aggiungi</button>
       </div>
     </section>

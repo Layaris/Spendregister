@@ -5,13 +5,13 @@ import { Icon } from '../icons';
 import { buildMacros } from '../../shared/macrodroid';
 import { useApi, useStore } from '../store';
 import { CardSheet, ErrorBox, Loading, TopBar } from '../ui';
-import { countOf, relativeTime } from '../util';
+import { countOf, formatMoney, maskAmount, relativeTime } from '../util';
 
 interface Device { id: string; name: string; platform: string; method: string; token_hint: string; created_at?: string | null; last_seen_at: string | null; last_capture_at: string | null; client_version: string | null }
 
 /** Versione del comando iPhone servito a /ledgy.shortcut (uguale a VERSION in tools/shortcut/build_shortcut.py). */
 const SHORTCUT_VERSION = 7;
-interface Capture { id: string; received_at: string; app: string | null; title: string | null; text: string; status: string; detail: string | null; transaction_id: string | null; card?: string | null }
+interface Capture { id: string; received_at: string; app: string | null; title: string | null; text: string; status: string; detail: string | null; transaction_id: string | null; card?: string | null; tx_merchant?: string | null; tx_amount?: number | null; tx_currency?: string | null }
 interface Parser { id: string; name: string; app: string; pattern: string; default_currency: string | null; sample: string | null; enabled: number }
 
 const STATUS: Record<string, string> = { created: 'Salvata', review: 'Da rivedere', duplicate: 'Doppione', ignored: 'Ignorata', unrecognized: 'Non riconosciuta' };
@@ -31,6 +31,7 @@ export function Capture() {
   const [error, setError] = useState<string | null>(null);
   const [hasShortcut, setHasShortcut] = useState(false);
   const [renew, setRenew] = useState<string | null>(null);
+  const [linking, setLinking] = useState(false);
 
   useEffect(() => {
     fetch('/ledgy.shortcut', { method: 'HEAD' }).then((r) => setHasShortcut(r.ok && !r.headers.get('content-type')?.includes('html'))).catch(() => {});
@@ -86,17 +87,25 @@ export function Capture() {
   const dayAgo = new Date(Date.now() - 86400_000).toISOString();
   const todayCaptures = captures.data?.items.filter((c) => c.received_at >= dayAgo) ?? [];
 
+  const configured = !!devices.data?.items.length;
+  const showSetup = !configured || linking || !!connect;
   return (
-    <div className="stack" style={{ gap: 14 }}>
-      <TopBar backTo="/altro" />
-      <div className="stack" style={{ gap: 4 }}>
-        <h1 className="page-title">Cattura automatica</h1>
-        <p className="lead">Ultime 24 ore: {summary.data?.total ?? todayCaptures.length} notifiche, {summary.data?.created ?? todayCaptures.filter((c) => c.status === 'created').length} salvate da sole, {summary.data?.review ?? todayCaptures.filter((c) => c.status === 'review').length} da rivedere.</p>
-      </div>
+    <div className="stack finance-page capture-page">
+      <TopBar backTo="/altro" title="Cattura automatica" heading right={configured && !showSetup &&
+        <button className="btn primary finance-action" aria-label="Collega un telefono" aria-controls="capture-setup" onClick={() => setLinking(true)}>
+          <span className="connect-full"><Icon name="plus" size={17} />Collega un telefono</span><span className="connect-short">Collega</span>
+        </button>} />
       <ErrorBox error={error ?? devices.error} />
-
-      <section className="card">
-        <h2 className="h2">Collega un telefono</h2>
+      <section className="card finance-card capture-totals" aria-label="Ultime 24 ore">
+        <h2 className="h2">Ultime 24 ore</h2>
+        <div><b>{summary.data?.total ?? todayCaptures.length}</b><span>Notifiche</span></div>
+        <div><b>{summary.data?.created ?? todayCaptures.filter((c) => c.status === 'created').length}</b><span>Salvate da sole</span></div>
+        <div><b className="capture-review-count">{summary.data?.review ?? todayCaptures.filter((c) => c.status === 'review').length}</b><span>Da rivedere</span></div>
+      </section>
+      {showSetup && <section className="card finance-card" id="capture-setup">
+        <div className="row between"><h2 className="h2">Collega un telefono</h2>
+          {configured && !connect && <button className="btn small" onClick={() => setLinking(false)}>Chiudi</button>}
+        </div>
         {!connect ? (
           <div className="stack" style={{ gap: 10 }}>
             <SetupButton icon="phone" dark title="iPhone: comando e automazione" text="Il comando legge la notifica della banca e la manda a Ledgy, come fa oggi con Wallet." onClick={() => setConnect({ platform: 'ios' })} />
@@ -116,81 +125,44 @@ export function Capture() {
             <div className="raw">{connect.url}</div>
             <button className="btn" onClick={() => copy(connect.url!)}><Icon name="copy" size={18} />Copia l'indirizzo</button>
             {connect.platform === 'ios' ? <IosSteps url={connect.url} hasShortcut={hasShortcut} /> : <AndroidSteps url={connect.url} />}
-            <button className="btn" onClick={() => { setConnect(null); setName(''); }}>Fatto</button>
+            <button className="btn" onClick={() => { setConnect(null); setLinking(false); setName(''); }}>Fatto</button>
           </div>
         )}
-      </section>
+      </section>}
 
-      {hasShortcut && (
-        <section className="card">
-          <div className="row between"><h2 className="h2">Comando iPhone</h2><span className="chip">versione {SHORTCUT_VERSION}</span></div>
-          <span className="muted" style={{ fontSize: 14 }}>Manda subito la spesa a Ledgy; chiede la categoria ad Apple Intelligence solo se Ledgy non la trova. Nessuna notifica. La versione 7 manda la spesa subito come la 6; solo quando il telefono non ha nessuna rete la tiene nel file Ledgy-coda.txt e la manda con la spesa successiva o col segnale del mattino.</span>
-          <a className="btn primary" href="/ledgy.shortcut" download="Ledgy.shortcut"><Icon name="download" size={18} />Scarica il comando</a>
-          <details>
-            <summary className="muted" style={{ fontSize: 14, cursor: 'pointer' }}>Come aggiornarlo o reinstallarlo</summary>
-            <ol style={{ margin: '8px 0 0', paddingLeft: 20, display: 'grid', gap: 6, fontSize: 14 }}>
-              <li><b>Se avevi la versione 4 o 5</b>: prima di sostituirla, con la rete attiva avvia una volta a mano il comando vecchio, così partono le spese rimaste nel file della coda. Se l’hai già sostituita, le spese rimaste non partono più da sole: carica il file <b>Ledgy-coda.txt</b> (app File → iCloud Drive → Comandi) con «Carica il file della coda» accanto al telefono qui sotto. Ogni spesa entra una volta sola.</li>
-              <li>Ti serve l’indirizzo privato del telefono. Se hai ancora il comando vecchio: Comandi → tieni premuto Ledgy → Modifica → copia il testo del primo riquadro (inizia con https://). Se l’hai perso: tocca <b>Nuovo indirizzo</b> accanto al telefono qui sotto.</li>
-              <li>Scarica il comando, aprilo dai download di Safari, scegli <b>Sostituisci</b> e incolla l’indirizzo quando lo chiede.</li>
-              <li><b>Avvialo una volta a mano</b> (Comandi → tocca Ledgy) e rispondi <b>Consenti sempre</b> alla richiesta di mandare dati al tuo indirizzo Ledgy. Le automazioni non possono mostrare queste richieste: senza questo passaggio il comando si ferma senza dire niente e le spese non arrivano. Qui sotto il «segnale» diventa «adesso».</li>
-              <li>Le automazioni restano: usano il comando con lo stesso nome (se avevi cancellato il vecchio comando, rimetti <b>Esegui comando: Ledgy</b> nelle automazioni). Controlla che “Notifica all’esecuzione” sia spenta.</li>
-            </ol>
-          </details>
+      <div className="capture-columns">
+        <section className="card finance-card">
+          <h2 className="h2">Dispositivi</h2>
+          {!devices.data ? <Loading error={devices.error} /> : !configured ? <p className="muted">Nessun telefono collegato.</p> :
+            <div>{devices.data.items.map((d) => <DeviceEntry key={d.id} device={d} hasShortcut={hasShortcut} renewing={renew === d.id}
+              onRenew={() => newAddress(d)} onRevoke={() => revoke(d)} />)}</div>}
         </section>
-      )}
-
-      <section className="card">
-        <h2 className="h2">Dispositivi</h2>
-        {!devices.data ? <Loading /> : !devices.data.items.length ? <p className="muted" style={{ margin: 0 }}>Nessun telefono collegato.</p> : devices.data.items.map((d) => {
-          // Mai arrivato un segnale: appena collegato è «in attesa del primo segnale», non una cattura ferma (caso 325).
-          const created = d.created_at ? Date.parse(d.created_at) : 0;
-          const waiting = !d.last_seen_at && Date.now() - created <= 26 * 3600_000;
-          const stale = !waiting && (!d.last_seen_at || Date.now() - Date.parse(d.last_seen_at) > 26 * 3600_000);
-          return (
-            <div key={d.id} className="row" style={stale ? { background: 'var(--warn-soft)', borderRadius: 14, padding: 10, margin: '0 -4px' } : undefined}>
-              <span className={`dot ${stale ? 'warn' : ''}`} />
-              <div className="grow stack" style={{ gap: 2, fontSize: 14 }}>
-                <b>{d.name}</b>
-                <span className="muted">{d.method === 'shortcut' ? `Comandi${d.client_version ? ` v${d.client_version}` : ''}` : 'MacroDroid'} · segnale {relativeTime(d.last_seen_at)} · ultima spesa {relativeTime(d.last_capture_at)}</span>
-                {waiting && <span className="muted">In attesa del primo segnale: {d.method === 'shortcut' ? 'avvia il comando Ledgy una volta a mano e rispondi «Consenti sempre».' : 'importa la macro in MacroDroid e attivala.'}</span>}
-                {stale && <span style={{ color: 'var(--warn)' }}>{d.method === 'shortcut'
-                  ? 'Nessun segnale da oltre un giorno: avvia il comando Ledgy una volta a mano e rispondi «Consenti sempre» (internet e file della coda); controlla che le automazioni eseguano ancora «Ledgy».'
-                  : 'Nessun segnale da oltre un giorno: controlla il risparmio batteria.'}</span>}
-                {d.method === 'shortcut' && d.client_version && Number(d.client_version) < SHORTCUT_VERSION && hasShortcut && (
-                  <span style={{ color: 'var(--warn)' }}>C’è la versione {SHORTCUT_VERSION} del comando: <a href="/ledgy.shortcut" download="Ledgy.shortcut">riscaricalo</a>, poi avvialo una volta a mano e rispondi «Consenti sempre».</span>
-                )}
-                {renew === d.id && <span style={{ color: 'var(--warn)' }}>Il vecchio indirizzo smetterà di funzionare: tocca di nuovo per confermare.</span>}
-                {d.method === 'shortcut' && <QueueFileUpload id={d.id} />}
-                <DeviceLog id={d.id} />
-              </div>
-              <div className="stack" style={{ gap: 6 }}>
-                <button className="btn small" onClick={() => newAddress(d)}>{renew === d.id ? 'Conferma' : 'Nuovo indirizzo'}</button>
-                <button className="btn small" onClick={() => revoke(d)}>Scollega</button>
-              </div>
-            </div>
-          );
-        })}
-      </section>
-
-      <section className="card">
-        <h2 className="h2">Ultime notifiche ricevute</h2>
-        {!captures.data ? <Loading /> : !captures.data.items.length ? <p className="muted" style={{ margin: 0 }}>Ancora nessuna notifica.</p> : captures.data.items.slice(0, 12).map((c) => (
-          <div key={c.id} className="stack" style={{ gap: 4, paddingBottom: 10, borderBottom: '1px solid var(--line)' }}>
-            <div className="row between" style={{ fontSize: 13 }}>
-              <span className={`chip ${c.status === 'created' ? 'ok' : c.status === 'unrecognized' || c.status === 'review' ? 'warn' : ''}`}>{STATUS[c.status] ?? c.status}</span>
-              <span className="muted">{c.app ?? 'app sconosciuta'} · {relativeTime(c.received_at)}</span>
-            </div>
-            <div className="raw" style={{ fontSize: 11 }}>{[c.title, c.text].filter(Boolean).join(' · ')}</div>
-            <div className="row" style={{ gap: 8 }}>
-              {c.detail && <span className="muted grow" style={{ fontSize: 12 }}>{c.detail}</span>}
-              <button className="btn small" aria-label={`Carta della notifica: ${c.card ?? 'nessuna'}`} onClick={() => setCardFor(c)} style={{ color: c.card ? 'var(--accent)' : undefined }}>
-                <Icon name="card" size={16} />{c.card ? c.card : 'Scegli la carta'}
-              </button>
-              {c.transaction_id ? <a className="btn small" href={`#/m/${c.transaction_id}`}>Apri</a> : c.status === 'unrecognized' && <button className="btn small" onClick={() => retry(c)}>Riprova</button>}
-            </div>
+        <section className="card finance-card">
+          <h2 className="h2">Ultime notifiche ricevute</h2>
+          {!captures.data ? <Loading error={captures.error} /> : !captures.data.items.length ? <p className="muted">Ancora nessuna notifica.</p> :
+            <div>{captures.data.items.slice(0, 12).map((c) => <NotificationEntry key={c.id} capture={c} discreet={store.discreet}
+              onCard={() => setCardFor(c)} onRetry={() => retry(c)} />)}</div>}
+        </section>
+      </div>
+      {hasShortcut && (
+        <details className="card finance-card shortcut-download" open={!configured}>
+          <summary>Comando iPhone · versione {SHORTCUT_VERSION}<span className="disclosure-chevron" aria-hidden="true" /></summary>
+          <div className="stack">
+            <span className="muted" style={{ fontSize: 14 }}>Manda subito la spesa a Ledgy; chiede la categoria ad Apple Intelligence solo se Ledgy non la trova. Nessuna notifica. La versione 7 manda la spesa subito come la 6; solo quando il telefono non ha nessuna rete la tiene nel file Ledgy-coda.txt e la manda con la spesa successiva o col segnale del mattino.</span>
+            <a className="btn primary" href="/ledgy.shortcut" download="Ledgy.shortcut"><Icon name="download" size={18} />Scarica il comando</a>
+            <details>
+              <summary className="muted" style={{ fontSize: 14, cursor: 'pointer' }}>Come aggiornarlo o reinstallarlo</summary>
+              <ol style={{ margin: '8px 0 0', paddingLeft: 20, display: 'grid', gap: 6, fontSize: 14 }}>
+                <li><b>Se avevi la versione 4 o 5</b>: prima di sostituirla, con la rete attiva avvia una volta a mano il comando vecchio, così partono le spese rimaste nel file della coda. Se l’hai già sostituita, le spese rimaste non partono più da sole: carica il file <b>Ledgy-coda.txt</b> (app File → iCloud Drive → Comandi) da «Gestisci dispositivo» sul telefono interessato. Ogni spesa entra una volta sola.</li>
+                <li>Ti serve l’indirizzo privato del telefono. Se hai ancora il comando vecchio: Comandi → tieni premuto Ledgy → Modifica → copia il testo del primo riquadro (inizia con https://). Se l’hai perso: apri <b>Gestisci dispositivo</b> sul telefono e tocca <b>Nuovo indirizzo</b>.</li>
+                <li>Scarica il comando, aprilo dai download di Safari, scegli <b>Sostituisci</b> e incolla l’indirizzo quando lo chiede.</li>
+                <li><b>Avvialo una volta a mano</b> (Comandi → tocca Ledgy) e rispondi <b>Consenti sempre</b> alla richiesta di mandare dati al tuo indirizzo Ledgy. Le automazioni non possono mostrare queste richieste: senza questo passaggio il comando si ferma senza dire niente e le spese non arrivano. In Dispositivi il segnale diventa «adesso».</li>
+                <li>Le automazioni restano: usano il comando con lo stesso nome (se avevi cancellato il vecchio comando, rimetti <b>Esegui comando: Ledgy</b> nelle automazioni). Controlla che “Notifica all’esecuzione” sia spenta.</li>
+              </ol>
+            </details>
           </div>
-        ))}
-      </section>
+        </details>
+      )}
 
       {cardFor && (
         <CardSheet value={cardFor.card ?? null} onClose={() => setCardFor(null)}
@@ -211,6 +183,61 @@ export function Capture() {
       <Parsers list={parsers.data?.items ?? null} reload={() => { parsers.reload(); captures.reload(); }} draft={draft} />
     </div>
   );
+}
+
+function DeviceEntry({ device: d, hasShortcut, renewing, onRenew, onRevoke }: {
+  device: Device; hasShortcut: boolean; renewing: boolean; onRenew: () => void; onRevoke: () => void;
+}) {
+  const ios = d.method === 'shortcut';
+  const waiting = !d.last_seen_at && !!d.created_at && Date.now() - Date.parse(d.created_at) <= 26 * 3600_000;
+  const stale = !waiting && (!d.last_seen_at || Date.now() - Date.parse(d.last_seen_at) > 26 * 3600_000);
+  return <div className="capture-device">
+    <div className="device-heading"><span className="device-icon"><Icon name="phone" size={20} /></span>
+      <span><b>{d.name}</b><small>{ios ? `Comandi${d.client_version ? ` v${d.client_version}` : ''}` : 'MacroDroid'}</small></span>
+    </div>
+    <div className="device-body">
+      {waiting ? <><b>In attesa del primo segnale</b><span>{ios ? 'Avvia il comando Ledgy una volta a mano e rispondi «Consenti sempre».' : 'Importa la macro in MacroDroid e attivala.'}</span></>
+        : <span>Ultimo segnale {relativeTime(d.last_seen_at)} · ultima spesa {relativeTime(d.last_capture_at)}</span>}
+      {stale && <strong className="finance-warning">{ios
+        ? 'Nessun segnale da oltre un giorno: avvia il comando Ledgy una volta a mano e rispondi «Consenti sempre» (internet e file della coda); controlla che le automazioni eseguano ancora «Ledgy».'
+        : 'Nessun segnale da oltre un giorno: controlla il risparmio batteria.'}</strong>}
+      {ios && d.client_version && Number(d.client_version) < SHORTCUT_VERSION && hasShortcut &&
+        <span className="finance-warning">C’è la versione {SHORTCUT_VERSION} del comando: <a href="/ledgy.shortcut" download="Ledgy.shortcut">riscaricalo</a>, poi avvialo una volta a mano e rispondi «Consenti sempre».</span>}
+      <details className="device-manage"><summary>Gestisci dispositivo<span className="disclosure-chevron" aria-hidden="true" /></summary>
+        <div className="stack">{ios && <QueueFileUpload id={d.id} />}<DeviceLog id={d.id} />
+          {renewing && <span className="finance-warning">Il vecchio indirizzo smetterà di funzionare: tocca di nuovo per confermare.</span>}
+          <div className="row wrap"><button className="btn small" onClick={onRenew}>{renewing ? 'Conferma' : 'Nuovo indirizzo'}</button>
+            <button className="btn small" onClick={onRevoke}>Scollega</button></div>
+        </div>
+      </details>
+    </div>
+  </div>;
+}
+
+function NotificationEntry({ capture: c, discreet, onCard, onRetry }: { capture: Capture; discreet: boolean; onCard: () => void; onRetry: () => void }) {
+  const source = maskAmount(c.title || c.app || 'App sconosciuta');
+  const name = c.tx_merchant ? maskAmount(c.tx_merchant) : source;
+  return <details className="capture-notification">
+    <summary>
+      <span className="notification-name"><b>{name}</b><small>{c.tx_merchant ? `${source} · ricevuta ` : 'Ricevuta '}{relativeTime(c.received_at)}</small></span>
+      <span className="notification-result">
+        {c.tx_amount != null && c.tx_currency && <b className="num">{formatMoney(c.tx_amount, c.tx_currency)}</b>}
+        <span className="capture-status" data-status={c.status}>{STATUS[c.status] ?? c.status}</span>
+      </span>
+      <span className="disclosure-chevron" aria-hidden="true" />
+    </summary>
+    <div className="notification-info">
+      <small>{maskAmount(c.app || 'App sconosciuta')}</small>
+      <div className="raw">{discreet ? 'Contenuto nascosto' : [c.title, c.text].filter(Boolean).join(' · ')}</div>
+      {c.detail && <small>{maskAmount(c.detail)}</small>}
+      <div className="row wrap">
+        <button className="btn small" aria-label={`Carta della notifica: ${c.card ?? 'nessuna'}`} onClick={onCard}>
+          <Icon name="card" size={16} />{c.card || 'Scegli la carta'}
+        </button>
+        {c.transaction_id ? <a className="btn small" href={`#/m/${c.transaction_id}`}>Apri</a> : c.status === 'unrecognized' && <button className="btn small" onClick={onRetry}>Riprova</button>}
+      </div>
+    </div>
+  </details>;
 }
 
 function SetupButton({ icon, title, text, onClick, dark }: { icon: string; title: string; text: string; onClick: () => void; dark?: boolean }) {
@@ -372,6 +399,7 @@ const PATH_LABEL: Record<string, string> = { notifica: 'Notifica', batch: 'Coda 
  * al server, cosa manda e cosa risponde il server. Si apre a richiesta, così non legge niente se non serve.
  */
 function DeviceLog({ id }: { id: string }) {
+  const { discreet } = useStore();
   const [open, setOpen] = useState(false);
   const log = useApi<{ items: LogRow[] }>(open ? `/capture/devices/${encodeURIComponent(id)}/log` : null);
   return (
@@ -385,7 +413,7 @@ function DeviceLog({ id }: { id: string }) {
               <div key={i} className="stack" style={{ gap: 2, padding: '6px 8px', borderRadius: 10, background: 'var(--sunken)' }}>
                 <span><b>{PATH_LABEL[r.path] ?? r.path}</b>{r.version ? ` · v${r.version}` : ''} · {relativeTime(r.at)} · <span style={{ color: r.status < 300 ? 'var(--pos)' : 'var(--neg)' }}>{r.status}</span>{r.result ? ` · ${r.result}` : ''}</span>
                 <span className="muted" style={{ fontSize: 12 }}>{r.bytes} caratteri{r.content_type ? ` · ${r.content_type}` : ''}</span>
-                {r.sample && <code style={{ fontSize: 11, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{r.sample}</code>}
+                {r.sample && <code style={{ fontSize: 11, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{discreet ? 'Contenuto nascosto' : r.sample}</code>}
               </div>
             ))}
           </div>

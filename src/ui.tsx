@@ -63,11 +63,11 @@ export function TxRow({ t, inMovements = false, sub = false }: { t: Tx; inMoveme
   );
 }
 
-export function TopBar({ title, right, backTo = '/' }: { title?: string; right?: ReactNode; backTo?: string }) {
+export function TopBar({ title, right, backTo = '/', heading = false }: { title?: string; right?: ReactNode; backTo?: string; heading?: boolean }) {
   return (
-    <div className="row between">
+    <div className={heading ? 'finance-heading' : 'row between'}>
       <button className="iconbtn" aria-label="Indietro" onClick={() => back(backTo)}><Icon name="back" /></button>
-      {title && <span style={{ fontFamily: 'var(--f-display)', fontWeight: 600, fontSize: 17 }}>{title}</span>}
+      {heading ? <h1>{title}</h1> : title && <span style={{ fontFamily: 'var(--f-display)', fontWeight: 600, fontSize: 17 }}>{title}</span>}
       <div style={{ minWidth: 44, display: 'flex', justifyContent: 'flex-end' }}>{right}</div>
     </div>
   );

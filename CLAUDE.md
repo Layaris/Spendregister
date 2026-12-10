@@ -40,6 +40,12 @@ Funzioni scelte, decisioni e note tecniche: [docs/funzioni.md](docs/funzioni.md)
 
 Le [tavole approvate e le proposte](docs/grafica/2026-11-30/README.md) distinguono il codice pubblicato dai disegni in attesa. Il [verbale di audit](docs/audit-2026-11-30.md) riporta i difetti riprodotti, i criteri contabili e le prove per riprendere il lavoro. Per le correzioni usa il [registro completo dell’audit](docs/audit-completo-2026-11-30.md). Riunisce i casi del secondo audit e le verifiche aggiuntive, con priorità, criteri di accettazione e il comando per Claude Code.
 
+## Cattura, abbonamenti e reddito · approvazione del 10 dicembre 2026
+
+- In **Cattura automatica** i profili configurati aprono direttamente stato dei telefoni e notifiche. «Collega» mantiene le due guide. «Gestisci dispositivo» apre indirizzo, scollegamento, richieste e recupero della coda iPhone. Ogni notifica apre testo, carta e azione disponibili. La lista legge esercente, importo e valuta originali insieme al movimento collegato. I dati grezzi delle notifiche e dei registri vengono nascosti in modalità discreta.
+- In **Abbonamenti** la data è il prossimo addebito, anche quando il pagamento precedente è già avvenuto. La riga espansa contiene frequenza, metodo, collegamento alla spesa e rimozione. Gli avvisi di prezzo e rinnovo restano visibili. La valuta di «Aggiungi» si fissa all’apertura del modulo.
+- In **Ripartizione del reddito** la scheda mette gli avvisi sui numeri provvisori prima del prospetto. La legenda affianca gli importi su desktop e si apre con «Composizione del reddito» su mobile. Totali, segni e perimetro del reddito provengono ancora da `shared/income.ts`. Le tre pagine usano le sei palette esistenti tramite `src/finance-layout.css` e passano al layout desktop a 1024 px.
+
 ## Architettura decisa
 
 - Frontend: React + Capacitor, un solo codice per web (PWA), Android e iOS. Parti native piccole in Kotlin (lettore notifiche) e Swift (App Intents, estensione Condividi).
