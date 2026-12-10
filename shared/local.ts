@@ -51,6 +51,18 @@ export function keyOf(table: string, r: Row): string {
 /** Stato salvato sul telefono. */
 export interface LocalSnapshot { cursor: number; extras: SyncExtras; tables: Record<string, Row[]> }
 
+/**
+ * Righe appena scaricate da /sync/full. I movimenti arrivano in ordine di data (l'indice che il server ha già) con il
+ * numero di riga del database in `_r`: qui tornano nell'ordine di inserimento, come le altre tabelle e come arrivano
+ * poi i movimenti nuovi, e `_r` si toglie. Le righe senza `_r` (arrivate dopo con /sync) restano in fondo, nel loro
+ * ordine; una copia che non ne ha resta com'è.
+ */
+function insertOrder(rows: Row[]): Row[] {
+  if (!rows.some((r) => r._r != null)) return rows;
+  const numbered = rows.filter((r) => r._r != null).sort((a, b) => a._r - b._r);
+  return [...numbered, ...rows.filter((r) => r._r == null)].map(({ _r, ...r }) => { void _r; return r; });
+}
+
 // ---- piccoli aiuti uguali a SQLite ----
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 // Stessa ricerca senza maiuscole del server (shared/text.ts), lettere accentate comprese (caso 37).
@@ -80,7 +92,7 @@ export class LocalDb {
     this.cursor = s.cursor;
     this.extras = s.extras;
     this.tables = {};
-    for (const t of LOCAL_TABLES) this.tables[t] = new Map((s.tables[t] ?? []).map((r) => [keyOf(t, r), r]));
+    for (const t of LOCAL_TABLES) this.tables[t] = new Map(insertOrder(s.tables[t] ?? []).map((r) => [keyOf(t, r), r]));
   }
 
   snapshot(): LocalSnapshot {

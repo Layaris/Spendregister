@@ -2,7 +2,7 @@
 // risposte del server), così si aprono subito e funzionano anche senza rete; il server resta l'archivio vero.
 // Aggiornamento: GET /api/sync?since=<cursore> porta solo le righe cambiate (all'apertura, quando l'app torna in primo
 // piano, ogni minuto e dopo ogni modifica). La prima volta, o se la copia è troppo vecchia, si riscarica tutto a pagine.
-import { LOCAL_TABLES, LocalDb, type LocalSnapshot, type Row, type SyncResponse } from '../shared/local';
+import { LOCAL_TABLES, LocalDb, type LocalSnapshot, type Row, type SyncExtras, type SyncResponse } from '../shared/local';
 import { pending } from './outbox';
 import { provisionalRows } from './pendingRows';
 import { missingRefs } from '../shared/restore';
@@ -11,7 +11,25 @@ import type { Change } from './optimistic';
 
 const IDB = 'ledgy-copy';
 const STORE = 'copy';
+// Su IndexedDB la copia è una base (tutte le righe a un certo momento, il formato di sempre) più un diario dei cambi
+// arrivati dopo, una voce per salvataggio. Prima ogni salvataggio riscriveva tutta la base: con 20.000 movimenti una
+// nota cambiata bloccava la pagina 50 ms, 200 su un telefono lento (audit del 10 dic, P03). Una riga per chiave rendeva
+// minime le scritture ma più lenta ogni apertura (20.000 valori da leggere invece di uno: 180 ms contro 66), per questo
+// la base resta un valore solo e il diario si richiude nella base ogni tanto.
+/** La base: `LocalSnapshot`, l'ora dei dati (`at`) e `stamp`, il codice a cui si lega il diario. */
 const KEY = 'v1';
+/** A quale base appartiene il diario, quante voci ha e quante righe porta. */
+const HEAD = 'head';
+/** Voci del diario: chiave `[J, n]`, n da 1. */
+const J = 'j';
+/** Oltre queste misure il diario si richiude nella base (la scrittura grande di prima, una volta ogni tanto). */
+const JOURNAL_MAX = { entries: 100, rows: 1000 };
+/** Con l'app in secondo piano si richiude già da qui: la scrittura grande capita quando non la si guarda. */
+const JOURNAL_IDLE = { entries: 20, rows: 200 };
+type Delta = Pick<SyncResponse, 'changes' | 'removed'>;
+interface Head { stamp: string; n: number; rows: number }
+interface Entry { stamp: string; n: number; cursor: number; extras: SyncExtras; at: string | null; deltas: Delta[] }
+type Base = LocalSnapshot & { at?: string | null; stamp?: string };
 
 let db: LocalDb | null = null;
 /** Cresce a ogni cambio della copia (anche senza cambio di cursore, es. dopo un riscaricamento). */
@@ -47,27 +65,121 @@ function open(): Promise<IDBDatabase | null> {
     } catch { resolve(null); }
   });
 }
-async function idbGet(): Promise<(LocalSnapshot & { at?: string }) | null> {
+const journal = () => IDBKeyRange.bound([J, 0], [J, Number.MAX_SAFE_INTEGER]);
+/** Base, testa e voci del diario lette insieme (una transazione: sono dello stesso momento). */
+async function idbLoad(): Promise<{ base: Base | null; head: Head | null; entries: Entry[] } | null> {
   const d = await open();
   if (!d) return null;
   return new Promise((resolve) => {
     try {
-      const r = d.transaction(STORE).objectStore(STORE).get(KEY);
-      r.onsuccess = () => resolve((r.result as LocalSnapshot) ?? null);
-      r.onerror = () => resolve(null);
+      const st = d.transaction(STORE).objectStore(STORE);
+      const base = st.get(KEY);
+      const head = st.get(HEAD);
+      const entries = st.getAll(journal());
+      // Le richieste di una transazione finiscono in ordine: all'ultima le prime due hanno già il risultato.
+      entries.onsuccess = () => resolve({ base: (base.result as Base) ?? null, head: (head.result as Head) ?? null, entries: (entries.result as Entry[]) ?? [] });
+      base.onerror = head.onerror = entries.onerror = () => resolve(null);
     } catch { resolve(null); }
+    d.close(); // si chiude da sola quando la transazione è finita
   });
 }
+/**
+ * La copia com'era all'ultimo salvataggio: la base e sopra le voci del diario, in ordine, finché sono della stessa base
+ * e senza buchi. `disk` dice se questa scheda può continuare il diario (altrimenti la prossima scrittura rifà la base).
+ */
+function restore(saved: { base: Base; head: Head | null; entries: Entry[] }): { copy: LocalDb; at: string | null; disk: Head | null } {
+  const { base, head } = saved;
+  const copy = new LocalDb(base);
+  let at = base.at ?? null;
+  let n = 0;
+  const mine = !!base.stamp && head?.stamp === base.stamp;
+  if (mine) {
+    try {
+      for (const e of saved.entries) {
+        if (e.stamp !== base.stamp || e.n !== n + 1 || e.n > head.n) break;
+        // Gli stessi passi fatti in memoria quando i cambi sono arrivati (`apply`), quindi lo stesso risultato.
+        for (const delta of [...e.deltas, {}]) copy.apply({ ...e.extras, cursor: e.cursor, ...delta });
+        at = e.at;
+        n = e.n;
+      }
+    } catch { /* voce illeggibile: ci si ferma a quella prima, il resto lo porta la sincronizzazione */ }
+  }
+  return { copy, at, disk: mine && n === head.n ? head : null };
+}
+
+/** Cosa c'è su IndexedDB secondo questa scheda (l'ultima scrittura riuscita o la lettura all'avvio); `null`: non si sa. */
+let disk: Head | null = null;
+/**
+ * La prossima scrittura rifà la base: la copia in memoria non è più «base su disco + cambi da scrivere» (prima volta,
+ * copia riscaricata, scrittura fallita, diario da richiudere). Sta a parte da `disk` perché una scrittura ancora in
+ * corso, finendo, aggiorna `disk`: se nel frattempo la copia è stata riscaricata, la voce dopo finirebbe sopra la base
+ * vecchia col cursore nuovo, e i cambi in mezzo non arriverebbero più.
+ */
+let rebase = true;
+/** Cambi già nella copia in memoria e non ancora scritti. */
+let unsaved: Delta[] = [];
+let writing: Promise<void> = Promise.resolve();
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
-function save() {
+const deltaRows = (deltas: Delta[]) => deltas.reduce((n, d) => n + [...Object.values(d.changes ?? {}), ...Object.values(d.removed ?? {})].reduce((a, x) => a + x.length, 0), 0);
+const newStamp = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+/** Salva fra 300 ms (più salvataggi vicini diventano uno); `now` subito. Le scritture vanno una alla volta. */
+function save(now = false) {
   if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    saveTimer = null;
-    if (!db) return;
-    const d = await open();
-    if (!d) return;
-    try { d.transaction(STORE, 'readwrite').objectStore(STORE).put({ ...db.snapshot(), at: lastOk }, KEY); } catch { /* spazio pieno: resta in memoria */ }
-  }, 300);
+  const run = () => { saveTimer = null; writing = writing.then(write, write); };
+  if (now) run(); else saveTimer = setTimeout(run, 300);
+}
+/**
+ * Una scrittura, tutta in una transazione (o c'è tutta o non c'è): una voce di diario con i cambi non ancora scritti,
+ * oppure la base intera (e il diario vuoto) se la base su disco non è quella di questa scheda (prima volta, copia
+ * riscaricata, un'altra scheda ha scritto, scrittura fallita) o il diario è lungo. Due schede aperte insieme rifanno
+ * quindi la base a turno, come prima: vale l'ultima, sempre intera.
+ */
+async function write(): Promise<void> {
+  const mine = gen;
+  if (!db) return;
+  const d = await open();
+  // Senza IndexedDB la copia vive in memoria: i cambi da scrivere non si accumulano.
+  if (!d) { unsaved = []; rebase = true; return; }
+  if (!db || mine !== gen) { d.close(); return; }
+  await new Promise<void>((done) => {
+    let next: Head | null = null;
+    // Fallita (spazio pieno, scheda in chiusura): su disco resta lo stato di prima, intero, e si riparte dalla base.
+    // Lo stesso se la transazione non dà più notizie (su iPhone succede tornando dallo sfondo): le scritture dopo non
+    // restano in fila per sempre.
+    const failed = () => { clearTimeout(stuck); rebase = true; done(); };
+    const stuck = setTimeout(failed, 15_000);
+    try {
+      const tx = d.transaction(STORE, 'readwrite');
+      const st = tx.objectStore(STORE);
+      const head = st.get(HEAD);
+      head.onsuccess = () => {
+        if (!db || mine !== gen) return;
+        const h = head.result as Head | undefined;
+        const rows = (disk?.rows ?? 0) + deltaRows(unsaved);
+        if (!rebase && disk && h && h.stamp === disk.stamp && h.n === disk.n && disk.n < JOURNAL_MAX.entries && rows < JOURNAL_MAX.rows) {
+          next = { stamp: disk.stamp, n: disk.n + 1, rows };
+          st.put({ stamp: next.stamp, n: next.n, cursor: db.cursor, extras: db.extras, at: lastOk, deltas: unsaved } satisfies Entry, [J, next.n]);
+        } else {
+          next = { stamp: newStamp(), n: 0, rows: 0 };
+          st.put({ ...db.snapshot(), at: lastOk, stamp: next.stamp } satisfies Base, KEY);
+          st.delete(journal());
+          rebase = false;
+        }
+        st.put(next, HEAD);
+        unsaved = [];
+      };
+      tx.oncomplete = () => { clearTimeout(stuck); if (next && mine === gen) disk = next; done(); };
+      tx.onabort = tx.onerror = failed;
+    } catch { failed(); }
+    d.close();
+  });
+}
+/** App in secondo piano: un diario già lungo si richiude ora nella base. */
+function tidy() {
+  if (!db || !disk || (disk.n < JOURNAL_IDLE.entries && disk.rows < JOURNAL_IDLE.rows)) return;
+  rebase = true;
+  save(true);
 }
 
 /** All'uscita o al cambio di account: la copia si cancella. */
@@ -77,8 +189,13 @@ export async function clearLocal() {
   confirmedAppearance.clear();
   db = null;
   lastSync = 0;
+  disk = null;
+  rebase = true;
+  unsaved = [];
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   const d = await open();
-  try { d?.transaction(STORE, 'readwrite').objectStore(STORE).delete(KEY); } catch { /* niente */ }
+  try { d?.transaction(STORE, 'readwrite').objectStore(STORE).clear(); } catch { /* niente */ }
+  d?.close();
 }
 
 export const localSession = () => gen;
@@ -176,9 +293,10 @@ async function downloadAll(first: SyncResponse): Promise<LocalDb> {
   const tables: Record<string, Row[]> = {};
   for (const t of LOCAL_TABLES) {
     tables[t] = [];
-    let after = 0;
+    // Il segno di pagina è del server (un numero, o un testo per i movimenti): si rimanda com'è.
+    let after: number | string = 0;
     for (;;) {
-      const r = await getJson<{ rows: Row[]; next: number | null }>(`/sync/full?table=${t}&after=${after}&limit=1000`);
+      const r: { rows: Row[]; next: number | string | null } = await getJson(`/sync/full?table=${t}&after=${after}&limit=1000`);
       tables[t].push(...r.rows);
       if (r.next == null) break;
       after = r.next;
@@ -213,7 +331,13 @@ async function runSync(): Promise<void> {
       }
       db = fresh;
       changed = true;
-    } else changed = db.apply(r);
+      // Copia riscaricata: su disco va la base nuova, non un diario sopra quella di prima.
+      rebase = true;
+      unsaved = [];
+    } else {
+      changed = db.apply(r);
+      if (Object.keys(r.changes ?? {}).length || Object.keys(r.removed ?? {}).length) unsaved.push({ changes: r.changes, removed: r.removed });
+    }
     for (const [key, saved] of confirmedAppearance) {
       if (saved.version <= appearanceAtStart) confirmedAppearance.delete(key);
       else {
@@ -247,16 +371,19 @@ export async function startLocal(): Promise<void> {
   if (started) return;
   started = true;
   const mine = gen;
-  const snap = await idbGet();
+  const saved = await idbLoad();
   if (mine !== gen) return;
-  if (snap && snap.tables && snap.extras) {
-    db = new LocalDb(snap);
-    lastOk = snap.at ?? null;
+  if (saved?.base && saved.base.tables && saved.base.extras) {
+    const r = restore({ ...saved, base: saved.base });
+    db = r.copy;
+    lastOk = r.at;
+    disk = r.disk;
+    rebase = !r.disk;
     emit();
   }
   void sync();
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void sync(); });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void sync(); else tidy(); });
     setInterval(() => { if (document.visibilityState === 'visible') void sync(); }, 60_000);
   }
 }

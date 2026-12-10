@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkMovementsAndBudget } from './movimenti-budget.mjs';
 import { checkManualEntry } from './manual-entry.mjs';
-import { checkOfflineStart } from './offline-start.mjs';
+import { checkOfflineStart, checkSavedCopy } from './offline-start.mjs';
 import { checkAuditOffline } from './audit-offline.mjs';
 import { checkAuditDetail } from './audit-detail.mjs';
 import { checkAudit161 } from './audit-161.mjs';
@@ -51,6 +51,8 @@ page.off('console', recordConsole);
 try {
   await checkOfflineStart(page);
   check(true, 'dalla prima visita ospite riapre senza rete, registra e sincronizza una volta sola');
+  await checkSavedCopy(page);
+  check(true, 'una nota cambiata scrive solo il diario della copia e si ritrova riaprendo senza rete');
 } finally {
   page.on('console', recordConsole);
 }

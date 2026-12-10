@@ -113,19 +113,48 @@ syncApi.get('/', async (c) => {
   return c.json({ cursor, changes, removed, ...more });
 });
 
-/** Scaricamento completo a pagine (per tabella, in ordine di rowid). */
+/** Indice per utente (solo `user_id`, quindi già in ordine di rowid) delle tabelle che ne hanno uno. */
+const FULL_INDEX: Record<string, string> = { accounts: 'accounts_user', categories: 'categories_user' };
+// Segno di pagina dei movimenti: «<rowid>.<occurred_at in esadecimale>», solo lettere e cifre, così l'app lo rimanda
+// nell'indirizzo com'è. Un numero semplice (un'app a metà scaricamento durante un aggiornamento) vale «da capo»: le
+// righe già prese si ritrovano uguali e la copia esce completa.
+const hex = (s: string) => Array.from(new TextEncoder().encode(s), (b) => b.toString(16).padStart(2, '0')).join('');
+const unhex = (h: string) => new TextDecoder().decode(new Uint8Array((h.match(/../g) ?? []).map((x) => parseInt(x, 16))));
+
+/**
+ * Scaricamento completo a pagine, per tabella. Si leggono solo le righe dell'account (audit del 10 dic, P01: con
+ * `NOT INDEXED` un profilo vuoto leggeva tutti i movimenti e tutte le categorie degli altri profili).
+ * - Movimenti: lungo l'indice per utente e data che c'è già (`tx_user_occurred`), riprendendo da (data, rowid): nessun
+ *   indice nuovo, quindi nessuna riga scritta in più per movimento. Ogni riga porta `_r` (rowid) e `LocalDb` le
+ *   rimette nell'ordine di inserimento. Un movimento che cambia data durante lo scaricamento può saltare una pagina:
+ *   è nel registro dopo il cursore di partenza e arriva col giro di /sync che l'app fa sempre alla fine.
+ * - Conti e categorie: indice per utente, in ordine di rowid.
+ * - Le altre tabelle sono piccole e senza un indice così: si scorrono in ordine di rowid come prima (con un indice
+ *   per utente e altro SQLite rileggeva e riordinava tutte le righe dell'account a ogni pagina).
+ */
 syncApi.get('/full', async (c) => {
   const table = c.req.query('table') ?? '';
   const t = SYNC_TABLES[table];
   if (!t) bad('Tabella sconosciuta');
-  const after = Number(c.req.query('after')) || 0;
   // Numeri interi: per SQLite «LIMIT 1.5» è un errore (500, e l'app riproverebbe uguale).
   const limit = intBetween(c.req.query('limit'), 1000, 1, 2000);
+  const u = uid(c);
+  if (table === 'transactions') {
+    const raw = c.req.query('after') ?? '';
+    const at = /^(\d{1,15})\.((?:[0-9a-f]{2}){0,200})$/.exec(raw);
+    // Un segno che non è né un numero né il nostro: 400, non «da capo» (l'app richiederebbe la prima pagina all'infinito).
+    if (!at && raw && !/^\d+$/.test(raw)) bad('Segno di pagina non valido');
+    const { results } = await c.env.DB.prepare(`SELECT t.rowid AS _r, ${t.select} FROM transactions t INDEXED BY tx_user_occurred
+      WHERE t.user_id = ?1${at ? ' AND (t.occurred_at, t.rowid) > (?3, ?4)' : ''} ORDER BY t.occurred_at, t.rowid LIMIT ?2`)
+      .bind(...(at ? [u, limit, unhex(at[2]), Number(at[1])] : [u, limit])).all<Record<string, unknown> & { _r: number; occurred_at: string }>();
+    const last = results[results.length - 1];
+    return c.json({ rows: results, next: results.length === limit ? `${last._r}.${hex(last.occurred_at)}` : null });
+  }
+  const after = Number(c.req.query('after')) || 0;
   const alias = t.from.endsWith(' t') ? 't.' : '';
-  // NOT INDEXED: si scorre la tabella in ordine di rowid e ci si ferma a `limit` righe. Con l'indice per utente
-  // SQLite rileggeva e riordinava tutte le righe dell'account a ogni pagina (45.000 righe lette per 5.000 movimenti).
-  const { results } = await c.env.DB.prepare(`SELECT ${alias}rowid AS _rowid, ${t.select} FROM ${t.from} NOT INDEXED WHERE ${alias}user_id = ? AND ${alias}rowid > ? ORDER BY ${alias}rowid LIMIT ?`)
-    .bind(uid(c), after, limit).all<Record<string, unknown> & { _rowid: number }>();
+  const by = FULL_INDEX[table] ? `INDEXED BY ${FULL_INDEX[table]}` : 'NOT INDEXED';
+  const { results } = await c.env.DB.prepare(`SELECT ${alias}rowid AS _rowid, ${t.select} FROM ${t.from} ${by} WHERE ${alias}user_id = ? AND ${alias}rowid > ? ORDER BY ${alias}rowid LIMIT ?`)
+    .bind(u, after, limit).all<Record<string, unknown> & { _rowid: number }>();
   const next = results.length === limit ? results[results.length - 1]._rowid : null;
   return c.json({ rows: results.map(({ _rowid, ...r }) => { void _rowid; return r; }), next });
 });
