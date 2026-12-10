@@ -1312,6 +1312,26 @@ describe('audit 30 nov · avvisi, impostazioni e paesi', () => {
     const later = await same(c, '/insights?today=2026-12-20');
     expect(later.alerts.filter((x: any) => x.kind === 'fees')).toHaveLength(1);
   });
+  it('D28 D29 · movimenti con data futura: la spesa insolita di oggi resta e la previsione parte dal saldo di oggi (server e telefono)', async () => {
+    const c = await guest();
+    const today = inFuture(0);
+    const at = (d: string) => `${d} 10:00:00`;
+    for (const n of [-40, -30, -20]) await c.post('/api/transactions', { amount: 5, currency: 'EUR', merchant: 'Warung D28', occurred_at: at(inFuture(n)) });
+    const odd = (await c.post('/api/transactions', { amount: 60, currency: 'EUR', merchant: 'Warung D28', occurred_at: at(today) })).json.id;
+    for (let i = 1; i <= 40; i++) await c.post('/api/transactions', { amount: 3, currency: 'EUR', merchant: `Futuro D28 ${i}`, occurred_at: at(inFuture(i)) });
+    await c.post('/api/transactions', { type: 'income', amount: 450, currency: 'EUR', merchant: 'Entrata D29', occurred_at: at(inFuture(60)) });
+    const a = await same(c, `/insights?today=${today}`);
+    expect(a.alerts.filter((x: any) => x.kind === 'unusual').map((x: any) => x.tx)).toEqual([odd]);
+    expect(a.forecast.after_today).toBe(-120_000 + 450_000);
+  });
+  it('D30 · la settimana con una spesa senza cambio la conta a parte (server e telefono)', async () => {
+    const c = await guest();
+    await c.put('/api/settings', { features: { weekly_summary: true } });
+    const today = inFuture(0);
+    await c.post('/api/transactions', { amount: 40, currency: 'EUR', merchant: 'Settimana prima', occurred_at: `${inFuture(-10)} 10:00:00` });
+    await c.post('/api/transactions', { amount: 100, currency: 'CHF', merchant: 'Senza cambio D30', occurred_at: `${today} 10:00:00` });
+    expect((await same(c, `/insights?today=${today}`)).week).toMatchObject({ spent: 0, count: 1, previous: 40_000, missing_fx: 1, previous_missing_fx: 0 });
+  });
   it('142 · ogni telefono fermo ha il suo avviso, anche se un altro manda spese (server e telefono)', async () => {
     const c = await guest();
     const u1 = (await c.post('/api/capture/devices', { name: 'Telefono A', platform: 'android', method: 'macrodroid' })).json.url.replace(BASE, '');

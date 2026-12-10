@@ -90,6 +90,17 @@ describe('coda delle spese in attesa', () => {
     expect(await ob.flushOutbox()).toBe(1);
     expect(calls.at(-1)!.body).toMatchObject({ client_id: 'rifiutata', category_id: 'cat_buona' });
   });
+  it('P06 · lo svuotamento toglie 500 spese in coda con una sola scrittura', async () => {
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    const ids = Array.from({ length: 500 }, (_, i) => `c${i}`);
+    localStorage.setItem('ledgy-outbox', JSON.stringify(ids.map((id) => item(id, { type: 'expense', amount: 1, currency: 'EUR' }, { owner: 'usr_a' }))));
+    const writes = vi.spyOn(localStorage, 'setItem');
+    const removes = vi.spyOn(localStorage, 'removeItem');
+    expect(await ob.dropMany(ids.slice(0, 499))).toBe(true);
+    expect(ob.pending().map((p) => p.client_id)).toEqual(['c499']);
+    expect(writes.mock.calls.length + removes.mock.calls.length).toBe(1);
+  });
   it('10 · l’avviso chiama le entrate «entrate» e un insieme misto «movimenti»', async () => {
     const { waitingLabel } = await import('../../src/outbox');
     const inc = item('e', { type: 'income', amount: 1 });

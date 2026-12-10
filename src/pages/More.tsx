@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { parseSignedAmount } from '../../shared/money';
 import { TIMEZONES } from '../../shared/time';
 import { api, clearCache, pushEndpoint } from '../api';
-import { dropPending, newClientId, outboxState, pending } from '../outbox';
+import { dropMany, heldHere, newClientId, outboxState, pending, settleSending } from '../outbox';
 import { backupToCsv, downloadFile, exportBackup, importBackup, parseBackup, summarize, type Backup } from '../backup';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
@@ -154,14 +154,19 @@ function Accounts() {
     setError(null);
   };
   /** Saldo vero → correzione del saldo per la differenza (non è una spesa né un'entrata: non tocca statistiche e budget). */
-  const correct = (id: string, currency: string, balance: number) => {
+  const correct = async (id: string, currency: string, balance: number) => {
     const target = parseSignedAmount(edit.target, currency);
     if (target == null) { setError('Importo non valido'); return; }
+    // Una spesa appena salvata e ancora in viaggio: si aspetta la risposta. Registrata, il saldo del server la conta;
+    // non arrivata, resta in attesa e ferma la correzione. Prima la correzione partiva subito e, arrivata la spesa,
+    // la differenza contava due volte (audit del 10 dic, D26).
+    // Una spesa senza conto scelto va dove dice una regola o sul conto principale: può essere questo.
+    const here = (p: { json: Record<string, unknown> }) => !p.json.account_id || p.json.account_id === id;
+    if (outboxState().sending.some(here)) await settleSending();
     // Spese di questo conto ancora sul telefono, anche quelle rifiutate da correggere: la correzione si farebbe su un
     // saldo che non le conta e, recuperate, conterebbero due volte (casi 45, 182).
-    const st = outboxState();
-    const held = [...st.waiting, ...st.rejected].filter((p) => p.json.account_id === id);
-    if (held.length) { setError(`${held.length === 1 ? 'C’è 1 movimento' : `Ci sono ${held.length} movimenti`} di questo conto ancora sul telefono (in attesa o da correggere): correggi il saldo quando sono partiti.`); return; }
+    const held = heldHere().filter(here);
+    if (held.length) { setError(`${held.length === 1 ? 'C’è 1 movimento' : `Ci sono ${held.length} movimenti`} di questo conto ancora sul telefono (in attesa, in invio o da correggere): correggi il saldo quando sono partiti.`); return; }
     // Il confronto col saldo lo fa il server, con il saldo di adesso: quello mostrato conta anche le spese future e
     // uguale non vuol dire già giusto (caso 173: 70 € con una spesa di 30 € domani).
     void balance;
@@ -269,11 +274,12 @@ function WipeBalance() {
     setBusy(true);
     setError(null);
     try {
-      const held = outboxState().waiting.concat(outboxState().rejected);
+      // Anche quelle in viaggio adesso: il loro invio può arrivare dopo lo svuotamento (audit del 10 dic, D24).
+      const held = heldHere();
       // Il server ricorda queste spese come scartate: un invio già partito e arrivato dopo non le rimette (caso 314).
       const r = await api<{ deleted: number }>('/account/wipe-transactions', { method: 'POST', json: { confirm: 'SVUOTA', discard: held.map((p) => p.client_id) } });
-      // Le spese ancora sul telefono fanno parte del bilancio svuotato: non ripartono dopo (caso 05).
-      for (const p of held) await dropPending(p.client_id);
+      // Le spese ancora sul telefono fanno parte del bilancio svuotato: non ripartono dopo (caso 05). Una scrittura sola (P06).
+      await dropMany(held.map((p) => p.client_id));
       setOpen(false);
       await store.refresh();
       store.toast(`Bilancio svuotato: ${r.deleted} movimenti cancellati. Impostazioni intatte.`);
@@ -284,7 +290,7 @@ function WipeBalance() {
     }
   };
   const n = count.data?.items.length;
-  const waitingHere = open ? outboxState().waiting.length + outboxState().rejected.length : 0;
+  const waitingHere = open ? heldHere().length : 0;
   return (
     <>
       <button className="btn" style={{ color: 'var(--danger)' }} onClick={() => { setOpen(true); setSaved(false); setError(null); }}>
@@ -360,7 +366,7 @@ function BackupSection() {
   const doImport = (mode: 'merge' | 'replace') => run(async () => {
     if (!pending) return;
     // «Sostituisci» con movimenti ancora sul telefono: ripartirebbero dopo e il bilancio non sarebbe quello del file (caso 05).
-    const held = outboxState().waiting.length + outboxState().rejected.length;
+    const held = heldHere().length;
     if (mode === 'replace' && held) {
       throw new Error(`${held === 1 ? 'C’è 1 movimento' : `Ci sono ${held} movimenti`} in attesa su questo telefono e non sono nel file: aspetta che partano (avviso in alto) o scartali, poi riprova.`);
     }

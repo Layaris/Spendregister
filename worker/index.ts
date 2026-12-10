@@ -99,12 +99,16 @@ priv.put('/password', async (c) => {
  * Svuota il bilancio: cancella solo movimenti, loro etichette e notifiche ricevute. Restano categorie, regole,
  * conti, carte imparate, lettori, telefoni collegati, preferiti, impostazioni e chiavi AI (per reimportare da Wallet).
  */
+/** Spese in coda scartabili in uno svuotamento: più di quante ne tiene la memoria di un telefono (circa 15.000). */
+const MAX_DISCARD = 20_000;
 priv.post('/account/wipe-transactions', async (c) => {
   const b = await body<{ confirm?: string; discard?: string[] }>(c);
   if (b.confirm !== 'SVUOTA') return c.json({ error: 'Conferma mancante' }, 400);
   // Spese che il telefono aveva in coda quando si è confermato: fanno parte del bilancio svuotato. Un invio partito prima
   // e arrivato dopo lo svuotamento non le deve rimettere (caso 314): restano segnate come scartate (90 giorni).
-  const discard = [...new Set((Array.isArray(b.discard) ? b.discard : []).map(String).filter((x) => /^[A-Za-z0-9-]{8,64}$/.test(x)))].slice(0, 500);
+  // Tutte, non le prime 500 (audit del 10 dic, D27: la 501ª tornava): una sola istruzione con l'elenco in JSON.
+  const discard = [...new Set((Array.isArray(b.discard) ? b.discard : []).map(String).filter((x) => /^[A-Za-z0-9-]{8,64}$/.test(x)))];
+  if (discard.length > MAX_DISCARD) return c.json({ error: `Troppe spese in attesa da scartare (${discard.length}, al massimo ${MAX_DISCARD})` }, 400);
   const db = c.env.DB;
   const u = c.get('userId');
   const counts = await db.prepare(`SELECT (SELECT COUNT(*) FROM transactions INDEXED BY tx_user_occurred WHERE user_id = ?1) AS all_tx,
@@ -115,18 +119,20 @@ priv.post('/account/wipe-transactions', async (c) => {
   // del conto e registro (circa 4 righe), meno che segnarli come cancellati (5, e restavano a pesare su ogni lettura).
   // Anche le notifiche arrivate col database giù e non ancora registrate: dopo lo svuotamento non tornano (caso 05).
   const queued = await db.prepare('SELECT COUNT(*) AS n FROM inbound_queue WHERE token_hash IN (SELECT token_hash FROM devices WHERE user_id = ?)').bind(u).first<{ n: number }>();
-  const estimate = (counts?.all_tx ?? 0) * ROWS_PER_TX_DELETE + (counts?.caps ?? 0) + (queued?.n ?? 0);
+  const estimate = (counts?.all_tx ?? 0) * ROWS_PER_TX_DELETE + (counts?.caps ?? 0) + (queued?.n ?? 0) + discard.length;
   await checkWrites(c.env, estimate, 'Svuota il bilancio');
   await db.batch([
     db.prepare('DELETE FROM inbound_queue WHERE token_hash IN (SELECT token_hash FROM devices WHERE user_id = ?)').bind(u),
-    db.prepare('DELETE FROM capture_claims WHERE user_id = ?').bind(u),
+    // Le spese scartate dagli svuotamenti di prima restano scartate: un loro invio può arrivare dopo un secondo
+    // svuotamento (audit del 10 dic, D27). Le prenotazioni delle ricevute invece si liberano con le ricevute.
+    db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND instr(hash, ?) != 1').bind(u, WIPED_CLIENT),
     db.prepare('DELETE FROM inbound_log WHERE user_id = ?').bind(u),
     db.prepare('DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ?)').bind(u),
     db.prepare('DELETE FROM trip_items WHERE user_id = ?').bind(u),
     db.prepare('DELETE FROM transactions WHERE user_id = ?').bind(u),
     db.prepare('DELETE FROM captures WHERE user_id = ?').bind(u),
     db.prepare('UPDATE devices SET last_capture_at = NULL WHERE user_id = ?').bind(u),
-    ...discard.map((id) => db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?)').bind(u, `${WIPED_CLIENT}${id}`, nowIso())),
+    db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) SELECT ?, ? || value, ? FROM json_each(?)').bind(u, WIPED_CLIENT, nowIso(), JSON.stringify(discard)),
   ]);
   await addWrites(c.env, estimate);
   return c.json({ ok: true, deleted: n, queued: queued?.n ?? 0 });

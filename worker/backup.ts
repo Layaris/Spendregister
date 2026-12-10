@@ -15,7 +15,7 @@ import { isCurrencyCode } from '../shared/money';
 import { stringList } from '../shared/text';
 import { bad, body, groupsOf, intBetween, placeholders, nowIso, parseJson, runBatchCount, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
-import { toUtc } from './transactions';
+import { toUtc, WIPED_CLIENT } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
 
 /** Riporto e periodo di un budget letti da un file: solo valori validi, il resto diventa un budget semplice. */
@@ -352,8 +352,9 @@ backupApi.post('/import/remove', async (c) => {
   await checkWrites(c.env, keys.length * removeCost(table), 'Ripristino del backup');
   const removed = await removeRows(c.env.DB, table, keys, uid(c));
   // Ricevute tolte dal ripristino: anche la loro prenotazione, così la stessa ricevuta reinviata si registra (caso 305).
+  // Non gli scarti di uno svuotamento: non sono ricevute (audit del 10 dic, D27).
   if (table === 'captures' && removed) {
-    await c.env.DB.prepare('DELETE FROM capture_claims WHERE user_id = ?1 AND NOT EXISTS (SELECT 1 FROM captures k WHERE k.user_id = ?1 AND k.hash = capture_claims.hash)').bind(uid(c)).run();
+    await c.env.DB.prepare('DELETE FROM capture_claims WHERE user_id = ?1 AND instr(hash, ?2) != 1 AND NOT EXISTS (SELECT 1 FROM captures k WHERE k.user_id = ?1 AND k.hash = capture_claims.hash)').bind(uid(c), WIPED_CLIENT).run();
   }
   await addWrites(c.env, removed * removeCost(table));
   return c.json({ removed });

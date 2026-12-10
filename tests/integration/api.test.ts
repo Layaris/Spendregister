@@ -1625,7 +1625,7 @@ describe('avvisi, previsione e riepilogo settimanale', () => {
     expect(w).toMatchObject({ from: '2026-11-11', to: '2026-11-17', spent: 84_000, count: 3 });
     const fresh = new Client('10.56.0.2');
     await fresh.post('/api/guest');
-    expect((await fresh.get('/api/insights?today=2026-11-17')).json.forecast).toEqual({ months: 0, spent: null });
+    expect((await fresh.get('/api/insights?today=2026-11-17')).json.forecast).toEqual({ months: 0, spent: null, after_today: 0 });
     // Le funzioni sono nel backup.
     expect(JSON.stringify((await c.get('/api/backup/export?table=settings')).json.rows)).toContain('weekly_summary');
   });

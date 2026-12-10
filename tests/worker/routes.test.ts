@@ -624,3 +624,21 @@ describe('audit Fable medio del 9 dic 2026: carte, coda, abbonamenti, regole, no
     expect(ids).toEqual(['ok1']);
   });
 });
+
+describe('svuotamento con spese ancora in viaggio (caso 314, audit del 10 dic: D27)', () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `coda-${String(i).padStart(5, '0')}`);
+  // Il server ricorda tutte le spese scartate, anche dopo un altro svuotamento: il loro invio arrivato dopo non le rimette.
+  it.each([
+    ['uno svuotamento', [['coda-314ab']], 'coda-314ab'],
+    ['due svuotamenti, il secondo senza spese in coda', [['coda-314ab'], []], 'coda-314ab'],
+    ['499 in coda', [ids(499)], ids(499).at(-1)!],
+    ['500 in coda', [ids(500)], ids(500).at(-1)!],
+    ['501 in coda', [ids(501)], ids(501).at(-1)!],
+  ])('%s', async (_n, wipes, late) => {
+    const g = await guest();
+    for (const discard of wipes) expect((await g.post('/account/wipe-transactions', { confirm: 'SVUOTA', discard })).status).toBe(200);
+    const r = await g.post('/transactions', { amount: 17, currency: 'EUR', merchant: 'Bar 314', client_id: late });
+    expect(r.json.discarded).toBe(true);
+    expect((await g.get('/transactions?limit=5')).json.items).toHaveLength(0);
+  });
+});

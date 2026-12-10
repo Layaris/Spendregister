@@ -15,7 +15,7 @@ import { SuggestionCard, useRecurring } from './Recurring';
 
 interface Alert { id: string; kind: 'unusual' | 'duplicate' | 'fees' | 'budget' | 'capture_silent'; days?: number; device?: string; tx?: string; amount?: number; avg?: number; merchant?: string | null; category_id?: string; pct?: number; yearly?: boolean; cards?: Array<{ card: string; total: number }> }
 interface Forecast { months: number; spent: number | null; expected_spend?: number; income?: number; expected_income?: number }
-interface Insights { alerts: Alert[]; forecast: Forecast | null; week: { from: string; to: string; spent: number; count: number; previous: number; top: Array<{ category_id: string | null; total: number }> } | null }
+interface Insights { alerts: Alert[]; forecast: Forecast | null; week: { from: string; to: string; spent: number; count: number; previous: number; top: Array<{ category_id: string | null; total: number }>; missing_fx?: number; previous_missing_fx?: number } | null }
 
 /** Titolo, testo e link di un avviso (importi nella valuta di visualizzazione). */
 function alertText(a: Alert, catName: (id: string | null | undefined) => string): { title: string; text: string; href: string } {
@@ -284,8 +284,10 @@ export function Home() {
     })(),
     week: insights.data?.week ? (() => {
       const w = insights.data.week;
-      // Confronto solo se ha senso: settimana prima non quasi vuota e differenza non assurda.
-      const raw = w.previous >= 10_000 ? Math.round(((w.spent - w.previous) / w.previous) * 100) : null;
+      // Confronto solo se ha senso: settimana prima non quasi vuota e differenza non assurda. Con spese senza cambio
+      // i totali sono incompleti: niente percentuale (audit del 10 dic, D30: «−100%» con una spesa in dollari).
+      const missing = (w.missing_fx ?? 0) + (w.previous_missing_fx ?? 0);
+      const raw = !missing && w.previous >= 10_000 ? Math.round(((w.spent - w.previous) / w.previous) * 100) : null;
       const d = raw != null && Math.abs(raw) <= 300 ? raw : null;
       return (
         <section className="card">
@@ -294,13 +296,16 @@ export function Home() {
             <span className="num money" style={{ font: `700 ${fitSize(eur(w.spent), 26)}px var(--f-display)` }}>{eur(w.spent)}</span>
             {d != null && <span className={`chip ${d > 0 ? 'warn' : 'ok'}`}>{d > 0 ? '+' : ''}{d}% sulla settimana prima</span>}
           </div>
+          {w.missing_fx ? <span className="muted" style={{ fontSize: 12.5 }}>{countOf(w.missing_fx, 'spesa senza cambio non contata', 'spese senza cambio non contate')}</span> : null}
           {w.top.map((c) => <div key={c.category_id ?? 'none'} className="row between" style={{ fontSize: 14 }}><span>{store.catName(c.category_id)}</span><b className="num money">{eur(c.total)}</b></div>)}
         </section>
       );
     })() : null,
     forecast: insights.data?.forecast && insights.data.forecast.spent != null ? (() => {
-      const f = insights.data.forecast as { months: number; spent: number; expected_spend: number; income: number; expected_income: number };
-      const end = total + (f.expected_income - f.income) - (f.expected_spend - f.spent);
+      const f = insights.data.forecast as { months: number; spent: number; expected_spend: number; income: number; expected_income: number; after_today?: number };
+      // Dal saldo di oggi: i movimenti con una data dopo oggi (anche del mese prossimo) sono nei saldi dei conti ma non
+      // nella previsione, che conta solo fino a oggi (audit del 10 dic, D29).
+      const end = total - (f.after_today ?? 0) + (f.expected_income - f.income) - (f.expected_spend - f.spent);
       const month = monthPeriod(0).label.split(' ')[0].toLowerCase();
       return (
         <section className="card" style={{ gap: 6 }}>

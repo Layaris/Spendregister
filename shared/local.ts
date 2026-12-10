@@ -584,7 +584,8 @@ export class LocalDb {
     if (features.alerts) {
       out.alerts.push(...silentDevices(this.extras.devices as Array<{ name: string; last_capture_at: string | null }>, today));
       // Spesa insolita: almeno il doppio della media dello stesso negozio (almeno 3 spese prima) e 10 € in più.
-      const recent = this.period(shiftDay(today, -7), null).filter((t) => L(t) && t.type === 'expense' && t.merchant != null)
+      // Solo fino a oggi, come il server (audit del 10 dic, D28).
+      const recent = this.period(shiftDay(today, -7), plusDay(today)).filter((t) => L(t) && t.type === 'expense' && t.merchant != null)
         .sort((a, b) => cmp(b.occurred_at, a.occurred_at)).slice(0, 40).sort((a, b) => cmp(a.id, b.id));
       if (recent.length) {
         const yearAgo = shiftDay(today, -365);
@@ -639,7 +640,10 @@ export class LocalDb {
       }
       const past = [...pastG.values()].sort((a, b) => cmp(a.m, b.m) || cmp(a.type, b.type) || cmpNull(a.category_id, b.category_id));
       const nowRows = [...nowG.values()].sort((a, b) => cmp(a.type, b.type) || cmpNull(a.category_id, b.category_id));
-      out.forecast = monthForecast(past, nowRows);
+      // Movimenti dopo oggi nei conti attivi: la Home parte dal saldo di oggi (D29, come il server).
+      const active = new Set(this.rows('accounts').filter((a) => !a.archived).map((a) => a.id));
+      const later = this.period(plusDay(today), null).filter((t) => L(t) && active.has(t.account_id));
+      out.forecast = { ...monthForecast(past, nowRows), after_today: sumBy(later, (t) => t.amount_eur) };
     }
     if (features.weekly_summary) {
       const week = this.period(shiftDay(today, -6), plusDay(today)).filter((t) => L(t) && t.type === 'expense');
@@ -647,7 +651,8 @@ export class LocalDb {
       const byCat = new Map<string | null, number>();
       for (const t of week) byCat.set(t.category_id, (byCat.get(t.category_id) ?? 0) - t.amount_eur);
       const top = [...byCat].map(([category_id, total]) => ({ category_id, total })).sort((a, b) => b.total - a.total || cmpNull(a.category_id, b.category_id)).slice(0, 3);
-      out.week = { from: shiftDay(today, -6), to: today, spent: -sumBy(week, (t) => t.amount_eur) || 0, count: week.length, previous: -sumBy(prev, (t) => t.amount_eur) || 0, top };
+      out.week = { from: shiftDay(today, -6), to: today, spent: -sumBy(week, (t) => t.amount_eur) || 0, count: week.length, previous: -sumBy(prev, (t) => t.amount_eur) || 0, top,
+        missing_fx: week.filter(fxMissingRow).length, previous_missing_fx: prev.filter(fxMissingRow).length };
     }
     return out;
   }

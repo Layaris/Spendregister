@@ -43,15 +43,7 @@ describe('verifica 3 dic (6) · coda del comando iPhone (appendice)', () => {
   });
 });
 
-describe('verifica 3 dic (6) · svuota con spese in coda (314)', () => {
-  it('una spesa in coda scartata allo svuotamento non torna quando il suo invio arriva dopo', async () => {
-    const c = await guest();
-    expect((await c.post('/api/account/wipe-transactions', { confirm: 'SVUOTA', discard: ['coda-314'] })).status).toBe(200);
-    const r = await c.post('/api/transactions', { amount: 9, currency: 'EUR', merchant: 'Bar 314', client_id: 'coda-314' });
-    expect(r.json.discarded).toBe(true);
-    expect(await items(c)).toHaveLength(0);
-  });
-});
+// Svuotamento con spese in coda (314): in tests/worker/routes.test.ts, con le varianti dell'audit del 10 dic (D27).
 
 describe('verifica 3 dic (6) · abbonamenti', () => {
   it('316 · risposto «No» al rinnovo: il cron registra lo stesso la rata (420 €), e la pagina non conta quel pagamento', async () => {

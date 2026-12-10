@@ -74,18 +74,39 @@ export function enqueue(item: Pending) {
 }
 
 export function dropPending(clientId: string) {
-  return change((list) => list.filter((p) => p.client_id !== clientId));
+  return dropMany([clientId]);
+}
+/** Toglie più voci con una sola scrittura della coda (svuotamento: una per voce riscriveva tutta la coda ogni volta, P06). */
+export function dropMany(ids: Iterable<string>) {
+  const gone = new Set(ids);
+  return change((list) => list.filter((p) => !gone.has(p.client_id)));
 }
 
-/** Spese di questo account che partono da sole; rifiutate da correggere; di un altro account (non si mandano). */
+/** Spese di questo account che partono da sole; in viaggio adesso; rifiutate da correggere; di un altro account. */
 export function outboxState(list = pending(), me = owner) {
   const mine = list.filter((p) => !p.owner || p.owner === me);
   return {
     // Una spesa appena salvata e in viaggio verso il server non è «in attesa» e non riparte da qui (`saveNow`).
     waiting: mine.filter((p) => !p.rejected && !sending.has(p.client_id)),
+    // Partita ma senza risposta: il server può averla già scritta o riceverla dopo. Correzione del saldo, svuotamento e
+    // ripristino la contano come ancora sul telefono (audit del 10 dic, D24 e D26).
+    sending: mine.filter((p) => !p.rejected && sending.has(p.client_id)),
     rejected: mine.filter((p) => p.rejected),
     others: list.filter((p) => p.owner && p.owner !== me),
   };
+}
+/** Tutte le spese di questo account ancora sul telefono: in attesa, in viaggio e rifiutate. */
+export function heldHere(list = pending(), me = owner) {
+  const st = outboxState(list, me);
+  return [...st.waiting, ...st.sending, ...st.rejected];
+}
+/** Aspetta (al massimo `ms`) le risposte delle spese in viaggio: registrate escono dalla coda, le altre restano in attesa. */
+export async function settleSending(ms = 4_000) {
+  const runs = [...sending.values()].map((p) => p.catch(() => null));
+  if (!runs.length) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([Promise.all(runs), new Promise((ok) => { timer = setTimeout(ok, ms); })]);
+  clearTimeout(timer);
 }
 
 /** Testo dell'avviso: «spesa», «entrata» o «movimento» secondo cosa c'è in coda (caso 10). */

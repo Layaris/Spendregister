@@ -239,11 +239,18 @@ describe('spesa in attesa che parte dalla coda (audit dell’8 dic sera, A11)', 
     const flushing = ob.flushOutbox();
     await tick();
     expect(ob.isSending('c9')).toBe(true);
+    // In viaggio non è «in attesa», ma è ancora sul telefono: correzione del saldo e svuotamento la contano
+    // e la correzione aspetta la risposta (audit del 10 dic, D24 e D26).
+    expect(ob.outboxState().waiting).toEqual([]);
+    expect(ob.heldHere().map((p) => p.client_id)).toEqual(['c9']);
     const sent = ob.whenSent('c9');
+    const settled = ob.settleSending();
     hold.release();
+    await settled;
     expect(await sent).toBe('tx_q');
     expect(await flushing).toBe(1);
     expect(ob.isSending('c9')).toBe(false);
+    expect(ob.heldHere()).toEqual([]);
   });
 });
 
