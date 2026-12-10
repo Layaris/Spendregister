@@ -235,6 +235,7 @@ walletApi.post('/page', async (c) => {
   const now = nowIso();
   const stmts: D1PreparedStatement[] = [];
   const isTx: boolean[] = [];
+  const txWallet: Array<string | null> = [];
   let skipped = 0;
   let unmapped = 0;
   let alreadyKnown = 0;
@@ -275,11 +276,13 @@ walletApi.post('/page', async (c) => {
         fx ? 'confirmed' : 'review', fx ? null : FX_MISSING, r.transfer?.transferId ?? null, r.place?.name ?? null,
         r.place?.latitude ?? null, r.place?.longitude ?? null, `wallet:${r.id}`, now, now));
     isTx.push(true);
+    txWallet.push(String(r.id));
     for (const l of r.labels ?? []) {
       const lid = labelId.get(labelKey(String(l.name)));
       if (!lid) continue;
       stmts.push(db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM transactions WHERE id = ?)').bind(id, lid, id));
       isTx.push(false);
+      txWallet.push(null);
     }
   }
   // Limite di scritture di oggi (worker/quota.ts): se manca spazio ci si ferma qui; rifacendo l'import domani riparte da
@@ -289,7 +292,12 @@ walletApi.post('/page', async (c) => {
   const results = stmts.length ? await db.batch(stmts) : [];
   let imported = 0;
   let already = 0;
-  results.forEach((res, i) => { if (isTx[i]) { if (res.meta.changes) imported++; else already++; } });
+  // Codici di Wallet scritti da questa chiamata: l'app li tiene e alla fine può togliere solo quelli (audit del 10 dic, D01).
+  const created: string[] = [];
+  results.forEach((res, i) => {
+    if (!isTx[i]) return;
+    if (res.meta.changes) { imported++; created.push(txWallet[i]!); } else already++;
+  });
   await addWrites(c.env, imported * ROWS_PER_TX + (stmts.length - txCount) * 3);
   // Le pagine si sovrappongono un po': se in Wallet sparisce un movimento già letto, quelli dopo scalano indietro e senza
   // sovrapposizione il primo della pagina dopo si saltava (caso 252). I già importati si riconoscono dal codice di Wallet.
@@ -298,27 +306,37 @@ walletApi.post('/page', async (c) => {
   const next = firstNew ? Math.max(0, offset - PAGE) : page.nextOffset == null ? null : Math.max(offset + 1, page.nextOffset - OVERLAP);
   // Totale di Wallet adesso e codici letti: se Wallet cambia durante l'importazione l'app rilegge da capo e toglie ciò che
   // questa importazione aveva preso e in Wallet non c'è più (caso 313).
-  return c.json({ imported, already: already + alreadyKnown, skipped, unmapped, next, total: page.total ?? null, ids: (page.records ?? []).map((r) => r.id) });
+  return c.json({ imported, already: already + alreadyKnown, skipped, unmapped, next, total: page.total ?? null, ids: (page.records ?? []).map((r) => r.id), created });
 });
 
 /**
- * Dopo una rilettura completa di Wallet cambiato durante l'importazione: toglie i movimenti presi da questa importazione
- * (creati da `since`) che in Wallet non ci sono più, così storico e saldo iniziale tornano come in Wallet (caso 313).
+ * Dopo una rilettura completa di Wallet cambiato durante l'importazione: toglie i movimenti scritti da questa importazione
+ * (`created`, i codici che le sue pagine hanno inserito) che in Wallet non ci sono più, così storico e saldo iniziale
+ * tornano come in Wallet (caso 313). Solo quelli: prima valeva tutto ciò che era nato dall'inizio dell'importazione, e
+ * un'importazione fatta intanto da un'altra scheda, o un periodo fuori dal filtro «fino al giorno», perdeva le sue spese
+ * (audit del 10 dic, D01). Si tolgono del tutto, non si segnano eliminati: se Wallet li rimette, un'altra importazione li
+ * riprende (con l'eliminazione logica il codice restava «già importato» per sempre).
  */
 walletApi.post('/prune', async (c) => {
-  const b = await body<{ since?: string; keep?: string[] }>(c);
-  if (typeof b.since !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(b.since) || !Array.isArray(b.keep)) bad('Dati mancanti');
-  const keep = new Set(b.keep.slice(0, 200_000).map((id) => `wallet:${String(id)}`));
+  const b = await body<{ keep?: unknown; created?: unknown }>(c);
+  if (!Array.isArray(b.keep)) bad('Dati mancanti');
+  // Un'app di prima manda solo l'ora d'inizio: non sa quali movimenti ha scritto lei, quindi non si toglie niente.
+  if (!Array.isArray(b.created)) return c.json({ removed: 0 });
+  const keep = new Set((b.keep as unknown[]).slice(0, 200_000).map((id) => `wallet:${String(id)}`));
+  const mine = [...new Set((b.created as unknown[]).slice(0, 200_000).map((id) => `wallet:${String(id)}`))].filter((e) => !keep.has(e));
   const db = c.env.DB;
   const u = uid(c);
-  const { results } = await db.prepare("SELECT id, external_id FROM transactions WHERE user_id = ? AND source = 'wallet' AND created_at >= ? AND deleted_at IS NULL AND external_id LIKE 'wallet:%'")
-    .bind(u, b.since).all<{ id: string; external_id: string }>();
-  const gone = results.filter((r) => !keep.has(r.external_id)).map((r) => r.id);
-  const now = nowIso();
-  for (const part of groupsOf(gone)) {
-    await db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND id IN (${placeholders(part)})`).bind(now, now, u, ...part).run();
+  let removed = 0;
+  for (const part of groupsOf(mine)) {
+    const own = `SELECT id FROM transactions WHERE user_id = ? AND source = 'wallet' AND external_id IN (${placeholders(part)})`;
+    const res = await db.batch([
+      db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (${own})`).bind(u, ...part),
+      db.prepare(`DELETE FROM trip_items WHERE transaction_id IN (${own})`).bind(u, ...part),
+      db.prepare(`DELETE FROM transactions WHERE user_id = ? AND source = 'wallet' AND external_id IN (${placeholders(part)}) RETURNING 1`).bind(u, ...part),
+    ]);
+    removed += res[2]?.results?.length ?? 0;
   }
-  return c.json({ removed: gone.length });
+  return c.json({ removed });
 });
 
 /** 4. Saldi come in Wallet: il saldo iniziale dei conti scelti si corregge perché il totale torni uguale. */

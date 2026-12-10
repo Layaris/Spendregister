@@ -14,7 +14,7 @@ export function provisionalRows(list: Pending[], rates: Record<string, number | 
   if (!list.length) return [];
   const confirmed = new Set<string>();
   for (const t of transactions) if (typeof t.external_id === 'string' && t.external_id.startsWith('app:') && !t.deleted_at) confirmed.add(t.external_id.slice(4));
-  return list.filter((p) => !confirmed.has(p.client_id)).map((p) => {
+  return list.filter((p) => !p.drop && !confirmed.has(p.client_id)).map((p) => {
     const j = p.json as Record<string, unknown>;
     const currency = String(j.currency ?? 'EUR').toUpperCase();
     const sign = j.type === 'income' ? 1 : -1;

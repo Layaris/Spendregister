@@ -19,6 +19,8 @@ describe('verifica 3 dic (6) · ricevute con lo stesso riferimento della banca',
     ['308 avviso in attesa, poi ricevuta', ['Your card payment of 80.00 EUR at Tech Store is pending. RRN 805300192745', 'Card payment of 80.00 EUR at Tech Store completed. RRN 805300192745'], [-80_000]],
     // 309: due banche, stesso numero locale, acquisti diversi: due spese; la stessa ricevuta reinviata resta una.
     ['309 due banche, stesso numero', ['Hai pagato 35,00 EUR presso Cartoleria Riva. RRN 900100200300', 'Hai pagato 12,00 EUR presso Farmacia Lago. RRN 900100200300', 'Hai pagato 12,00 EUR presso Farmacia Lago. RRN 900100200300'], [-35_000, -12_000]],
+    // D04 (audit del 10 dic): anche con lo stesso importo, un altro negozio è un altro acquisto; il reinvio resta uno.
+    ['D04 due banche, stesso numero e stesso importo', ['Hai pagato 35,00 EUR presso Cartoleria Riva. RRN 900100200301', 'Hai pagato 35,00 EUR presso Farmacia Lago. RRN 900100200301', 'Hai pagato 35,00 EUR presso Farmacia Lago. RRN 900100200301', 'Hai pagato 35,00 EUR presso Cartoleria Riva. RRN 900100200301'], [-35_000, -35_000]],
   ] as Array<[string, string[], number[]]>)('%s', async (_n, texts, want) => {
     const c = await guest();
     const p = await phone(c);

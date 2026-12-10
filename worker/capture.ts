@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { appLabel, cardEnding, guessAppFromTitle, sourceKey, titleKey } from '../shared/apps';
 import { bankReference, isLikelyDuplicate, sha256Hex } from '../shared/dedupe';
+import { foldSearch } from '../shared/text';
 import { formatMoney, isCurrencyCode, roundMilli, toMilli } from '../shared/money';
 import { canonicalMerchant } from './merchants';
 import { parseMacroBody } from '../shared/macrodroid';
@@ -157,7 +158,14 @@ async function bankVariant(db: D1Database, userId: string, seen: { transaction_i
   if (!seen.transaction_id && seen.status === 'unrecognized') return key;
   const before = seen.text ? parseNotification({ app: n.app, title: n.title, text: seen.text, hint: null }, parsers) : null;
   if (!before) return null;
-  return keyOf(before) === key ? null : key;
+  if (keyOf(before) !== key) return key;
+  // Stesso importo ma un altro negozio: due banche che riusano lo stesso numero per due acquisti (audit del 10 dic, D04:
+  // 35 € in cartoleria e 35 € in farmacia diventavano uno). La stessa ricevuta inoltrata da due telefoni ha lo stesso
+  // testo e lo stesso negozio (casi 212, 223); senza negozio letto non si può dire, e resta una.
+  const shop = (m: string | null) => (m ? foldSearch(m).replace(/\s+/g, ' ').trim() : '');
+  const a = shop(before.merchant);
+  const b = shop(now.merchant);
+  return a && b && a !== b ? `${key}|${b}` : null;
 }
 
 /** Toglie una notifica già elaborata (movimenti, notifica ricevuta e prenotazione) per rifarla da capo al reinvio. */
@@ -774,7 +782,14 @@ captureAdminApi.get('/devices', async (c) => {
 
 async function issueToken(db: D1Database, deviceId: string, origin: string) {
   const token = randomToken(24);
-  await db.prepare('UPDATE devices SET token_hash = ?, token_hint = ? WHERE id = ?').bind(await sha256Hex(token), token.slice(-4), deviceId).run();
+  const hash = await sha256Hex(token);
+  // Le ricevute già accettate e messe nella coda del server con l'indirizzo di prima passano a quello nuovo: il telefono
+  // le ha già tolte dal suo file. Prima «Nuovo indirizzo» le faceva scartare (audit del 10 dic, D02: di 24 ne
+  // arrivavano 6). Una notifica arrivata dopo con l'indirizzo vecchio resta rifiutata.
+  await db.batch([
+    db.prepare('UPDATE inbound_queue SET token_hash = ?1 WHERE token_hash = (SELECT token_hash FROM devices WHERE id = ?2)').bind(hash, deviceId),
+    db.prepare('UPDATE devices SET token_hash = ?, token_hint = ? WHERE id = ?').bind(hash, token.slice(-4), deviceId),
+  ]);
   return { token, url: `${origin}/api/in/${token}` };
 }
 

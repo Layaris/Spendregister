@@ -538,6 +538,7 @@ function checkInput(b: TxInput) {
 }
 
 /** Prefisso delle spese in coda scartate da «Svuota il bilancio» (in capture_claims). */
+/** Prenotazione di una spesa del telefono scartata (svuotamento del bilancio o eliminata dalla riga provvisoria): il suo invio non la crea. */
 export const WIPED_CLIENT = 'app-svuotata|';
 
 const testFailed = new Set<string>();
@@ -913,9 +914,21 @@ transactionsApi.post('/recategorize', async (c) => {
 
 transactionsApi.delete('/:id', async (c) => {
   const db = c.env.DB;
-  const id = c.req.param('id');
   const u = uid(c);
   const now = nowIso();
+  // Spesa eliminata dalla sua riga provvisoria (`attesa-<client_id>`) senza sapere se il server l'aveva già registrata
+  // (risposta persa): si toglie quella arrivata e si segna come scartata, così un invio che arriva dopo non la rimette
+  // (audit del 10 dic, D03: «Movimento eliminato» e sul server restavano −17 €).
+  const held = /^attesa-([A-Za-z0-9-]{8,64})$/.exec(c.req.param('id'));
+  let id = c.req.param('id');
+  if (held) {
+    const [, live] = await Promise.all([
+      db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?)').bind(u, `${WIPED_CLIENT}${held[1]}`, now).run(),
+      db.prepare('SELECT id FROM transactions WHERE user_id = ? AND external_id = ? AND deleted_at IS NULL').bind(u, `app:${held[1]}`).first<{ id: string }>(),
+    ]);
+    if (!live) return c.json({ ok: true, deleted: false });
+    id = live.id;
+  }
   const row = await db.prepare('SELECT transfer_group, split_group FROM transactions WHERE id = ? AND user_id = ?').bind(id, u).first<{ transfer_group: string | null; split_group: string | null }>();
   // Una quota di una spesa divisa: le altre quote restano, quindi la copia esclusa della ricevuta resta una copia e passa
   // a puntare a una quota rimasta (caso 206: la copia da 100 € tornava attiva accanto ai 40 €). La quota rimasta si

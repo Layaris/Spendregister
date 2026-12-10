@@ -254,6 +254,39 @@ describe('spesa in attesa che parte dalla coda (audit dell’8 dic sera, A11)', 
   });
 });
 
+describe('«Elimina» su una spesa la cui risposta si è persa (audit del 10 dic, D03)', () => {
+  it('resta un’eliminazione in sospeso: la riga sparisce subito e al ritorno del server parte una DELETE, non il POST', async () => {
+    const s = await start();
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    // Il server scrive la spesa ma la risposta non arriva (per il telefono è come un server giù).
+    answer = (_p, method, body) => {
+      if (method === 'POST') { const real = tx('tx_persa', -17_000, { external_id: `app:${body.client_id}` }); rows.push(real); changed.push(real); }
+      return { status: 503, body: { error: 'Server non raggiungibile' } };
+    };
+    expect(await ob.saveNow({ client_id: 'c-persa', at: '2026-12-08T02:00:00Z', json: { type: 'expense', amount: 17, currency: 'EUR', merchant: 'Bar', occurred_at: '2026-12-08T10:00:00+08:00' } })).toBe(true);
+    expect(await ob.whenSent('c-persa')).toBeNull();
+    expect(await ob.markDropped('c-persa')).toBe(true);
+    expect(ob.outboxState()).toMatchObject({ waiting: [], dropping: [expect.objectContaining({ client_id: 'c-persa' })] });
+    expect(s.row('attesa-c-persa')).toBeUndefined();
+    answer = () => ({ status: 200, body: { ok: true } });
+    paths.length = 0;
+    await ob.flushOutbox();
+    expect(paths.filter((p) => !p.includes('/sync'))).toEqual(['DELETE /transactions/attesa-c-persa']);
+    expect(ob.pending()).toEqual([]);
+  });
+  it('una spesa rifiutata dal server non è sul server: «Elimina» la toglie e basta', async () => {
+    await start();
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    await ob.enqueue({ client_id: 'c-rif', at: '2026-12-08T02:00:00Z', json: { type: 'expense', amount: 5, currency: 'EUR' } });
+    answer = () => ({ status: 400, body: { error: 'Categoria non valida' } });
+    await ob.flushOutbox();
+    expect(await ob.markDropped('c-rif')).toBe(true);
+    expect(ob.pending()).toEqual([]);
+  });
+});
+
 describe('eliminare l’originale di un possibile doppione (audit dell’8 dic sera, A10)', () => {
   it('la copia perde solo «Possibile doppione»: gli altri motivi restano, come sul server', async () => {
     const { deleteTx } = await import('../../src/optimistic');

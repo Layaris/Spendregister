@@ -11,7 +11,11 @@ const KEY = 'ledgy-outbox';
  * resta sul telefono, non riparte da sola e si corregge da «Correggi» con lo stesso client_id. `rate`: euro per unità
  * della valuta noti al momento del salvataggio, per mostrarla subito col cambio giusto (caso 09).
  */
-export interface Pending { client_id: string; json: Record<string, unknown>; at: string; owner?: string; rejected?: string; rate?: number | null }
+export interface Pending {
+  client_id: string; json: Record<string, unknown>; at: string; owner?: string; rejected?: string; rate?: number | null;
+  /** Eliminata dalla riga provvisoria senza sapere se il server l'aveva registrata: parte una DELETE, non il POST (D03). */
+  drop?: boolean;
+}
 
 const listeners = new Set<(n: number) => void>();
 
@@ -70,6 +74,7 @@ export const outboxOwner = () => owner;
 export function enqueue(item: Pending) {
   const stamped: Pending = { ...item, owner: item.owner ?? owner ?? undefined };
   delete stamped.rejected;
+  delete stamped.drop;
   return change((list) => [...list.filter((p) => p.client_id !== item.client_id), stamped]);
 }
 
@@ -84,8 +89,11 @@ export function dropMany(ids: Iterable<string>) {
 
 /** Spese di questo account che partono da sole; in viaggio adesso; rifiutate da correggere; di un altro account. */
 export function outboxState(list = pending(), me = owner) {
-  const mine = list.filter((p) => !p.owner || p.owner === me);
+  const all = list.filter((p) => !p.owner || p.owner === me);
+  const mine = all.filter((p) => !p.drop);
   return {
+    // Eliminate sul telefono, da togliere anche dal server appena risponde (audit del 10 dic, D03).
+    dropping: all.filter((p) => p.drop),
     // Una spesa appena salvata e in viaggio verso il server non è «in attesa» e non riparte da qui (`saveNow`).
     waiting: mine.filter((p) => !p.rejected && !sending.has(p.client_id)),
     // Partita ma senza risposta: il server può averla già scritta o riceverla dopo. Correzione del saldo, svuotamento e
@@ -98,7 +106,14 @@ export function outboxState(list = pending(), me = owner) {
 /** Tutte le spese di questo account ancora sul telefono: in attesa, in viaggio e rifiutate. */
 export function heldHere(list = pending(), me = owner) {
   const st = outboxState(list, me);
-  return [...st.waiting, ...st.sending, ...st.rejected];
+  return [...st.waiting, ...st.sending, ...st.rejected, ...st.dropping];
+}
+/**
+ * «Elimina» su una spesa che il server forse ha già registrato (la risposta non è arrivata): resta sul telefono, nascosta,
+ * finché la DELETE non arriva al server. Se il server l'aveva rifiutata non l'ha: basta toglierla dalla coda.
+ */
+export function markDropped(clientId: string) {
+  return change((list) => list.flatMap((p) => (p.client_id !== clientId ? [p] : p.rejected ? [] : [{ ...p, drop: true }])));
 }
 /** Aspetta (al massimo `ms`) le risposte delle spese in viaggio: registrate escono dalla coda, le altre restano in attesa. */
 export async function settleSending(ms = 4_000) {
@@ -203,6 +218,15 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
   try {
     // Le voci delle versioni precedenti non hanno il proprietario: sono dell'account attivo (l'uscita era bloccata).
     await change((list) => list.map((p) => (p.owner ? p : { ...p, owner: owner! })));
+    // Prima le eliminazioni rimaste in sospeso: il server toglie la spesa se l'aveva e la segna come scartata.
+    for (const item of outboxState().dropping) {
+      try {
+        await api(`/transactions/attesa-${encodeURIComponent(item.client_id)}`, { method: 'DELETE' });
+      } catch (e) {
+        if (!refused(e)) break;
+      }
+      if (!await change((list) => list.filter((p) => p.client_id !== item.client_id))) break;
+    }
     for (const first of outboxState().waiting) {
       // La coda si rilegge a ogni voce: una spesa eliminata o corretta mentre partivano le altre non parte com'era
       // (audit Fable del 9 dic: eliminata dal dettaglio provvisorio, arrivava lo stesso al server e tornava).

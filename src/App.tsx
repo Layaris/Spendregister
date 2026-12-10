@@ -98,7 +98,7 @@ function ConnectionBanner() {
   useEffect(() => {
     const send = async () => {
       if (pendingEdits().length && await flushEdits((msg) => store.toast(msg))) await store.refresh().catch(() => {});
-      if (!outboxState().waiting.length) return;
+      if (!outboxState().waiting.length && !outboxState().dropping.length) return;
       const sent = await flushOutbox((msg) => store.toast(msg));
       if (sent) { store.toast(sent === 1 ? 'Inviato il movimento in attesa' : `Inviati ${sent} movimenti in attesa`); await store.refresh().catch(() => {}); }
     };
@@ -108,9 +108,9 @@ function ConnectionBanner() {
     return () => { clearInterval(t); window.removeEventListener('online', send); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const { waiting, rejected, others } = outboxState();
+  const { waiting, rejected, others, dropping } = outboxState();
   const edits = pendingEdits().length;
-  if (!conn.offline && !waiting.length && !rejected.length && !others.length && !edits) return null;
+  if (!conn.offline && !waiting.length && !rejected.length && !others.length && !edits && !dropping.length) return null;
   const time = conn.since ? new Date(conn.since).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
   return (
     <div className="conn" role="status">
@@ -119,6 +119,7 @@ function ConnectionBanner() {
         {conn.offline ? <>Server non raggiungibile{time ? <>: dati del {time}</> : null}.</> : null}
         {waiting.length ? <> {waitingLabel(waiting)}: parte da sola appena il server risponde.</> : conn.offline ? ' Le spese che aggiungi restano sul telefono e partono da sole.' : null}
         {edits ? <> {edits === 1 ? '1 modifica in attesa' : `${edits} modifiche in attesa`} di invio.</> : null}
+        {dropping.length ? <> {dropping.length === 1 ? '1 eliminazione in attesa' : `${dropping.length} eliminazioni in attesa`}: il server non ha ancora confermato.</> : null}
         {/* Rifiutate dal server (caso 02): restano qui finché non si correggono, con lo stesso codice. */}
         {rejected.map((p) => (
           <span key={p.client_id} style={{ display: 'block' }}>

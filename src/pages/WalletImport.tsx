@@ -57,17 +57,21 @@ export function WalletImport() {
       let done = 0, imported = 0, already = 0, unmapped = 0;
       setProgress({ done, imported, already, note: '' });
       // Wallet può cambiare mentre si legge (una spesa arretrata aggiunta, una tolta): il totale di ogni pagina si confronta
-      // con quello di partenza. Se cambia si rilegge tutto da capo una volta (i già importati si saltano) e si tolgono
-      // quelli spariti; se cambia ancora i saldi non si allineano (caso 313).
-      let expected = prep.total;
+      // con quello della prima pagina. Se cambia si rilegge tutto da capo una volta (i già importati si saltano) e si tolgono
+      // quelli spariti; se cambia ancora i saldi non si allineano (caso 313). Non con il totale di «Leggi»: quello conta
+      // tutto Wallet, le pagine solo fino al giorno scelto, e con «fino al giorno» sembrava sempre cambiato (audit del 10 dic, D01).
+      let expected: number | null = null;
       let changed = false;
       let stable = true;
+      // Codici di Wallet scritti da questa importazione: la pulizia finale tocca solo questi, mai ciò che un'altra scheda
+      // ha importato intanto (audit del 10 dic, D01).
+      const created: string[] = [];
       for (let pass = 0; pass < 2; pass++) {
         const keep: string[] = [];
         changed = false;
         let offset: number | null = 0;
         while (offset != null) {
-          const r: { imported: number; already: number; skipped: number; unmapped?: number; next: number | null; retry_after?: number; total?: number | null; ids?: string[] } = await api('/import/wallet/page', {
+          const r: { imported: number; already: number; skipped: number; unmapped?: number; next: number | null; retry_after?: number; total?: number | null; ids?: string[]; created?: string[] } = await api('/import/wallet/page', {
             method: 'POST', json: { token, offset, before, since: start.started_at, accounts: { ...start.accounts, ...Object.fromEntries(Object.entries(accounts).filter(([, v]) => v === 'skip')) }, categories },
           });
           if (r.retry_after) {
@@ -75,8 +79,12 @@ export function WalletImport() {
             await wait(r.retry_after);
             continue;
           }
-          if (r.total != null && r.total !== expected) { changed = true; expected = r.total; }
+          if (r.total != null) {
+            if (expected != null && r.total !== expected) changed = true;
+            expected = r.total;
+          }
           keep.push(...(r.ids ?? []));
+          created.push(...(r.created ?? []));
           if (pass === 0) done += r.imported + r.already + r.skipped + (r.unmapped ?? 0);
           unmapped += pass === 0 ? r.unmapped ?? 0 : 0;
           imported += r.imported;
@@ -84,8 +92,8 @@ export function WalletImport() {
           setProgress({ done, imported, already, note: pass ? 'Wallet è cambiato durante la lettura: ricontrollo…' : '' });
           offset = r.next;
         }
-        if (pass === 1 && start.started_at) {
-          const pr = await api<{ removed: number }>('/import/wallet/prune', { method: 'POST', json: { since: start.started_at, keep } });
+        if (pass === 1) {
+          const pr = await api<{ removed: number }>('/import/wallet/prune', { method: 'POST', json: { keep, created } });
           imported -= pr.removed;
         }
         if (!changed) break;

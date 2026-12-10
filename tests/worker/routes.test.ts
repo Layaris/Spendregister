@@ -642,3 +642,18 @@ describe('svuotamento con spese ancora in viaggio (caso 314, audit del 10 dic: D
     expect((await g.get('/transactions?limit=5')).json.items).toHaveLength(0);
   });
 });
+
+describe('spesa eliminata dalla riga provvisoria senza la risposta del server (audit del 10 dic: D03)', () => {
+  // Il telefono non sa se il server l'aveva registrata: DELETE /transactions/attesa-<codice> vale in entrambi i casi.
+  it.each([
+    ['arrivata prima dell’eliminazione', true],
+    ['arrivata dopo l’eliminazione', false],
+  ])('%s', async (_n, first) => {
+    const g = await guest();
+    const send = () => g.post('/transactions', { amount: 17, currency: 'EUR', merchant: 'Bar D03', client_id: 'persa-d03' });
+    if (first) expect((await send()).status).toBe(201);
+    expect((await g.del('/transactions/attesa-persa-d03')).status).toBe(200);
+    if (!first) expect((await send()).json.discarded).toBe(true);
+    expect((await g.get('/transactions?limit=5')).json.items).toHaveLength(0);
+  });
+});

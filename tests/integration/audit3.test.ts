@@ -312,6 +312,28 @@ describe('verifica 1 dic · Wallet', () => {
     expect((await chfAccounts(c)).map((a: any) => a.id)).toEqual([mine]);
     expect((await items(c)).filter((t) => t.currency === 'CHF')).toHaveLength(1);
   });
+  it('D01 · due importazioni insieme: la pulizia di una tocca solo ciò che ha scritto lei (audit del 10 dic)', async () => {
+    const c = await guest();
+    const p = await prep(c);
+    const accounts = p.accounts.map((a: any) => ({ id: a.id, name: a.name, currency: a.currency, type: a.type, target: a.id === 'v3-usd' ? 'new' : 'skip' }));
+    const map = (await c.post('/api/import/wallet/start', { accounts, labels: [] })).json.accounts as Record<string, string>;
+    // Incasso e saldo sono a 24 ore esatte: nel fuso del bilancio il saldo cade il giorno dopo l'incasso.
+    const before = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(new Date(Date.now() - 7 * 86400_000));
+    const page = async (b: string | null) => (await c.post('/api/import/wallet/page', { token: T, offset: 0, accounts: map, categories: {}, before: b, since: new Date().toISOString() })).json;
+    // Prima scheda: «fino al giorno» del saldo, prende solo l'incasso; la sua pulizia arriva dopo.
+    const first = await page(before);
+    expect(first.created).toEqual(['v3-incasso']);
+    // Seconda scheda: «Tutti», prende il saldo.
+    expect((await page(null)).created).toEqual(['v3-saldo']);
+    const usd = async () => (await items(c)).filter((t) => t.currency === 'USD').map((t) => t.amount).sort((a, b) => a - b);
+    expect((await c.post('/api/import/wallet/prune', { keep: first.ids, created: first.created })).json.removed).toBe(0);
+    expect(await usd()).toEqual([-100_000, 100_000]);
+    // Caso 313 resta: ciò che questa importazione ha scritto e Wallet non ha più si toglie, e se Wallet lo rimette torna.
+    expect((await c.post('/api/import/wallet/prune', { keep: [], created: first.created })).json.removed).toBe(1);
+    expect(await usd()).toEqual([-100_000]);
+    expect((await page(null)).created).toEqual(['v3-incasso']);
+    expect(await usd()).toEqual([-100_000, 100_000]);
+  });
   it('228 · «Conto nuovo» con il conto di prima archiviato crea un conto attivo con la spesa', async () => {
     const c = await guest();
     const map = await run(c, { 'v3-chf': 'new' });

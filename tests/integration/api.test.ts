@@ -1987,10 +1987,18 @@ describe('comando iPhone v3: Apple Intelligence solo quando serve', () => {
     await c.post(phone, { source: 'ios-shortcut', text: 'Paid 12,000.00 IDR to Circle K', can_hint: '1', v: '3' });
     const dev = (await c.get('/api/capture/devices')).json.items[0];
     expect(dev.client_version).toBe('3');
+    // Un file della coda con 8 spese: il server ne registra una subito e mette le altre nella sua coda.
+    const rec = (i: number) => `=====LEDGY=====\nledgy-q1\nD02-${i}\n2026-12-0${1 + (i % 8)}T10:00:00+08:00\nBanca\nPaid ${i}.00 EUR at Negozio D02 ${i}\n`;
+    const batch = (await c.req('POST', `${phone}/batch?v=7`, [1, 2, 3, 4, 5, 6, 7, 8].map(rec).join(''), { 'content-type': 'text/plain' })).json;
+    expect(batch).toMatchObject({ count: 8, queued: 7 });
     const fresh = (await c.post(`/api/capture/devices/${dev.id}/token`)).json.url.replace(BASE, '');
     expect((await c.post(phone, { text: 'Paid 13,000.00 IDR to Circle K' })).status).toBe(401);
     expect((await c.post(fresh, { text: 'Paid 13,000.00 IDR to Circle K' })).status).toBe(200);
     expect((await c.get('/api/capture/devices')).json.items).toHaveLength(1);
+    // Le spese già accettate col vecchio indirizzo arrivano tutte (audit del 10 dic, D02: con «Nuovo indirizzo» se ne perdevano).
+    for (let i = 0; i < 4; i++) { await c.get('/api/bootstrap'); await new Promise((ok) => setTimeout(ok, 300)); }
+    const d02 = (await c.get('/api/transactions?q=Negozio%20D02&limit=50')).json.items as Array<{ amount: number }>;
+    expect(d02.map((t) => t.amount).sort((a, b) => a - b)).toEqual([-8000, -7000, -6000, -5000, -4000, -3000, -2000, -1000]);
   });
   it('se Apple Intelligence dà un nome che non c\'è, ci pensa l\'AI del server', async () => {
     const c = new Client('10.74.0.3');
