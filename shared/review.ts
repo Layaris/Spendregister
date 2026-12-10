@@ -12,6 +12,8 @@ export const AMBIGUOUS = 'Separatore ambiguo';
 export const ASK_CATEGORY = 'Scegli la categoria';
 export const NO_CATEGORY = 'Categoria da scegliere';
 export const ARCHIVED_TARGET = 'Il conto scelto per questa fonte è archiviato: controlla il conto';
+/** Una regola con l'azione «da controllare» ha toccato il movimento: resta da rivedere anche con la categoria. */
+export const RULE_REVIEW = 'Da controllare per regola';
 
 export const reasonList = (r: string | null | undefined) => (r ?? '').split(' · ').map((x) => x.trim()).filter(Boolean);
 

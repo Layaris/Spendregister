@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { foldSearch, foldSql } from '../shared/text';
-import { isCurrencyCode, roundMilli, toMilli } from '../shared/money';
+import { isCurrencyCode, parseTypedAmount, roundMilli, toMilli } from '../shared/money';
 import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, SOLVED_BY_CATEGORY } from '../shared/review';
 
 // I motivi di revisione stanno in shared/review.ts (li usa anche l'app): da qui li prendono gli altri file del Worker.
@@ -92,7 +92,7 @@ export interface NewTx {
  * (separatore ambiguo, conto archiviato, conto da scegliere…) restano: prima la frase li sostituiva tutti e «Conferma
  * tutte» confermava un importo letto male (audit dell'8 dic sera, A10).
  */
-const orphanReason = (col = 'review_reason') => {
+export const orphanReason = (col = 'review_reason') => {
   const strip = (x: string, what: string) => `replace(${x}, ' · ${what} · ', ' · ')`;
   const rest = `trim(${strip(strip(`' · ' || COALESCE(${col}, '') || ' · '`, DUPLICATE), ORPHAN)}, ' ·')`;
   return `CASE WHEN ${rest} = '' THEN '${ORPHAN}' ELSE ${rest} || ' · ${ORPHAN}' END`;
@@ -627,14 +627,22 @@ transactionsApi.post('/', async (c) => {
   const ruleArchived = !b.account_id && !!ruleAccount && !(await activeAccount(db, userId, ruleAccount));
   if (ruleArchived) ruleAccount = null;
   let id: string;
+  // Spesa del telefono: la riga si scrive solo se in quell'istante non è segnata come scartata (stessa istruzione, quindi
+  // atomica). `wiped` si legge all'inizio, ma «Elimina» sulla riga provvisoria o uno svuotamento possono arrivare mentre
+  // questa richiesta è ancora in corso: il server rispondeva «eliminata» e subito dopo la spesa si scriveva lo stesso.
+  const notDiscarded = externalId
+    ? { sql: 'NOT EXISTS (SELECT 1 FROM capture_claims WHERE user_id = ? AND hash = ?)', binds: [userId, `${WIPED_CLIENT}${b.client_id}`] }
+    : undefined;
   try {
     id = await insertTransaction(c.env.DB, userId, {
       ...(ruleArchived ? { status: 'review' as const, review_reason: ARCHIVED_TARGET } : {}),
       type, account_id: b.account_id ?? ruleAccount ?? firstAccount, amount: milli, currency, occurred_at: occurred, merchant_raw: merchantRaw, ...(conv ?? {}),
       merchant: renamed ?? merchant ?? merchantRaw, note: b.note ?? null, category_id: category, nature, source: 'manual', labels, rule_ids: ruleIds, place: b.place ?? null,
       external_id: externalId, ...(ask && !category ? { status: 'review' as const, review_reason: ASK_CATEGORY, review_choices: ask } : {}),
-    });
+    }, notDiscarded);
   } catch (e) {
+    // La condizione non valeva più (409 di `insertTransaction`): scartata nel frattempo, come un invio arrivato dopo.
+    if (notDiscarded && e instanceof HttpError && e.status === 409) return c.json({ discarded: true });
     // Due invii simultanei della stessa spesa in coda (caso 97): il secondo trova il codice già usato e riceve lo stesso movimento.
     const seen = externalId && /UNIQUE/i.test(String(e))
       ? await c.env.DB.prepare('SELECT id FROM transactions WHERE user_id = ? AND external_id = ?').bind(userId, externalId).first<{ id: string }>()
@@ -925,10 +933,12 @@ transactionsApi.delete('/:id', async (c) => {
   const held = /^attesa-([A-Za-z0-9-]{8,64})$/.exec(c.req.param('id'));
   let id = c.req.param('id');
   if (held) {
-    const [, live] = await Promise.all([
-      db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?)').bind(u, `${WIPED_CLIENT}${held[1]}`, now).run(),
-      db.prepare('SELECT id FROM transactions WHERE user_id = ? AND external_id = ? AND deleted_at IS NULL').bind(u, `app:${held[1]}`).first<{ id: string }>(),
-    ]);
+    // Prima il segno «scartata», poi la ricerca, una dopo l'altra: lanciate insieme arrivano a D1 in un ordine qualsiasi,
+    // e un invio scritto dopo la ricerca (la spesa non c'è ancora) e prima del segno restava sul server. Col segno già
+    // scritto l'invio che arriva dopo non si scrive (condizione nell'INSERT di POST /transactions) e quello arrivato
+    // prima si trova qui sotto.
+    await db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?)').bind(u, `${WIPED_CLIENT}${held[1]}`, now).run();
+    const live = await db.prepare('SELECT id FROM transactions WHERE user_id = ? AND external_id = ? AND deleted_at IS NULL').bind(u, `app:${held[1]}`).first<{ id: string }>();
     if (!live) return c.json({ ok: true, deleted: false });
     id = live.id;
   }
@@ -982,13 +992,26 @@ transactionsApi.post('/:id/split', async (c) => {
   const parts = b.parts ?? [];
   if (!Array.isArray(parts) || parts.some((p) => !p || typeof p !== 'object')) bad('Parti non valide');
   for (const p of parts) p.category_id = optText(p.category_id, 120, 'Categoria') ?? null;
-  const amounts = parts.map((p) => roundMilli(toMilli(typeof p.amount === 'string' ? Number(p.amount.replace(',', '.')) : p.amount ?? 0), row.currency));
+  const amounts = parts.map((p) => partAmount(p.amount, row.currency));
   for (const p of parts) await checkOwned(db, 'categories', p.category_id ?? null, userId);
   // Ogni parte nel tipo del movimento: una quota di spesa in «Stipendio» era confermata così (U06).
   for (const p of parts) await checkKind(db, userId, p.category_id, row.type);
   const ids = await splitTransaction(db, userId, row, parts.map((p, i) => ({ amount: amounts[i], category_id: p.category_id ?? null })));
   return c.json({ ids, split_group: row.split_group ?? row.id });
 });
+
+/**
+ * Importo di una quota mandato dal browser, in millesimi: un numero vero o un testo scritto come nei campi dell'app
+ * (`parseTypedAmount`). Vero/falso, elenchi e oggetti sono 400 come per un movimento (`checkAmount`): `toMilli(true)`
+ * dava 1 e `[5]` dava 5, e la spesa si divideva in quote mai scritte da nessuno. Senza importo vale zero, che la
+ * divisione rifiuta con il suo messaggio.
+ */
+function partAmount(v: unknown, currency: string): number {
+  if (v === undefined || v === null || v === '') return 0;
+  const n = typeof v === 'string' ? parseTypedAmount(v, currency) : v;
+  if (typeof n !== 'number' || !Number.isFinite(n) || Math.abs(n) > MAX_AMOUNT) bad('Importo non valido');
+  return roundMilli(toMilli(n), currency);
+}
 
 /** Divide un movimento in parti (importi in millesimi, positivi, nella sua valuta). Usata anche dalla rata sostituita (caso 187). */
 export async function splitTransaction(db: D1Database, userId: string, row: TxRow, parts: Array<{ amount: number; category_id: string | null }>): Promise<string[]> {

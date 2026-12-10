@@ -11,9 +11,9 @@ import {
 import { getEurRate } from './fx';
 import { bad, body, getTimeZone, groupsOf, HttpError, newId, nowIso, placeholders, uid, utcToday, type AppContext, type AppEnv, type Env } from './lib';
 import { seedId } from './seed';
-import { convertToEur, FX_MISSING } from './transactions';
+import { convertToEur, FX_MISSING, orphanReason } from './transactions';
 import { accountBalance, incompleteBalance } from './catalog';
-import { addWrites, checkWrites, ROWS_PER_TX } from './quota';
+import { addWrites, checkWrites, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 
 export const walletApi = new Hono<AppEnv>();
 
@@ -326,16 +326,29 @@ walletApi.post('/prune', async (c) => {
   const mine = [...new Set((b.created as unknown[]).slice(0, 200_000).map((id) => `wallet:${String(id)}`))].filter((e) => !keep.has(e));
   const db = c.env.DB;
   const u = uid(c);
+  // Come le pagine dell'importazione: una pulizia grande conta nel tetto giornaliero delle righe scritte. Prima non
+  // passava dal conto, e dopo di lei le altre operazioni grandi credevano di avere più righe di quante ne restavano.
+  await checkWrites(c.env, mine.length * ROWS_PER_TX_DELETE, 'Import da Wallet');
+  const now = nowIso();
   let removed = 0;
+  let loosened = 0;
   for (const part of groupsOf(mine)) {
     const own = `SELECT id FROM transactions WHERE user_id = ? AND source = 'wallet' AND external_id IN (${placeholders(part)})`;
     const res = await db.batch([
       db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (${own})`).bind(u, ...part),
       db.prepare(`DELETE FROM trip_items WHERE transaction_id IN (${own})`).bind(u, ...part),
+      // Chi puntava a un movimento tolto non resta appeso a una riga che non c'è più, come eliminandolo a mano: il
+      // possibile doppione torna una spesa a sé da rivedere (prima restava «Possibile doppione» di niente, fuori dai
+      // saldi e senza poterlo unire) e la carta perde la spesa usata per il costo del cambio.
+      db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = ${orphanReason()}, updated_at = ? WHERE user_id = ? AND duplicate_of IN (${own}) RETURNING 1`)
+        .bind(now, u, u, ...part),
+      db.prepare(`UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id IN (${own})`).bind(u, u, ...part),
       db.prepare(`DELETE FROM transactions WHERE user_id = ? AND source = 'wallet' AND external_id IN (${placeholders(part)}) RETURNING 1`).bind(u, ...part),
     ]);
-    removed += res[2]?.results?.length ?? 0;
+    loosened += res[2]?.results?.length ?? 0;
+    removed += res[4]?.results?.length ?? 0;
   }
+  await addWrites(c.env, removed * ROWS_PER_TX_DELETE + loosened * ROWS_PER_TX_UPDATE);
   return c.json({ removed });
 });
 

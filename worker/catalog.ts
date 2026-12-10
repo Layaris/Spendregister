@@ -4,6 +4,7 @@ import { drainInbound, pendingHints } from './capture';
 import { isCurrencyCode, roundMilli, toMilli } from '../shared/money';
 import { evaluateRules, NATURES, usableDefinition, type Nature, type RuleActions, type RuleDefinition } from '../shared/rules';
 import { isDay, isValidTimeZone } from '../shared/time';
+import { RULE_REVIEW } from '../shared/review';
 import { accountInfo, FEATURE_DEFAULTS } from './auth';
 import { addDismissed } from '../shared/insights';
 import { getEurRate } from './fx';
@@ -624,20 +625,23 @@ function sqlPrefilter(def: RuleDefinition): { where: string[]; args: unknown[] }
   return { where, args };
 }
 
+/** Un movimento dello storico che la regola cambia. `review`: era da rivedere e prende la categoria, ecco cosa resta. */
+interface HistoryChange { id: string; from: string | null; to: string | null; nature?: string | null; review?: { status: 'review' | 'confirmed'; reason: string | null } }
+
 async function historyPage(db: D1Database, userId: string, def: RuleDefinition, ruleId: string, after: number) {
   const pre = sqlPrefilter(def);
   const { results } = await db
     // Testo e app della notifica come nella cattura dal vivo: la stessa regola dà lo stesso esito sullo storico (caso 114).
     // Le quote di una spesa divisa restano come le ha divise l'utente (U39), come per lo storico del negozio.
     .prepare(`SELECT t.rowid AS _rowid, t.id, t.type, t.merchant, t.merchant_raw, t.card, t.currency, t.account_id, t.amount, t.amount_eur, t.fx_rate,
-                     t.occurred_at, t.source, t.category_id, t.nature, cp.text AS cap_text, cp.app AS cap_app
+                     t.occurred_at, t.source, t.category_id, t.nature, t.status, t.review_reason, t.duplicate_of, cp.text AS cap_text, cp.app AS cap_app
               FROM transactions t LEFT JOIN captures cp ON cp.id = t.capture_id AND cp.user_id = t.user_id
               WHERE t.user_id = ? AND t.rowid > ? AND t.deleted_at IS NULL AND t.type <> 'transfer' AND t.split_group IS NULL ${pre.where.map((w) => `AND ${w}`).join(' ')}
               ORDER BY t.rowid LIMIT ?`)
     .bind(userId, after, ...pre.args, PAGE)
     .all<TxRow & { _rowid: number; cap_text: string | null; cap_app: string | null }>();
   const rule = { id: ruleId, name: 'anteprima', enabled: true, priority: 0, definition: def };
-  const changes: Array<{ id: string; from: string | null; to: string | null; nature?: string | null }> = [];
+  const changes: HistoryChange[] = [];
   let matched = 0;
   const usable = new Map<string, boolean>();
   const natures = new Map<string, string | null>();
@@ -659,7 +663,17 @@ async function historyPage(db: D1Database, userId: string, def: RuleDefinition, 
     // natura della categoria nuova, come nella modifica di un movimento (U33: restava quella della categoria di prima).
     if (r.category_id !== t.category_id || (r.nature && r.nature !== t.nature)) {
       if (!r.nature && r.category_id !== t.category_id && !natures.has(r.category_id)) natures.set(r.category_id, await defaultNature(db, userId, r.category_id));
-      changes.push({ id: t.id, from: t.category_id, to: r.category_id, nature: r.nature ?? (r.category_id !== t.category_id ? natures.get(r.category_id) ?? null : undefined) });
+      const change: HistoryChange = { id: t.id, from: t.category_id, to: r.category_id, nature: r.nature ?? (r.category_id !== t.category_id ? natures.get(r.category_id) ?? null : undefined) };
+      // Un movimento da rivedere che prende la categoria dalla regola: come sceglierla a mano, restano solo i motivi che
+      // la categoria non risolve (cambio, doppione, importo ambiguo, conto) e la richiesta della regola «da controllare».
+      // Prima cambiava solo la categoria: la spesa restava in «Da rivedere» con «Categoria da scegliere» e le scelte di
+      // «Chiedimi», già categorizzata.
+      if (t.status === 'review' && r.category_id !== t.category_id) {
+        const left = reasonList(t.review_reason).filter((x) => !SOLVED_BY_CATEGORY(x));
+        if (r.review) left.push(RULE_REVIEW);
+        change.review = { status: left.length || t.duplicate_of ? 'review' : 'confirmed', reason: left.join(' · ') || null };
+      }
+      changes.push(change);
     }
   }
   const next = results.length === PAGE ? results[results.length - 1]._rowid : null;
@@ -670,7 +684,7 @@ catalogApi.post('/rules/preview', async (c) => {
   const b = await body<{ definition?: RuleDefinition; after?: number }>(c);
   const def = await validateDefinition(c.env.DB, uid(c), b.definition);
   const { matched, changes, next } = await historyPage(c.env.DB, uid(c), def, 'preview', Number(b.after) || 0);
-  return c.json({ matched, changed: changes.length, sample: changes.slice(0, 20), next });
+  return c.json({ matched, changed: changes.length, sample: changes.slice(0, 20).map((ch) => ({ id: ch.id, from: ch.from, to: ch.to, nature: ch.nature })), next });
 });
 
 catalogApi.post('/rules/:id/apply', async (c) => {
@@ -685,9 +699,13 @@ catalogApi.post('/rules/:id/apply', async (c) => {
   const now = nowIso();
   await checkWrites(c.env, changes.length * 6, 'Regola sullo storico');
   await runBatch(c.env.DB, changes.map((ch) =>
-    // `nature: null` (categoria nuova senza natura) toglie quella di prima; non indicata la lascia.
-    c.env.DB.prepare('UPDATE transactions SET category_id = COALESCE(?, category_id), nature = CASE WHEN ? THEN ? ELSE nature END, updated_at = ? WHERE id = ? AND user_id = ?')
-      .bind(ch.to, ch.nature !== undefined ? 1 : 0, ch.nature ?? null, now, ch.id, uid(c))));
+    // `nature: null` (categoria nuova senza natura) toglie quella di prima; non indicata la lascia. `review`: stato,
+    // motivi e scelte di «Chiedimi» seguono la categoria, solo se il movimento è ancora da rivedere.
+    c.env.DB.prepare(`UPDATE transactions SET category_id = COALESCE(?1, category_id), nature = CASE WHEN ?2 THEN ?3 ELSE nature END,
+        review_reason = CASE WHEN ?4 AND status = 'review' THEN ?6 ELSE review_reason END,
+        review_choices = CASE WHEN ?4 AND status = 'review' THEN NULL ELSE review_choices END,
+        status = CASE WHEN ?4 AND status = 'review' THEN ?5 ELSE status END, updated_at = ?7 WHERE id = ?8 AND user_id = ?9`)
+      .bind(ch.to, ch.nature !== undefined ? 1 : 0, ch.nature ?? null, ch.review ? 1 : 0, ch.review?.status ?? null, ch.review?.reason ?? null, now, ch.id, uid(c))));
   await addWrites(c.env, changes.length * 6);
   return c.json({ changed: changes.length, next });
 });

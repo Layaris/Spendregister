@@ -35,6 +35,37 @@ app.use('*', async (c, next) => {
   c.res.headers.set('x-d1-rows', String(n.rows));
 });
 
+/**
+ * La richiesta arriva dalla pagina di un altro sito. I browser di oggi lo dicono con `Sec-Fetch-Site`: valgono solo le
+ * pagine di questo indirizzo (`same-origin`) e ciò che non parte da una pagina (`none`). Anche `same-site` è un altro sito:
+ * su workers.dev lo sono le altre app dello stesso account, che non devono poter scrivere qui. Ai browser che non la
+ * mandano si chiede l'`Origin`, che deve essere l'indirizzo di questo server (`null`: pagina senza origine, per esempio
+ * un riquadro isolato). Senza nessuna delle due intestazioni non è un browser (telefoni, prove, curl) e passa.
+ */
+function fromAnotherSite(req: Request): boolean {
+  const site = req.headers.get('sec-fetch-site')?.trim().toLowerCase();
+  if (site) return site !== 'same-origin' && site !== 'none';
+  const origin = req.headers.get('origin');
+  if (!origin) return false;
+  let host: string;
+  try { host = new URL(origin).host; } catch { return true; }
+  return host !== new URL(req.url).host && host !== req.headers.get('host');
+}
+
+// Le richieste che scrivono valgono solo dalle pagine dell'app. Il cookie di sessione è `SameSite=Lax`, ma le rotte
+// pubbliche non ne hanno bisogno: un modulo su un altro sito (testo semplice, che `body()` legge come JSON) faceva entrare
+// il browser nell'account di qualcun altro (/login: le spese finivano lì), lo faceva uscire (/logout: un ospite perde il
+// profilo) o creava ospiti. Fuori restano i telefoni (/api/in, protetto dal token nell'indirizzo) e il service worker
+// delle notifiche (/api/push-public). `body()` continua ad accettare ogni tipo di contenuto: i telefoni ne mandano vari.
+app.use('/api/*', async (c, next) => {
+  const method = c.req.method;
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return next();
+  const path = c.req.path;
+  if (path.startsWith('/api/in/') || path.startsWith('/api/push-public/')) return next();
+  if (fromAnotherSite(c.req.raw)) return c.json({ error: 'Richiesta rifiutata: arriva da un altro sito' }, 403);
+  return next();
+});
+
 app.onError((err, c) => {
   if (err instanceof ChoiceNeeded) return c.json({ error: err.message, choice: err.choice, local: err.local }, 409);
   if (err instanceof QuotaError) return c.json({ error: err.message, quota: true }, 429);
