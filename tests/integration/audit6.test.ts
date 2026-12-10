@@ -21,10 +21,12 @@ describe('verifica 3 dic (6) · ricevute con lo stesso riferimento della banca',
     ['309 due banche, stesso numero', ['Hai pagato 35,00 EUR presso Cartoleria Riva. RRN 900100200300', 'Hai pagato 12,00 EUR presso Farmacia Lago. RRN 900100200300', 'Hai pagato 12,00 EUR presso Farmacia Lago. RRN 900100200300'], [-35_000, -12_000]],
     // D04 (audit del 10 dic): anche con lo stesso importo, un altro negozio è un altro acquisto; il reinvio resta uno.
     ['D04 due banche, stesso numero e stesso importo', ['Hai pagato 35,00 EUR presso Cartoleria Riva. RRN 900100200301', 'Hai pagato 35,00 EUR presso Farmacia Lago. RRN 900100200301', 'Hai pagato 35,00 EUR presso Farmacia Lago. RRN 900100200301', 'Hai pagato 35,00 EUR presso Cartoleria Riva. RRN 900100200301'], [-35_000, -35_000]],
-  ] as Array<[string, string[], number[]]>)('%s', async (_n, texts, want) => {
+    // Secondo giro: la lettura del telefono (importo nel corpo) sceglie un altro importo dello stesso testo; reinviata è la stessa.
+    ['lettura del telefono con un altro importo, reinviata', ['Carta 1234: 12,00 EUR, cambio applicato su 35,00 EUR. RRN 900100200302', 'Carta 1234: 12,00 EUR, cambio applicato su 35,00 EUR. RRN 900100200302'], [-35_000], { amount: 35, currency: 'EUR', merchant: 'Farmacia Lago' }],
+  ] as Array<[string, string[], number[], Record<string, unknown>?]>)('%s', async (_n, texts, want, extra) => {
     const c = await guest();
     const p = await phone(c);
-    for (const [i, text] of texts.entries()) await c.post(p, { title: 'Banca', text, posted_at: `${local()}T1${i}:00:00+08:00`, v: '7' });
+    for (const [i, text] of texts.entries()) await c.post(p, { title: 'Banca', text, posted_at: `${local()}T1${i}:00:00+08:00`, v: '7', ...extra });
     expect((await live(c)).map((t) => t.amount).sort((a, b) => a - b)).toEqual([...want].sort((a, b) => a - b));
   });
 });

@@ -1907,6 +1907,16 @@ describe('righe lette dal database (limite gratuito: 5 milioni al giorno per tut
     expect(gone.rows).toBeLessThan(30);
     expect(await count(g)).toBe(39);
   });
+  it('una notifica nuova cerca la sua ricevuta con l’impronta, senza scorrere le notifiche già salvate (audit del 10 dic, secondo giro)', async () => {
+    const g = await newGuest('10.70.0.3');
+    const url = await newDevice(g);
+    const send = (i: number) => g.post(url, { title: 'Banca', text: `Pagati ${i + 3},00 EUR a Negozio Fila ${i}`, posted_at: `${today}T09:${String(i).padStart(2, '0')}:00+08:00`, v: '7' });
+    const first = await send(0);
+    for (let i = 1; i < 40; i++) expect((await send(i)).json.status).not.toBe('duplicate');
+    const last = await send(40);
+    expect([first.status, last.status]).toEqual([200, 200]);
+    expect(last.rows - first.rows).toBeLessThan(15); // prima una riga in più per ogni notifica già salvata
+  });
   it('paesi: per sapere dove eri si leggono solo i giorni che servono (6 mesi prima e 2 settimane dopo)', async () => {
     const y = Number(today.slice(0, 4));
     const each: Record<string, number> = {};

@@ -736,7 +736,44 @@ describe('spesa eliminata dalla riga provvisoria senza la risposta del server (a
     if (!first) expect((await send()).json.discarded).toBe(true);
     expect((await g.get('/transactions?limit=5')).json.items).toHaveLength(0);
   });
+  // Secondo giro: le due richieste insieme. Una si ferma appena prima di una sua scrittura e l'altra passa tutta in mezzo:
+  // in qualunque ordine la spesa eliminata non resta.
+  it.each([
+    ['l’eliminazione passa mentre l’invio sta per scrivere la spesa', 'POST', /^\s*INSERT INTO transactions/],
+    ['l’invio passa mentre l’eliminazione sta per scrivere il segno', 'DELETE', /INSERT OR IGNORE INTO capture_claims/],
+  ] as Array<[string, 'POST' | 'DELETE', RegExp]>)('insieme: %s', async (_n, paused, at) => {
+    const g = await guest();
+    const send = (db: D1Database) => callWith(db, g.cookie, 'POST', '/transactions', { amount: 17, currency: 'EUR', merchant: 'Bar D03', client_id: 'insieme-d03' });
+    const drop = (db: D1Database) => callWith(db, g.cookie, 'DELETE', '/transactions/attesa-insieme-d03');
+    const other = paused === 'POST' ? drop : send;
+    const r = await (paused === 'POST' ? send : drop)(pausingD1(g.db, at, () => other(g.db)));
+    expect(r.status).toBeLessThan(300);
+    expect((await g.get('/transactions?limit=5')).json.items).toHaveLength(0);
+  });
 });
+
+const callWith = async (db: D1Database, cookie: string, method: string, path: string, json?: unknown) => {
+  const r = await worker.fetch(new Request(`https://ledgy.test/api${path}`, {
+    method, headers: { cookie, 'content-type': 'application/json', origin: 'https://ledgy.test' }, body: json === undefined ? undefined : JSON.stringify(json),
+  }), env(db), ctx as never);
+  return { status: r.status, json: await r.json().catch(() => null) as any };
+};
+
+/** D1 che, appena prima della prima istruzione che corrisponde a `at`, lascia passare `between` per intero. */
+function pausingD1(inner: D1Database, at: RegExp, between: () => Promise<unknown>): D1Database {
+  let done = false;
+  const gate = async (sql: string) => { if (!done && at.test(sql)) { done = true; await between(); } };
+  const wrap = (s: D1PreparedStatement, sql: string): D1PreparedStatement => ({
+    bind: (...a: unknown[]) => wrap(s.bind(...a), sql),
+    first: async (col?: string) => { await gate(sql); return col ? s.first(col) : s.first(); },
+    all: async () => { await gate(sql); return s.all(); },
+    run: async () => { await gate(sql); return s.run(); },
+  }) as unknown as D1PreparedStatement;
+  return {
+    prepare: (sql: string) => wrap(inner.prepare(sql), sql),
+    batch: (list: D1PreparedStatement[]) => Promise.all(list.map((x) => x.run())),
+  } as unknown as D1Database;
+}
 
 describe('correzione del saldo con una spesa partita senza risposta (audit del 10 dic: D26)', () => {
   // Il telefono manda i codici delle spese in viaggio: già registrate (risposta solo in ritardo) il saldo le conta e si

@@ -101,6 +101,22 @@ describe('coda delle spese in attesa', () => {
     expect(ob.pending().map((p) => p.client_id)).toEqual(['c499']);
     expect(writes.mock.calls.length + removes.mock.calls.length).toBe(1);
   });
+  it('memoria piena: «Elimina» non può segnare la voce (si allungherebbe), allora la toglie e la spesa non riparte (audit del 10 dic, secondo giro)', async () => {
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    await ob.enqueue(item('piena', { type: 'expense', amount: 6, currency: 'EUR' }));
+    // Il telefono non accetta più niente di più lungo di quello che c'è già.
+    const write = localStorage.setItem.bind(localStorage);
+    vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+      if (v.length > (localStorage.getItem(k) ?? '').length) throw new Error('QuotaExceededError');
+      write(k, v);
+    });
+    expect(await ob.markDropped('piena')).toBe(true);
+    expect(ob.pending()).toEqual([]);
+    handler = () => ({ status: 201, body: { id: 'tx' } });
+    expect(await ob.flushOutbox()).toBe(0);
+    expect(calls).toEqual([]);
+  });
   it('10 · l’avviso chiama le entrate «entrate» e un insieme misto «movimenti»', async () => {
     const { waitingLabel } = await import('../../src/outbox');
     const inc = item('e', { type: 'income', amount: 1 });
@@ -237,6 +253,25 @@ describe('modifiche fatte senza rete', () => {
     expect(calls.filter((c) => c.path === '/transactions/tx_1').map((c) => c.body)).toEqual([{ note: 'Nota scritta in viaggio' }, { note: 'Nota scritta in viaggio' }]);
     expect(ob.pendingEdits()).toEqual([]);
     expect(await ob.flushEdits()).toBe(0);
+  });
+  it('un salvataggio riuscito supera la modifica più vecchia rimasta in coda, che non riparte dopo (audit del 10 dic, secondo giro)', async () => {
+    const ob = await import('../../src/outbox');
+    const { api } = await import('../../src/api');
+    ob.setOutboxOwner('usr_a');
+    // Rete instabile: nota «A» e negozio scritti senza rete restano in coda.
+    await ob.queueEdit('tx_1', { note: 'A', merchant: 'Bar Roma' });
+    handler = () => ({ status: 200, body: { ok: true } });
+    // La nota corretta in «AB» arriva al server: «A» non deve più partire, il negozio sì.
+    await api('/transactions/tx_1', { method: 'PUT', json: { note: 'AB' } });
+    expect(ob.editFor('tx_1')).toEqual({ merchant: 'Bar Roma' });
+    // Mentre un salvataggio del negozio è in viaggio, uno più nuovo fallisce e va in coda: quello resta e parte dopo.
+    const slow = api('/transactions/tx_1', { method: 'PUT', json: { merchant: 'Bar Roma Centro' } });
+    await ob.queueEdit('tx_1', { merchant: 'Bar Roma Centro Storico' });
+    await slow;
+    expect(ob.editFor('tx_1')).toEqual({ merchant: 'Bar Roma Centro Storico' });
+    expect(await ob.flushEdits()).toBe(1);
+    expect(calls.filter((c) => c.path === '/transactions/tx_1').map((c) => c.body)).toEqual([{ note: 'AB' }, { merchant: 'Bar Roma Centro' }, { merchant: 'Bar Roma Centro Storico' }]);
+    expect(ob.pendingEdits()).toEqual([]);
   });
   it('D25 · due schede che salvano insieme senza rete tengono tutte e due le modifiche (audit del 10 dic)', async () => {
     const ob = await import('../../src/outbox');

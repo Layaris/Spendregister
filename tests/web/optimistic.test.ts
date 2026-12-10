@@ -223,22 +223,32 @@ describe('spesa nuova da Aggiungi, mostrata subito (saveNow)', () => {
 });
 
 describe('spesa in attesa che parte dalla coda (audit dell’8 dic sera, A11)', () => {
-  it('mentre flushOutbox la manda, whenSent aspetta la risposta: «Elimina» toglie il movimento registrato, non solo la voce', async () => {
+  // Registrata: `whenSent` dà il movimento, così «Elimina» toglie quello e non solo la voce (A11). In ogni caso, quando chi
+  // aspettava la risposta riparte (`settleSending`: la correzione del saldo) la coda dice già com'è andata. Prima no: col
+  // blocco fra schede la coda si riscrive un giro dopo, e la spesa registrata risultava ancora sul telefono (audit del
+  // 10 dic, secondo giro).
+  it.each([
+    ['registrata: «Elimina» toglie il movimento registrato, non solo la voce', 201, 'tx_q', []],
+    ['rifiutata: è già da correggere, non più in viaggio', 400, null, [['c9', 'Categoria non valida']]],
+  ])('mentre flushOutbox la manda, chi aspetta la risposta trova poi la coda a posto · %s', async (_name, status, id, left) => {
     const s = await start();
     void s;
+    // Come nel browser: il blocco fra schede arriva un giro dopo la richiesta, mai nello stesso istante.
+    let tail: Promise<unknown> = Promise.resolve();
+    vi.stubGlobal('navigator', { locks: { request: (_n: string, fn: () => unknown) => { const run = tail.then(tick).then(fn); tail = run.catch(() => {}); return run; } } });
     const ob = await import('../../src/outbox');
     ob.setOutboxOwner('usr_a');
     await ob.enqueue({ client_id: 'c9', at: '2026-12-08T02:00:00Z', owner: 'usr_a', json: { type: 'expense', amount: 7, currency: 'EUR', merchant: 'Gelato', occurred_at: '2026-12-08T10:00:00+08:00' } });
     answer = (_p, _m, body) => {
-      const real = tx('tx_q', -7_000, { merchant: 'Gelato', external_id: `app:${body.client_id}` });
+      if (!id) return { status, body: { error: 'Categoria non valida' } };
+      const real = tx(id, -7_000, { merchant: 'Gelato', external_id: `app:${body.client_id}` });
       rows.push(real);
       changed.push(real);
-      return { status: 201, body: { id: 'tx_q' } };
+      return { status, body: { id } };
     };
     hold = { release() {} };
     const flushing = ob.flushOutbox();
-    await tick();
-    expect(ob.isSending('c9')).toBe(true);
+    while (!ob.isSending('c9')) await tick();
     // In viaggio non è «in attesa», ma è ancora sul telefono: correzione del saldo e svuotamento la contano
     // e la correzione aspetta la risposta (audit del 10 dic, D24 e D26).
     expect(ob.outboxState().waiting).toEqual([]);
@@ -247,10 +257,10 @@ describe('spesa in attesa che parte dalla coda (audit dell’8 dic sera, A11)', 
     const settled = ob.settleSending();
     hold.release();
     await settled;
-    expect(await sent).toBe('tx_q');
-    expect(await flushing).toBe(1);
     expect(ob.isSending('c9')).toBe(false);
-    expect(ob.heldHere()).toEqual([]);
+    expect(ob.heldHere().map((p) => [p.client_id, p.rejected])).toEqual(left);
+    expect(await sent).toBe(id);
+    expect(await flushing).toBe(id ? 1 : 0);
   });
 });
 

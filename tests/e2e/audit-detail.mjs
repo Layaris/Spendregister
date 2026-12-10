@@ -88,12 +88,16 @@ export async function checkAuditDetail(browser, base, storageState) {
     await capture.waitForFunction(() => Number(document.querySelector('.capture-totals b')?.textContent) >= 1);
     await capture.waitForTimeout(650);
     assert.equal(summaryCalls.length, 1, 'P04: una sola richiesta del riepilogo');
+    // Secondo giro dell'audit del 10 dic: l'indirizzo del riepilogo cambia a ogni lettura, la risposta non si copia.
+    const kept = () => capture.evaluate(() => Object.keys(localStorage).filter((k) => k.includes('/capture/summary')));
+    assert.deepEqual(await kept(), [], 'il riepilogo di Cattura non lascia chiavi in localStorage');
     await capture.clock.setFixedTime(new Date(start + 25 * hour));
     await notice.getByRole('button', { name: /^Carta della notifica/ }).click();
     await capture.getByPlaceholder('Nuova carta, es. Xplace').fill('Carta D17');
     await capture.locator('[aria-label="Carta o banca"] button:has-text("Usa")').click();
     await capture.waitForFunction(() => document.querySelector('.capture-totals b')?.textContent === '0', null, { timeout: 5000 })
       .catch(() => assert.fail('D17: dopo 25 ore il riepilogo conta ancora le notifiche di ieri'));
+    assert.deepEqual(await kept(), [], 'il riepilogo di Cattura non lascia chiavi in localStorage nemmeno alla seconda lettura');
     await capture.close();
   } finally {
     await context.close();

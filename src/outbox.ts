@@ -112,8 +112,11 @@ export function heldHere(list = pending(), me = owner) {
  * «Elimina» su una spesa che il server forse ha già registrato (la risposta non è arrivata): resta sul telefono, nascosta,
  * finché la DELETE non arriva al server. Se il server l'aveva rifiutata non l'ha: basta toglierla dalla coda.
  */
-export function markDropped(clientId: string) {
-  return change((list) => list.flatMap((p) => (p.client_id !== clientId ? [p] : p.rejected ? [] : [{ ...p, drop: true }])));
+export async function markDropped(clientId: string) {
+  if (await change((list) => list.flatMap((p) => (p.client_id !== clientId ? [p] : p.rejected ? [] : [{ ...p, drop: true }])))) return true;
+  // Memoria piena: segnare la voce la allunga e non si scrive, toglierla la accorcia. Lasciata com'era ripartirebbe col
+  // prossimo invio della coda: la spesa appena eliminata arriverebbe al server (audit del 10 dic, secondo giro).
+  return dropPending(clientId);
 }
 /** Aspetta (al massimo `ms`) le risposte delle spese in viaggio: registrate escono dalla coda, le altre restano in attesa. */
 export async function settleSending(ms = 4_000) {
@@ -236,19 +239,26 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
       // registrato. Prima toglieva solo la voce dalla coda, il POST arrivava lo stesso e la spesa tornava (audit dell'8 dic sera, A11).
       let settle!: (id: string | null) => void;
       sending.set(item.client_id, new Promise<string | null>((ok) => { settle = ok; }));
+      let registered: string | null = null;
       try {
         const result = await api<SaveResult>('/transactions', { method: 'POST', json: { ...item.json, client_id: item.client_id } });
-        settle(result?.id && !result.discarded ? result.id : null);
+        registered = result?.id && !result.discarded ? result.id : null;
+        // La voce esce dalla coda mentre è ancora «in viaggio», e solo dopo si avvisa chi aspetta la risposta
+        // (`settleSending`). Prima l'ordine era al contrario: col blocco fra schede la coda si riscrive un giro dopo, e la
+        // correzione del saldo trovava la spesa fuori da `sending` ma ancora in coda: la contava come ancora sul telefono
+        // e rifiutava, anche se il server l'aveva registrata (audit del 10 dic, secondo giro).
+        if (!await change((list) => list.filter((p) => p.client_id !== item.client_id))) break;
+        sent++;
       } catch (e) {
-        settle(null);
         if (!refused(e)) break;
         if (!await change((list) => list.map((p) => (p.client_id === item.client_id ? { ...p, rejected: e.message } : p)))) break;
         onRejected?.(`Una spesa in attesa non è stata accettata: ${e.message}. È ancora sul telefono: toccala nell’avviso in alto per correggerla.`);
-        continue;
+      } finally {
+        // In ogni ramo (registrata, rifiutata, server giù, coda non scritta) chi aspetta riparte e la spesa non resta
+        // «in viaggio»: a questo punto la coda dice già com'è andata.
+        settle(registered);
+        sending.delete(item.client_id);
       }
-      finally { sending.delete(item.client_id); }
-      if (!await change((list) => list.filter((p) => p.client_id !== item.client_id))) break;
-      sent++;
     }
   } finally {
     flushing = false;
@@ -301,6 +311,27 @@ export function dropEditField(id: string, key: string) {
   });
 }
 export const editFor = (id: string) => pendingEdits().find((e) => e.id === id && (!e.owner || e.owner === owner))?.patch ?? null;
+
+/**
+ * Un PUT riuscito porta al server il valore nuovo dei campi mandati: quello più vecchio rimasto in coda per gli stessi
+ * campi non deve partire dopo. Con la rete instabile la nota «A» finiva in coda, la correzione «AB» si salvava, e poi
+ * `flushEdits` rimandava «A» (audit del 10 dic, secondo giro). `api()` chiama questa funzione prima di ogni PUT, per
+ * chiunque salvi un movimento (dettaglio, Abbonamenti, `flushEdits` stesso), e la funzione che riceve quando il server
+ * lo accetta. Si toglie solo ciò che era in coda prima della richiesta ed è rimasto uguale: un valore messo in coda
+ * mentre la richiesta era in viaggio è più nuovo e resta.
+ */
+export function supersededEdits(path: string, json: unknown): (() => Promise<void>) | null {
+  const m = json && typeof json === 'object' ? /^\/transactions\/([^/?]+)$/.exec(path) : null;
+  const old = m && pendingEdits().find((e) => (!e.owner || e.owner === owner) && (e.id === m[1] || encodeURIComponent(e.id) === m[1]));
+  const keys = old ? Object.keys(json as object).filter((k) => k in old.patch) : [];
+  if (!old || !keys.length) return null;
+  return async () => {
+    for (const k of keys) {
+      const now = editFor(old.id);
+      if (now && k in now && JSON.stringify(now[k]) === JSON.stringify(old.patch[k])) await dropEditField(old.id, k);
+    }
+  };
+}
 
 /** Manda le modifiche in attesa di questo account. Rifiutate (es. movimento tolto): si scartano dicendolo. */
 export async function flushEdits(onRejected?: (msg: string) => void): Promise<number> {

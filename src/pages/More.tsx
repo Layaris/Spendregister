@@ -133,6 +133,7 @@ function Accounts() {
   const [open, setOpen] = useState<string | null>(null);
   const [edit, setEdit] = useState({ name: '', currency: 'EUR', target: '' });
   const [confirmCur, setConfirmCur] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   const run = async (fn: () => Promise<unknown>, msg: string) => {
     setError(null);
@@ -171,8 +172,19 @@ function Accounts() {
     // Il confronto col saldo lo fa il server, con il saldo di adesso: quello mostrato conta anche le spese future e
     // uguale non vuol dire già giusto (caso 173: 70 € con una spesa di 30 € domani).
     void balance;
-    run(() => api('/accounts/' + id + '/adjust', { method: 'POST', json: { balance: target, currency, in_flight: inFlight } }), 'Saldo corretto: non conta come spesa né come entrata')
-      .then((ok) => ok && setEdit({ ...edit, target: '' }));
+    // Il modulo di adesso, non quello di quando è partita la richiesta: aprendo intanto un altro conto tornavano nome e
+    // valuta di quello di prima (audit del 10 dic, secondo giro).
+    await run(() => api('/accounts/' + id + '/adjust', { method: 'POST', json: { balance: target, currency, in_flight: inFlight } }), 'Saldo corretto: non conta come spesa né come entrata')
+      .then((ok) => ok && setEdit((e) => ({ ...e, target: '' })));
+  };
+  /**
+   * Il tocco su «Correggi». La correzione può aspettare fino a 4 secondi una spesa in viaggio: intanto il pulsante è
+   * spento (un secondo tocco mandava due correzioni) e l'errore di prima non resta a schermo (audit del 10 dic, secondo giro).
+   */
+  const correctOnce = (id: string, currency: string, balance: number) => {
+    setError(null);
+    setBusy(true);
+    void correct(id, currency, balance).finally(() => setBusy(false));
   };
   const accKey = useRef(newClientId());
   const add = async () => {
@@ -222,7 +234,7 @@ function Accounts() {
                 <label className="field"><span>Saldo vero oggi, in {a.currency}: la differenza diventa una correzione del saldo, che non conta come spesa né come entrata</span>
                   <div className="row" style={{ gap: 6 }}>
                     <input className="input grow num" inputMode="decimal" placeholder={formatMoney(a.balance, a.currency)} value={edit.target} onChange={(e) => setEdit({ ...edit, target: e.target.value })} />
-                    <button className="btn primary" disabled={!edit.target.trim()} onClick={() => correct(a.id, a.currency, a.balance)}>Correggi</button>
+                    <button className="btn primary" disabled={busy || !edit.target.trim()} onClick={() => correctOnce(a.id, a.currency, a.balance)}>{busy ? 'Un momento…' : 'Correggi'}</button>
                   </div>
                 </label>
                 <ErrorBox error={error} />
