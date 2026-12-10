@@ -69,15 +69,24 @@ const validRecurringRow = (r: Row) => ['week', 'month', 'year'].includes(String(
 export const backupApi = new Hono<AppEnv>();
 
 /**
- * Segno dell'ultima modifica dell'account (registro della copia sul telefono): l'app lo legge prima e dopo
- * l'esportazione e, se è cambiato, rilegge. Così un file non mescola righe prese prima e dopo una modifica fatta da un
- * altro telefono a metà lettura (caso 162: due quote riunite tra due pagine lasciavano 60 € di una spesa da 100 €).
- * Si guarda solo la coda recente del registro: una modifica durante l'esportazione è per forza lì.
+ * Segno per l'esportazione: l'app lo legge prima, rilegge tutto e poi chiede `?since=<segno>`; `moved` dice se l'account ha
+ * scritto qualcosa nel registro della copia sul telefono dopo quel segno. Così un file non mescola righe prese prima e
+ * dopo una modifica fatta da un altro telefono a metà lettura (caso 162: due quote riunite tra due pagine lasciavano 60 €
+ * di una spesa da 100 €). Il segno è l'ultimo numero del registro di tutti: prima era l'ultima modifica dell'account fra
+ * le 5.000 più recenti di tutti, e un import grande in un altro bilancio la spingeva fuori e il segno tornava uguale
+ * (audit del 10 dic, D06: file con il saldo iniziale di prima e la spesa di dopo). `seq > ?` legge solo le righe scritte
+ * durante l'esportazione. Le tabelle che il registro non segue (regole, lettori, telefoni, notifiche, preferiti, fonti,
+ * impostazioni) l'app le rilegge e le confronta (`src/backup.ts`).
  */
 backupApi.get('/stamp', async (c) => {
-  const r = await c.env.DB.prepare('SELECT MAX(seq) AS seq FROM (SELECT seq, user_id FROM sync_log ORDER BY seq DESC LIMIT 5000) WHERE user_id = ?')
-    .bind(uid(c)).first<{ seq: number | null }>();
-  return c.json({ stamp: r?.seq ?? 0 });
+  const db = c.env.DB;
+  const top = (await db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM sync_log').first<{ s: number }>())?.s ?? 0;
+  const raw = c.req.query('since');
+  if (raw == null) return c.json({ stamp: top });
+  const since = Number(raw);
+  if (!Number.isSafeInteger(since) || since < 0) bad('Segno non valido');
+  const hit = await db.prepare('SELECT 1 AS x FROM sync_log WHERE seq > ? AND user_id = ? LIMIT 1').bind(since, uid(c)).first();
+  return c.json({ stamp: top, moved: !!hit });
 });
 
 /** Una pagina di una tabella dell'account, in ordine di inserimento. */

@@ -57,9 +57,15 @@ describe('verifica 30 nov · segno delle modifiche per il backup', () => {
     const id = (await c.post('/api/transactions', { amount: 100, currency: 'EUR', merchant: 'Divisa', occurred_at: '2026-11-20 10:00:00' })).json.id;
     await c.post(`/api/transactions/${id}/split`, { parts: [{ amount: 60 }, { amount: 40 }] });
     const s0 = (await c.get('/api/backup/stamp')).json.stamp;
-    expect((await c.get('/api/backup/stamp')).json.stamp).toBe(s0);
+    // Un altro bilancio che scrive non conta; e la modifica di questo resta vista anche dopo molte scritture altrui
+    // (audit del 10 dic, D06: prima il segno guardava solo le ultime 5.000 righe di tutti).
+    const other = await guest();
+    await other.post('/api/transactions', { amount: 5, currency: 'EUR', merchant: 'Altro bilancio', occurred_at: '2026-11-20 10:00:00' });
+    expect((await c.get(`/api/backup/stamp?since=${s0}`)).json.moved).toBe(false);
     await c.post(`/api/transactions/${id}/unsplit`);
-    expect((await c.get('/api/backup/stamp')).json.stamp).toBeGreaterThan(s0);
+    await other.post('/api/transactions', { amount: 6, currency: 'EUR', merchant: 'Altro bilancio', occurred_at: '2026-11-20 11:00:00' });
+    expect((await c.get(`/api/backup/stamp?since=${s0}`)).json.moved).toBe(true);
+    expect((await c.get('/api/backup/stamp?since=-1')).status).toBe(400);
   });
 });
 

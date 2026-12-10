@@ -240,23 +240,40 @@ describe('modifiche fatte senza rete', () => {
 });
 
 describe('backup a pagine con modifiche in corso', () => {
-  it('162 · se l’account cambia durante la lettura (quote riunite fra due pagine) il backup rilegge e tiene i 100 €', async () => {
+  // Il server dice se l'account ha scritto qualcosa dopo il segno (`moved`); le tabelle fuori dal registro si rileggono.
+  it.each([
+    ['162 · quote riunite fra due pagine dei movimenti', 'transactions'],
+    ['D06 · regola rinominata e preferito aggiunto, che il registro non segue (audit del 10 dic)', 'rules'],
+  ])('%s: il backup rilegge e tiene lo stato di dopo', async (_name, table) => {
     const { exportBackup } = await import('../../src/backup');
-    let stamp = 7;
-    let round = 0;
+    let changedAt = 0;
+    let reads = 0;
     const page = (rows: unknown[], next: number | null = null) => ({ status: 200, body: { rows, next } });
     handler = (p) => {
-      if (p.startsWith('/backup/stamp')) return { status: 200, body: { stamp } };
-      if (p.includes('table=settings')) round++;
-      if (!p.includes('table=transactions')) return page([]);
-      // Primo giro: pagina 1 con la quota da 60; prima della pagina 2 l'altro telefono riunisce (la quota da 40 sparisce).
-      if (round === 1 && p.includes('after=0')) { stamp = 8; return page([{ id: 'q1', amount_eur: -60_000 }], 1); }
-      if (round === 1) return page([]);
-      return page([{ id: 'q1', amount_eur: -100_000 }]);
+      if (p === '/backup/stamp') return { status: 200, body: { stamp: 7 } };
+      if (p.startsWith('/backup/stamp?since=')) return { status: 200, body: { stamp: 9, moved: table === 'transactions' && changedAt === reads } };
+      if (p.includes('table=settings')) reads++;
+      if (table === 'transactions' && p.includes('table=transactions')) {
+        // Primo giro: pagina 1 con la quota da 60; prima della pagina 2 l'altro telefono riunisce (la quota da 40 sparisce).
+        if (reads === 1 && p.includes('after=0')) { changedAt = 1; return page([{ id: 'q1', amount_eur: -60_000 }], 1); }
+        if (reads === 1) return page([]);
+        return page([{ id: 'q1', amount_eur: -100_000 }]);
+      }
+      if (table === 'rules' && p.includes('table=rules')) return page([{ id: 'r1', name: reads === 1 ? 'Grab' : 'Grab Bike' }]);
+      // La regola è stata letta col nome vecchio; il preferito arriva dopo il cambio.
+      if (table === 'rules' && p.includes('table=favorites')) return page([{ id: 'f1' }]);
+      return page([]);
     };
     const b = await exportBackup();
-    expect(round).toBe(2);
-    expect(b.tables.transactions.reduce((a, t) => a + Number(t.amount_eur), 0)).toBe(-100_000);
+    if (table === 'transactions') {
+      // Primo giro, secondo giro e rilettura delle tabelle fuori registro.
+      expect(reads).toBe(3);
+      expect(b.tables.transactions.reduce((a, t) => a + Number(t.amount_eur), 0)).toBe(-100_000);
+    } else {
+      // Primo giro, rilettura delle tabelle fuori registro (nome diverso), secondo giro, rilettura uguale.
+      expect(reads).toBe(4);
+      expect(b.tables.rules).toEqual([{ id: 'r1', name: 'Grab Bike' }]);
+    }
   });
 });
 

@@ -16,15 +16,23 @@ export interface Backup {
 
 export type Progress = (label: string) => void;
 
+/** Tabelle che il registro della copia sul telefono non segue: il segno non le vede, si rileggono e si confrontano. */
+const UNTRACKED = ['settings', 'rules', 'parsers', 'devices', 'captures', 'favorites', 'capture_sources'] as const;
+
 export async function exportBackup(onProgress: Progress = () => {}): Promise<Backup> {
   // Se durante la lettura un altro dispositivo aggiunge un conto e una spesa, il file avrebbe la spesa senza il conto:
   // si rilegge, e se non torna ancora ci si ferma invece di consegnare un file incoerente (caso 88).
   for (let attempt = 0; ; attempt++) {
-    // Il segno dell'ultima modifica prima e dopo: se cambia, qualcosa è stato scritto a metà lettura (caso 162).
-    const stamp = async () => (await api<{ stamp: number }>('/backup/stamp', { fresh: true })).stamp;
-    const s0 = await stamp();
+    // Segno prima, e alla fine «è cambiato qualcosa dopo il segno?» (caso 162; audit del 10 dic, D06). Le tabelle fuori dal
+    // registro si rileggono: uguali vuol dire che non sono cambiate durante la lettura (una regola rinominata e un
+    // preferito aggiunto davano un file con il nome vecchio e il preferito nuovo, mai esistiti insieme).
+    const s0 = (await api<{ stamp: number }>('/backup/stamp', { fresh: true })).stamp;
     const b = await readAll(onProgress);
-    const moved = (await stamp()) !== s0;
+    let moved = !!(await api<{ moved?: boolean }>(`/backup/stamp?since=${s0}`, { fresh: true })).moved;
+    if (!moved) {
+      const again = await readAll(onProgress, UNTRACKED);
+      moved = UNTRACKED.some((t) => JSON.stringify(again.tables[t]) !== JSON.stringify(b.tables[t]));
+    }
     const gaps = missingRefs(b.tables);
     if (!gaps.length && !moved) return b;
     if (attempt >= 2 && moved && !gaps.length) throw new Error('Backup interrotto: i dati cambiano mentre li leggo (un altro telefono sta scrivendo). Riprova tra poco.');
@@ -33,9 +41,9 @@ export async function exportBackup(onProgress: Progress = () => {}): Promise<Bac
   }
 }
 
-async function readAll(onProgress: Progress): Promise<Backup> {
+async function readAll(onProgress: Progress, only: readonly string[] = TABLE_ORDER): Promise<Backup> {
   const tables: Record<string, Row[]> = {};
-  for (const t of TABLE_ORDER) {
+  for (const t of only) {
     const rows: Row[] = [];
     let after = 0;
     for (;;) {
