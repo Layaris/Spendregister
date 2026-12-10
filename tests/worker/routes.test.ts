@@ -2,7 +2,9 @@
 // fra quattro audit). Più veloce dell'integrazione: niente wrangler, cambi fissi.
 import { describe, expect, it } from 'vitest';
 import worker from '../../worker/index';
+import { runRecurring } from '../../worker/recurring';
 import { memoryD1 } from './d1mem';
+import { nextDate } from '../../shared/recurring';
 import { AMBIGUOUS, ORPHAN, readyToConfirm } from '../../shared/review';
 
 const ctx = { waitUntil: () => {}, passThroughOnException: () => {} };
@@ -893,5 +895,100 @@ describe('debug del 10 dic (cinque agenti)', () => {
     expect((await g.post(`/rules/${rule.json.id}/apply`, { after: 0 })).json.changed).toBe(1);
     expect((await txs(g, 'merchant, status, category_id, review_reason, review_choices')).find((t) => t.merchant === 'Zxqv Plork'))
       .toEqual({ merchant: 'Zxqv Plork', category_id: wanted, review_choices: null, ...after });
+  });
+
+  // B1: un abbonamento del 29-31 finiva al 28 (o al 30) per sempre ogni volta che la data di riferimento era l'ultimo giorno
+  // di un mese più corto: la data proposta (dal pannello o da «Sembra un abbonamento»), il pannello salvato di nuovo a
+  // febbraio, la prima rata scritta da Ledgy senza una data scelta. Il giorno del mese ora viaggia con la data.
+  const RENT = 'Affitto B1';
+  type Rent = { g: Guest; at: (day: string) => void; pay: (day: string, merchant?: string, amount?: number) => Promise<void>; confirm: (extra: object) => Promise<void>; cron: () => Promise<number>; page: () => Promise<any> };
+  /** «Sì, è ricorrente» rimanda la proposta com'è; poi «Automatico» dalla pagina, così le rate le scrive Ledgy. */
+  const accept = async (r: Rent, wanted: object) => {
+    const s = (await r.page()).suggestions.find((x: any) => x.merchant === RENT);
+    expect(s).toMatchObject(wanted);
+    await r.confirm({ ...s });
+    expect((await r.g.put(`/recurring/${(await r.page()).confirmed[0].id}`, { auto_add: true })).status).toBe(200);
+  };
+  it.each<[string, (r: Rent) => Promise<void>]>([
+    ['pannello aperto sul pagamento del 31 gennaio, data proposta e non toccata', async (r) => {
+      r.at('2027-02-10');
+      await r.pay('2027-01-31');
+      await r.confirm({ next_date: nextDate('2027-01-31', 'month', 1), day: 31, auto_add: true, account_id: null });
+    }],
+    ['pannello salvato di nuovo a febbraio senza toccare la data', async (r) => {
+      r.at('2027-01-20');
+      await r.confirm({ next_date: '2027-01-31', auto_add: true, account_id: null });
+      r.at('2027-01-31');
+      await r.cron();
+      r.at('2027-02-10');
+      const item = (await r.g.get(`/recurring/of/${encodeURIComponent(RENT)}?today=2027-02-10`)).json.item;
+      expect(item.next_date).toBe('2027-02-28');
+      expect((await r.g.put(`/recurring/${item.id}`, { period: 'month', every: 1, next_date: item.next_date, day: item.day ?? undefined, auto_add: true, account_id: null })).status).toBe(200);
+    }],
+    ['proposta dopo 30 novembre, 31 dicembre e 31 gennaio', async (r) => {
+      r.at('2027-02-10');
+      for (const d of ['2026-11-30', '2026-12-31', '2027-01-31']) await r.pay(d);
+      await accept(r, { next_date: '2027-02-28', day: 31 });
+    }],
+    ['proposta dopo 31 dicembre, 31 gennaio e 28 febbraio', async (r) => {
+      r.at('2027-03-01');
+      for (const d of ['2026-12-31', '2027-01-31', '2027-02-28']) await r.pay(d);
+      // Controllo: un addebito in ritardo (28, 31, 28) non fa una serie «del 31»: resta il giorno dell'ultimo pagamento.
+      for (const d of ['2026-12-28', '2027-01-31', '2027-02-28']) await r.pay(d, 'Palestra B1', 40);
+      const gym = (await r.page()).suggestions.find((x: any) => x.merchant === 'Palestra B1');
+      expect([gym.next_date, gym.day]).toEqual(['2027-03-28', undefined]);
+      await accept(r, { next_date: '2027-03-31' });
+    }],
+    ['«Automatico» confermato senza data, dopo un pagamento del 31 gennaio', async (r) => {
+      r.at('2027-02-10');
+      await r.pay('2027-01-31');
+      await r.confirm({ auto_add: true });
+      // Il giorno è quello del pagamento vero, già prima che il cron lo salvi: la pagina e il pannello dicono lo stesso.
+      expect((await r.page()).confirmed[0]).toMatchObject({ next_date: '2027-02-28', day: 31 });
+    }],
+  ])('B1 abbonamento del 31, %s: 28 febbraio, 31 marzo, 30 aprile, 31 maggio', async (_n, start) => {
+    const { vi } = await import('vitest');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      let now = '';
+      const at = (day: string) => { now = day; vi.setSystemTime(new Date(`${day}T04:00:00Z`)); }; // mezzogiorno a Bali
+      at('2027-01-01');
+      const g = await guest();
+      const r: Rent = {
+        g, at,
+        pay: async (day, merchant = RENT, amount = 500) => { expect((await g.post('/transactions', { amount, currency: 'EUR', merchant, occurred_at: `${day} 09:00:00` })).status).toBe(201); },
+        confirm: async (extra) => { expect((await g.post('/recurring', { merchant: RENT, period: 'month', every: 1, amount_eur: -500_000, amount: -500_000, currency: 'EUR', ...extra, status: 'confirmed' })).status).toBe(200); },
+        cron: () => runRecurring(env(g.db)),
+        page: async () => (await g.get(`/recurring?today=${now}`)).json,
+      };
+      await start(r);
+      if (now < '2027-02-28') { at('2027-02-28'); await r.cron(); }
+      at('2027-03-01');
+      expect((await r.page()).confirmed[0].next_date).toBe('2027-03-31');
+      for (const day of ['2027-03-31', '2027-04-30']) { at(day); await r.cron(); }
+      const paid = await g.db.prepare("SELECT substr(occurred_at, 1, 10) AS day FROM transactions WHERE merchant = ? AND deleted_at IS NULL AND occurred_at >= '2027-02' ORDER BY occurred_at").bind(RENT).all<{ day: string }>();
+      expect(paid.results.map((x) => x.day)).toEqual(['2027-02-28', '2027-03-31', '2027-04-30']);
+      at('2027-05-01');
+      expect((await r.page()).confirmed[0].next_date).toBe('2027-05-31');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  // Il giorno mandato dall'app è un valore del browser: un altro tipo è 400; vale solo se la data è proprio quel giorno
+  // accorciato dal mese, altrimenti decide la data (scelta a mano).
+  it('B1 il giorno mandato con la data: solo un intero da 1 a 31, e una data che non gli corrisponde decide lei', async () => {
+    const g = await guest();
+    const add = (day: unknown) => g.post('/recurring', { merchant: 'Affitto', period: 'month', every: 1, amount_eur: -500_000, status: 'confirmed', next_date: '2027-02-28', day });
+    for (const day of ['31', 31.5, 0, 32, true, [31]]) expect([day, (await add(day)).status]).toEqual([day, 400]);
+    expect(await g.db.prepare('SELECT COUNT(*) AS n FROM recurring').first()).toEqual({ n: 0 });
+    expect((await add(30)).status).toBe(200);
+    const saved = () => g.db.prepare('SELECT id, last_date, day FROM recurring').first<{ id: string; last_date: string; day: number }>();
+    expect(await saved()).toMatchObject({ last_date: '2027-02-28', day: 30 });
+    const id = (await saved())!.id;
+    expect((await g.put(`/recurring/${id}`, { next_date: '2027-04-30', day: '31' })).status).toBe(400);
+    for (const [next_date, day, want] of [['2027-04-30', 31, 31], ['2027-04-30', 29, 30], ['2027-03-15', 31, 15], ['2028-02-29', 30, 30], ['2027-03-31', undefined, 31]] as const) {
+      expect((await g.put(`/recurring/${id}`, { next_date, day })).status).toBe(200);
+      expect(await saved()).toMatchObject({ last_date: next_date, day: want });
+    }
   });
 });

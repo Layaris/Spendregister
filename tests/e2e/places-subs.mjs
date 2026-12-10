@@ -68,6 +68,32 @@ export async function checkPlacesAndSubscriptions(browser, base, storageState) {
     await page.goto(`${base}/#/movimenti`);
     const payRow = page.locator(`a[href="#/m/${encodeURIComponent(pay)}"]`);
     await payRow.getByRole('img', { name: 'Abbonamento', exact: true }).waitFor();
+
+    // 4 · Pannello «Ricorrente» aperto su un pagamento del 31: la data proposta è l'ultimo giorno del mese dopo, più corto, e
+    // parte con il giorno del pagamento (prima si salvava 30 e l'abbonamento restava al 30 per sempre). Salvato di nuovo
+    // senza toccare la data il giorno resta; una data scritta a mano decide lei (debug del 10 dic, B1).
+    const rent = (await call('POST', '/api/transactions', { amount: 500, currency: 'EUR', merchant: 'Affitto E2E', occurred_at: '2025-10-31 09:00:00' })).id;
+    cleanup.push(['DELETE', `/api/transactions/${rent}`]);
+    const savedDay = async () => (await call('GET', '/api/backup/export?table=recurring&after=0&limit=100')).rows.find((r) => r.merchant === 'Affitto E2E')?.day;
+    const sheet = page.locator('dialog[aria-label="Spesa ricorrente"]');
+    const rowButton = page.locator('button.lrow[aria-label="Spesa ricorrente"]');
+    const openSheet = async (label) => { await rowButton.getByText(label).waitFor(); await rowButton.click(); await sheet.waitFor(); };
+    const saveSheet = async (button) => { await sheet.getByRole('button', { name: button, exact: true }).click(); await sheet.waitFor({ state: 'detached' }); };
+    await page.goto(`${base}/#/m/${rent}`);
+    await page.reload();
+    await openSheet('No');
+    assert.equal(await sheet.getByLabel('Prossimo addebito').inputValue(), '2025-11-30');
+    await saveSheet('È ricorrente');
+    cleanup.push(['DELETE', `/api/recurring/${(await call('GET', '/api/recurring/of/Affitto%20E2E')).item.id}`]);
+    assert.equal(await savedDay(), 31, 'il 30 novembre proposto dopo il 31 ottobre resta «il 31»');
+    await openSheet('Ogni mese');
+    assert.equal(await sheet.getByLabel('Prossimo addebito').inputValue(), '2025-11-30');
+    await saveSheet('Salva');
+    assert.equal(await savedDay(), 31, 'salvare di nuovo senza toccare la data non cambia il giorno');
+    await openSheet('Ogni mese');
+    await sheet.getByLabel('Prossimo addebito').fill('2025-12-15');
+    await saveSheet('Salva');
+    assert.equal(await savedDay(), 15, 'una data scritta a mano decide il giorno');
   } finally {
     for (const [method, path] of cleanup.reverse()) await context.request.fetch(path, { method }).catch(() => {});
     await context.close();
