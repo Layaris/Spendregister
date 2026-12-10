@@ -25,11 +25,25 @@ function check(b: { name?: string; place?: string | null; start_date?: string; e
   return { name, place: b.place ? String(b.place).trim().slice(0, 120) || null : null, start: b.start_date, end: b.end_date, country };
 }
 
+// Elenco: una sola somma per tutti i viaggi. Le spese dei giorni di ogni viaggio (dall'indice utente+data, senza quelle
+// aggiunte o tolte a mano) più quelle aggiunte a mano, come IN_TRIP. Prima due sottoquery per viaggio rileggevano tutto
+// lo storico: con 4.000 spese e 30 viaggi 368.000 righe lette (audit del 10 dic, P05). CROSS JOIN tiene l'ordine
+// scritto (prima i viaggi, poi le loro spese): con JOIN SQLite partiva da tutti i movimenti dell'utente.
 tripsApi.get('/', async (c) => {
-  const { results } = await c.env.DB.prepare(`SELECT tr.id, tr.name, tr.place, tr.start_date, tr.end_date, tr.country,
-      (SELECT COALESCE(-SUM(t.amount_eur), 0) FROM transactions t WHERE ${BASE.replace(/\?2/g, 'tr.user_id')} AND t.type = 'expense' AND ${IN_TRIP.replace(/\?1/g, 'tr.id')}) AS spent,
-      (SELECT COUNT(*) FROM transactions t WHERE ${BASE.replace(/\?2/g, 'tr.user_id')} AND t.type = 'expense' AND (${fxMissingSql('t')}) AND ${IN_TRIP.replace(/\?1/g, 'tr.id')}) AS missing
-    FROM trips tr WHERE tr.user_id = ? ORDER BY tr.start_date DESC`).bind(uid(c)).all();
+  const live = "t.deleted_at IS NULL AND t.duplicate_of IS NULL AND t.type = 'expense'";
+  const { results } = await c.env.DB.prepare(`WITH member AS (
+      SELECT tr.id AS trip, t.amount_eur AS eur, (${fxMissingSql('t')}) AS missing
+        FROM trips tr CROSS JOIN transactions t INDEXED BY tx_user_occurred
+        WHERE tr.user_id = ?1 AND t.user_id = tr.user_id AND t.occurred_at >= tr.start_date AND t.occurred_at < date(tr.end_date, '+1 day')
+          AND ${live} AND NOT EXISTS (SELECT 1 FROM trip_items i WHERE i.trip_id = tr.id AND i.transaction_id = t.id)
+      UNION ALL
+      SELECT tr.id, t.amount_eur, (${fxMissingSql('t')})
+        FROM trips tr CROSS JOIN trip_items i CROSS JOIN transactions t
+        WHERE tr.user_id = ?1 AND i.trip_id = tr.id AND i.user_id = tr.user_id AND i.mode = 'in'
+          AND t.id = i.transaction_id AND t.user_id = tr.user_id AND ${live}
+    ), sums AS (SELECT trip, -SUM(eur) AS spent, SUM(missing) AS missing FROM member GROUP BY trip)
+    SELECT tr.id, tr.name, tr.place, tr.start_date, tr.end_date, tr.country, COALESCE(s.spent, 0) AS spent, COALESCE(s.missing, 0) AS missing
+    FROM trips tr LEFT JOIN sums s ON s.trip = tr.id WHERE tr.user_id = ?1 ORDER BY tr.start_date DESC`).bind(uid(c)).all();
   return c.json({ items: results });
 });
 

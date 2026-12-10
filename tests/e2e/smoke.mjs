@@ -74,6 +74,13 @@ for (const r of routes) {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   check(!overflow, `#/${r || ''} senza scorrimento orizzontale`);
 }
+// A 320 px il mese successivo del Budget resta dentro lo schermo (audit del 10 dic, D16: arrivava a x346).
+await page.setViewportSize({ width: 320, height: 640 });
+await page.goto(`${BASE}/#/budget`);
+await page.click('button[aria-label="Mese precedente"]');
+const nextMonth = await page.locator('button[aria-label="Mese successivo"]').boundingBox();
+check(nextMonth.x >= 0 && nextMonth.x + nextMonth.width <= 320, 'budget a 320 px: i pulsanti dei mesi restano nello schermo');
+await page.setViewportSize({ width: 390, height: 844 });
 
 // Rivedere: risolve la Grab nella fascia "chiedimi".
 await page.goto(`${BASE}/#/rivedere`);

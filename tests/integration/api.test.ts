@@ -1829,6 +1829,20 @@ describe('righe lette dal database (limite gratuito: 5 milioni al giorno per tut
     expect(await rows(`/api/transactions?from=${Number(today.slice(0, 4)) - 3}-10-01&to=${Number(today.slice(0, 4)) - 3}-11-01&sum=1&limit=100`)).toBeLessThan(1000);
     expect(await rows('/api/transactions?status=review&limit=100')).toBeLessThan(200);
   });
+  it('l\'elenco dei viaggi legge i giorni dei viaggi, non tutto lo storico per ogni viaggio (audit del 10 dic, P05)', async () => {
+    // Prima due sottoquery per viaggio scorrevano tutti i movimenti: con 10 viaggi oltre 100.000 righe.
+    const y = Number(today.slice(0, 4));
+    const ids: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      const day = new Date(Date.UTC(y - 1, 0, 1 + 7 * i)).toISOString().slice(0, 10);
+      ids.push((await c.post('/api/trips', { name: `Viaggio P05 ${i}`, start_date: day, end_date: day })).json.id);
+    }
+    try {
+      expect(await rows('/api/trips')).toBeLessThan(3000);
+    } finally {
+      for (const id of ids) await c.del(`/api/trips/${id}`);
+    }
+  });
   it('la pagina Categorie conta i movimenti di ogni categoria senza scorrere tutto il database', async () => {
     // Prima ogni categoria scorreva tutti i movimenti (di tutti gli account): 541.000 righe a ogni apertura.
     expect(await rows('/api/categories')).toBeLessThan(12_000);

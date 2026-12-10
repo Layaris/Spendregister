@@ -5,6 +5,7 @@ import { api } from '../api';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, RowIcon, TopBar } from '../ui';
 import { countOf } from '../util';
+import { MAX_MERGE } from '../../shared/merchants';
 
 interface Data {
   items: { merchant: string; n: number; spent: number }[];
@@ -99,7 +100,9 @@ export function Merchants() {
                 <select className="input" value={into} onChange={(e) => setInto(e.target.value)} aria-label="Nome da tenere">
                   {picked.map((p) => <option key={p} value={p}>{p}</option>)}
                 </select>
-                <button className="btn primary" disabled={busy} onClick={() => merge(picked.includes(into) ? into : picked[0], picked)}>Unisci {picked.length} nomi</button>
+                {/* Al massimo MAX_MERGE nomi per volta: prima quelli in più restavano fuori senza dirlo (audit del 10 dic, D19). */}
+                {picked.length > MAX_MERGE && <span className="muted" role="status" style={{ fontSize: 13 }}>Al massimo {MAX_MERGE} nomi per volta: togline {picked.length - MAX_MERGE}.</span>}
+                <button className="btn primary" disabled={busy || picked.length > MAX_MERGE} onClick={() => merge(picked.includes(into) ? into : picked[0], picked)}>Unisci {picked.length} nomi</button>
               </div>
             )}
           </div>

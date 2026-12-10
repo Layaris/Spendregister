@@ -20,9 +20,18 @@ export function Capture() {
   const store = useStore();
   const devices = useApi<{ items: Device[] }>('/capture/devices');
   const captures = useApi<{ items: Capture[] }>('/capture/captures?limit=30');
-  // Il riepilogo delle ultime 24 ore si conta sul server: l'elenco qui sotto mostra solo le ultime 30 (caso 324).
-  const [since] = useState(() => new Date(Date.now() - 86400_000).toISOString());
-  const summary = useApi<{ total: number; created: number; review: number }>(`/capture/summary?since=${encodeURIComponent(since)}`, [captures.data]);
+  // Il riepilogo delle ultime 24 ore si conta sul server: l'elenco qui sotto mostra solo le ultime 30 (caso 324). Si chiede
+  // a ogni lettura dell'elenco, una volta sola e con l'inizio delle 24 ore ricalcolato: con l'inizio fissato all'apertura
+  // la pagina lasciata aperta contava ancora le notifiche più vecchie (audit del 10 dic, D17), e la lettura legata anche
+  // ai cambi della copia partiva due volte uguale (P04).
+  const [summary, setSummary] = useState<{ total: number; created: number; review: number } | null>(null);
+  useEffect(() => {
+    if (!captures.data) return;
+    let alive = true;
+    const since = new Date(Date.now() - 86400_000).toISOString();
+    api<{ total: number; created: number; review: number }>(`/capture/summary?since=${encodeURIComponent(since)}`).then((d) => alive && setSummary(d)).catch(() => {});
+    return () => { alive = false; };
+  }, [captures.data]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [cardFor, setCardFor] = useState<Capture | null>(null);
   const parsers = useApi<{ items: Parser[] }>('/capture/parsers');
@@ -98,9 +107,9 @@ export function Capture() {
       <ErrorBox error={error ?? devices.error} />
       <section className="card finance-card capture-totals" aria-label="Ultime 24 ore">
         <h2 className="h2">Ultime 24 ore</h2>
-        <div><b>{summary.data?.total ?? todayCaptures.length}</b><span>Notifiche</span></div>
-        <div><b>{summary.data?.created ?? todayCaptures.filter((c) => c.status === 'created').length}</b><span>Salvate da sole</span></div>
-        <div><b className="capture-review-count">{summary.data?.review ?? todayCaptures.filter((c) => c.status === 'review').length}</b><span>Da rivedere</span></div>
+        <div><b>{summary?.total ?? todayCaptures.length}</b><span>Notifiche</span></div>
+        <div><b>{summary?.created ?? todayCaptures.filter((c) => c.status === 'created').length}</b><span>Salvate da sole</span></div>
+        <div><b className="capture-review-count">{summary?.review ?? todayCaptures.filter((c) => c.status === 'review').length}</b><span>Da rivedere</span></div>
       </section>
       {showSetup && <section className="card finance-card" id="capture-setup">
         <div className="row between"><h2 className="h2">Collega un telefono</h2>

@@ -77,7 +77,7 @@ export function TxDetail({ id }: { id: string }) {
       store.toast(msg);
     } catch (e) {
       // Senza rete le modifiche di testo restano sul telefono e partono da sole (caso 96).
-      if (isUnreachable(e) && Object.keys(patch).every((k) => ['note', 'merchant', 'card', 'labels'].includes(k)) && queueEdit(t.id, patch)) {
+      if (isUnreachable(e) && Object.keys(patch).every((k) => ['note', 'merchant', 'card', 'labels'].includes(k)) && await queueEdit(t.id, patch)) {
         store.toast('Modifica salvata sul telefono: parte appena il server risponde');
         return;
       }
@@ -100,7 +100,7 @@ export function TxDetail({ id }: { id: string }) {
     const queued = editFor(t.id);
     if (queued && key in queued) {
       dirty.current.delete(key);
-      if (v === (current ?? '')) { if (dropEditField(t.id, key)) store.toast('Modifica annullata'); return; }
+      if (v === (current ?? '')) { void dropEditField(t.id, key).then((done) => done && store.toast('Modifica annullata')); return; }
       if (v !== String(queued[key] ?? '')) save({ [key]: v || null }, key === 'note' ? 'Nota salvata' : 'Salvato');
       return;
     }

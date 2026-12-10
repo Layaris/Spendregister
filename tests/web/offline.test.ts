@@ -207,9 +207,10 @@ describe('backup letto mentre un altro telefono scrive', () => {
     const { exportBackup } = await import('../../src/backup');
     let round = 0;
     const page = (rows: unknown[]) => ({ status: 200, body: { rows, next: null } });
-    // Primo giro: i conti si leggono prima che l'altro telefono crei «Altro dispositivo», i movimenti dopo.
+    // Primo giro: i conti si leggono prima che l'altro telefono crei «Altro dispositivo», i movimenti dopo. Si contano le
+    // letture dei conti: le impostazioni si rileggono anche a fine giro (tabelle fuori dal registro, D06).
     handler = (p) => {
-      if (p.includes('table=settings')) round++;
+      if (p.includes('table=accounts')) round++;
       if (p.includes('table=accounts')) return page(round === 1 ? [{ id: 'acc_1' }] : [{ id: 'acc_1' }, { id: 'acc_altro' }]);
       if (p.includes('table=transactions')) return page([{ id: 'tx_8', account_id: 'acc_altro' }]);
       return page([]);
@@ -226,7 +227,7 @@ describe('modifiche fatte senza rete', () => {
   it('96 · la nota scritta offline resta sul telefono, si rilegge e parte una volta sola', async () => {
     const ob = await import('../../src/outbox');
     ob.setOutboxOwner('usr_a');
-    expect(ob.queueEdit('tx_1', { note: 'Nota scritta in viaggio' })).toBe(true);
+    expect(await ob.queueEdit('tx_1', { note: 'Nota scritta in viaggio' })).toBe(true);
     expect(ob.editFor('tx_1')).toEqual({ note: 'Nota scritta in viaggio' });
     handler = () => ({ status: 599, body: { error: 'Server non raggiungibile' } });
     expect(await ob.flushEdits()).toBe(0);
@@ -236,6 +237,26 @@ describe('modifiche fatte senza rete', () => {
     expect(calls.filter((c) => c.path === '/transactions/tx_1').map((c) => c.body)).toEqual([{ note: 'Nota scritta in viaggio' }, { note: 'Nota scritta in viaggio' }]);
     expect(ob.pendingEdits()).toEqual([]);
     expect(await ob.flushEdits()).toBe(0);
+  });
+  it('D25 · due schede che salvano insieme senza rete tengono tutte e due le modifiche (audit del 10 dic)', async () => {
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    // Blocco fra schede finto, come navigator.locks: una richiesta parte quando la precedente è finita.
+    let tail: Promise<unknown> = Promise.resolve();
+    const locks = { request: (_name: string, fn: () => unknown) => { const run = tail.then(fn); tail = run.catch(() => {}); return run; } };
+    vi.stubGlobal('navigator', { locks });
+    // L'altra scheda ha letto la lista e scrive la sua nota mentre tiene il blocco.
+    let release = () => {};
+    const other = locks.request('ledgy-edits', async () => {
+      const list = ob.pendingEdits();
+      await new Promise<void>((r) => { release = r; });
+      localStorage.setItem('ledgy-edits', JSON.stringify([...list, { id: 'tx_b', patch: { note: 'B' }, owner: 'usr_a', at: 'x' }]));
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    const mine = ob.queueEdit('tx_a', { note: 'A' });
+    release();
+    await Promise.all([other, mine]);
+    expect(ob.pendingEdits().map((e) => e.id).sort()).toEqual(['tx_a', 'tx_b']);
   });
 });
 
@@ -310,7 +331,7 @@ describe('nota scritta senza rete su una spesa in attesa', () => {
     const ob = await import('../../src/outbox');
     ob.setOutboxOwner('usr_a');
     localStorage.setItem('ledgy-outbox', JSON.stringify([item('c235', { amount: 12, currency: 'EUR', merchant: 'Bar' }, { owner: 'usr_a' })]));
-    expect(ob.queueEdit('attesa-c235', { note: 'Colazione con Marco' })).toBe(true);
+    expect(await ob.queueEdit('attesa-c235', { note: 'Colazione con Marco' })).toBe(true);
     handler = () => ({ status: 200, body: { ok: true } });
     expect(await ob.flushEdits()).toBe(0); // la spesa è ancora sul telefono: la nota non parte prima di lei
     expect(ob.pendingEdits()).toHaveLength(1);
@@ -325,7 +346,7 @@ describe('ripristino con modifiche in attesa', () => {
     const ob = await import('../../src/outbox');
     const { importBackup } = await import('../../src/backup');
     ob.setOutboxOwner('usr_a');
-    ob.queueEdit('tx_1', { note: 'B' });
+    await ob.queueEdit('tx_1', { note: 'B' });
     handler = () => ({ status: 200, body: { rows: [], next: null } });
     await expect(importBackup({ format: 'ledgy-backup', version: 1, exported_at: 'x', tables: {} } as any, 'replace')).rejects.toThrow('fatte senza rete ancora da inviare');
     expect(calls.filter((c) => c.path.startsWith('/backup/import'))).toEqual([]);
@@ -334,7 +355,7 @@ describe('ripristino con modifiche in attesa', () => {
     const ob = await import('../../src/outbox');
     const { importBackup } = await import('../../src/backup');
     ob.setOutboxOwner('usr_a');
-    ob.queueEdit('tx_a', { note: 'di A' });
+    await ob.queueEdit('tx_a', { note: 'di A' });
     ob.setOutboxOwner('usr_b');
     handler = () => ({ status: 200, body: { rows: [], next: null } });
     const err = await importBackup({ format: 'ledgy-backup', version: 1, exported_at: 'x', tables: {} } as any, 'replace').catch((e: Error) => e);

@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import worker from '../../worker/index';
 import { memoryD1 } from './d1mem';
+import { AMBIGUOUS, readyToConfirm } from '../../shared/review';
 
 const ctx = { waitUntil: () => {}, passThroughOnException: () => {} };
 const env = (db: D1Database) => ({ DB: db, FX_FIXED: 'IDR:0.00005,USD:0.9', GUEST_LIMITS: '1000,100000' }) as never;
@@ -583,6 +584,30 @@ describe('audit Fable medio del 9 dic 2026', () => {
     expect((await g.get(`/transactions/${next.json.transaction_id}`)).json.card).toBe('Jago Visa');
   });
 
+  // Audit del 10 dic, D20: la chiave della fonte comprime gli spazi e mette in minuscolo anche le lettere accentate, la
+  // ricerca nello storico no: la notifica scelta restava con la carta di prima.
+  it.each(['Carta   Oro', 'ÉCOLE BANQUE', 'Carta Oro'])('«Usa questa carta» vale anche per la notifica scelta, titolo «%s»', async (title) => {
+    const g = await guest();
+    const path = await device(g);
+    const first = await g.post(path, { title, app: 'com.revolut.revolut', text: 'Hai pagato 10,00 EUR a Uno', ref: `d20-${title}` });
+    expect((await g.post(`/capture/captures/${first.json.capture_id}/card`, { card: 'Personale' })).status).toBe(200);
+    expect((await g.get(`/transactions/${first.json.transaction_id}`)).json.card).toBe('Personale');
+  });
+
+  // Audit del 10 dic, D23: «Conferma i 2 pronti» contava anche l'importo ambiguo, che il server non conferma.
+  it('«Conferma i pronti» conta solo quelli che il server conferma', async () => {
+    const g = await guest();
+    const path = await device(g);
+    const amb = await g.post(path, { title: 'Banca', app: 'com.bank', text: 'Hai pagato 1.234 EUR a Ristorante Uno', ref: 'd23a' });
+    const ok = await g.post(path, { title: 'Banca', app: 'com.bank', text: 'Hai pagato 12,00 EUR a Ristorante Due', ref: 'd23b' });
+    await g.db.prepare("UPDATE transactions SET status = 'review', review_reason = 'Da controllare per regola' WHERE id = ?").bind(ok.json.transaction_id).run();
+    const items = (await g.get('/transactions?status=review&limit=50')).json.items as Array<Parameters<typeof readyToConfirm>[0] & { id: string }>;
+    expect(items.find((t) => t.id === amb.json.transaction_id)).toMatchObject({ review_reason: expect.stringContaining(AMBIGUOUS) });
+    const ready = items.filter(readyToConfirm).map((t) => t.id);
+    expect(ready).toEqual([ok.json.transaction_id]);
+    expect((await g.post('/transactions/confirm-ready', { ids: items.map((t) => t.id) })).json.confirmed).toBe(ready.length);
+  });
+
   // F13: la spesa «normale» al giorno divideva sempre per 90, anche con un bilancio cominciato 10 giorni prima.
   it('F13 viaggio: i giorni normali si contano sullo storico che c’è', async () => {
     const g = await guest();
@@ -601,6 +626,17 @@ describe('audit Fable medio del 9 dic 2026', () => {
     expect((await g.post('/merchants/merge', { into: long, names: ['Altro nome'] })).status).toBe(200);
     const names = (await g.get('/transactions?limit=10')).json.items.map((x: { merchant: string }) => x.merchant);
     expect(new Set(names)).toEqual(new Set([long]));
+  });
+
+  // Audit del 10 dic, D19: con 51 nomi il cinquantunesimo restava col nome di prima senza dirlo. Oltre il limite la
+  // richiesta è rifiutata e non cambia niente; fino al limite si unisce tutto.
+  it.each([[50, 200], [51, 400]])('unire %i nomi di negozi: risposta %i, mai una parte sola', async (n, status) => {
+    const g = await guest();
+    const names = Array.from({ length: n }, (_, i) => `Negozio ${String(i).padStart(2, '0')}`);
+    for (const m of names) await g.post('/transactions', { amount: 1, currency: 'EUR', merchant: m });
+    expect((await g.post('/merchants/merge', { into: names[0], names })).status).toBe(status);
+    const left = new Set((await g.get('/transactions?limit=100')).json.items.map((x: { merchant: string }) => x.merchant));
+    expect(left.size).toBe(status === 200 ? 1 : n);
   });
 });
 

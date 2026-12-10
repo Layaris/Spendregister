@@ -5,7 +5,7 @@ import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, CategorySelect, ErrorBox, Loading, Money, TopBar } from '../ui';
 import { formatMoney, formatWhen, missingExchangeRate } from '../util';
-import { DUPLICATE, FX_MISSING } from '../../shared/review';
+import { DUPLICATE, readyToConfirm } from '../../shared/review';
 
 export function Review() {
   const store = useStore();
@@ -25,7 +25,7 @@ export function Review() {
   };
 
   // Si confermano esattamente quelli mostrati come pronti (caso 38: oltre i 200 in elenco il server ne confermava di più).
-  const readyIds = list.data?.items.filter((t) => t.category_id && !t.duplicate_of && !t.review_choices.length && !t.review_reason?.includes(FX_MISSING)).map((t) => t.id) ?? [];
+  const readyIds = list.data?.items.filter(readyToConfirm).map((t) => t.id) ?? [];
   const ready = readyIds.length;
   const confirmReady = async () => {
     const r = await api<{ confirmed: number }>('/transactions/confirm-ready', { method: 'POST', json: { ids: readyIds } });

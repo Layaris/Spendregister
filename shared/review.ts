@@ -30,3 +30,13 @@ export const fxMissing = (t: FxFields) => t.currency !== 'EUR' && t.fx_rate == n
 /** Lo stesso per una riga della copia sul telefono, che non ha i tipi delle colonne. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const fxMissingRow = (t: Record<string, any>) => fxMissing(t as FxFields);
+
+/**
+ * Pronto per «Conferma i pronti»: categoria scelta, niente doppione né scelta «Chiedimi», cambio presente e nessun motivo
+ * che la categoria non risolve (importo ambiguo, conto da scegliere, conto archiviato). Le stesse condizioni di
+ * `POST /transactions/confirm-ready`: prima il pulsante contava anche l'importo ambiguo che il server non confermava
+ * (audit del 10 dic, D23).
+ */
+export function readyToConfirm(t: FxFields & { category_id: string | null; duplicate_of: string | null; review_choices?: unknown[] | string | null; review_reason: string | null }): boolean {
+  return !!t.category_id && !t.duplicate_of && !t.review_choices?.length && !fxMissing(t) && reasonList(t.review_reason).every(SOLVED_BY_CATEGORY);
+}

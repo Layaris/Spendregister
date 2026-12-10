@@ -1,7 +1,7 @@
 // Negozi con nomi diversi uniti in uno. Unire riscrive il nome nei movimenti vecchi e lascia un "alias"
 // (nome in minuscolo → nome scelto) che la cattura e l'inserimento a mano applicano ai movimenti nuovi.
 import { Hono } from 'hono';
-import { suggestMerges } from '../shared/merchants';
+import { MAX_MERGE, suggestMerges } from '../shared/merchants';
 import { bad, body, nowIso, uid, type AppEnv } from './lib';
 
 /** Nome scelto per un negozio, se l'utente l'ha unito a un altro; altrimenti il nome com'è. */
@@ -41,7 +41,9 @@ merchantsApi.post('/merge', async (c) => {
 export async function mergeMerchants(db: D1Database, u: string, intoRaw: string, namesRaw: unknown[]): Promise<{ into: string; changed: number }> {
   const into = String(intoRaw ?? '').trim().slice(0, 200); // come il negozio di un movimento
   if (!into) bad('Scegli il nome da tenere');
-  const names = [...new Set(namesRaw.map((n) => String(n ?? '').trim()).filter(Boolean))].slice(0, 50);
+  const names = [...new Set(namesRaw.map((n) => String(n ?? '').trim()).filter(Boolean))];
+  // Oltre il limite si rifiuta tutto: prima i nomi in più restavano fuori senza dirlo (audit del 10 dic, D19).
+  if (names.length > MAX_MERGE) bad(`Al massimo ${MAX_MERGE} nomi per volta`);
   const others = names.filter((n) => n.toLowerCase() !== into.toLowerCase());
   if (!others.length) bad('Scegli almeno un altro nome da unire');
   const now = nowIso();

@@ -175,9 +175,10 @@ export function Budget() {
   return (
     <div className="stack" style={{ gap: 14 }}>
       <TopBar backTo="/altro" />
-      <div className="row between">
+      {/* A 320 px titolo e mesi non stanno su una riga: i mesi vanno sotto, a destra (audit del 10 dic, D16). */}
+      <div className="row between" style={{ flexWrap: 'wrap', rowGap: 4 }}>
         <h1 className="page-title" style={{ margin: 0 }}>Budget</h1>
-        <div className="row" style={{ gap: 2 }}>
+        <div className="row" style={{ gap: 2, marginLeft: 'auto' }}>
           <button className="iconbtn" aria-label="Mese precedente" onClick={() => setOffset(offset - 1)}><Icon name="back" size={18} /></button>
           <span style={{ fontWeight: 600, fontSize: 14, minWidth: 110, textAlign: 'center' }}>{period.label}</span>
           <button className="iconbtn" aria-label="Mese successivo" disabled={offset >= 0} onClick={() => setOffset(offset + 1)}><Icon name="next" size={18} /></button>

@@ -4,6 +4,7 @@
 import { Hono } from 'hono';
 import { bad, body, getTimeZone, notFound, nowIso, uid, type AppEnv } from './lib';
 import { zonedIso } from '../shared/time';
+import { sourceKey, titleKey } from '../shared/apps';
 import { getEurRate } from './fx';
 import { isCurrencyCode, roundMilli, toMilli } from '../shared/money';
 import { cardsView, fxFeeEstimate, type CardFx } from '../shared/cardfx';
@@ -21,16 +22,19 @@ export async function learnSource(db: D1Database, userId: string, key: string, c
   const nextStored = card !== undefined ? clean(card) ?? '' : old?.card ?? fallbackCard;
   const nextCard = nextStored || null;
   const nextAccount = account !== undefined ? account : old?.account_id ?? null;
-  // Chiave "app|titolo": solo le notifiche con quel titolo (una banca con più carte, caso 64); altrimenti app o titolo.
-  const field = key.includes('|') ? "lower(COALESCE(app, '') || '|' || COALESCE(title, ''))" : "lower(COALESCE(NULLIF(app, ''), title))";
-  const same = `capture_id IN (SELECT id FROM captures WHERE user_id = ? AND ${field} = ?)`;
+  // Notifiche con la stessa chiave: "app|titolo" (una banca con più carte, caso 64), altrimenti app o titolo. Il confronto
+  // si fa con le stesse funzioni che fanno la chiave: in SQL `lower()` non tocca le lettere accentate e gli spazi non si
+  // comprimono, e la notifica scelta restava con la carta di prima (audit del 10 dic, D20).
+  const caps = await db.prepare('SELECT id, app, title FROM captures WHERE user_id = ?').bind(userId).all<{ id: string; app: string | null; title: string | null }>();
+  const ids = JSON.stringify(caps.results.filter((r) => titleKey(r.app, r.title) === key || sourceKey(r.app, r.title) === key).map((r) => r.id));
+  const same = 'capture_id IN (SELECT value FROM json_each(?))';
   // Anche le quote di una spesa divisa nate da quelle notifiche (caso 63).
   const split = `split_group IN (SELECT split_group FROM transactions WHERE user_id = ? AND split_group IS NOT NULL AND ${same})`;
   const res = await db.batch([
     db.prepare(`INSERT INTO capture_sources (user_id, key, card, account_id, updated_at) VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT (user_id, key) DO UPDATE SET card = excluded.card, account_id = excluded.account_id, updated_at = excluded.updated_at`)
       .bind(userId, key, nextStored, nextAccount, nowIso()),
-    db.prepare(`UPDATE transactions SET card = ? WHERE user_id = ? AND (${same} OR ${split}) RETURNING 1`).bind(nextCard, userId, userId, key, userId, userId, key),
+    db.prepare(`UPDATE transactions SET card = ? WHERE user_id = ? AND (${same} OR ${split}) RETURNING 1`).bind(nextCard, userId, ids, userId, ids),
   ]);
   return { card: nextCard, applied: res[1].results?.length ?? 0 };
 }

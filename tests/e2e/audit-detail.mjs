@@ -67,6 +67,34 @@ export async function checkAuditDetail(browser, base, storageState) {
     await page.getByRole('heading', { name: 'Preferiti' }).waitFor({ state: 'hidden' });
     assert.equal(new URL(page.url()).hash, '#/aggiungi', '151: Indietro chiude i preferiti e resta in Aggiungi');
     assert.equal(await page.locator('.hero-amount').textContent(), '−25,50', '151: la bozza resta');
+
+    // Audit del 10 dic 2026 · D17: il riepilogo delle ultime 24 ore di Cattura si ricalcola a ogni lettura dell'elenco
+    // (la pagina lasciata aperta contava ancora le notifiche più vecchie); P04: all'apertura si chiede una volta sola.
+    const device = await (await context.request.post('/api/capture/devices', { data: { name: 'Telefono D17', platform: 'ios', method: 'shortcut' } })).json();
+    await context.request.post(new URL(device.url).pathname, { data: { title: 'Banca D17', text: 'Paid 27.90 EUR at Officina D17' } });
+    const hour = 3_600_000;
+    const start = Date.now();
+    const summaryCalls = [];
+    const capture = await context.newPage();
+    capture.on('request', (r) => { if (new URL(r.url()).pathname === '/api/capture/summary') summaryCalls.push(r.url()); });
+    await capture.clock.setFixedTime(new Date(start + 23 * hour));
+    await capture.goto(`${base}/#/altro`);
+    await capture.getByText('Cattura automatica', { exact: true }).first().waitFor();
+    await capture.waitForTimeout(500);
+    summaryCalls.length = 0;
+    await capture.goto(`${base}/#/cattura`);
+    const notice = capture.locator('details.capture-notification').filter({ hasText: 'Officina D17' }).first();
+    await notice.locator('summary').click();
+    await capture.waitForFunction(() => Number(document.querySelector('.capture-totals b')?.textContent) >= 1);
+    await capture.waitForTimeout(650);
+    assert.equal(summaryCalls.length, 1, 'P04: una sola richiesta del riepilogo');
+    await capture.clock.setFixedTime(new Date(start + 25 * hour));
+    await notice.getByRole('button', { name: /^Carta della notifica/ }).click();
+    await capture.getByPlaceholder('Nuova carta, es. Xplace').fill('Carta D17');
+    await capture.locator('[aria-label="Carta o banca"] button:has-text("Usa")').click();
+    await capture.waitForFunction(() => document.querySelector('.capture-totals b')?.textContent === '0', null, { timeout: 5000 })
+      .catch(() => assert.fail('D17: dopo 25 ore il riepilogo conta ancora le notifiche di ieri'));
+    await capture.close();
   } finally {
     await context.close();
   }

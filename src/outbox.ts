@@ -264,29 +264,41 @@ export interface PendingEdit { id: string; patch: Record<string, unknown>; owner
 export function pendingEdits(): PendingEdit[] {
   try { return JSON.parse(localStorage.getItem(EDITS) ?? '[]') as PendingEdit[]; } catch { return []; }
 }
-function writeEdits(list: PendingEdit[]) {
-  try {
+/**
+ * Legge, cambia e riscrive la lista con lo stesso blocco fra schede della coda delle spese: due schede che salvano
+ * insieme senza rete leggevano la stessa lista e l'ultima cancellava la modifica dell'altra (audit del 10 dic, D25).
+ * `update` risponde null se non c'è niente da scrivere.
+ */
+async function changeEdits(update: (list: PendingEdit[]) => PendingEdit[] | null): Promise<boolean> {
+  const write = () => {
+    const list = update(pendingEdits());
+    if (!list) return false;
     if (list.length) localStorage.setItem(EDITS, JSON.stringify(list)); else localStorage.removeItem(EDITS);
     for (const notify of listeners) notify(pending().length);
     return true;
+  };
+  try {
+    return navigator.locks ? await navigator.locks.request(EDITS, write) : write();
   } catch { return false; }
 }
 /** Unisce la modifica a quelle già in attesa per lo stesso movimento (l'ultima vince campo per campo). */
 export function queueEdit(id: string, patch: Record<string, unknown>) {
-  const list = pendingEdits();
-  const old = list.find((e) => e.id === id);
-  const next = { id, patch: { ...(old?.patch ?? {}), ...patch }, owner: old?.owner ?? owner ?? undefined, at: new Date().toISOString() };
-  return writeEdits([...list.filter((e) => e.id !== id), next]);
+  return changeEdits((list) => {
+    const old = list.find((e) => e.id === id);
+    const next = { id, patch: { ...(old?.patch ?? {}), ...patch }, owner: old?.owner ?? owner ?? undefined, at: new Date().toISOString() };
+    return [...list.filter((e) => e.id !== id), next];
+  });
 }
 /** Toglie un campo dalla modifica in attesa: il testo è tornato quello del server, non deve partire niente (caso 350). */
 export function dropEditField(id: string, key: string) {
-  const list = pendingEdits();
-  const old = list.find((e) => e.id === id && (!e.owner || e.owner === owner));
-  if (!old || !(key in old.patch)) return false;
-  const patch = { ...old.patch };
-  delete patch[key];
-  const rest = list.filter((e) => e !== old);
-  return writeEdits(Object.keys(patch).length ? [...rest, { ...old, patch, at: new Date().toISOString() }] : rest);
+  return changeEdits((list) => {
+    const old = list.find((e) => e.id === id && (!e.owner || e.owner === owner));
+    if (!old || !(key in old.patch)) return null;
+    const patch = { ...old.patch };
+    delete patch[key];
+    const rest = list.filter((e) => e !== old);
+    return Object.keys(patch).length ? [...rest, { ...old, patch, at: new Date().toISOString() }] : rest;
+  });
 }
 export const editFor = (id: string) => pendingEdits().find((e) => e.id === id && (!e.owner || e.owner === owner))?.patch ?? null;
 
@@ -304,7 +316,7 @@ export async function flushEdits(onRejected?: (msg: string) => void): Promise<nu
       if (!refused(err)) break;
       onRejected?.(`Una modifica fatta senza rete non è stata accettata: ${err.message}`);
     }
-    writeEdits(pendingEdits().filter((x) => x.id !== e.id || x.at !== e.at));
+    await changeEdits((list) => list.filter((x) => x.id !== e.id || x.at !== e.at));
     sent++;
   }
   return sent;

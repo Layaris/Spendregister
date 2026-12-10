@@ -5,6 +5,9 @@ import { isQrMerchant } from './notification';
 
 const LEGAL = new Set(['pt', 'cv', 'tbk', 'ud', 'srl', 'snc', 'sas', 'ltd', 'llc', 'inc', 'co', 'corp', 'gmbh', 'ag', 'bv', 'sa', 'sdn', 'bhd', 'pte', 'plc', 'the', 'store', 'shop', 'toko']);
 
+/** Nomi che si uniscono in una volta sola (un gruppo di scritture: tre per nome). Oltre, la richiesta è rifiutata. */
+export const MAX_MERGE = 50;
+
 export function merchantKey(name: string | null | undefined): string {
   if (!name) return '';
   const words = name
@@ -70,7 +73,9 @@ export function suggestMerges(items: MerchantCount[], max = 30): { into: string;
     taken.add(k);
     if (members.length < 2) continue;
     members.sort((a, b) => b.n - a.n || a.merchant.length - b.merchant.length);
-    groups.push({ into: members[0].merchant, names: members.map((m) => m.merchant), n: members.reduce((a, m) => a + m.n, 0) });
+    // Una proposta si unisce in una volta: al massimo MAX_MERGE nomi, i più usati; gli altri tornano proposti dopo.
+    const some = members.slice(0, MAX_MERGE);
+    groups.push({ into: some[0].merchant, names: some.map((m) => m.merchant), n: some.reduce((a, m) => a + m.n, 0) });
   }
   return groups.sort((a, b) => b.n - a.n).slice(0, max);
 }
