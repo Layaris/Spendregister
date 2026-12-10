@@ -1,4 +1,5 @@
 // Doppioni: la stessa notifica può arrivare da più telefoni o essere reinviata.
+import { stripMarks } from './text';
 
 export interface DedupeCandidate {
   amount: number;
@@ -19,6 +20,14 @@ function sameShop(ka: string, kb: string): boolean {
   if (ka === kb) return true;
   const [short, long] = ka.length <= kb.length ? [ka, kb] : [kb, ka];
   return short.length >= 4 && long.startsWith(short);
+}
+
+/**
+ * Lo stesso negozio scritto da due avvisi della stessa ricevuta (notifica e SMS, due banche): contano solo lettere e
+ * cifre, senza accenti né maiuscole, e uno può essere l'inizio dell'altro («WARUNG MADE» e «WARUNG MADE UBUD»).
+ */
+export function sameShopName(a: string, b: string): boolean {
+  return sameShop(merchantKey(stripMarks(a)), merchantKey(stripMarks(b)));
 }
 
 export function isLikelyDuplicate(a: DedupeCandidate, b: DedupeCandidate): boolean {

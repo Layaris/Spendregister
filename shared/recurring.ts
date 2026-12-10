@@ -12,7 +12,11 @@ export type Period = 'week' | 'month' | 'year';
  * manca il cambio. `id`: il movimento da aprire (per una divisa, la parte originale); `source` 'recurring' = registrato da Ledgy.
  */
 export interface Occurrence { merchant: string; day: string; amount_eur: number; category_id: string | null; amount?: number; currency?: string; fx_missing?: number; account_id?: string | null; id?: string; source?: string }
-export interface Candidate { merchant: string; period: Period; every: number; amount_eur: number; last_date: string; next_date: string; count: number; category_id: string | null }
+export interface Candidate {
+  merchant: string; period: Period; every: number; amount_eur: number; last_date: string; next_date: string; count: number; category_id: string | null;
+  /** Giorno del mese della serie, solo quando la data proposta non è il suo: il 31, proposto il 28 febbraio (vedi `chosenDay`). */
+  day?: number;
+}
 
 /** Intervalli riconosciuti, con qualche giorno di margine. */
 const PERIODS: Array<{ period: Period; every: number; min: number; max: number; grace: number }> = [
@@ -30,6 +34,9 @@ const PERIODS: Array<{ period: Period; every: number; min: number; max: number; 
 const dayMs = (d: string) => Date.parse(`${d}T00:00:00Z`);
 const between = daysBetween;
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+/** Ultimo giorno del mese `m` (1-12) dell'anno `y`. */
+const monthEnd = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+const domOf = (d: string) => Number(d.slice(8, 10));
 
 /** Prossima data attesa: N settimane dopo, oppure stesso giorno N mesi/anni dopo (l'ultimo giorno se il mese è più corto). */
 export function nextDate(last: string, period: Period, every = 1, dayOfMonth?: number): string {
@@ -40,8 +47,42 @@ export function nextDate(last: string, period: Period, every = 1, dayOfMonth?: n
   const add = period === 'month' ? every : 12 * every;
   const ny = y + Math.floor((m - 1 + add) / 12);
   const nm = ((m - 1 + add) % 12) + 1;
-  const lastDay = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
-  return `${ny}-${String(nm).padStart(2, '0')}-${String(Math.min(d, lastDay)).padStart(2, '0')}`;
+  return `${ny}-${String(nm).padStart(2, '0')}-${String(Math.min(d, monthEnd(ny, nm))).padStart(2, '0')}`;
+}
+
+/**
+ * Giorno del mese da salvare con la data di un abbonamento. `wanted` è il giorno che la data rappresenta quando è stata
+ * proposta e non scelta: pagato il 31 gennaio, la prossima è il 28 febbraio e il giorno resta il 31. Vale solo se la data
+ * è proprio quel giorno accorciato dal mese (l'ultimo giorno di un mese che non ce l'ha); in ogni altro caso decide la
+ * data. Prima si salvava sempre il giorno della data: 28, e l'abbonamento restava al 28 per sempre (debug del 10 dic, B1).
+ */
+export function chosenDay(date: string, wanted?: number | null): number {
+  const [y, m, d] = date.split('-').map(Number);
+  return wanted != null && wanted > d && d === monthEnd(y, m) ? wanted : d;
+}
+
+/**
+ * Giorno del mese di una serie di pagamenti (dal più vecchio), guardando gli ultimi tre: il più alto, se ognuno è caduto
+ * quel giorno o l'ultimo giorno di un mese che non ce l'ha (31 dicembre, 31 gennaio, 28 febbraio: è il 31); altrimenti
+ * quello dell'ultimo pagamento, come prima (un addebito arrivato il 10 riparte dal 10).
+ */
+export function seriesDay(days: string[]): number {
+  const recent = days.slice(-3);
+  const top = Math.max(...recent.map(domOf));
+  return recent.every((d) => chosenDay(d, top) === top) ? top : domOf(recent[recent.length - 1]);
+}
+
+/**
+ * Giorno del mese di un abbonamento confermato senza una data e senza un giorno salvato: quello dei suoi pagamenti veri
+ * (`own`, in ordine di data), non di una rata scritta da Ledgy. Dopo la prima rata di fine febbraio (pagato il 31 gennaio →
+ * 28 febbraio) il conto ripartiva dalla rata, cioè dal 28, per sempre (debug del 10 dic, B1). Se le rate scritte dopo
+ * l'ultimo pagamento vero non sono di quel giorno (una serie già al 28 da mesi) non si indovina niente: resta com'è.
+ */
+export function paymentsDay(own: Occurrence[]): number | null {
+  const real = own.filter((o) => o.source !== 'recurring');
+  if (!real.length) return null;
+  const day = seriesDay(real.map((o) => o.day));
+  return own.slice(own.lastIndexOf(real[real.length - 1]) + 1).every((o) => chosenDay(o.day, day) === day) ? day : null;
 }
 
 /** Giorni di tolleranza prima di dire "non è arrivata". */
@@ -96,9 +137,16 @@ function seriesOf(list: Occurrence[], today: string): Candidate | null {
     const similar = run.filter((o) => Math.abs(o.amount_eur - typical) <= Math.abs(typical) * 0.15);
     if (similar.length < run.length || similar.length < 3) continue;
     const last = run[run.length - 1];
-    const next = nextDate(last.day, p.period, p.every);
+    // Il giorno del mese è quello della serie, non quello dell'ultimo pagamento se è caduto a fine mese solo perché il mese
+    // è corto: dopo 31 dicembre, 31 gennaio e 28 febbraio la prossima è il 31 marzo, e dopo il 31 gennaio la data proposta
+    // (28 febbraio) porta con sé il 31 (debug del 10 dic, B1).
+    const day = p.period === 'week' ? undefined : seriesDay(run.map((o) => o.day));
+    const next = nextDate(last.day, p.period, p.every, day);
     if (between(next, today) > p.grace) continue; // non si ripete più
-    return { merchant: last.merchant, period: p.period, every: p.every, amount_eur: typical, last_date: last.day, next_date: next, count: run.length, category_id: last.category_id };
+    return {
+      merchant: last.merchant, period: p.period, every: p.every, amount_eur: typical, last_date: last.day, next_date: next, count: run.length, category_id: last.category_id,
+      ...(day && day !== domOf(next) ? { day } : {}),
+    };
   }
   return null;
 }
@@ -130,10 +178,9 @@ export function detectRecurring(rows: Occurrence[], today: string, skip: Set<str
  */
 export function domFor(anchor: string | null, ref: string | null, period: Period, day?: number | null): number | undefined {
   if ((!anchor && !day) || !ref || period === 'week') return undefined;
-  const want = day || Number(anchor!.slice(8, 10));
+  const want = day || domOf(anchor!);
   const [y, m, d] = ref.split('-').map(Number);
-  const monthEnd = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  return d === monthEnd && want > d ? want : undefined;
+  return d === monthEnd(y, m) && want > d ? want : undefined;
 }
 
 export function nextDue(period: Period, every: number, lastDay: string | null, anchor: string | null, today: string, day?: number | null): { next: string | null; fromTx: boolean } {
@@ -250,8 +297,11 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
     const own = (mineByName.get(lowerKey(r.merchant)) ?? []).filter((o) => similarAmount(o, r, paymentTolerance(r))
       && (!acc || !o.account_id || o.account_id === acc) && !no.has(o.id ?? ''));
     const l = own.length ? own.reduce((a, b) => (b.day >= a.day ? b : a)) : undefined;
+    // Giorno del mese dell'abbonamento: quello salvato, o quello della data scelta; senza né l'uno né l'altra quello dei
+    // pagamenti veri, come nel cron (che lo salva). Il pannello «Ricorrente» lo rimanda con la data che non tocchi.
+    const day = r.period === 'week' ? r.day : r.day ?? (r.last_date ? domOf(r.last_date) : paymentsDay(own));
     // Registrata da Ledgy e mai pagata: la prima data, anche se è già passata, è quella che il cron registrerà (caso 320).
-    const due = r.auto_add && !l && r.last_date ? { next: firstDue(r.period, every, null, r.last_date, r.day), fromTx: false } : nextDue(r.period, every, l?.day ?? null, r.last_date, today, r.day);
+    const due = r.auto_add && !l && r.last_date ? { next: firstDue(r.period, every, null, r.last_date, r.day), fromTx: false } : nextDue(r.period, every, l?.day ?? null, r.last_date, today, day);
     const next = due.next;
     // In ritardo: c'è già stata una spesa del negozio e la successiva non è arrivata entro qualche giorno
     // (non per quelle che registra Ledgy da sola).
@@ -270,7 +320,7 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
     const { rejected_tx: _rejected, ...rest } = r;
     void _rejected;
     return {
-      ...rest, every, last_date: l?.day ?? null, next_date: next, late, new_amount: changed, new_amount_original: changedOriginal, new_currency: changed != null ? l?.currency ?? null : null,
+      ...rest, day, every, last_date: l?.day ?? null, next_date: next, late, new_amount: changed, new_amount_original: changedOriginal, new_currency: changed != null ? l?.currency ?? null : null,
       per_month: perMonth(r.amount_eur, r.period, every), per_year: perYear(r.amount_eur, r.period, every),
       last_id: l?.id ?? null, last_auto: l?.source === 'recurring', state, replaced: swapped,
     };

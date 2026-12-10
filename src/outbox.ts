@@ -81,6 +81,21 @@ export function enqueue(item: Pending) {
 export function dropPending(clientId: string) {
   return dropMany([clientId]);
 }
+/**
+ * La spesa è arrivata al server: esce dalla coda, a meno che un'altra scheda non l'abbia eliminata mentre era in viaggio
+ * (`drop`, la sua DELETE non è arrivata). Allora la voce resta e il prossimo giro manda la DELETE: toglierla qui
+ * cancellava anche l'eliminazione in sospeso e la spesa eliminata restava sul server. `true` se la voce è uscita,
+ * `null` se la coda non si è potuta scrivere.
+ */
+async function dropSent(clientId: string): Promise<boolean | null> {
+  let kept = false;
+  const done = await change((list) => list.filter((p) => {
+    if (p.client_id !== clientId) return true;
+    kept = !!p.drop;
+    return kept;
+  }));
+  return done ? !kept : null;
+}
 /** Toglie più voci con una sola scrittura della coda (svuotamento: una per voce riscriveva tutta la coda ogni volta, P06). */
 export function dropMany(ids: Iterable<string>) {
   const gone = new Set(ids);
@@ -177,7 +192,7 @@ export async function saveNow(item: Pending, hooks: SaveHooks = {}): Promise<boo
       const result = await api<SaveResult>('/transactions', { method: 'POST', json: { ...item.json, client_id: id } });
       // Sincronizzazione più lenta di 4 secondi: si aspetta ancora, altrimenti la spesa sparirebbe per un momento.
       if (result.id && !result.discarded && !confirmedIdFor(id)) await sync().catch(() => {});
-      await dropPending(id);
+      await dropSent(id);
       localChanged();
       hooks.saved?.(result);
       return result.id && !result.discarded ? result.id : null;
@@ -247,8 +262,11 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
         // (`settleSending`). Prima l'ordine era al contrario: col blocco fra schede la coda si riscrive un giro dopo, e la
         // correzione del saldo trovava la spesa fuori da `sending` ma ancora in coda: la contava come ancora sul telefono
         // e rifiutava, anche se il server l'aveva registrata (audit del 10 dic, secondo giro).
-        if (!await change((list) => list.filter((p) => p.client_id !== item.client_id))) break;
-        sent++;
+        // Eliminata da un'altra scheda mentre era in viaggio (`drop`): la voce resta e il prossimo giro manda la DELETE
+        // (`dropSent`, debug del 10 dic).
+        const gone = await dropSent(item.client_id);
+        if (gone === null) break;
+        if (gone) sent++;
       } catch (e) {
         if (!refused(e)) break;
         if (!await change((list) => list.map((p) => (p.client_id === item.client_id ? { ...p, rejected: e.message } : p)))) break;

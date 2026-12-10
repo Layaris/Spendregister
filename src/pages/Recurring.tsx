@@ -11,7 +11,8 @@ import { AccountOptions, CategoryIcon, CategorySelect, ErrorBox, Loading, SheetD
 import { draftUnit, eur, formatDayShort, formatMoney, localDay, unitToEur } from '../util';
 
 type Period = 'week' | 'month' | 'year';
-export interface Suggestion { merchant: string; period: Period; every: number; amount_eur: number; last_date: string; next_date: string; count: number; category_id: string | null }
+/** `day`: giorno del mese della serie quando la data proposta non è il suo (il 31, proposto il 28 febbraio); si rimanda com'è. */
+export interface Suggestion { merchant: string; period: Period; every: number; amount_eur: number; last_date: string; next_date: string; count: number; category_id: string | null; day?: number }
 export interface Confirmed {
   id: string; merchant: string; category_id: string | null; amount_eur: number; amount?: number | null; currency?: string | null; period: Period; every: number;
   last_date: string | null; next_date: string | null; late: boolean; new_amount: number | null; new_amount_original?: number | null; new_currency?: string | null;
@@ -328,7 +329,7 @@ export function PayModeChoice({ auto, onChange, account, onAccount }: { auto: bo
   );
 }
 
-interface RecurringOf { id: string; period: Period; every: number; status: string; auto_add: boolean; account_id: string | null; next_date: string | null }
+interface RecurringOf { id: string; period: Period; every: number; status: string; auto_add: boolean; account_id: string | null; next_date: string | null; day?: number | null }
 
 /** Riga nel dettaglio di un movimento: tocchi e scegli se è ricorrente, ogni quanto, la prossima data e come la paghi. */
 export function RecurringRowForTx({ t }: { t: { id: string; merchant: string; amount: number; currency: string; amount_eur: number; category_id: string | null; account_id: string | null; card: string | null; source: string; occurred_at: string } }) {
@@ -357,6 +358,10 @@ function RecurringSheet({ t, item, onClose, onSaved }: { t: Parameters<typeof Re
   const [period0, every0] = freq.split(':');
   const [next, setNext] = useState(item?.next_date ?? nextDate(day, period0 as Period, Number(every0)));
   const [touched, setTouched] = useState(!!item);
+  // Data scritta a mano in questo pannello: il giorno del mese lo decide lei. Una data solo proposta, o già salvata e non
+  // toccata, parte con il giorno che rappresenta: pagato il 31 gennaio il pannello propone il 28 febbraio, e senza il 31
+  // l'abbonamento restava al 28 per sempre (debug del 10 dic, B1).
+  const [picked, setPicked] = useState(false);
   // Pagata con una carta letta da Ledgy (notifica) → aspetta la notifica; altrimenti la propone da sola.
   const [auto, setAuto] = useState(item ? item.auto_add : !(t.source === 'capture' || t.card));
   const [account, setAccount] = useState<string | null>(item?.account_id ?? t.account_id);
@@ -372,15 +377,19 @@ function RecurringSheet({ t, item, onClose, onSaved }: { t: Parameters<typeof Re
     const [period, every] = freq.split(':');
     const merchant = name.trim();
     if (!merchant) { setError('Scrivi il nome (es. Netflix, Internet): è quello delle spese future'); return; }
+    // Giorno del mese della data, se nessuno l'ha scritta a mano: quello già salvato per la data arrivata dal server,
+    // quello del pagamento aperto per la data proposta da lui. Il server lo tiene solo se la data è proprio quel giorno
+    // accorciato dal mese; le settimanali non lo usano.
+    const dayOfMonth = picked || period === 'week' ? undefined : item?.next_date ? item.day ?? undefined : Number(day.slice(8, 10));
     try {
       // Movimento senza negozio: il nome scelto diventa anche il suo.
       if (merchant !== t.merchant) await api(`/transactions/${t.id}`, { method: 'PUT', json: { merchant } });
       // Già ricorrente: si cambiano solo frequenza, data, modo e conto; prezzo e categoria restano quelli attuali,
       // anche se il dettaglio aperto è una fattura vecchia (caso 84).
-      if (item) await api(`/recurring/${item.id}`, { method: 'PUT', json: { period, every: Number(every), next_date: next, auto_add: auto, account_id: auto ? account : null } });
+      if (item) await api(`/recurring/${item.id}`, { method: 'PUT', json: { period, every: Number(every), next_date: next, day: dayOfMonth, auto_add: auto, account_id: auto ? account : null } });
       else await api('/recurring', { method: 'POST', json: {
         merchant, period, every: Number(every), amount_eur: t.amount_eur, amount: t.amount, currency: t.currency, category_id: t.category_id,
-        status: 'confirmed', next_date: next, auto_add: auto, account_id: auto ? account : null,
+        status: 'confirmed', next_date: next, day: dayOfMonth, auto_add: auto, account_id: auto ? account : null,
       } });
       store.toast(`${merchant}: ricorrente, ${FREQUENCIES.find(([k]) => k === freq)?.[1].toLowerCase()}${auto ? ', la registra Ledgy' : ''}`);
       onSaved();
@@ -402,7 +411,7 @@ function RecurringSheet({ t, item, onClose, onSaved }: { t: Parameters<typeof Re
           <select className="input" aria-label="Ogni quanto" value={freq} onChange={(e) => changeFreq(e.target.value)}>{FREQUENCIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
         </label>
         <label className="field"><span>Prossimo addebito</span>
-          <input className="input" type="date" aria-label="Prossimo addebito" value={next} onChange={(e) => { setNext(e.target.value); setTouched(true); }} />
+          <input className="input" type="date" aria-label="Prossimo addebito" value={next} onChange={(e) => { setNext(e.target.value); setTouched(true); setPicked(true); }} />
         </label>
         <PayModeChoice auto={auto} onChange={setAuto} account={account} onAccount={setAccount} />
         <ErrorBox error={error} />

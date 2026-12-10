@@ -2,8 +2,10 @@
 // fra quattro audit). Più veloce dell'integrazione: niente wrangler, cambi fissi.
 import { describe, expect, it } from 'vitest';
 import worker from '../../worker/index';
+import { runRecurring } from '../../worker/recurring';
 import { memoryD1 } from './d1mem';
-import { AMBIGUOUS, readyToConfirm } from '../../shared/review';
+import { nextDate } from '../../shared/recurring';
+import { AMBIGUOUS, ORPHAN, readyToConfirm } from '../../shared/review';
 
 const ctx = { waitUntil: () => {}, passThroughOnException: () => {} };
 const env = (db: D1Database) => ({ DB: db, FX_FIXED: 'IDR:0.00005,USD:0.9', GUEST_LIMITS: '1000,100000' }) as never;
@@ -790,5 +792,202 @@ describe('correzione del saldo con una spesa partita senza risposta (audit del 1
     if (!arrived) expect((await g.post('/transactions', { amount: 17, currency: 'EUR', merchant: 'Bar D26', account_id: g.account, client_id: 'viaggio-d26' })).status).toBe(201);
     const acc = (await g.get('/bootstrap')).json.accounts.find((a: { id: string }) => a.id === g.account);
     expect(acc.balance).toBe(balance);
+  });
+});
+
+describe('debug del 10 dic (cinque agenti)', () => {
+  const device = async (g: Guest) => new URL((await g.post('/capture/devices', { name: 'Telefono', platform: 'ios' })).json.url).pathname.replace(/^\/api/, '');
+  const txs = async (g: Guest, columns: string) => (await g.db.prepare(`SELECT ${columns} FROM transactions WHERE deleted_at IS NULL ORDER BY rowid`).all<Record<string, unknown>>()).results;
+
+  // E1: le richieste che scrivono valgono solo dalle pagine dell'app, anche sulle rotte senza sessione. Il corpo è ciò che
+  // manda <form enctype="text/plain"> da un altro sito: un testo che il server legge come JSON.
+  it.each([
+    ['Sec-Fetch-Site: cross-site', { origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' }],
+    ['un’altra app dello stesso account, Sec-Fetch-Site: same-site', { origin: 'https://altra.ledgy.test', 'sec-fetch-site': 'same-site' }],
+    ['browser senza Sec-Fetch-Site, Origin di un altro sito', { origin: 'https://evil.example' }],
+    ['pagina senza origine (Origin: null)', { origin: 'null' }],
+  ])('E1 da un altro sito (%s): /login, /logout e /guest rispondono 403 senza toccare il cookie', async (_n, headers) => {
+    const db = memoryD1();
+    const send = (path: string, body: string, h: Record<string, string>) => worker.fetch(new Request(`https://ledgy.test/api${path}`, { method: 'POST', headers: { 'content-type': 'text/plain', ...h }, body }), env(db), ctx as never);
+    const own = { origin: 'https://ledgy.test', 'sec-fetch-site': 'same-origin' };
+    const form = '{"email":"altro@example.com","password":"password-di-un-altro","z":"="}';
+    expect((await send('/register', form, own)).status).toBe(201);
+    for (const [path, body] of [['/login', form], ['/logout', ''], ['/guest', '']]) {
+      const r = await send(path, body, headers);
+      expect([path, r.status, r.headers.get('set-cookie')]).toEqual([path, 403, null]);
+    }
+    // Passano: la pagina dell'app (anche dietro il server di sviluppo su un'altra porta) e i telefoni, che hanno il token.
+    expect((await send('/login', form, own)).status).toBe(200);
+    expect((await send('/logout', '', { origin: 'http://localhost:5173', 'sec-fetch-site': 'same-origin' })).status).toBe(200);
+    expect((await send('/in/token-che-non-esiste', '{}', headers)).status).not.toBe(403);
+  });
+
+  // D5: stesso riferimento della banca e stesso importo: è un altro pagamento solo se il negozio è davvero un altro.
+  it.each([
+    ['notifica e SMS, uno con il nome più lungo', 'Pembayaran Rp 50.000 ke WARUNG MADE. Ref 123456789012', 'Pembayaran Rp 50.000 di WARUNG MADE UBUD Ref:123456789012'],
+    ['con e senza trattino e accento', 'Pagamento di 12,50 EUR presso Café Batu-Bolong. Rif. 993471028542', 'Pagamento di 12,50 EUR presso CAFE BATU BOLONG Rif. 993471028542'],
+  ])('D5 la stessa ricevuta in due avvisi (%s) è un movimento solo', async (_n, push, sms) => {
+    const g = await guest();
+    const path = await device(g);
+    expect((await g.post(path, { title: 'Banca', text: push, posted_at: '2026-12-01T10:00:00+08:00' })).json.transaction_id).toBeTruthy();
+    // L'SMS arriva venti minuti dopo: fuori dai tre minuti in cui due spese uguali sono un possibile doppione.
+    expect((await g.post(path, { title: 'Banca', text: sms, posted_at: '2026-12-01T10:20:00+08:00' })).json.status).toBe('duplicate');
+    expect(await txs(g, 'id')).toHaveLength(1);
+  });
+
+  // E2: la pulizia dell'import da Wallet toglie i movimenti del tutto, senza passare dall'eliminazione normale.
+  it('E2 pulizia di Wallet: conta nel tetto delle righe del giorno e il possibile doppione del movimento tolto torna una spesa a sé', async () => {
+    const g = await guest();
+    const wallet = (await g.post('/transactions', { amount: 20, currency: 'EUR', merchant: 'Da Wallet', category_id: g.expense[0] })).json.id;
+    const copy = (await g.post('/transactions', { amount: 20, currency: 'EUR', merchant: 'Copia', category_id: g.expense[0] })).json.id;
+    await g.db.prepare("UPDATE transactions SET source = 'wallet', external_id = 'wallet:w-1' WHERE id = ?").bind(wallet).run();
+    await g.db.prepare("UPDATE transactions SET duplicate_of = ?, status = 'review', review_reason = 'Possibile doppione' WHERE id = ?").bind(wallet, copy).run();
+    const prune = (budget?: string) => worker.fetch(new Request('https://ledgy.test/api/import/wallet/prune', {
+      method: 'POST', headers: { cookie: g.cookie, 'content-type': 'application/json', origin: 'https://ledgy.test' }, body: JSON.stringify({ keep: [], created: ['w-1'] }),
+    }), { DB: g.db, GUEST_LIMITS: '1000,100000', ...(budget ? { WRITE_BUDGET: budget } : {}) } as never, ctx as never);
+    const written = async () => (await g.db.prepare('SELECT COALESCE(SUM(rows), 0) AS n FROM write_quota').first<{ n: number }>())!.n;
+    // Righe del giorno finite: la pulizia si ferma prima di toccare qualcosa.
+    expect((await prune('3')).status).toBe(429);
+    expect(await txs(g, 'id')).toHaveLength(2);
+    const before = await written();
+    expect(await (await prune()).json()).toEqual({ removed: 1 });
+    expect(await txs(g, 'id, duplicate_of, status, review_reason')).toEqual([{ id: copy, duplicate_of: null, status: 'review', review_reason: ORPHAN }]);
+    expect(await written()).toBeGreaterThan(before);
+  });
+
+  // C2: la quota di una divisione è un numero vero, come l'importo di un movimento (U18): `true` valeva 1 e `[1]` valeva 1.
+  it.each([
+    ['vero/falso', [{ amount: true }, { amount: true }]],
+    ['elenco', [{ amount: [1] }, { amount: [1] }]],
+    ['testo che non è un importo', [{ amount: '1' }, { amount: '0x1' }]],
+  ])('C2 divisione con una quota %s: 400, la spesa resta intera', async (_n, parts) => {
+    const g = await guest();
+    const id = (await g.post('/transactions', { amount: 2, currency: 'EUR', merchant: 'Cena', category_id: g.expense[0] })).json.id;
+    expect((await g.post(`/transactions/${id}/split`, { parts })).status).toBe(400);
+    expect(await txs(g, 'amount, split_group')).toEqual([{ amount: -2000, split_group: null }]);
+  });
+
+  // C3: la categoria data dalla regola vale come sceglierla: restano solo i motivi che una categoria non risolve.
+  it.each([
+    ['senza categoria', 'capture', {}, { status: 'confirmed', review_reason: null }],
+    ['con le scelte di «Chiedimi»', 'ask', {}, { status: 'confirmed', review_reason: null }],
+    ['possibile doppione', 'twin', {}, { status: 'review', review_reason: 'Possibile doppione' }],
+    ['regola «da controllare»', 'capture', { review: true }, { status: 'review', review_reason: 'Da controllare per regola' }],
+  ])('C3 «Applica al passato» su una spesa da rivedere %s', async (_n, how, actions, after) => {
+    const g = await guest();
+    const [a, b, wanted] = g.expense;
+    const conditions = [{ field: 'merchant', op: 'contains', value: 'plork' }];
+    if (how === 'ask') {
+      await g.post('/rules', { name: 'Chiedimi', definition: { conditions, actions: { ask: [a, b] } } });
+      await g.post('/transactions', { amount: 31, currency: 'EUR', merchant: 'Zxqv Plork' });
+    } else {
+      expect((await g.post(await device(g), { title: 'Revolut', text: 'Hai pagato 31,00 EUR a Zxqv Plork', posted_at: '2026-12-01T10:00:00+08:00' })).json.status).toBe('review');
+    }
+    if (how === 'twin') {
+      const first = (await g.post('/transactions', { amount: 31, currency: 'EUR', merchant: 'Altro', category_id: a })).json.id;
+      await g.db.prepare("UPDATE transactions SET duplicate_of = ?, review_reason = 'Possibile doppione · Categoria da scegliere' WHERE merchant = 'Zxqv Plork'").bind(first).run();
+    }
+    const before = (await txs(g, 'merchant, status, category_id, review_reason, review_choices')).find((t) => t.merchant === 'Zxqv Plork')!;
+    expect(before).toMatchObject({ status: 'review', category_id: null, review_choices: how === 'ask' ? JSON.stringify([a, b]) : null });
+    expect(String(before.review_reason)).toContain(how === 'ask' ? 'Scegli la categoria' : 'Categoria da scegliere');
+    const rule = await g.post('/rules', { name: 'Plork', definition: { conditions, actions: { category_id: wanted, ...actions } } });
+    expect((await g.post(`/rules/${rule.json.id}/apply`, { after: 0 })).json.changed).toBe(1);
+    expect((await txs(g, 'merchant, status, category_id, review_reason, review_choices')).find((t) => t.merchant === 'Zxqv Plork'))
+      .toEqual({ merchant: 'Zxqv Plork', category_id: wanted, review_choices: null, ...after });
+  });
+
+  // B1: un abbonamento del 29-31 finiva al 28 (o al 30) per sempre ogni volta che la data di riferimento era l'ultimo giorno
+  // di un mese più corto: la data proposta (dal pannello o da «Sembra un abbonamento»), il pannello salvato di nuovo a
+  // febbraio, la prima rata scritta da Ledgy senza una data scelta. Il giorno del mese ora viaggia con la data.
+  const RENT = 'Affitto B1';
+  type Rent = { g: Guest; at: (day: string) => void; pay: (day: string, merchant?: string, amount?: number) => Promise<void>; confirm: (extra: object) => Promise<void>; cron: () => Promise<number>; page: () => Promise<any> };
+  /** «Sì, è ricorrente» rimanda la proposta com'è; poi «Automatico» dalla pagina, così le rate le scrive Ledgy. */
+  const accept = async (r: Rent, wanted: object) => {
+    const s = (await r.page()).suggestions.find((x: any) => x.merchant === RENT);
+    expect(s).toMatchObject(wanted);
+    await r.confirm({ ...s });
+    expect((await r.g.put(`/recurring/${(await r.page()).confirmed[0].id}`, { auto_add: true })).status).toBe(200);
+  };
+  it.each<[string, (r: Rent) => Promise<void>]>([
+    ['pannello aperto sul pagamento del 31 gennaio, data proposta e non toccata', async (r) => {
+      r.at('2027-02-10');
+      await r.pay('2027-01-31');
+      await r.confirm({ next_date: nextDate('2027-01-31', 'month', 1), day: 31, auto_add: true, account_id: null });
+    }],
+    ['pannello salvato di nuovo a febbraio senza toccare la data', async (r) => {
+      r.at('2027-01-20');
+      await r.confirm({ next_date: '2027-01-31', auto_add: true, account_id: null });
+      r.at('2027-01-31');
+      await r.cron();
+      r.at('2027-02-10');
+      const item = (await r.g.get(`/recurring/of/${encodeURIComponent(RENT)}?today=2027-02-10`)).json.item;
+      expect(item.next_date).toBe('2027-02-28');
+      expect((await r.g.put(`/recurring/${item.id}`, { period: 'month', every: 1, next_date: item.next_date, day: item.day ?? undefined, auto_add: true, account_id: null })).status).toBe(200);
+    }],
+    ['proposta dopo 30 novembre, 31 dicembre e 31 gennaio', async (r) => {
+      r.at('2027-02-10');
+      for (const d of ['2026-11-30', '2026-12-31', '2027-01-31']) await r.pay(d);
+      await accept(r, { next_date: '2027-02-28', day: 31 });
+    }],
+    ['proposta dopo 31 dicembre, 31 gennaio e 28 febbraio', async (r) => {
+      r.at('2027-03-01');
+      for (const d of ['2026-12-31', '2027-01-31', '2027-02-28']) await r.pay(d);
+      // Controllo: un addebito in ritardo (28, 31, 28) non fa una serie «del 31»: resta il giorno dell'ultimo pagamento.
+      for (const d of ['2026-12-28', '2027-01-31', '2027-02-28']) await r.pay(d, 'Palestra B1', 40);
+      const gym = (await r.page()).suggestions.find((x: any) => x.merchant === 'Palestra B1');
+      expect([gym.next_date, gym.day]).toEqual(['2027-03-28', undefined]);
+      await accept(r, { next_date: '2027-03-31' });
+    }],
+    ['«Automatico» confermato senza data, dopo un pagamento del 31 gennaio', async (r) => {
+      r.at('2027-02-10');
+      await r.pay('2027-01-31');
+      await r.confirm({ auto_add: true });
+      // Il giorno è quello del pagamento vero, già prima che il cron lo salvi: la pagina e il pannello dicono lo stesso.
+      expect((await r.page()).confirmed[0]).toMatchObject({ next_date: '2027-02-28', day: 31 });
+    }],
+  ])('B1 abbonamento del 31, %s: 28 febbraio, 31 marzo, 30 aprile, 31 maggio', async (_n, start) => {
+    const { vi } = await import('vitest');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      let now = '';
+      const at = (day: string) => { now = day; vi.setSystemTime(new Date(`${day}T04:00:00Z`)); }; // mezzogiorno a Bali
+      at('2027-01-01');
+      const g = await guest();
+      const r: Rent = {
+        g, at,
+        pay: async (day, merchant = RENT, amount = 500) => { expect((await g.post('/transactions', { amount, currency: 'EUR', merchant, occurred_at: `${day} 09:00:00` })).status).toBe(201); },
+        confirm: async (extra) => { expect((await g.post('/recurring', { merchant: RENT, period: 'month', every: 1, amount_eur: -500_000, amount: -500_000, currency: 'EUR', ...extra, status: 'confirmed' })).status).toBe(200); },
+        cron: () => runRecurring(env(g.db)),
+        page: async () => (await g.get(`/recurring?today=${now}`)).json,
+      };
+      await start(r);
+      if (now < '2027-02-28') { at('2027-02-28'); await r.cron(); }
+      at('2027-03-01');
+      expect((await r.page()).confirmed[0].next_date).toBe('2027-03-31');
+      for (const day of ['2027-03-31', '2027-04-30']) { at(day); await r.cron(); }
+      const paid = await g.db.prepare("SELECT substr(occurred_at, 1, 10) AS day FROM transactions WHERE merchant = ? AND deleted_at IS NULL AND occurred_at >= '2027-02' ORDER BY occurred_at").bind(RENT).all<{ day: string }>();
+      expect(paid.results.map((x) => x.day)).toEqual(['2027-02-28', '2027-03-31', '2027-04-30']);
+      at('2027-05-01');
+      expect((await r.page()).confirmed[0].next_date).toBe('2027-05-31');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  // Il giorno mandato dall'app è un valore del browser: un altro tipo è 400; vale solo se la data è proprio quel giorno
+  // accorciato dal mese, altrimenti decide la data (scelta a mano).
+  it('B1 il giorno mandato con la data: solo un intero da 1 a 31, e una data che non gli corrisponde decide lei', async () => {
+    const g = await guest();
+    const add = (day: unknown) => g.post('/recurring', { merchant: 'Affitto', period: 'month', every: 1, amount_eur: -500_000, status: 'confirmed', next_date: '2027-02-28', day });
+    for (const day of ['31', 31.5, 0, 32, true, [31]]) expect([day, (await add(day)).status]).toEqual([day, 400]);
+    expect(await g.db.prepare('SELECT COUNT(*) AS n FROM recurring').first()).toEqual({ n: 0 });
+    expect((await add(30)).status).toBe(200);
+    const saved = () => g.db.prepare('SELECT id, last_date, day FROM recurring').first<{ id: string; last_date: string; day: number }>();
+    expect(await saved()).toMatchObject({ last_date: '2027-02-28', day: 30 });
+    const id = (await saved())!.id;
+    expect((await g.put(`/recurring/${id}`, { next_date: '2027-04-30', day: '31' })).status).toBe(400);
+    for (const [next_date, day, want] of [['2027-04-30', 31, 31], ['2027-04-30', 29, 30], ['2027-03-15', 31, 15], ['2028-02-29', 30, 30], ['2027-03-31', undefined, 31]] as const) {
+      expect((await g.put(`/recurring/${id}`, { next_date, day })).status).toBe(200);
+      expect(await saved()).toMatchObject({ last_date: next_date, day: want });
+    }
   });
 });

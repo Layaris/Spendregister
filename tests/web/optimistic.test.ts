@@ -338,3 +338,47 @@ describe('coda delle spese e notifiche: audit Fable medio del 9 dic', () => {
     expect(paths).toContain('POST /push/subscribe');
   });
 });
+
+describe('coda delle spese: debug del 10 dic', () => {
+  it('A1 · la spesa in coda di un altro account non entra nell’elenco né nel saldo di chi è entrato dopo', async () => {
+    const s = await start();
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    // Scritte prima sullo stesso telefono: una da un altro account (sessione scaduta), una senza proprietario (versioni di prima).
+    const item = (id: string, merchant: string, owner?: string) => ({ client_id: id, at: '2026-12-08T02:00:00Z', owner,
+      json: { type: 'expense', amount: 50, currency: 'EUR', merchant, occurred_at: '2026-12-08T10:00:00+08:00', account_id: 'acc_1' } });
+    localStorage.setItem('ledgy-outbox', JSON.stringify([item('cb1', 'Spesa di B', 'usr_b'), item('ca0', 'Senza proprietario')]));
+    s.lc.localChanged();
+    expect(ob.outboxState().others.map((p) => p.client_id)).toEqual(['cb1']);
+    expect(s.list().map((t) => t.merchant)).not.toContain('Spesa di B');
+    // Quella senza proprietario è dell'account attivo, come per l'invio: si vede e conta.
+    expect(s.row('attesa-ca0')).toMatchObject({ merchant: 'Senza proprietario' });
+    expect(s.balance()).toBe(1_000_000 - 45_000 - 50_000);
+  });
+
+  it.each([
+    ['dalla coda (flushOutbox)', async (ob: any, item: any) => { await ob.enqueue(item); return { done: ob.flushOutbox() }; }],
+    ['da Aggiungi (saveNow)', async (ob: any, item: any) => { await ob.saveNow(item); return { done: ob.whenSent(item.client_id) }; }],
+  ])('A2 · eliminata da un’altra scheda mentre parte %s: resta l’eliminazione in sospeso e poi parte la DELETE', async (_name, send) => {
+    await start();
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    answer = (_p, method, body) => (method === 'POST' ? { status: 201, body: { id: `tx_${body.client_id}` } } : { status: 200, body: { ok: true } });
+    hold = { release() {} };
+    const { done } = await send(ob, { client_id: 'c-due', at: '2026-12-08T02:00:00Z', owner: 'usr_a', json: { type: 'expense', amount: 7, currency: 'EUR', merchant: 'Gelato', occurred_at: '2026-12-08T10:00:00+08:00' } });
+    await tick();
+    expect(ob.isSending('c-due')).toBe(true);
+    // L'altra scheda (stessa coda, la sua DELETE non è arrivata): la voce è segnata come eliminata mentre il POST è in viaggio.
+    await ob.markDropped('c-due');
+    const h = hold;
+    hold = null;
+    h.release();
+    await done;
+    await tick();
+    expect(ob.outboxState().dropping.map((p) => p.client_id)).toEqual(['c-due']);
+    paths.length = 0;
+    await ob.flushOutbox();
+    expect(paths.filter((p) => !p.includes('/sync'))).toEqual(['DELETE /transactions/attesa-c-due']);
+    expect(ob.pending()).toEqual([]);
+  });
+});

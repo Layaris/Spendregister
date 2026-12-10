@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { appLabel, cardEnding, guessAppFromTitle, sourceKey, titleKey } from '../shared/apps';
-import { bankReference, isLikelyDuplicate, sha256Hex } from '../shared/dedupe';
+import { bankReference, isLikelyDuplicate, sameShopName, sha256Hex } from '../shared/dedupe';
 import { foldSearch } from '../shared/text';
 import { formatMoney, isCurrencyCode, roundMilli, toMilli } from '../shared/money';
 import { canonicalMerchant } from './merchants';
@@ -10,6 +10,7 @@ import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
 import { cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
 import { hasZoneOffset, normalizePostedAt } from '../shared/time';
+import { RULE_REVIEW } from '../shared/review';
 import { bad, body, getTimeZone, HttpError, intBetween, isoInDays, placeholders, newId, notFound, nowIso, optText, randomToken, text, uid, type AppEnv, type Env } from './lib';
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource, renameCardStatements } from './cards';
@@ -173,10 +174,13 @@ async function bankVariant(db: D1Database, userId: string, seen: { transaction_i
   // Stesso importo ma un altro negozio: due banche che riusano lo stesso numero per due acquisti (audit del 10 dic, D04:
   // 35 € in cartoleria e 35 € in farmacia diventavano uno). La stessa ricevuta inoltrata da due telefoni ha lo stesso
   // testo e lo stesso negozio (casi 212, 223); senza negozio letto non si può dire, e resta una.
+  // Lo stesso negozio non è per forza scritto uguale: la notifica e l'SMS della stessa ricevuta dicono «WARUNG MADE» e
+  // «WARUNG MADE UBUD», o lo scrivono con e senza trattini, e il confronto esatto ne faceva due movimenti. Sono due
+  // pagamenti solo se i nomi sono davvero diversi (`sameShopName`, come per i doppioni).
   const shop = (m: string | null) => (m ? foldSearch(m).replace(/\s+/g, ' ').trim() : '');
   const a = shop(before.merchant);
   const b = shop(plain.merchant);
-  return a && b && a !== b ? `${key}|${b}` : null;
+  return a && b && !sameShopName(a, b) ? `${key}|${b}` : null;
 }
 
 /** Toglie una notifica già elaborata (movimenti, notifica ricevuta e prenotazione) per rifarla da capo al reinvio. */
@@ -332,7 +336,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   if (!conv) reasons.push(FX_MISSING);
   if (!category && !rules.ask) reasons.push(isQrMerchant(finalMerchant) ? 'Pagato a un QR: scegli la categoria (la prossima volta allo stesso QR va da sola)' : NO_CATEGORY);
   if (parsed.confidence === 'low') reasons.push('Lettura incerta');
-  if (rules.review) reasons.push('Da controllare per regola');
+  if (rules.review) reasons.push(RULE_REVIEW);
   const status = reasons.length ? 'review' : 'confirmed';
 
   // Prelievo al bancomat (o cambio valuta): i soldi passano dal conto principale ai contanti della valuta prelevata.
@@ -350,7 +354,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
     // che manca il nome del negozio, che a un prelievo non serve.
     const legReasons = [
       wanted && !learned ? ARCHIVED_TARGET : null, twin ? DUPLICATE : null, from ? null : PICK_SOURCE,
-      parsed.ambiguous ? AMBIGUOUS : null, conv ? null : FX_MISSING, rules.review ? 'Da controllare per regola' : null,
+      parsed.ambiguous ? AMBIGUOUS : null, conv ? null : FX_MISSING, rules.review ? RULE_REVIEW : null,
     ].filter(Boolean) as string[];
     const group = newId('trf');
     const abs = Math.abs(amount);
