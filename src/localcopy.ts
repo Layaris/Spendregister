@@ -99,7 +99,11 @@ export function rememberHomeAppearance(session: number, patch: HomeAppearance) {
 // ---- Spese aggiunte senza rete: compaiono subito nella copia, finché il server non le registra ----
 function provisional(): Row[] {
   if (!db) return [];
-  return provisionalRows(pending(), db.extras.rates, db.tables.transactions.values());
+  // Solo le spese dell'account di questa copia: la coda del telefono tiene anche quelle di un altro account (sessione
+  // scaduta, poi è entrato un altro) e finivano nell'elenco e nel saldo di chi non le aveva scritte. Quelle senza
+  // proprietario (versioni precedenti) sono dell'account attivo, come in flushOutbox.
+  const me = db.extras.user_id;
+  return provisionalRows(pending().filter((p) => !p.owner || p.owner === me), db.extras.rates, db.tables.transactions.values());
 }
 // ---- Modifiche mostrate subito (src/optimistic.ts) ----
 // Un ritocco sta sopra la copia finché il server non ha risposto e una sincronizzazione partita dopo la risposta ha
