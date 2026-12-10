@@ -327,6 +327,8 @@ function GroupSheet({ v, id, onClose }: { v: IncomeView; id: GroupId | 'none' | 
   const cats: CatAmount[] = id === 'none' ? s.unmapped.cats : id === 'out' ? s.out.cats : l!.cats;
   const a = l?.alloc;
   const alloc = id === 'save' || id === 'inv';
+  // Le spese fatte dentro un conto di destinazione (acquisti nel broker) non contano: l'elenco le lascia fuori (D09).
+  const destinations = Object.keys(v.plan.accounts).join(' ');
   const catLabel = (c: string | null) => {
     if (!c) return 'Senza categoria';
     const p = store.parentOf(c);
@@ -343,7 +345,7 @@ function GroupSheet({ v, id, onClose }: { v: IncomeView; id: GroupId | 'none' | 
         {cats.length > 0 && <span className="label">{alloc ? 'Spese nelle categorie scelte' : 'Categorie'}</span>}
         <div className="stack" style={{ gap: 0 }}>
           {cats.map((c) => (
-            <a key={c.category_id ?? '-'} href={`#${catLink(c.category_id, s.from, s.to, 'expense', true)}`} className="row between" style={{ color: 'inherit', textDecoration: 'none', fontSize: 15, padding: '8px 0', borderBottom: '1px solid var(--line)' }}>
+            <a key={c.category_id ?? '-'} href={`#${catLink(c.category_id, s.from, s.to, 'expense', true)}${alloc && destinations ? `&notacc=${encodeURIComponent(destinations)}` : ''}`} className="row between" style={{ color: 'inherit', textDecoration: 'none', fontSize: 15, padding: '8px 0', borderBottom: '1px solid var(--line)' }}>
               <span>{catLabel(c.category_id)} <span className="muted">· {c.count}</span></span>
               <span className="row" style={{ gap: 4 }}><b className="num money">{eur(c.amount)}</b><span className="lrow-chev"><Icon name="next" size={14} /></span></span>
             </a>

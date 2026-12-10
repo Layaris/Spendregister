@@ -1263,6 +1263,9 @@ describe('ripartizione del reddito (9 dic 2026)', async () => {
     expect(s.income_missing).toBe(1);
     expect(line(s, 'ess').missing).toBe(1);
     expect(s.income).toBe(4000 * E);
+    // Anche nella categoria degli investimenti (audit del 10 dic: D10, l'intestazione diceva zero).
+    const inv = run('2026-11-01', '2026-12-01', '2026-12-09', [...nov, row('2026-11', 'cat_invest~u', 0, 'expense', { missing: 1, review: 1 })]).total;
+    expect([inv.missing, inv.review, line(inv, 'inv').missing]).toEqual([1, 1, 1]);
   });
 
   it('mese in corso: fino a oggi compreso, parziale e aperto; niente date dopo oggi', () => {

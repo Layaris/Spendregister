@@ -138,6 +138,9 @@ describe('audit Opus medio dell’8 dic (sera)', () => {
     await g.post('/transactions', { amount: 500, currency: 'EUR', merchant: 'Bar', occurred_at: '2026-08-10 09:00' });
     const view = async (m: string) => (await g.get(`/budgets?month=${m}&today=2026-09-10`)).json.total;
     expect((await g.put('/budgets', { category_id: '*', amount: 4_000_000, rollover_from: '2026-06' })).status).toBe(200);
+    // Maggio è prima dell'inizio del riporto: tetto semplice di 4.000 € (audit del 10 dic, D21: prendeva l'importo nuovo).
+    const may = await view('2026-05');
+    expect(may).toMatchObject({ amount: 4_000_000, rollover: null });
     const june = await view('2026-06');
     const july = await view('2026-07');
     expect(july).toMatchObject({ amount: 7_000_000, rollover: { base: 4_000_000, from: '2026-06' } });
@@ -151,7 +154,7 @@ describe('audit Opus medio dell’8 dic (sera)', () => {
     expect(aug2).toMatchObject({ amount: 9_000_000, rollover: { base: 2_000_000, carried: 7_000_000 } });
     // Settembre: «Azzera il riporto». Giugno, luglio e agosto restano come erano.
     expect((await g.put('/budgets', { category_id: '*', amount: 2_000_000, rollover_from: '2026-09', rollover_carry: 0 })).status).toBe(200);
-    expect([await view('2026-06'), await view('2026-07'), await view('2026-08')]).toEqual([june, july, aug2]);
+    expect([await view('2026-05'), await view('2026-06'), await view('2026-07'), await view('2026-08')]).toEqual([may, june, july, aug2]);
     expect(await view('2026-09')).toMatchObject({ amount: 2_000_000, rollover: { carried: 0, from: '2026-09' } });
     // «Ricalcola dall'inizio» da un mese prima rifà i mesi da lì (i tratti prima restano); un importo semplice toglie riporto e tratti.
     expect((await g.put('/budgets', { category_id: '*', amount: 3_000_000, rollover_from: '2026-07' })).status).toBe(200);

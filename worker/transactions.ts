@@ -394,6 +394,9 @@ transactionsApi.get('/', async (c) => {
   if (q.to) { where.push('t.occurred_at < ?'); args.push(q.to); }
   if (q.status) { where.push('t.status = ?'); args.push(q.status); }
   if (q.account) { where.push('t.account_id = ?'); args.push(q.account); }
+  // Conti esclusi (separati da spazi): dalla Ripartizione del reddito, le spese fatte dentro un conto di destinazione non
+  // contano (audit del 10 dic: D09).
+  if (q.notacc) { where.push("(t.account_id IS NULL OR instr(' ' || ? || ' ', ' ' || t.account_id || ' ') = 0)"); args.push(q.notacc); }
   // «-» = senza categoria (caso 19: prima la scelta toglieva il filtro).
   if (q.category === '-') where.push('t.category_id IS NULL');
   else if (q.category && q.exact === '1') { where.push('t.category_id = ?'); args.push(q.category); }

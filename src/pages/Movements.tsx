@@ -12,7 +12,9 @@ import { addDays, displayCurrency, eur, formatDayShort, formatMoney, formatWhen,
 const PAGE = 60;
 
 /** Filtri dei movimenti: tutti facoltativi. Importi scritti nella valuta di visualizzazione. */
-export interface Filters { exact?: string; type?: string; from?: string; to?: string; category?: string; account?: string; card?: string; label?: string; min?: string; max?: string; trip?: string; currency?: string;
+export interface Filters { exact?: string;
+  /** Conti esclusi, separati da spazi (dalla Ripartizione del reddito: le spese fatte dentro un conto di destinazione). */
+  notacc?: string; type?: string; from?: string; to?: string; category?: string; account?: string; card?: string; label?: string; min?: string; max?: string; trip?: string; currency?: string;
   /** Paese dove eri (da Statistiche › Paesi): vale solo con un periodo, per non ricalcolare tutto lo storico. */
   country?: string }
 interface Summary { count: number; spent: number; income: number; missing_fx?: number }
@@ -30,7 +32,8 @@ function hashFilters(): Filters {
   // Dalla Ripartizione del reddito anche i giroconti del periodo (#/movimenti?type=transfer&from=…&to=…).
   const type = ['expense', 'income', 'transfer'].includes(q.get('type') ?? '') ? q.get('type')! : undefined;
   const exact = q.get('exact') === '1' ? '1' : undefined;
-  return Object.fromEntries(Object.entries({ from: day('from'), to: day('to'), type, exact }).filter(([, v]) => v)) as Filters;
+  const notacc = q.get('notacc')?.trim() || undefined;
+  return Object.fromEntries(Object.entries({ from: day('from'), to: day('to'), type, exact, notacc }).filter(([, v]) => v)) as Filters;
 }
 
 function readSaved(): Filters {
@@ -55,7 +58,7 @@ function movementQuery(search: string, filters: Filters) {
   // Netto, totali e filtro per importo nella valuta in cui si vedono le righe (caso 35).
   if (displayCurrency() !== 'EUR') { params.set('dcur', displayCurrency()); params.set('today', localDay()); }
   if (search) params.set('q', search);
-  for (const key of ['type', 'from', 'category', 'exact', 'account', 'card', 'label', 'trip', 'currency'] as const) {
+  for (const key of ['type', 'from', 'category', 'exact', 'account', 'notacc', 'card', 'label', 'trip', 'currency'] as const) {
     if (filters[key]) params.set(key, filters[key]!);
   }
   if (filters.country && filters.from) params.set('country', filters.country);
@@ -166,6 +169,7 @@ export function Movements({ category }: { category?: string }) {
   if (filters.from || filters.to) chips.push(['period', periodChip(filters.from, filters.to)]);
   if (filters.category) chips.push(['category', filters.category === '-' ? 'Senza categoria' : store.catName(filters.category)]);
   if (filters.account) chips.push(['account', store.accounts.find((a) => a.id === filters.account)?.name ?? 'Conto']);
+  if (filters.notacc) chips.push(['notacc', 'Non dai conti messi via']);
   if (filters.card) chips.push(['card', filters.card === '-' ? 'Senza carta' : filters.card]);
   if (filters.label) chips.push(['label', store.labels.find((l) => l.id === filters.label)?.name ?? 'Etichetta']);
   if (filters.min || filters.max) chips.push(['amount', `${filters.min || '0'} – ${filters.max || '…'} ${displayCurrency()}`]);

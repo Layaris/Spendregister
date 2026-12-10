@@ -87,10 +87,15 @@ export function nextPastSegments(prev: BudgetRow | null | undefined, from: strin
   return past.length ? JSON.stringify(past) : null;
 }
 
-/** La riga del totale che vale per `month`: prima dell'inizio del riporto, il tratto passato in cui cade il mese. */
+/**
+ * La riga del totale che vale per `month`: prima dell'inizio del riporto, il tratto passato in cui cade il mese; prima
+ * del primo tratto, l'importo di quel tratto senza riporto, come prima di «Solo da questo mese» (audit del 10 dic, D21:
+ * prendeva l'importo nuovo).
+ */
 export function totalRowFor(month: string, row: BudgetRow): BudgetRow {
   if (row.percent != null || !isMonth(row.rollover_from) || month >= row.rollover_from) return row;
-  const seg = pastSegments(row.rollover_past).filter((s) => s.from <= month).pop();
+  const segs = pastSegments(row.rollover_past);
+  const seg = segs.filter((s) => s.from <= month).pop() ?? segs[0];
   return seg ? { ...row, amount: seg.amount, rollover_from: seg.from, rollover_carry: seg.carry } : row;
 }
 /** Somme di `amount_eur` delle spese di una categoria (negative = uscite): `m` nel mese, `y` da gennaio a fine mese, `b` dall'inizio del riporto al mese prima; `mm`/`bm` = spese senza cambio. */

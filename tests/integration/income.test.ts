@@ -84,6 +84,31 @@ describe('ripartizione del reddito (9 dic 2026)', () => {
       expect(v.total.groups.find((g: any) => g.id === 'save').amount).toBe(34_000);
     }
   });
+  it('D09 · l’elenco di una categoria messa via lascia fuori gli acquisti dentro i conti scelti (audit del 10 dic)', async () => {
+    const { c, o, broker } = await fixture();
+    await tx(c, { amount: 200, category_id: o.cat_invest, occurred_at: '2026-01-15 10:00:00', account_id: broker, merchant: 'ETF nel broker' });
+    const v = await same(c, '/stats/income?from=2026-01-01&to=2026-02-01&today=2026-12-09');
+    const cat = v.total.groups.find((g: any) => g.id === 'inv').cats.find((x: any) => x.category_id === o.cat_invest);
+    const not = encodeURIComponent(Object.keys(v.plan.accounts).join(' '));
+    const list = await same(c, `/transactions?category=${encodeURIComponent(o.cat_invest)}&exact=1&type=expense&from=2026-01-01&to=2026-02-01&sum=1&notacc=${not}`);
+    expect([list.summary.count, list.summary.spent]).toEqual([cat.count, cat.amount]);
+  });
+  it.each(['replace', 'merge'])('D07 · il piano dell’ospite resta entrando in un account senza piano con «%s» (audit del 10 dic)', async (choice) => {
+    const email = `d07-${choice}-${Date.now()}@example.com`;
+    expect((await (await guest()).post('/api/register', { email, password: 'password-prova-1', choice: 'fresh' })).status).toBe(201);
+    const g = await guest();
+    const main = (await g.get('/api/bootstrap')).json.accounts[0].id as string;
+    const spare = (await g.post('/api/accounts', { name: 'Conto riserva', currency: 'EUR' })).json.id as string;
+    expect((await g.post('/api/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 })).status).toBe(200);
+    const rows = [leg('d7a', main, -71, '2026-11-05 09:00:00', 'd7x'), leg('d7b', spare, 71, '2026-11-05 09:00:00', 'd7x')];
+    expect((await g.post('/api/backup/import/chunk', { mode: 'merge', table: 'transactions', rows, maps: {} })).status).toBe(200);
+    expect((await g.put('/api/settings', { income_plan: { pct: DEFAULT, accounts: { [spare]: 'save' } } })).status).toBe(200);
+    const path = '/api/stats/income?from=2026-11-01&to=2026-12-01&today=2026-12-09';
+    expect((await g.get(path)).json.total.saved).toBe(71_000);
+    expect((await g.post('/api/login', { email, password: 'password-prova-1', choice })).status).toBe(200);
+    const v = (await g.get(path)).json;
+    expect([v.saved_plan, v.total.saved]).toEqual([true, 71_000]);
+  });
   it('il piano si salva, torna dopo la rilettura e dal backup; Budget e Statistiche non cambiano', async () => {
     const { c, o, save } = await fixture();
     const path = '/stats/income?from=2026-01-01&to=2026-02-01&today=2026-12-09';

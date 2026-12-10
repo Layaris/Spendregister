@@ -152,12 +152,16 @@ describe('entrare in un account con i dati di questo dispositivo', () => {
     expect((await login(g)).status).toBe(200);
     expect(await count(g)).toBe(1);
   });
-  it('un ospite con dati deve scegliere, e senza scelta non entra', async () => {
-    const g = await newGuest('10.21.1.2');
-    await g.post('/api/transactions', { amount: 1, currency: 'EUR', merchant: 'x' });
+  it.each([
+    ['un movimento', '10.21.1.2', (g: Client) => g.post('/api/transactions', { amount: 1, currency: 'EUR', merchant: 'x' }), { transactions: 1, devices: 0 }],
+    // Audit del 10 dic, D22: un lettore per banca salvato senza telefono spariva entrando.
+    ['un lettore per banca', '10.21.1.9', (g: Client) => g.post('/api/capture/parsers', { name: 'Banca Ospite', app: 'Banca Ospite', pattern: 'Rp(?<amount>[\\d.]+)' }), { transactions: 0, other: 1 }],
+  ] as Array<[string, string, (g: Client) => Promise<unknown>, object]>)('un ospite con %s deve scegliere, e senza scelta non entra', async (_n, ip, make, local) => {
+    const g = await newGuest(ip);
+    await make(g);
     const r = await login(g);
     expect(r.status).toBe(409);
-    expect(r.json).toMatchObject({ choice: 'login', local: { transactions: 1, devices: 0 } });
+    expect(r.json).toMatchObject({ choice: 'login', local });
     expect((await g.get('/api/me')).json.guest).toBe(true);
     expect((await login(g, 'boh')).status).toBe(409);
   });

@@ -296,11 +296,13 @@ export class LocalDb {
     // Filtri validi decisi una volta, non per ogni movimento.
     const currency = q.currency && isCurrencyCode(q.currency) ? q.currency : null;
     const type = q.type && ['expense', 'income', 'transfer'].includes(q.type) ? q.type : null;
+    const notAcc = q.notacc ? new Set(q.notacc.split(' ').filter(Boolean)) : null;
     const rows = (q.from ? this.period(q.from, q.to || null) : this.rows('transactions')).filter((t) => {
       if (t.deleted_at != null) return false;
       if (q.to && !(t.occurred_at < q.to)) return false;
       if (q.status && t.status !== q.status) return false;
       if (q.account && t.account_id !== q.account) return false;
+      if (notAcc && t.account_id != null && notAcc.has(t.account_id)) return false;
       if (q.category === '-' && t.category_id != null) return false;
       if (cats && !cats.has(t.category_id)) return false;
       if (q.merchant && t.merchant !== q.merchant) return false;

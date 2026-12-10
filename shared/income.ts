@@ -365,6 +365,8 @@ export function computeIncome(args: { from: string; to: string; today: string; p
         const l = lines.get(g)!;
         l.count += r.count; l.missing += r.missing; l.review += r.review;
         addCat(g, cat, spent, r.count);
+        // Anche qui una voce senza cambio o da rivedere rende provvisori i numeri della pagina (audit del 10 dic: D10).
+        missing += r.missing; review += r.review;
         continue;
       }
       // Una spesa pagata da un conto di risparmio o investimento esce da quanto messo via (e conta come sempre).

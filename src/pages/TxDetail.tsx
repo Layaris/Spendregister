@@ -92,10 +92,11 @@ export function TxDetail({ id }: { id: string }) {
     store.toast(`${r.changed} ${r.changed === 1 ? 'spesa spostata' : 'spese spostate'} in ${store.catName(suggest.category)}`);
   };
   /** Campo di testo che si salva quando lo lasci, solo se è cambiato. */
-  const onBlur = (key: 'merchant' | 'note', current: string | null) => () => {
+  const onBlur = (key: 'merchant' | 'note' | 'card', current: string | null) => () => {
     const v = form[key].trim();
     // Una modifica fatta senza rete e non ancora partita: si confronta con quella. Tornare al testo del server la
-    // toglie dalla coda (caso 350: ripristinata «Nota originale», alla riconnessione partiva il testo temporaneo).
+    // toglie dalla coda (caso 350: ripristinata «Nota originale», alla riconnessione partiva il testo temporaneo; la
+    // carta seguiva un altro percorso fino all'audit del 10 dic, D11).
     const queued = editFor(t.id);
     if (queued && key in queued) {
       dirty.current.delete(key);
@@ -149,9 +150,6 @@ export function TxDetail({ id }: { id: string }) {
   // Conto archiviato: si mostra il suo nome, non «Nessuno» (caso 124).
   const offAcc = !acc && t.account_id ? store.archived_accounts?.find((x) => x.id === t.account_id) : undefined;
   const cat = store.cat(t.category_id);
-  const blurSave = (field: 'card', value: string, current: string | null) => {
-    if (value.trim() !== (current ?? '')) save({ [field]: value.trim() || null }, 'Salvato');
-  };
 
   return (
     <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
@@ -280,7 +278,7 @@ export function TxDetail({ id }: { id: string }) {
           <span className="lrow-ic"><Icon name="card" size={18} /></span>
           <span className="lrow-label">Carta o banca</span>
           <input className="lrow-input" list="known-cards" placeholder={t.source === 'capture' ? 'Es. Revolut' : 'Facoltativa'} value={form.card}
-            onChange={(e) => edit('card', e.target.value)} onBlur={() => blurSave('card', form.card, t.card)} />
+            onChange={(e) => edit('card', e.target.value)} onBlur={onBlur('card', t.card)} />
         </label>
         {hasNature && (
           <div className="lrow" style={{ cursor: 'default', padding: '10px 12px' }}>

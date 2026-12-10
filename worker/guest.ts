@@ -16,6 +16,8 @@ const DATA = {
     `budgets WHERE user_id = ${u}`, `favorites WHERE user_id = ${u}`, `recurring WHERE user_id = ${u}`, `trips WHERE user_id = ${u}`,
     `labels WHERE user_id = ${u}`, `accounts WHERE user_id = ${u} AND (instr(id, '~') = 0 OR initial_balance <> 0)`,
     `categories WHERE user_id = ${u} AND instr(id, '~') = 0`, `rules WHERE user_id = ${u} AND instr(id, '~') = 0`,
+    // Un lettore per banca si può salvare prima di collegare un telefono (audit del 10 dic, D22).
+    `parsers WHERE user_id = ${u}`,
   ],
 };
 
@@ -85,6 +87,8 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     return runBatch(db, [
       ...deleteUserStatements(db, a, false),
       ...DATA_TABLES.slice().reverse().map(move), // prima conti e categorie, poi chi li usa
+      // Il piano del reddito parla di conti e categorie: con quelli dell'ospite va il suo (audit del 10 dic: D07).
+      db.prepare('UPDATE users SET income_plan = (SELECT income_plan FROM users WHERE id = ?1) WHERE id = ?2 AND income_plan IS NOT (SELECT income_plan FROM users WHERE id = ?1)').bind(g, a),
       aiCopy(db, g, a),
       push,
       ...deleteUserStatements(db, g),
@@ -92,7 +96,7 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   }
 
   const all = <T>(sql: string, id: string) => db.prepare(sql).bind(id).all<T>().then((r) => r.results);
-  const [gCats, aCats, gAcc, aAcc, gLab, aLab, gRules, aRules] = await Promise.all([
+  const [gCats, aCats, gAcc, aAcc, gLab, aLab, gRules, aRules, plans] = await Promise.all([
     all<Cat>('SELECT id, name, parent_id, kind FROM categories WHERE user_id = ? ORDER BY parent_id IS NOT NULL', g),
     all<Cat>('SELECT id, name, parent_id, kind FROM categories WHERE user_id = ?', a),
     all<Named>('SELECT id, name, currency, archived FROM accounts WHERE user_id = ?', g),
@@ -101,6 +105,7 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     all<Named>('SELECT id, name FROM labels WHERE user_id = ?', a),
     all<RuleRow>('SELECT id, definition FROM rules WHERE user_id = ?', g),
     all<RuleRow>('SELECT id, definition FROM rules WHERE user_id = ?', a),
+    db.prepare('SELECT id, income_plan FROM users WHERE id IN (?, ?)').bind(g, a).all<{ id: string; income_plan: string | null }>().then((r) => r.results),
   ]);
   const norm = (s: string) => s.trim().toLowerCase();
   const stmts: D1PreparedStatement[] = [];
@@ -170,6 +175,12 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
       .bind(`"${from}"`, `"${to}"`, g, `"${from}"`));
   }
   for (const [from, to] of accMap) stmts.push(db.prepare('UPDATE transactions SET account_id = ? WHERE user_id = ? AND account_id = ?').bind(to, g, from));
+  // Piano del reddito: se l'account non ne ha uno vale quello dell'ospite, con conti e categorie tradotti (D07). Con due
+  // piani resta quello dell'account.
+  const guestPlan = plans.find((p) => p.id === g)?.income_plan;
+  if (guestPlan && !plans.find((p) => p.id === a)?.income_plan) {
+    stmts.push(db.prepare('UPDATE users SET income_plan = ? WHERE id = ? AND income_plan IS NULL').bind(translate(guestPlan), a));
+  }
   for (const [from, to] of ruleMap) {
     stmts.push(db.prepare('UPDATE transactions SET rule_ids = replace(rule_ids, ?, ?) WHERE user_id = ? AND instr(rule_ids, ?) > 0').bind(`"${from}"`, `"${to}"`, g, `"${from}"`));
   }

@@ -56,10 +56,14 @@ export async function checkAuditOffline(browser, base, storageState) {
     await typeAmount(['9', '3']);
     await onPost((r) => r.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"Server non raggiungibile"}' }));
     await page.getByRole('button', { name: 'Salva spesa', exact: true }).click();
+    // Prima la risposta 503 (la spesa è in attesa), poi il rifiuto. Un «online» arrivato mentre un altro invio è ancora in
+    // corso non manda niente fino al giro dei 30 secondi: si ripete finché la spesa non parte.
+    await page.locator('.conn', { hasText: 'in attesa' }).waitFor();
     await page.unroute(txRoute);
     await onPost((r) => r.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"Categoria non valida"}' }));
-    await flush();
-    await page.locator('.conn', { hasText: 'Non accettata' }).waitFor();
+    const refusedShown = page.locator('.conn', { hasText: 'Non accettata' });
+    for (let i = 0; i < 20 && !(await refusedShown.isVisible()); i++) { await flush(); await page.waitForTimeout(500); }
+    await refusedShown.waitFor();
     assert.equal((await queue()).length, 1, '02: la spesa rifiutata resta sul telefono');
     await page.unroute(txRoute);
     const [rejected] = await queue();
@@ -69,6 +73,30 @@ export async function checkAuditOffline(browser, base, storageState) {
     await settle(93);
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('ledgy-outbox') ?? '[]').length === 0, null, { timeout: 15000 });
     assert.equal(await count(93), 1, '02: corretta e registrata una volta sola');
+
+    // Caso 350 e audit del 10 dic (D11) · senza rete, carta e nota cambiate e rimesse come prima: alla riconnessione
+    // non parte il valore temporaneo (la carta seguiva un altro percorso e tornava «Carta B»).
+    const made = await (await context.request.post('/api/transactions', { data: { amount: 17, currency: 'EUR', merchant: 'Officina', note: 'Nota A' } })).json();
+    await context.request.put(`/api/transactions/${made.id}`, { data: { card: 'Carta A' } });
+    await page.goto(`${base}/#/m/${made.id}`);
+    const cardField = page.getByLabel('Carta o banca', { exact: true });
+    for (let i = 0; i < 40 && (await cardField.inputValue().catch(() => '')) !== 'Carta A'; i++) await page.waitForTimeout(250);
+    await page.route('**/api/**', (r) => r.abort('internetdisconnected'));
+    for (const [label, temp, orig] of [['Carta o banca', 'Carta B', 'Carta A'], ['Descrizione', 'Nota B', 'Nota A']]) {
+      const field = page.getByLabel(label, { exact: true });
+      assert.equal(await field.inputValue(), orig);
+      await field.fill(temp);
+      await field.press('Tab');
+      await page.waitForFunction((x) => (localStorage.getItem('ledgy-edits') ?? '').includes(x), temp);
+      await field.fill(orig);
+      await field.press('Tab');
+    }
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('ledgy-edits') ?? '[]').length === 0, null, { timeout: 5000 });
+    await page.unroute('**/api/**');
+    await flush();
+    await page.waitForTimeout(500);
+    const back = await (await context.request.get(`/api/transactions/${made.id}`)).json();
+    assert.deepEqual([back.card, back.note], ['Carta A', 'Nota A'], 'D11: carta e nota rimesse senza rete restano quelle di prima');
   } finally {
     await context.close();
   }
