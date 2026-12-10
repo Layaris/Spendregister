@@ -1040,6 +1040,37 @@ describe('lettura generica: audit Fable medio del 9 dic 2026', () => {
   });
 });
 
+describe('lettura generica: debug del 10 dic', () => {
+  const read = (t: string) => { const p = parseNotification({ app: 'x', title: '', text: t }, []); return p && [p.direction, p.amount, p.currency, p.merchant]; };
+  // Una riga per causa: i testi che si leggevano male e, accanto, quelli vicini che devono restare come sono.
+  it.each([
+    ['D1 accrediti delle banche indonesiane: entrate; carta di credito e punti no', [
+      ['Transaksi kredit Rp 1.000.000 dari BUDI SANTOSO', ['income', 1000000, 'IDR', 'BUDI SANTOSO']],
+      // Qui conta il verso: il nome resta quello ricavato dalla riga, come prima.
+      ['Mutasi Kredit Rp 500.000,00 ke rekening 1234', ['income', 500000, 'IDR', expect.any(String)]],
+      ['Penerimaan transfer Rp 500.000 dari PT ABC', ['income', 500000, 'IDR', 'PT ABC']],
+      ['Saldo Anda bertambah Rp 100.000', ['income', 100000, 'IDR', null]],
+      ['Transaksi Kartu Kredit BCA Rp 150.000 di ALFAMART berhasil', ['expense', 150000, 'IDR', 'ALFAMART']],
+      ['Pembayaran Rp 50.000 di WARUNG MADE berhasil. Poin kamu bertambah 10', ['expense', 50000, 'IDR', 'WARUNG MADE']],
+    ]],
+    ['D3 numero del conto senza «rekening»: il nome è dopo «a.n.» e finisce prima dell’importo', [
+      ['m-Transfer BERHASIL Ke 1234567890 a.n. KETUT Rp. 500.000,00', ['expense', 500000, 'IDR', 'KETUT']],
+      ['Transfer ke 1234-567-890 atas nama KETUT WIJAYA Rp 50.000 berhasil', ['expense', 50000, 'IDR', 'KETUT WIJAYA']],
+      ['Pembayaran ke 0812 3456 7890 Rp 50.000 berhasil', ['expense', 50000, 'IDR', null]],
+    ]],
+    ['D4 «is complete» non fa parte del nome; «Well Done» sì', [
+      ['Your transfer of 100 EUR to Mario Rossi is complete', ['expense', 100, 'EUR', 'Mario Rossi']],
+      ['Paid 12 USD at Well Done', ['expense', 12, 'USD', 'Well Done']],
+    ]],
+    ['D6 «给» staccato dall’importo', [
+      ['你已成功付款 ¥45.00 给 星巴克', ['expense', 45, 'CNY', '星巴克']],
+      ['微信支付 付款128.00元给星巴克', ['expense', 128, 'CNY', '星巴克']],
+    ]],
+  ] as Array<[string, Array<[string, unknown]>]>)('%s', (_n, rows) => {
+    expect(rows.map(([text]) => [text, read(text)])).toEqual(rows);
+  });
+});
+
 describe('copia sul telefono: stessi controlli del server (U19, U09)', () => {
   it.each([
     ['CAFFE ROMA', 'caffe roma', true],
@@ -1161,11 +1192,20 @@ describe('audit Fable medio del 9 dic 2026', () => {
   });
   // La data in fondo al nome si cercava con due letture degli spazi di fila: con migliaia di spazi nel testo (il file
   // della coda del comando, caso 188) una sola notifica teneva occupato il server per dieci secondi.
-  it('migliaia di spazi dopo il negozio non rallentano la lettura', async () => {
+  // Debug del 10 dic (D2): restava il nome letto una lettera per volta, con la parola che lo chiude cercata ogni volta
+  // oltre tutti gli spazi rimasti (un quarto di secondo con 3.900 spazi, tabulazioni o spazi non separabili). Il tempo
+  // deve crescere come il testo: 20.000 spazi, che prima chiedevano secondi, si leggono in un attimo.
+  it.each([
+    ['spazi e un punto', `Paid 5.00 USD at Negozio 7${' '.repeat(20_000)}.`, 'Negozio 7'],
+    ['spazi in mezzo al nome', `Pagamento di 10,00 EUR presso BAR${' '.repeat(20_000)}X`, 'BAR X'],
+    ['tabulazioni', `Paid €3 at X${'\t'.repeat(20_000)}Y`, 'X Y'],
+    ['spazi non separabili', `Bayar Rp 5.000 ke TOKO${'\u00A0'.repeat(20_000)}Z`, 'TOKO Z'],
+    ['spazi di più tipi prima di una parentesi', `Paid €3 at X${' \t\u00A0\u2009'.repeat(5_000)}Y(`, 'X Y'],
+  ])('migliaia di spazi dopo il negozio non rallentano la lettura (%s)', async (_n, text, merchant) => {
     const { parseNotification } = await import('../shared/notification');
     const t = performance.now();
-    expect(parseNotification({ text: `Paid 5.00 USD at Negozio 7${' '.repeat(6000)}.` }, [])?.merchant).toBe('Negozio 7');
-    expect(performance.now() - t).toBeLessThan(2000);
+    expect(parseNotification({ text }, [])?.merchant).toBe(merchant);
+    expect(performance.now() - t).toBeLessThan(1000);
   });
   it('F11 controllo: una bolletta pagata resta un pagamento', () => {
     expect(read('Pembayaran tagihan Rp 3.450.000 ke PLN berhasil')).toEqual(['expense', 3450000, 'IDR', 'PLN']);
