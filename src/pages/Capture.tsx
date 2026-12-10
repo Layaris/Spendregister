@@ -23,13 +23,15 @@ export function Capture() {
   // Il riepilogo delle ultime 24 ore si conta sul server: l'elenco qui sotto mostra solo le ultime 30 (caso 324). Si chiede
   // a ogni lettura dell'elenco, una volta sola e con l'inizio delle 24 ore ricalcolato: con l'inizio fissato all'apertura
   // la pagina lasciata aperta contava ancora le notifiche più vecchie (audit del 10 dic, D17), e la lettura legata anche
-  // ai cambi della copia partiva due volte uguale (P04).
+  // ai cambi della copia partiva due volte uguale (P04). `fresh`: l'indirizzo cambia a ogni lettura (l'ora al millisecondo)
+  // e la copia di ogni risposta restava in localStorage sotto una chiave mai più riletta (audit del 10 dic, secondo giro);
+  // se il server non risponde valgono i conteggi dell'elenco.
   const [summary, setSummary] = useState<{ total: number; created: number; review: number } | null>(null);
   useEffect(() => {
     if (!captures.data) return;
     let alive = true;
     const since = new Date(Date.now() - 86400_000).toISOString();
-    api<{ total: number; created: number; review: number }>(`/capture/summary?since=${encodeURIComponent(since)}`).then((d) => alive && setSummary(d)).catch(() => {});
+    api<{ total: number; created: number; review: number }>(`/capture/summary?since=${encodeURIComponent(since)}`, { fresh: true }).then((d) => alive && setSummary(d)).catch(() => {});
     return () => { alive = false; };
   }, [captures.data]);
   const [draft, setDraft] = useState<Draft | null>(null);

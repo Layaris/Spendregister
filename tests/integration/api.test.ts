@@ -1847,6 +1847,43 @@ describe('righe lette dal database (limite gratuito: 5 milioni al giorno per tut
     // Prima ogni categoria scorreva tutti i movimenti (di tutti gli account): 541.000 righe a ogni apertura.
     expect(await rows('/api/categories')).toBeLessThan(12_000);
   });
+  it('prima copia di un profilo nuovo: si leggono solo le righe dell’account (audit del 10 dic: P01)', async () => {
+    // Con l'archivio da 5.000 movimenti di un altro profilo nel database, un ospite appena creato leggeva tutti i
+    // movimenti e tutte le categorie degli altri per scoprire di non averne.
+    const g = await newGuest('10.70.0.9');
+    await g.get('/api/sync?since=0');
+    const empty = await g.get('/api/sync/full?table=transactions&after=0&limit=1000');
+    expect(empty.json).toEqual({ rows: [], next: null });
+    expect(empty.rows).toBeLessThan(20);
+    const cats = await g.get('/api/sync/full?table=categories&after=0&limit=1000');
+    expect(cats.json.rows.length).toBeGreaterThan(50);
+    expect(cats.rows).toBeLessThan(cats.json.rows.length + 20);
+    expect((await g.get('/api/sync/full?table=accounts&after=0&limit=1000')).rows).toBeLessThan(20);
+    // I movimenti si scorrono per data: a pagine piccole, con molte date uguali e una spesa arretrata, arrivano tutti
+    // una volta sola e la copia li tiene nell'ordine di inserimento, come prima.
+    const made: string[] = [];
+    const days = ['2026-03-05', '2026-03-05', '2026-03-05', '2026-03-05', '2026-03-05', '2026-01-02', '2026-03-05', '2026-03-05', '2026-02-10', '2026-03-05'];
+    for (const [i, day] of days.entries()) made.push((await g.post('/api/transactions', { amount: 1 + i, currency: 'EUR', merchant: `Negozio ${i}`, occurred_at: `${day}T10:00:00+08:00` })).json.id);
+    const got: any[] = [];
+    let read = 0;
+    for (let after: number | string = 0; ;) {
+      const p = await g.get(`/api/sync/full?table=transactions&after=${after}&limit=3`);
+      expect(p.status).toBe(200);
+      got.push(...p.json.rows);
+      read += p.rows;
+      if (p.json.next == null) break;
+      after = p.json.next;
+    }
+    expect(got.map((r) => r.id).sort()).toEqual([...made].sort());
+    expect(read).toBeLessThan(60);
+    // Una riga arrivata dopo con /sync (senza numero di riga) resta in fondo, dovunque sia nell'elenco.
+    const db = new LocalDb({ cursor: 1, extras: { user_id: 'x' } as any, tables: { transactions: [{ id: 'arrivata-dopo' }, ...got] } });
+    expect([...db.tables.transactions.keys()]).toEqual([...made, 'arrivata-dopo']);
+    expect([...db.tables.transactions.values()].every((r) => !('_r' in r))).toBe(true);
+    // Un numero semplice (app a metà scaricamento durante un aggiornamento) riparte da capo; altro è 400.
+    expect((await g.get('/api/sync/full?table=transactions&after=7&limit=3')).json.rows.map((r: any) => r.id)).toEqual(got.slice(0, 3).map((r) => r.id));
+    expect((await g.get('/api/sync/full?table=transactions&after=x.y&limit=3')).status).toBe(400);
+  });
   it('correggere il saldo di un conto con una sola valuta non scorre tutti i suoi movimenti', async () => {
     const account = (await c.get('/api/bootstrap')).json.accounts[0];
     // Stesso saldo di adesso: niente da scrivere, si misura solo la lettura (prima 10.000 righe).
@@ -1869,6 +1906,16 @@ describe('righe lette dal database (limite gratuito: 5 milioni al giorno per tut
     expect(gone.status).toBe(200);
     expect(gone.rows).toBeLessThan(30);
     expect(await count(g)).toBe(39);
+  });
+  it('una notifica nuova cerca la sua ricevuta con l’impronta, senza scorrere le notifiche già salvate (audit del 10 dic, secondo giro)', async () => {
+    const g = await newGuest('10.70.0.3');
+    const url = await newDevice(g);
+    const send = (i: number) => g.post(url, { title: 'Banca', text: `Pagati ${i + 3},00 EUR a Negozio Fila ${i}`, posted_at: `${today}T09:${String(i).padStart(2, '0')}:00+08:00`, v: '7' });
+    const first = await send(0);
+    for (let i = 1; i < 40; i++) expect((await send(i)).json.status).not.toBe('duplicate');
+    const last = await send(40);
+    expect([first.status, last.status]).toEqual([200, 200]);
+    expect(last.rows - first.rows).toBeLessThan(15); // prima una riga in più per ogni notifica già salvata
   });
   it('paesi: per sapere dove eri si leggono solo i giorni che servono (6 mesi prima e 2 settimane dopo)', async () => {
     const y = Number(today.slice(0, 4));

@@ -102,7 +102,9 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   const claim = !existingCaptureId && (ref || posted || bankRef);
   if (claim) {
     const take = (h: string) => db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?) RETURNING 1').bind(userId, h, received).all();
-    const seenOf = (h: string) => db.prepare('SELECT id, transaction_id, status, text FROM captures WHERE user_id = ? AND hash = ? ORDER BY received_at LIMIT 1').bind(userId, h)
+    // Indice forzato sull'impronta (audit del 10 dic, secondo giro): senza, il pianificatore sceglieva quello che dà
+    // l'ordine (`captures_user`) e scorreva tutte le notifiche dell'account a ogni notifica nuova.
+    const seenOf = (h: string) => db.prepare('SELECT id, transaction_id, status, text FROM captures INDEXED BY captures_hash WHERE user_id = ? AND hash = ? ORDER BY received_at LIMIT 1').bind(userId, h)
       .first<{ id: string; transaction_id: string | null; status: string; text: string | null }>();
     // La prenotazione e la notifica già ricevuta con la stessa impronta si leggono insieme: dopo l'unione di un ospite, un
     // ripristino o i 90 giorni della pulizia notturna la prenotazione non c'è più ma la ricevuta sì, e senza il codice del
@@ -162,9 +164,13 @@ async function bankVariant(db: D1Database, userId: string, seen: { transaction_i
   const keyOf = (p: { currency: string; direction: string; amount: number }) => `${p.currency}|${p.direction === 'income' ? '' : '-'}${toMilli(p.amount)}`;
   const key = keyOf(now);
   if (!seen.transaction_id && seen.status === 'unrecognized') return key;
+  // Il confronto con la notifica di prima si fa sul solo testo, per tutte e due (audit del 10 dic, secondo giro): la
+  // lettura del telefono (`amount` nel corpo) poteva scegliere un altro importo dello stesso testo, e la stessa ricevuta
+  // reinviata diventava un secondo pagamento. Stesso testo = stessa lettura = stessa ricevuta.
+  const plain = (n.hint && parseNotification({ ...n, hint: null }, parsers)) || now;
   const before = seen.text ? parseNotification({ app: n.app, title: n.title, text: seen.text, hint: null }, parsers) : null;
   if (!before) return null;
-  if (keyOf(before) !== key) return key;
+  if (keyOf(before) !== keyOf(plain)) return key;
   // Stesso importo ma un altro negozio: due banche che riusano lo stesso numero per due acquisti (audit del 10 dic, D04:
   // 35 € in cartoleria e 35 € in farmacia diventavano uno). La stessa ricevuta inoltrata da due telefoni ha lo stesso
   // testo e lo stesso negozio (casi 212, 223); senza negozio letto non si può dire, e resta una.
@@ -173,7 +179,7 @@ async function bankVariant(db: D1Database, userId: string, seen: { transaction_i
   // pagamenti solo se i nomi sono davvero diversi (`sameShopName`, come per i doppioni).
   const shop = (m: string | null) => (m ? foldSearch(m).replace(/\s+/g, ' ').trim() : '');
   const a = shop(before.merchant);
-  const b = shop(now.merchant);
+  const b = shop(plain.merchant);
   return a && b && !sameShopName(a, b) ? `${key}|${b}` : null;
 }
 
@@ -217,7 +223,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   if (!existingCaptureId) {
     const since = new Date(Date.now() - 30 * 60_000).toISOString();
     const dup = await db
-      .prepare("SELECT transaction_id FROM captures WHERE user_id = ? AND hash = ? AND received_at >= ? AND status IN ('created', 'review') LIMIT 1")
+      .prepare("SELECT transaction_id FROM captures INDEXED BY captures_hash WHERE user_id = ? AND hash = ? AND received_at >= ? AND status IN ('created', 'review') LIMIT 1")
       .bind(userId, hash, since)
       .first<{ transaction_id: string | null }>();
     if (dup) {

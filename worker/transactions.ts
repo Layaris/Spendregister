@@ -626,23 +626,21 @@ transactionsApi.post('/', async (c) => {
   // Conto scelto da una regola ma archiviato (es. bozza dell'Assistente): va sul conto principale, da rivedere (caso 296).
   const ruleArchived = !b.account_id && !!ruleAccount && !(await activeAccount(db, userId, ruleAccount));
   if (ruleArchived) ruleAccount = null;
-  let id: string;
-  // Spesa del telefono: la riga si scrive solo se in quell'istante non è segnata come scartata (stessa istruzione, quindi
-  // atomica). `wiped` si legge all'inizio, ma «Elimina» sulla riga provvisoria o uno svuotamento possono arrivare mentre
-  // questa richiesta è ancora in corso: il server rispondeva «eliminata» e subito dopo la spesa si scriveva lo stesso.
-  const notDiscarded = externalId
+  // Scartata mentre questo invio era in corso («Elimina» sulla riga provvisoria, svuotamento): il segno letto sopra non
+  // c'era ancora, quindi si ricontrolla dentro la stessa scrittura (audit del 10 dic, secondo giro).
+  const notDropped = externalId
     ? { sql: 'NOT EXISTS (SELECT 1 FROM capture_claims WHERE user_id = ? AND hash = ?)', binds: [userId, `${WIPED_CLIENT}${b.client_id}`] }
     : undefined;
+  let id: string;
   try {
     id = await insertTransaction(c.env.DB, userId, {
       ...(ruleArchived ? { status: 'review' as const, review_reason: ARCHIVED_TARGET } : {}),
       type, account_id: b.account_id ?? ruleAccount ?? firstAccount, amount: milli, currency, occurred_at: occurred, merchant_raw: merchantRaw, ...(conv ?? {}),
       merchant: renamed ?? merchant ?? merchantRaw, note: b.note ?? null, category_id: category, nature, source: 'manual', labels, rule_ids: ruleIds, place: b.place ?? null,
       external_id: externalId, ...(ask && !category ? { status: 'review' as const, review_reason: ASK_CATEGORY, review_choices: ask } : {}),
-    }, notDiscarded);
+    }, notDropped);
   } catch (e) {
-    // La condizione non valeva più (409 di `insertTransaction`): scartata nel frattempo, come un invio arrivato dopo.
-    if (notDiscarded && e instanceof HttpError && e.status === 409) return c.json({ discarded: true });
+    if (notDropped && e instanceof HttpError && e.status === 409) return c.json({ discarded: true });
     // Due invii simultanei della stessa spesa in coda (caso 97): il secondo trova il codice già usato e riceve lo stesso movimento.
     const seen = externalId && /UNIQUE/i.test(String(e))
       ? await c.env.DB.prepare('SELECT id FROM transactions WHERE user_id = ? AND external_id = ?').bind(userId, externalId).first<{ id: string }>()
@@ -933,10 +931,8 @@ transactionsApi.delete('/:id', async (c) => {
   const held = /^attesa-([A-Za-z0-9-]{8,64})$/.exec(c.req.param('id'));
   let id = c.req.param('id');
   if (held) {
-    // Prima il segno «scartata», poi la ricerca, una dopo l'altra: lanciate insieme arrivano a D1 in un ordine qualsiasi,
-    // e un invio scritto dopo la ricerca (la spesa non c'è ancora) e prima del segno restava sul server. Col segno già
-    // scritto l'invio che arriva dopo non si scrive (condizione nell'INSERT di POST /transactions) e quello arrivato
-    // prima si trova qui sotto.
+    // Prima il segno, poi la ricerca (non insieme): un invio che scrive in mezzo o trova il segno e si scarta, o è già
+    // scritto e la ricerca lo trova. Insieme, la ricerca poteva passare prima dell'invio e il segno dopo.
     await db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?)').bind(u, `${WIPED_CLIENT}${held[1]}`, now).run();
     const live = await db.prepare('SELECT id FROM transactions WHERE user_id = ? AND external_id = ? AND deleted_at IS NULL').bind(u, `app:${held[1]}`).first<{ id: string }>();
     if (!live) return c.json({ ok: true, deleted: false });

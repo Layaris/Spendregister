@@ -1,6 +1,8 @@
 // Accesso all'API del Worker. In caso di 401 (sessione persa) l'app riparte, come ospite se serve.
 // Le letture che la copia completa sul telefono sa fare (src/localcopy.ts) non vanno al server.
 import { clearLocal, confirmedIdFor, localGet, onSyncStatus, optimistic, sync, touched } from './localcopy';
+// outbox.ts importa a sua volta questo file (come localcopy.ts): la sua funzione si usa solo dentro `api()`, mai al caricamento.
+import { supersededEdits } from './outbox';
 import type { Change } from './optimistic';
 import type { CardFx } from '../shared/cardfx';
 import type { IncomePlan } from '../shared/income';
@@ -152,6 +154,9 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
     const shownNow = localDetail(path, true);
     if (shownNow !== undefined) return shownNow as T;
   }
+  // Un PUT di un movimento supera le modifiche più vecchie degli stessi campi fatte senza rete e ancora in coda: si
+  // guardano prima della richiesta e si tolgono se il server la accetta (audit del 10 dic, secondo giro).
+  const superseded = rest.method === 'PUT' ? supersededEdits(path, json) : null;
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
@@ -185,6 +190,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   if (offline.offline) setOffline({ offline: false, since: null });
   shown?.commit();
   if (!isGet) {
+    if (superseded) await superseded();
     // Accesso, uscita, cambio di account: la copia ricomincia da capo. Ogni altra modifica: la copia si aggiorna
     // prima di rispondere, così la schermata che si ridisegna subito dopo vede già il cambiamento.
     if (AUTH_PATHS.includes(path) || path === '/logout') {

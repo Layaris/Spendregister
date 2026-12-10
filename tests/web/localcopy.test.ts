@@ -1,0 +1,263 @@
+// Salvataggio della copia sul telefono in IndexedDB (audit del 10 dic 2026, P03): una base e un diario dei cambi.
+// IndexedDB qui è finto ma si comporta come quello vero per ciò che conta: una transazione alla volta, tutta o niente,
+// valori copiati alla scrittura, chiavi in ordine. Il codice è quello dell'app.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+type Key = string | [string, number];
+const order = (a: Key, b: Key) => {
+  // Come IndexedDB: i testi vengono prima degli elenchi; fra elenchi conta elemento per elemento.
+  if (typeof a === 'string' || typeof b === 'string') return typeof a !== typeof b ? (typeof a === 'string' ? -1 : 1) : a < b ? -1 : a > b ? 1 : 0;
+  return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1];
+};
+const id = (k: Key) => JSON.stringify(k);
+
+/** IndexedDB finto, un solo archivio di oggetti. `puts` ricorda ogni scrittura; `failNext` fa fallire la prossima. */
+class FakeIdb {
+  rows = new Map<string, { key: Key; value: unknown }>();
+  puts: Key[] = [];
+  failNext = false;
+  /** Finché non si scioglie, le transazioni create da qui in poi hanno già scritto ma non hanno ancora finito («in corso»). */
+  hold: Promise<void> | null = null;
+  private created = false;
+  private turn: Promise<void> = Promise.resolve();
+
+  open() {
+    const req: any = {};
+    queueMicrotask(() => {
+      req.result = { createObjectStore: () => {}, close: () => {}, transaction: (_s: string, mode = 'readonly') => this.transaction(mode) };
+      if (!this.created) { this.created = true; req.onupgradeneeded?.(); }
+      req.onsuccess?.();
+    });
+    return req;
+  }
+
+  private transaction(mode: string) {
+    const tx: any = {};
+    const queue: Array<{ req: any; run: (work: Map<string, { key: Key; value: unknown }>) => unknown }> = [];
+    const request = (run: (work: Map<string, { key: Key; value: unknown }>) => unknown) => { const req: any = {}; queue.push({ req, run }); return req; };
+    const inRange = (k: Key, r: { lower: Key; upper: Key }) => order(k, r.lower) >= 0 && order(k, r.upper) <= 0;
+    tx.objectStore = () => ({
+      get: (k: Key) => request((w) => structuredClone(w.get(id(k))?.value)),
+      getAll: (r: { lower: Key; upper: Key }) => request((w) => [...w.values()].filter((x) => inRange(x.key, r)).sort((a, b) => order(a.key, b.key)).map((x) => structuredClone(x.value))),
+      put: (value: unknown, k: Key) => request((w) => {
+        if (this.failNext) { this.failNext = false; throw new Error('QuotaExceededError'); }
+        this.puts.push(k);
+        w.set(id(k), { key: k, value: structuredClone(value) });
+      }),
+      delete: (r: Key | { lower: Key; upper: Key }) => request((w) => { for (const [i, x] of [...w]) if (typeof r === 'object' && !Array.isArray(r) ? inRange(x.key, r) : id(x.key) === id(r as Key)) w.delete(i); }),
+      clear: () => request((w) => w.clear()),
+    });
+    // Una transazione alla volta, in ordine di creazione; le richieste nate nelle risposte restano nella stessa.
+    const hold = this.hold;
+    this.turn = this.turn.then(async () => {
+      await Promise.resolve();
+      const work = new Map(this.rows);
+      try {
+        for (let next = queue.shift(); next; next = queue.shift()) {
+          next.req.result = next.run(work);
+          next.req.onsuccess?.();
+        }
+      } catch (e) {
+        tx.error = e;
+        tx.onerror?.();
+        tx.onabort?.();
+        return;
+      }
+      await hold;
+      if (mode === 'readwrite') this.rows = work;
+      tx.oncomplete?.();
+    });
+    return tx;
+  }
+
+  value(k: Key): any { return this.rows.get(id(k))?.value; }
+  entries(): any[] { return [...this.rows.values()].filter((x) => Array.isArray(x.key)).sort((a, b) => order(a.key, b.key)).map((x) => x.value); }
+}
+
+const tx = (n: number, extra: Record<string, unknown> = {}) => ({ id: `tx_${String(n).padStart(4, '0')}`, type: 'expense', account_id: 'acc_1', amount: -(1000 + n), currency: 'EUR', amount_eur: -(1000 + n),
+  occurred_at: `2026-11-${String(1 + (n % 28)).padStart(2, '0')} 10:00:00`, occurred_utc: `2026-11-${String(1 + (n % 28)).padStart(2, '0')}T02:00:00Z`, created_at: `2026-11-01T00:00:${String(n % 60).padStart(2, '0')}Z`,
+  status: 'confirmed', split_group: null, deleted_at: null, duplicate_of: null, merchant: `Negozio ${n}`, note: null, ...extra });
+const account = { id: 'acc_1', name: 'Banca', type: 'bank', currency: 'EUR', initial_balance: 1_000_000, archived: 0, position: 0 };
+const extras = (settings: Record<string, unknown> = {}) => ({ user_id: 'usr_a', today: '2026-12-10', rates: {}, devices: [], settings: { timezone: 'Asia/Makassar', ...settings }, account: { email: null } });
+
+let idb: FakeIdb;
+/** Risposte di /sync dopo la prima: una per chiamata, poi «niente di nuovo». */
+let steps: Array<Record<string, unknown>>;
+let cursor: number;
+let online: boolean;
+const asked: string[] = [];
+const archive = () => Array.from({ length: 40 }, (_, i) => tx(i));
+
+beforeEach(() => {
+  vi.resetModules();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  idb = new FakeIdb();
+  steps = [];
+  cursor = 5;
+  online = true;
+  asked.length = 0;
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} });
+  vi.stubGlobal('sessionStorage', { getItem: () => null, setItem() {}, removeItem() {} });
+  vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {} });
+  vi.stubGlobal('navigator', {});
+  vi.stubGlobal('indexedDB', { open: () => idb.open() });
+  vi.stubGlobal('IDBKeyRange', { bound: (lower: Key, upper: Key) => ({ lower, upper }) });
+  vi.stubGlobal('fetch', async (url: string) => {
+    const path = String(url).replace(/^\/api/, '');
+    asked.push(path);
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    if (!online) return json({}, 503);
+    if (path === '/sync?since=0') return json({ cursor, reset: true, ...extras() });
+    if (path.startsWith('/sync/full')) return json({ rows: path.includes('table=transactions') ? archive() : path.includes('table=accounts') ? [account] : [], next: null });
+    const step = steps.shift();
+    if (step) cursor = Number(step.cursor ?? cursor);
+    return json({ cursor, changes: {}, removed: {}, ...extras(), ...step });
+  });
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+/** L'app appena aperta: la copia salvata (se c'è) e una sincronizzazione. */
+async function start() {
+  vi.resetModules();
+  await import('../../src/api'); // ordine di caricamento dell'app (api → localcopy)
+  const lc = await import('../../src/localcopy');
+  await lc.startLocal();
+  await lc.sync();
+  return lc;
+}
+/** Aspetta il salvataggio (parte 300 ms dopo l'ultimo cambio): l'orologio finto avanza, poi si lascia finire la scrittura. */
+async function saved(check: () => void) {
+  await vi.advanceTimersByTimeAsync(350);
+  await written(check);
+}
+/** Lascia finire le scritture già partite, senza far avanzare l'orologio. */
+async function written(check: () => void) {
+  for (let i = 0; i < 200; i++) {
+    try { check(); return; } catch { await new Promise<void>((ok) => setImmediate(ok)); }
+  }
+  check();
+}
+const shown = (lc: { localGet: (p: string) => unknown }) => JSON.stringify([lc.localGet('/transactions?limit=200'), lc.localGet('/bootstrap')]);
+const lastAsked = () => asked.filter((p) => p.startsWith('/sync?')).pop();
+
+describe('copia sul telefono salvata in IndexedDB (audit del 10 dic: P03)', () => {
+  it('un cambio scrive una voce di diario, non tutta la copia, e riaprendo senza rete la copia è la stessa', async () => {
+    const lc = await start();
+    await saved(() => expect(idb.value('head')).toMatchObject({ n: 0 }));
+    // Primo scaricamento: la base intera, legata al diario dallo stesso codice.
+    expect(idb.value('v1').tables.transactions).toHaveLength(40);
+    expect(idb.value('v1').stamp).toBe(idb.value('head').stamp);
+    idb.puts.length = 0;
+
+    // Una nota cambiata, una spesa nuova e una tolta, in due sincronizzazioni; poi una scelta dell'aspetto.
+    steps.push({ cursor: 9, changes: { transactions: [tx(7, { note: 'Pranzo' })] } });
+    await lc.sync();
+    await saved(() => expect(idb.value('head')).toMatchObject({ n: 1, rows: 1 }));
+    steps.push({ cursor: 12, changes: { transactions: [tx(99, { merchant: 'Nuovo' })] }, removed: { transactions: ['tx_0003'] } });
+    await lc.sync();
+    await saved(() => expect(idb.value('head')).toMatchObject({ n: 2, rows: 3 }));
+    expect(lc.rememberHomeAppearance(lc.localSession(), { theme: 'navy' })).toBe(true);
+    await saved(() => expect(idb.value('head')).toMatchObject({ n: 3, rows: 3 }));
+    // Prima ogni salvataggio riscriveva la base con tutti i movimenti.
+    expect(idb.puts.filter((k) => k === 'v1')).toEqual([]);
+    expect(idb.entries().map((e) => [e.n, e.cursor, e.deltas.length])).toEqual([[1, 9, 1], [2, 12, 1], [3, 12, 0]]);
+    expect(idb.value('v1').tables.transactions.find((t: any) => t.id === 'tx_0007').note).toBeNull();
+
+    const before = shown(lc);
+    expect(before).toContain('Pranzo');
+    // Riapertura senza rete: base più diario, stessi dati nello stesso ordine, e si riparte dal cursore dell'ultima voce.
+    online = false;
+    const again = await start();
+    expect(shown(again)).toBe(before);
+    expect((again.localGet('/bootstrap') as any).settings.theme).toBe('navy');
+    expect(lastAsked()).toBe('/sync?since=12');
+    // La scheda riaperta continua lo stesso diario.
+    online = true;
+    steps.push({ cursor: 15, changes: { transactions: [tx(8, { note: 'Cena' })] } });
+    await again.sync();
+    await saved(() => expect(idb.value('head')).toMatchObject({ n: 4, rows: 4 }));
+    expect(idb.puts.filter((k) => k === 'v1')).toEqual([]);
+
+    // All'uscita non resta niente, né base né diario.
+    await again.clearLocal();
+    await saved(() => expect(idb.rows.size).toBe(0));
+  });
+
+  it.each([
+    ['un’altra scheda ha scritto', async () => { idb.rows.set(id('head'), { key: 'head', value: { ...idb.value('head'), n: 9 } }); }],
+    ['una scrittura è fallita (spazio pieno)', async (lc: any) => {
+      idb.failNext = true;
+      steps.push({ cursor: 8, changes: { transactions: [tx(5, { note: 'Persa su disco' })] } });
+      await lc.sync();
+      await saved(() => expect(idb.failNext).toBe(false));
+    }],
+    ['il diario è diventato lungo', async (lc: any) => {
+      steps.push({ cursor: 8, changes: { transactions: Array.from({ length: 999 }, (_, i) => tx(1000 + i)) } });
+      await lc.sync();
+      await saved(() => expect(idb.value('head')).toMatchObject({ n: 1, rows: 999 }));
+    }],
+    // La voce in corso finisce dopo il riscaricamento: quella dopo non deve andare sopra la base vecchia col cursore
+    // nuovo (i cambi in mezzo non arriverebbero più).
+    ['la copia è stata riscaricata mentre una scrittura era in corso', async (lc: any) => {
+      let release!: () => void;
+      idb.hold = new Promise<void>((ok) => { release = ok; });
+      steps.push({ cursor: 8, changes: { transactions: [tx(5, { note: 'In corso' })] } });
+      await lc.sync();
+      await vi.advanceTimersByTimeAsync(350);
+      steps.push({ cursor: 50, reset: true });
+      await lc.sync();
+      idb.hold = null;
+      release();
+      await written(() => expect(idb.value('head')).toMatchObject({ n: 1 }));
+    }],
+  ])('se il diario non si può continuare (%s) si riscrive la base intera', async (_name, spoil) => {
+    const lc = await start();
+    await saved(() => expect(idb.value('head')).toMatchObject({ n: 0 }));
+    const first = idb.value('head').stamp;
+    await spoil(lc);
+    idb.puts.length = 0;
+    steps.push({ cursor: 20, changes: { transactions: [tx(7, { note: 'Pranzo' })] } });
+    await lc.sync();
+    await saved(() => expect(idb.puts).toContain('v1'));
+    // Base nuova con tutto quello che la scheda ha in memoria, diario vuoto, codice nuovo.
+    expect(idb.value('head')).toMatchObject({ n: 0, rows: 0 });
+    expect(idb.value('head').stamp).not.toBe(first);
+    expect(idb.value('v1').stamp).toBe(idb.value('head').stamp);
+    expect(idb.entries()).toEqual([]);
+    const before = shown(lc);
+    online = false;
+    expect(shown(await start())).toBe(before);
+    expect(lastAsked()).toBe('/sync?since=20');
+  });
+
+  it.each([
+    // La base l'ha riscritta una versione di prima dell'app (senza codice): le voci rimaste non sono sue.
+    ['base senza codice', (base: any) => { delete base.stamp; }, 5, false],
+    ['voce di un’altra base', (_b: any, entries: any[]) => { entries[0].value.stamp = 'altra'; }, 5, false],
+    // Manca la seconda voce: vale la prima, la terza no (verrebbe applicata a dati che non ha visto).
+    ['buco nel diario', () => { idb.rows.delete(id(['j', 2])); }, 9, true],
+  ])('all’apertura si applicano solo le voci fidate (%s)', async (_name, spoil, since, firstNote) => {
+    const lc = await start();
+    await saved(() => expect(idb.value('head')).toMatchObject({ n: 0 }));
+    for (const [c, n, note] of [[9, 7, 'Prima'], [12, 8, 'Seconda'], [15, 9, 'Terza']] as const) {
+      steps.push({ cursor: c, changes: { transactions: [tx(n, { note })] } });
+      await lc.sync();
+      await saved(() => expect(idb.value('head').rows).toBe(c / 3 - 2));
+    }
+    spoil(idb.rows.get(id('v1'))!.value, [...idb.rows.values()].filter((x) => Array.isArray(x.key)));
+    online = false;
+    const again = await start();
+    const text = shown(again);
+    expect(text.includes('Prima')).toBe(firstNote);
+    expect(text).not.toContain('Seconda');
+    expect(text).not.toContain('Terza');
+    expect(lastAsked()).toBe(`/sync?since=${since}`);
+    // Il primo salvataggio dopo rifà la base: niente voci nuove sopra un diario rotto.
+    online = true;
+    idb.puts.length = 0;
+    steps.push({ cursor: 30, changes: { transactions: [tx(1, { note: 'Dopo' })] } });
+    await again.sync();
+    await saved(() => expect(idb.puts).toContain('v1'));
+    expect(idb.entries()).toEqual([]);
+  });
+});

@@ -42,3 +42,55 @@ export async function checkOfflineStart(page) {
     }, originalCurrency);
   }
 }
+
+// La copia sul telefono in IndexedDB (audit del 10 dic 2026, P03): una nota cambiata scrive una voce di diario accanto
+// alla base, senza riscrivere tutti i movimenti, e riaprendo senza rete la nota c'è.
+export async function checkSavedCopy(page) {
+  const context = page.context();
+  const origin = new URL(page.url()).origin;
+  const created = await (await context.request.post(`${origin}/api/transactions`, { data: { type: 'expense', amount: 7, currency: 'EUR', merchant: 'Diario P03' } })).json();
+  const stored = () => page.evaluate(() => new Promise((ok, no) => {
+    const open = indexedDB.open('ledgy-copy');
+    open.onerror = () => no(open.error);
+    open.onsuccess = () => {
+      const st = open.result.transaction('copy').objectStore('copy');
+      const keys = st.getAllKeys();
+      const values = st.getAll();
+      values.onsuccess = () => { open.result.close(); ok(keys.result.map((key, i) => ({ key, value: values.result[i] }))); };
+    };
+  }));
+  const until = async (test, what) => {
+    for (let i = 0; i < 50; i++) { const all = await stored(); if (test(all)) return all; await page.waitForTimeout(100); }
+    assert.fail(what);
+  };
+  try {
+    await page.goto(`${origin}/#/m/${created.id}`);
+    await page.reload();
+    const note = page.getByLabel('Descrizione');
+    await note.waitFor();
+    // La copia salvata ha già il movimento (nella base o in una voce): da qui si contano le scritture.
+    await until((all) => JSON.stringify(all).includes(created.id) && all.some((x) => x.key === 'head'), 'P03: la copia salvata non ha il movimento nuovo');
+    await page.evaluate(() => {
+      window.__puts = [];
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (value, key) { window.__puts.push(JSON.stringify(key)); return put.call(this, value, key); };
+    });
+    await note.fill('Nota del diario');
+    await page.getByPlaceholder('Negozio o persona').focus();
+    await page.getByText('Nota salvata').waitFor();
+    const all = await until((rows) => rows.some((x) => Array.isArray(x.key) && JSON.stringify(x.value.deltas).includes('Nota del diario')), 'P03: la nota non è arrivata nel diario della copia');
+    const puts = await page.evaluate(() => window.__puts);
+    assert.ok(puts.length > 0 && !puts.includes('"v1"'), `P03: una nota non riscrive la base (scritture: ${puts.join(' ')})`);
+    assert.ok(!JSON.stringify(all.find((x) => x.key === 'v1').value).includes('Nota del diario'), 'P03: la base resta quella di prima');
+    await context.setOffline(true);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('textarea[aria-label="Descrizione"]')?.value === 'Nota del diario', null, { timeout: 8000 })
+      .catch(() => assert.fail('P03: riaperta senza rete, la nota non c’è'));
+  } finally {
+    await context.setOffline(false);
+    await context.request.delete(`${origin}/api/transactions/${created.id}`);
+    await page.goto(origin);
+    await page.reload();
+    await page.waitForSelector('.tabbar');
+  }
+}
