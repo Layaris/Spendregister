@@ -280,13 +280,17 @@ describe('verifica 1 dic (4) · scritture contemporanee e stato', () => {
 });
 
 describe('verifica 1 dic (4) · spese divise, ricorrenti e categorie', () => {
-  it('249 · riunire parti con note diverse si rifiuta: la nota «Rimborsabile» non si perde', async () => {
+  it.each([
+    ['249 · note diverse: la nota «Rimborsabile» non si perde', 'note', 'Rimborsabile'],
+    ['D12 · carte diverse: la carta B non sparisce da Carte (audit del 10 dic)', 'card', 'Carta B'],
+  ])('riunire le parti si rifiuta, %s', async (_n, field, value) => {
     const c = await guest();
     const id = (await c.post('/api/transactions', { amount: 100, currency: 'EUR', merchant: 'Cena 249', occurred_at: '2026-11-10 20:00:00' })).json.id;
     const ids = (await c.post(`/api/transactions/${id}/split`, { parts: [{ amount: 60 }, { amount: 40 }] })).json.ids;
-    await c.put(`/api/transactions/${ids[1]}`, { note: 'Rimborsabile' });
+    if (field === 'card') await c.put(`/api/transactions/${ids[0]}`, { card: 'Carta A' });
+    await c.put(`/api/transactions/${ids[1]}`, { [field]: value });
     expect((await c.post(`/api/transactions/${id}/unsplit`)).status).toBe(400);
-    expect((await c.get(`/api/transactions/${ids[1]}`)).json.note).toBe('Rimborsabile');
+    expect((await c.get(`/api/transactions/${ids[1]}`)).json[field]).toBe(value);
   });
   it('251 · «Aggiungi» con il nome di una ricorrente confermata non sovrascrive la prima', async () => {
     const c = await guest();

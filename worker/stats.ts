@@ -5,7 +5,7 @@ import { getEurRate } from './fx';
 import { seedCategoryId } from './seed';
 import { cardFxAll } from './cards';
 import { feesView } from '../shared/cardfx';
-import { bad, fxMissingSql, intBetween, requestDay, uid, utcToday, type AppContext, type AppEnv } from './lib';
+import { bad, fxMissingSql, intBetween, placeholders, requestDay, uid, utcToday, type AppContext, type AppEnv } from './lib';
 import { computeIncome, defaultPlan, incomeRange, readPlan, resolvePlan, type AccRow, type CatRow, type IncomeRow, type TransferRow } from '../shared/income';
 import { countriesView, isCountryCode, placeView } from '../shared/countries';
 import { countryFilter, loadPlaces } from './places';
@@ -250,7 +250,12 @@ statsApi.get('/income', async (c) => {
   const plan = saved ? resolvePlan(saved, cats.results, accs.results) : defaultPlan(cats.results, accs.results);
   const range = incomeRange(from, to, today);
   const MISSING = fxMissingSql();
-  const marked = Object.keys(plan.accounts).filter((a) => accs.results.some((x) => x.id === a)).slice(0, 90);
+  const marked = Object.keys(plan.accounts).filter((a) => accs.results.some((x) => x.id === a));
+  // D1 accetta 100 parametri: con più di 90 conti scelti si leggono tutti i giroconti del periodo e si tengono quelli dei
+  // conti scelti (il piano ne ammette 200; prima si guardavano i primi 90 e «Messo via» dipendeva dall'ordine, audit del
+  // 10 dic, D08). Le righe lette sono le stesse: l'indice per data scorre comunque tutto il periodo.
+  const listed = marked.length <= 90 ? marked : [];
+  const markedSet = new Set(marked);
   const [rows, transfers] = await Promise.all([
     db.prepare(`SELECT substr(occurred_at, 1, 7) AS month, category_id, account_id, type, SUM(amount_eur) AS total, COUNT(*) AS count,
                        COUNT(CASE WHEN ${MISSING} THEN 1 END) AS missing, COUNT(CASE WHEN status = 'review' THEN 1 END) AS review
@@ -263,10 +268,11 @@ statsApi.get('/income', async (c) => {
                          (SELECT o.account_id FROM transactions o WHERE o.user_id = t.user_id AND o.transfer_group = t.transfer_group
                             AND o.id <> t.id AND o.deleted_at IS NULL ORDER BY o.id LIMIT 1) AS other
                   FROM transactions t WHERE t.user_id = ? AND t.deleted_at IS NULL AND t.duplicate_of IS NULL AND t.type = 'transfer'
-                    AND t.source <> 'adjustment' AND t.occurred_at >= ? AND t.occurred_at < ? AND t.account_id IN (${marked.map(() => '?').join(', ')})
+                    AND t.source <> 'adjustment' AND t.occurred_at >= ? AND t.occurred_at < ?${listed.length ? ` AND t.account_id IN (${placeholders(listed)})` : ''}
                   ORDER BY t.occurred_at, t.id`)
-        .bind(u, range.from, range.to, ...marked).all<TransferRow>()
+        .bind(u, range.from, range.to, ...listed).all<TransferRow>()
       : { results: [] as TransferRow[] },
   ]);
-  return c.json(computeIncome({ from, to, today, plan, saved: !!saved, categories: cats.results, rows: rows.results, transfers: transfers.results, timezone: user?.timezone ?? DEFAULT_TIMEZONE }));
+  return c.json(computeIncome({ from, to, today, plan, saved: !!saved, categories: cats.results, rows: rows.results,
+    transfers: transfers.results.filter((t) => t.account_id != null && markedSet.has(t.account_id)), timezone: user?.timezone ?? DEFAULT_TIMEZONE }));
 });

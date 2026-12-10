@@ -92,6 +92,21 @@ describe('verifica 3 dic (6) · abbonamenti', () => {
     const left = (await c.get(`/api/recurring?today=${local()}`)).json.confirmed as any[];
     expect(left.map((r) => [r.merchant, r.auto_add])).toEqual([['FIBRA CASA SPA', 1]]);
   });
+  it.each([['lo stesso conto', false], ['un altro conto (carta cambiata)', true]])('D05 · «Sì» al rinnovo pagato da %s: pagato e collegato alla ricevuta, una spesa sola (audit del 10 dic)', async (_n, other) => {
+    const c = await guest();
+    const main = (await c.get('/api/bootstrap')).json.accounts[0].id;
+    const second = await acc(c, 'Personale B', 'EUR', 100);
+    await rata(c, 'Palestra Aurora', 45, { next_date: local(-8), account_id: main });
+    await cron();
+    const real = (await c.post('/api/transactions', { amount: 45, currency: 'EUR', merchant: 'PALESTRA AURORA SRL', account_id: other ? second : main, occurred_at: `${local()} 08:00:00` })).json.id;
+    const check = (await c.get(`/api/recurring?today=${local()}`)).json.checks[0];
+    expect(check.tx_id).toBe(real);
+    expect((await c.post(`/api/recurring/${check.id}/link`, { tx_id: real, answer: 'yes' })).json).toMatchObject({ ok: true, replaced: true });
+    await cron();
+    const sub = (await subs(c)).find((r) => r.merchant === 'Palestra Aurora');
+    expect([sub.state, sub.last_id]).toEqual(['paid', real]);
+    expect((await live(c)).map((t) => t.amount)).toEqual([-45_000]);
+  });
   it('343 · «Sì» al rinnovo non unisce i nomi per sempre se un pagamento con quel nome era stato rifiutato', async () => {
     const c = await guest();
     await rata(c, 'Palazzo Sport', 40, { auto_add: false });

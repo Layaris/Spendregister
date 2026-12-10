@@ -405,7 +405,10 @@ async function importChunk(c: AppContext): Promise<Response> {
   // (prima finivano com'erano nel database e in `account_totals`); una categoria non è madre di sé stessa (audit Fable del 9 dic).
   const rows = (table === 'categories' ? [...b.rows].sort((x, y) => (x.parent_id ? 1 : 0) - (y.parent_id ? 1 : 0)) : b.rows)
     .filter((r) => (table === 'transactions' ? validTxRow(r) : table === 'recurring' ? validRecurringRow(r) : true))
-    .map((r) => (table === 'categories' && r.parent_id != null && r.parent_id === r.id ? { ...r, parent_id: null } : r));
+    .map((r) => (table === 'categories' && r.parent_id != null && r.parent_id === r.id ? { ...r, parent_id: null } : r))
+    // Una ricorrente è una spesa, come quando si crea a mano: importi sempre negativi (audit del 10 dic, D14: un file con
+    // +45 € faceva registrare al cron un canone che alzava il saldo).
+    .map((r) => (table === 'recurring' ? { ...r, amount_eur: -Math.abs(r.amount_eur as number), amount: r.amount == null ? null : -Math.abs(r.amount as number) } : r));
 
   if (table === 'settings') {
     // AI: in "sostituisci" vince il backup; in "aggiungi" riempie solo ciò che manca.

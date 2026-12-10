@@ -355,6 +355,26 @@ describe('contabilità e dati (confronto fra quattro audit)', () => {
     const account = await db.prepare('SELECT id FROM users WHERE email IS NOT NULL ORDER BY created_at DESC LIMIT 1').first<{ id: string }>();
     expect(await db.prepare('SELECT user_id FROM push_subscriptions WHERE endpoint = ?').bind(endpoint).first()).toEqual({ user_id: account!.id });
   });
+  // D14: un backup con il segno del canone sbagliato (+45 €) non fa registrare al cron un accredito.
+  it.each([
+    ['dal backup', 'backup'],
+    ['già nel database', 'db'],
+  ])('D14 la rata di una ricorrente con importo positivo %s resta una spesa (audit del 10 dic)', async (_n, way) => {
+    const g = await guest();
+    const main = g.boot.accounts[0].id;
+    const due = new Date(Date.now() - 2 * 86400_000).toISOString().slice(0, 10);
+    const row = { id: 'rec_d14', merchant: 'Palestra sintetica', period: 'month', every: 1, status: 'confirmed', last_date: due, auto_add: 1, account_id: main, amount_eur: 45_000, amount: 45_000, currency: 'EUR' };
+    if (way === 'backup') {
+      expect((await g.post('/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 })).status).toBe(200);
+      expect((await g.post('/backup/import/chunk', { mode: 'merge', table: 'recurring', rows: [row], maps: { accounts: { [main]: main } } })).status).toBe(200);
+      expect(await g.db.prepare('SELECT amount_eur, amount FROM recurring').first()).toEqual({ amount_eur: -45_000, amount: -45_000 });
+    } else {
+      await g.db.prepare(`INSERT INTO recurring (id, user_id, merchant, amount_eur, amount, currency, period, every, status, last_date, auto_add, account_id, created_at, updated_at)
+        SELECT 'rec_d14', id, 'Palestra sintetica', 45000, 45000, 'EUR', 'month', 1, 'confirmed', ?, 1, ?, '2026-01-01', '2026-01-01' FROM users`).bind(due, main).run();
+    }
+    await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
+    expect(await g.db.prepare("SELECT type, amount, amount_eur FROM transactions WHERE source = 'recurring'").first()).toEqual({ type: 'expense', amount: -45_000, amount_eur: -45_000 });
+  });
   it('U31 U32 la rata registrata da Ledgy ha la natura della categoria; la spesa vera che la sostituisce resta da rivedere per il conto', async () => {
     const g = await guest();
     const cat = g.boot.categories.find((x: any) => x.kind === 'expense' && x.parent_id && x.nature) ?? g.boot.categories.find((x: any) => x.kind === 'expense' && x.parent_id

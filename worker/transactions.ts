@@ -1074,12 +1074,14 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   if (new Set(parts.map((p) => tripOf.get(p.id) ?? '')).size > 1) bad('Le parti sono in viaggi diversi: mettile nello stesso viaggio (o toglile) prima di riunirle');
   // Note o etichette diverse fra le parti: riunendo si perderebbero quelle delle altre (caso 249: «Rimborsabile» su €40).
   const extra = (await db.prepare(`SELECT t.id, COALESCE(t.note, '') AS note, COALESCE(t.country, '') AS country, (SELECT group_concat(label_id) FROM (SELECT label_id FROM transaction_labels WHERE transaction_id = t.id ORDER BY label_id)) AS labels
-      FROM transactions t WHERE t.user_id = ? AND t.split_group = ? AND t.deleted_at IS NULL`).bind(userId, row.split_group).all<{ id: string; note: string; country: string; labels: string | null }>()).results;
+      , COALESCE(t.card, '') AS card FROM transactions t WHERE t.user_id = ? AND t.split_group = ? AND t.deleted_at IS NULL`).bind(userId, row.split_group).all<{ id: string; note: string; country: string; card: string; labels: string | null }>()).results;
   if (new Set(extra.map((p) => p.note)).size > 1 || new Set(extra.map((p) => p.labels ?? '')).size > 1) {
     bad('Le parti hanno note o etichette diverse: rendile uguali (o toglile) prima di riunirle');
   }
   // Paesi scelti a mano diversi (Thailandia e Malesia): riunendo tutto andrebbe al primo (caso 322).
   if (new Set(extra.map((p) => p.country)).size > 1) bad('Le parti hanno paesi diversi: scegli lo stesso paese (o «Decide Ledgy») prima di riunirle');
+  // Carte diverse (60 € con la A, 40 € con la B): riunendo tutto andava alla prima e la B spariva da Carte (audit del 10 dic, D12).
+  if (new Set(extra.map((p) => p.card)).size > 1) bad('Le parti sono su carte diverse: scegli la stessa carta prima di riunirle');
   const keep = parts.find((p) => p.id === row.split_group) ?? parts[0];
   const amount = parts.reduce((a, p) => a + p.amount, 0);
   // Una parte senza cambio: il totale in euro non si conosce, resta da rivedere (caso 171: −100 CHF confermati a −63 €).

@@ -205,18 +205,28 @@ recurringApi.post('/:id/link', async (c) => {
   const u = uid(c);
   const b = await body<{ tx_id?: string; answer?: 'yes' | 'no' }>(c);
   if (b.answer !== 'yes' && b.answer !== 'no') bad('Rispondi sì o no');
-  const rec = await db.prepare("SELECT id, merchant, amount_eur, amount, currency, auto_add, period, every, rejected_tx FROM recurring WHERE id = ? AND user_id = ? AND status = 'confirmed'")
-    .bind(c.req.param('id'), u).first<{ id: string; merchant: string; amount_eur: number; amount: number | null; currency: string | null; auto_add: number; period: Period; every: number; rejected_tx: string | null }>();
+  const rec = await db.prepare("SELECT id, merchant, amount_eur, amount, currency, auto_add, period, every, rejected_tx, account_id FROM recurring WHERE id = ? AND user_id = ? AND status = 'confirmed'")
+    .bind(c.req.param('id'), u).first<{ id: string; merchant: string; amount_eur: number; amount: number | null; currency: string | null; auto_add: number; period: Period; every: number; rejected_tx: string | null; account_id: string | null }>();
   if (!rec) notFound('Spesa ricorrente non trovata');
-  const tx = await db.prepare("SELECT id, merchant, split_group, occurred_at FROM transactions WHERE id = ? AND user_id = ? AND type = 'expense' AND deleted_at IS NULL")
-    .bind(String(b.tx_id ?? ''), u).first<{ id: string; merchant: string | null; split_group: string | null; occurred_at: string }>();
+  const tx = await db.prepare("SELECT id, merchant, split_group, occurred_at, account_id FROM transactions WHERE id = ? AND user_id = ? AND type = 'expense' AND deleted_at IS NULL")
+    .bind(String(b.tx_id ?? ''), u).first<{ id: string; merchant: string | null; split_group: string | null; occurred_at: string; account_id: string | null }>();
   if (!tx) notFound('Movimento non trovato');
   // È il pagamento di questo giro: la rata che Ledgy aveva registrato da sola per lo stesso giro si toglie, anche se la
   // spesa vera è arrivata più di 5 giorni dopo (fino a metà del giro) o fino a 5 giorni prima.
   const day = tx.occurred_at.slice(0, 10);
-  const swap = () => replaceAutoTwin(db, u, tx.id, {
-    only: { recId: rec.id, from: shiftDay(day, -halfPeriodDays(rec.period, rec.every || 1)), to: shiftDay(day, matchWindowDays(rec.period, rec.every || 1) + 1) },
-  });
+  // «Sì» per un pagamento da un altro conto (la carta è cambiata): l'abbonamento passa a quel conto. La rata e l'ultimo
+  // pagamento valgono solo per il conto della ricorrente (casi 319, 336): prima la conferma toglieva la copia di Ledgy ma
+  // l'abbonamento restava «in arrivo», senza il collegamento alla ricevuta (audit del 10 dic, D05).
+  const swap = async () => {
+    const res = await replaceAutoTwin(db, u, tx.id, {
+      only: { recId: rec.id, from: shiftDay(day, -halfPeriodDays(rec.period, rec.every || 1)), to: shiftDay(day, matchWindowDays(rec.period, rec.every || 1) + 1) },
+    });
+    const own = rec.account_id ?? (rec.auto_add ? await defaultAccountId(db, u) : null);
+    if (own && tx.account_id && tx.account_id !== own && await activeAccount(db, u, tx.account_id)) {
+      await db.prepare('UPDATE recurring SET account_id = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(tx.account_id, nowIso(), rec.id, u).run();
+    }
+    return res;
+  };
   if (b.answer === 'no') {
     // Aggiunta nella stessa istruzione: due «No» toccati insieme su due telefoni restano entrambi.
     await db.prepare(`UPDATE recurring SET rejected_tx = json_insert(COALESCE(rejected_tx, '[]'), '$[#]', ?1), updated_at = ?2
@@ -315,10 +325,11 @@ export async function runRecurring(env: Env): Promise<number> {
           try {
             // Solo test: database «giù» per la sola scrittura della rata, finché non le si sceglie un conto (caso 191).
             if (env.TEST_DB_DOWN && r.merchant.includes(env.TEST_DB_DOWN) && !r.account_id) throw new Error('D1_ERROR: scrittura finta fallita');
-            // Senza cambio la rata resta da rivedere (insertTransaction, caso 76).
+            // Senza cambio la rata resta da rivedere (insertTransaction, caso 76). Una rata è sempre una spesa: un importo
+            // positivo (backup scritto a mano) non diventa un accredito (audit del 10 dic, D14).
             await insertTransaction(db, r.user_id, {
               // Conto della rata archiviato: va sul conto principale, da rivedere (caso 236).
-              type: 'expense', account_id: (await activeAccount(db, r.user_id, r.account_id)) ?? (await defaultAccountId(db, r.user_id)), amount: original ? r.amount! : r.amount_eur, currency: original ? r.currency! : 'EUR',
+              type: 'expense', account_id: (await activeAccount(db, r.user_id, r.account_id)) ?? (await defaultAccountId(db, r.user_id)), amount: -Math.abs(original ? r.amount! : r.amount_eur), currency: original ? r.currency! : 'EUR',
               // Con la natura della sua categoria, come le spese scritte a mano o catturate (U31).
               occurred_at: normalizePostedAt(`${due} 09:00`, tz), merchant: r.merchant, merchant_raw: r.merchant, category_id: r.category_id, nature: await defaultNature(db, r.user_id, r.category_id),
               note: 'Registrata da sola (spesa ricorrente)', source: 'recurring', external_id: `rec:${r.id}:${due}`, status: 'confirmed',

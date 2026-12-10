@@ -198,7 +198,7 @@ export class LocalDb {
     const plan = saved ? resolvePlan(saved, categories, accounts) : defaultPlan(categories, accounts);
     const range = incomeRange(from, to, today);
     const groups = new Map<string, IncomeRow>();
-    const marked = new Set(Object.keys(plan.accounts).filter((a) => this.tables.accounts.has(a)).slice(0, 90));
+    const marked = new Set(Object.keys(plan.accounts).filter((a) => this.tables.accounts.has(a)));
     const transfers: TransferRow[] = [];
     // Lati dei giroconti per gruppo, letti una volta (come l'indice tx_transfer del server).
     let legs: Map<string, Row[]> | null = null;

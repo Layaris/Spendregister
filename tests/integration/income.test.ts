@@ -67,6 +67,23 @@ describe('ripartizione del reddito (9 dic 2026)', () => {
     expect((await c.get('/api/stats/income?from=2026-02-31&to=2026-03-01')).status).toBe(400);
   });
 
+  it('D08 · con 91 conti scelti «Messo via» conta i giroconti di tutti, in qualunque ordine (audit del 10 dic)', async () => {
+    const c = await guest();
+    const main = (await c.get('/api/bootstrap')).json.accounts[0].id as string;
+    const ids: string[] = [];
+    for (let i = 0; i < 91; i++) ids.push((await c.post('/api/accounts', { name: `Riserva ${i}`, currency: 'EUR', type: 'savings' })).json.id);
+    const rows = [
+      leg('d8a', main, -11, '2026-01-10 09:00:00', 'd8x'), leg('d8b', ids[89], 11, '2026-01-10 09:00:00', 'd8x'),
+      leg('d8c', main, -23, '2026-01-11 09:00:00', 'd8y'), leg('d8d', ids[90], 23, '2026-01-11 09:00:00', 'd8y'),
+    ];
+    expect((await c.post('/api/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 })).status).toBe(200);
+    expect((await c.post('/api/backup/import/chunk', { mode: 'merge', table: 'transactions', rows, maps: {} })).status).toBe(200);
+    for (const order of [ids, [...ids].reverse()]) {
+      expect((await c.put('/api/settings', { income_plan: { pct: DEFAULT, accounts: Object.fromEntries(order.map((a) => [a, 'save'])) } })).status).toBe(200);
+      const v = await same(c, '/stats/income?from=2026-01-01&to=2026-02-01&today=2026-12-09');
+      expect(v.total.groups.find((g: any) => g.id === 'save').amount).toBe(34_000);
+    }
+  });
   it('il piano si salva, torna dopo la rilettura e dal backup; Budget e Statistiche non cambiano', async () => {
     const { c, o, save } = await fixture();
     const path = '/stats/income?from=2026-01-01&to=2026-02-01&today=2026-12-09';
