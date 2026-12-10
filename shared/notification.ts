@@ -56,9 +56,10 @@ const SUFFIX_RE = new RegExp(`(${NUMBER})[ \\t\\u00A0]?(${CURRENCY_ALT})(?![A-Za
 // Anche storni («Storno di 15,00 EUR») e «terima/menerima» (ricevere); «terima kasih» è solo «grazie» (U10).
 // Accrediti delle banche indonesiane: «Transaksi kredit», «Mutasi kredit» (ma «Transaksi Kartu Kredit … di ALFAMART» è
 // un acquisto con la carta di credito: «kredit» vale solo subito dopo), «Penerimaan transfer», «Saldo Anda bertambah»
-// («bertambah» solo col saldo: «Poin kamu bertambah» in fondo a un pagamento non lo rende un'entrata).
+// («bertambah» solo col saldo: «Poin kamu bertambah» in fondo a un pagamento non lo rende un'entrata). Non «Penerimaan
+// Negara»: è il nome dei pagamenti delle tasse (MPN, NTPN), soldi che escono.
 const INCOME_WORDS =
-  /\b(ricevut[oi]|in entrata|in arrivo|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary|storn|reversal|sent you|ti ha inviato|pengembalian|dikreditkan|gaji\b|menerima|terima(?!\s*kasih)|(?:transaksi|mutasi)\s+kredit\b|penerimaan|saldo\b[^.\n\d]{0,30}?\sbertambah)/i;
+  /\b(ricevut[oi]|in entrata|in arrivo|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary|storn|reversal|sent you|ti ha inviato|pengembalian|dikreditkan|gaji\b|menerima|terima(?!\s*kasih)|(?:transaksi|mutasi)\s+kredit\b|penerimaan(?!\s+negara)|saldo\b[^.\n\d]{0,30}?\sbertambah)/i;
 // "Cashback" da solo è un'entrata; dentro una notifica di pagamento è solo un dettaglio ("Card payment | Cashback: +$0.04").
 const CASHBACK = /\bcashback\b/i;
 const PAYMENT_WORDS =

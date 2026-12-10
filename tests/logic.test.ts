@@ -1052,6 +1052,8 @@ describe('lettura generica: debug del 10 dic', () => {
       ['Saldo Anda bertambah Rp 100.000', ['income', 100000, 'IDR', null]],
       ['Transaksi Kartu Kredit BCA Rp 150.000 di ALFAMART berhasil', ['expense', 150000, 'IDR', 'ALFAMART']],
       ['Pembayaran Rp 50.000 di WARUNG MADE berhasil. Poin kamu bertambah 10', ['expense', 50000, 'IDR', 'WARUNG MADE']],
+      // Le tasse pagate in banca (MPN) si chiamano «Penerimaan Negara»: sono uscite.
+      ['Pembayaran Pajak (Penerimaan Negara) Rp 1.250.000 berhasil. NTPN 1234567890ABCDEF', ['expense', 1250000, 'IDR', null]],
     ]],
     ['D3 numero del conto senza «rekening»: il nome è dopo «a.n.» e finisce prima dell’importo', [
       ['m-Transfer BERHASIL Ke 1234567890 a.n. KETUT Rp. 500.000,00', ['expense', 500000, 'IDR', 'KETUT']],
