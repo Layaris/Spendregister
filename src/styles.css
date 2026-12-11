@@ -902,7 +902,8 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
 
   /* Statistiche: riquadri a griglia, titolo e note a tutta riga. */
   .stats-wide { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; align-items: start; }
-  .stats-wide > :is(h1, p, .error, .empty, .periodbar) { grid-column: 1 / -1; }
+  /* Intestazione col periodo e schede delle viste: sempre a tutta riga (tavola 03, approvata l'11 dic 2026). */
+  .stats-wide > :is(h1, p, .error, .empty, .periodbar, .tabs, .row) { grid-column: 1 / -1; }
 
 
   /* Aggiungi: modulo a sinistra, tastierino fisso in un riquadro a destra. */
