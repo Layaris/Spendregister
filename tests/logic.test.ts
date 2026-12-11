@@ -1047,6 +1047,12 @@ describe('lettura generica: audit Fable medio del 9 dic 2026', () => {
     ['11 dic controllo: il blocco citato dopo non toglie il pagamento', 'You paid EUR 25,00 at Hotel Luna. The authorization hold was released.', '', ['expense', 25, 'EUR', 'Hotel Luna']],
     ['11 dic totale dopo l’uguale', '2 x Rp 25.000 = Rp 50.000 at Warung Sari', '', ['expense', 50000, 'IDR', 'Warung Sari']],
     ['11 dic controllo: un codice con «=» non è un totale', 'Pagamento ref=12345 di 30,00 EUR presso LIDL', '', ['expense', 30, 'EUR', 'LIDL']],
+    // Secondo giro dell'11 dic: il solo «=» non fa un totale. Il saldo e il tasso di cambio ne hanno uno e non sono
+    // l'importo della spesa; un addebito «pre-authorized … processed» è invece un pagamento vero.
+    ['11 dic/2 saldo dopo l’uguale', 'Transaksi Rp 75.000 di ALFAMART. Saldo = Rp 1.250.000', '', ['expense', 75000, 'IDR', 'ALFAMART']],
+    ['11 dic/2 cambio dopo l’uguale', 'Pembayaran USD 9.99 ke NETFLIX berhasil. Kurs: 1 USD = IDR 16.100', '', ['expense', 9.99, 'USD', 'NETFLIX']],
+    ['11 dic/2 cambio in italiano', 'Pagamento di USD 50,00 presso AMAZON. Tasso di cambio 1 EUR = 1,08 USD', '', ['expense', 50, 'USD', 'AMAZON']],
+    ['11 dic/2 addebito pre-autorizzato eseguito', 'Pre-authorized payment of EUR 29,00 to PALESTRA processed', '', ['expense', 29, 'EUR', 'PALESTRA']],
   ] as Array<[string, string, string, unknown]>)('%s', (_n, text, title, want) => {
     expect(read(text, title)).toEqual(want);
   });

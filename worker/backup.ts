@@ -40,7 +40,7 @@ export const TABLES: Record<string, string[]> = {
   devices: ['id', 'name', 'platform', 'method', 'token_hash', 'token_hint', 'created_at', 'last_seen_at', 'last_capture_at', 'revoked_at', 'client_version'],
   transactions: ['id', 'type', 'account_id', 'amount', 'currency', 'amount_eur', 'fx_rate', 'fx_date', 'occurred_at', 'occurred_utc', 'merchant_raw',
     'merchant', 'note', 'category_id', 'nature', 'card', 'source', 'status', 'review_reason', 'review_choices', 'transfer_group', 'duplicate_of',
-    'capture_id', 'rule_ids', 'place', 'lat', 'lng', 'external_id', 'created_at', 'updated_at', 'deleted_at', 'split_group', 'country', 'phone_tz', 'ai_tries'],
+    'capture_id', 'rule_ids', 'place', 'lat', 'lng', 'external_id', 'created_at', 'updated_at', 'deleted_at', 'split_group', 'country', 'phone_tz'],
   transaction_labels: ['transaction_id', 'label_id'],
   captures: ['id', 'device_id', 'received_at', 'posted_at', 'app', 'title', 'text', 'hint', 'hash', 'status', 'detail', 'transaction_id'],
   favorites: ['id', 'name', 'type', 'amount', 'currency', 'merchant', 'category_id', 'account_id', 'note', 'position', 'created_at'],
@@ -565,8 +565,6 @@ async function importChunk(c: AppContext): Promise<Response> {
     const rec = await translator(db, 'recurring', rows.map((r) => recOf(r.external_id)?.[1]), u);
     out = rows.map((r, i) => ({
       ...r,
-      // Un file scritto prima dell'11 dic 2026 non ha la colonna: vale zero, come un movimento nuovo (la colonna non accetta vuoti).
-      ai_tries: typeof r.ai_tries === 'number' ? r.ai_tries : 0,
       id: id(r.id),
       external_id: recOf(r.external_id) ? `rec:${rec(recOf(r.external_id)![1])}:${recOf(r.external_id)![2]}` : r.external_id ?? null,
       duplicate_of: id(r.duplicate_of),

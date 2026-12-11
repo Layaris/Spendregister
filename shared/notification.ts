@@ -91,7 +91,9 @@ const NOT_YET = /\b(cancell?ed|annullat[aeio]|not (?:been )?charged|non (?:è st
 // toglie l'acquisto (caso 299): vale solo se il testo non dice anche che il pagamento è fatto.
 // Blocco temporaneo sulla carta (albergo, noleggio, benzinaio) e avvisi «Pending:» in testa: i soldi non sono ancora
 // usciti e l'addebito vero arriva dopo con la sua notifica, quindi contarli qui è contarli due volte (audit dell'11 dic 2026).
-const HOLD = /\b(pre-?autho?ri[sz](?:ation|ed)|pre-?autorizzazione|preautorizzazione|autho?ri[sz](?:ation|ed) hold|hold (?:of|placed|for)|blocco temporaneo|importo bloccato)\b|(?:^|\n)\s*pending\b/i;
+// «Pre-authorized payment … processed» è invece un addebito vero: il blocco è il sostantivo («pre-authorisation») o
+// l'aggettivo seguito da «hold» (secondo giro dell'11 dic 2026).
+const HOLD = /\b(pre-?autho?ri[sz]ation|pre-?autorizzazione|preautorizzazione|autho?ri[sz](?:ation|ed) hold|hold (?:of|placed|for)|blocco temporaneo|importo bloccato)\b|(?:^|\n)\s*pending\b/i;
 const SECURITY_CODE = /\b(otp|codice di verifica|verification code|kode verifikasi|kode otp)\b/i;
 const PAID = /\b(hai pagato|you paid|paid|pagato|spent|charged|addebitat[aoie]|berhasil|sukses|completed|riuscit[aoie]|eseguit[aoie]|effettuat[aoie])\b/i;
 // Rifiuti e addebiti non fatti in altre lingue e in cinese (caso 217); le parole accentate non hanno confini \b.
@@ -134,7 +136,7 @@ const AMOUNT_NAME = new RegExp(`^(?:(?:${CURRENCY_ALT})\\s?(?:${NUMBER})|(?:${NU
 // Parole di esito in fondo al nome («WARUNG MADE berhasil», «STARBUCKS was successful»): non sono il negozio (U01b).
 // Un nome con dentro un importo non è il negozio («You made a purchase of $20.00 at Target» dava «purchase of $20»).
 const AMOUNT_INSIDE = new RegExp(`(?:^|[^A-Za-z])(?:${CURRENCY_ALT})\\s?\\d|\\d\\s?(?:${CURRENCY_ALT})(?![A-Za-z])`);
-const STATUS_TAIL = /(?:\s+(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|approved|credited|eseguit[oa]|riuscit[oa]|completat[oa]|effettuat[oa]))+$/i;
+const STATUS_TAIL = /(?:\s+(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|processed|approved|credited|eseguit[oa]|riuscit[oa]|completat[oa]|effettuat[oa]))+$/i;
 
 // Nemmeno il numero del conto («ke rekening 1234567890 a.n. KADEK»: il nome è dopo «a.n.») né l'inizio di una frase
 // inglese con l'articolo («A transaction of SGD 5.60 … at 7-ELEVEN»).
@@ -263,8 +265,10 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   const notAmount = (i: number) => isBalance(i) || /\b(cashback|biaya(?: admin)?|admin(?: fee)?|fee|commission[ei]?)\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
   let best: { cur: string; parsed: { value: number; ambiguous: boolean }; index: number; start: number; end: number } | null = null;
   // Prezzo, sconto e totale: vale l'importo addebitato, in qualunque ordine (caso 242: −€120 invece di −€100).
-  // Anche l'importo dopo un «=» è il totale: «2 x Rp 25.000 = Rp 50.000» vale 50.000, non 25.000 (audit dell'11 dic 2026).
-  const TOTAL = /(?:(?:totale|total|addebitat[oa]?|charged|importo pagato|amount paid|you paid|hai pagato|dibayar|消费金额|支付金额|付款金额|交易金额|实付金额|实付)|=)[^\d\n]{0,30}$/i;
+  // L'importo dopo un «=» è il totale solo se prima c'è una moltiplicazione: «2 x Rp 25.000 = Rp 50.000» vale 50.000.
+  // Il solo «=» non basta: «Saldo = Rp 1.250.000» e «Kurs: 1 USD = IDR 16.100» ne hanno uno e non sono l'importo
+  // della spesa (audit dell'11 dic 2026, secondo giro: 75.000 Rp diventavano 1.250.000).
+  const TOTAL = /(?:(?:totale|total|addebitat[oa]?|charged|importo pagato|amount paid|you paid|hai pagato|dibayar|消费金额|支付金额|付款金额|交易金额|实付金额|实付)|\d\s{0,3}[x×*]\s{0,3}[^\n=]{0,30}=)[^\d\n]{0,30}$/i;
   const totals = candidates.filter((c) => TOTAL.test(text.slice(Math.max(0, c.index - 45), c.index + (text.slice(c.index).match(/^[^\d]*/)?.[0].length ?? 0))) && !notAmount(c.index));
   if (totals.length && candidates.length > 1) candidates.splice(0, candidates.length, ...totals, ...candidates.filter((c) => !totals.includes(c)));
   // Una notifica che comincia con «Cashback <importo>» parla del cashback: l'acquisto citato dopo («dari pembayaran
