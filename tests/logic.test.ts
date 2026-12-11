@@ -948,6 +948,12 @@ describe('budget con riporto nell’anno e budget annuali di categoria (8 dic 20
     // L'annuale non è un ritaglio: «tutto il resto» toglie solo il cibo, e le spese contano comunque nel mese.
     expect(v.rest).toEqual({ amount: 700_000, spent: 300_000, left: 400_000 });
     expect(budgetAlerts(v, '2026-12-08')).toEqual([{ id: 'budget:tech:2026:80', kind: 'budget', amount: 300_000, category_id: 'tech', pct: 85, yearly: true }]);
+    // Audit dell'11 dic 2026: un rimborso più grande delle spese dentro una categoria con budget resta suo. Prima
+    // «tutto il resto» se lo prendeva (150.000 spesi invece di 200.000) e regalava 50 € di disponibile.
+    const refund = computeBudget('2026-12', '2026-12-08', [{ category_id: '*', amount: 1_000_000 }, { category_id: 'food', amount: 300_000 }],
+      [{ category_id: 'food', m: 50_000, y: 50_000, b: 0, mm: 0, bm: 0 }, { category_id: 'fun', m: -200_000, y: -200_000, b: 0, mm: 0, bm: 0 }], [], null);
+    expect(refund.categories).toEqual([{ category_id: 'food', amount: 300_000, spent: 0, left: 300_000, pct: 0 }]);
+    expect(refund.rest).toEqual({ amount: 700_000, spent: 200_000, left: 500_000 });
     // Disponibile già finito per gli sforamenti dei mesi prima: la prima spesa del mese è oltre.
     const over = computeBudget('2026-03', '2026-03-05', [row()], sums(10_000, 13_000_000), [], null);
     expect(budgetAlerts(over, '2026-03-05')).toEqual([{ id: 'budget:*:2026-03:100', kind: 'budget', amount: -1_010_000, category_id: '*', pct: 100 }]);
@@ -1339,6 +1345,13 @@ describe('ripartizione del reddito (9 dic 2026)', async () => {
     expect(s.saved).toBe(750 * E);
     expect(line(s, 'inv').alloc).toMatchObject({ from_categories: 500 * E, moved_in: 200 * E, transfers_in: 0 });
     expect(line(s, 'save').alloc).toMatchObject({ transfers_in: 300 * E, moved_out: 200 * E, withdrawn: 50 * E });
+    // Audit dell'11 dic 2026: un acquisto registrato come spesa in «Investimenti» ma pagato dal conto del risparmio è la
+    // stessa riclassifica del giroconto. Prima il conto scelto faceva saltare la riga e i 100 € sparivano da tutte e due.
+    const cross = run('2026-11-01', '2026-12-01', '2026-12-09',
+      [...nov, row('2026-11', 'cat_invest~u', -100 * E, 'expense', { account_id: 'save' })], transfers).total;
+    expect(line(cross, 'inv').amount).toBe(800 * E);
+    expect(line(cross, 'save').amount).toBe(-50 * E);
+    expect(cross.saved).toBe(750 * E);
   });
 
   it('Risparmio liquido senza conto né categoria: «Da configurare», non zero', () => {
@@ -1425,7 +1438,7 @@ describe('ripartizione del reddito (9 dic 2026)', async () => {
     // Un rimborso arrivato sul deposito (fuori dal reddito) e poi speso da lì: la quota resta a zero, non sotto.
     const refund = run('2026-11-01', '2026-12-01', '2026-12-09', [...base, row('2026-11', 'cat_income_refund~u', 100 * E, 'income', { account_id: 'save' }),
       row('2026-11', 'cat_shopping~u', -60 * E, 'expense', { account_id: 'save' }), row('2026-11', 'cat_fin_atm~u', -40 * E, 'expense', { account_id: 'save' }),
-      row('2026-11', 'cat_invest~u', -999 * E, 'expense', { account_id: 'save' })]).total;
+      row('2026-11', 'cat_invest~u', -999 * E, 'expense', { account_id: 'broker' })]).total; // dentro il broker: non conta
     expect(refund.income).toBe(1000 * E);
     expect(line(refund, 'save').amount).toBe(0);
     expect(refund.unassigned).toBe(940 * E);

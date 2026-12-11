@@ -170,16 +170,22 @@ export function computeBudget(month: string, today: string, rows: BudgetRow[], s
   const yearDays = dayNumber(yearEnd) - dayNumber(yearStart);
   const year = { days: yearDays, elapsed: today < yearStart ? 0 : today >= yearEnd ? yearDays : dayNumber(today) - dayNumber(yearStart) + 1 };
   const byCat = new Map(sums.map((s) => [s.category_id, s]));
-  const spent = Math.max(0, -sums.reduce((n, s) => n + s.m, 0));
+  // Netto del mese senza bloccarlo a zero: con un rimborso più grande delle spese serve il valore vero a «tutto il resto».
+  const net = -sums.reduce((n, s) => n + s.m, 0);
+  const spent = Math.max(0, net);
   const ordered = [...rows].sort((a, b) => (a.category_id < b.category_id ? -1 : a.category_id > b.category_id ? 1 : 0));
   const totalRow = totalOf(rows, month);
   // Ogni spesa usa il ritaglio più specifico: una sottocategoria col proprio budget (dello stesso periodo) non consuma anche quello della madre.
+  // Netto dei ritagli del mese: quanto hanno speso davvero, rimborsi compresi, per toglierlo da «tutto il resto».
+  let carvedNet = 0;
   const list = (yearly: boolean): CategoryBudget[] => {
     const mine = ordered.filter((r) => r.category_id !== '*' && isYearly(r) === yearly);
     const funded = new Set(mine.map((r) => r.category_id));
     return mine.map((r) => {
       const ids = [r.category_id, ...children.filter((c) => c.parent_id === r.category_id && !funded.has(c.id)).map((c) => c.id)];
-      const s = Math.max(0, -ids.reduce((n, id) => n + ((yearly ? byCat.get(id)?.y : byCat.get(id)?.m) ?? 0), 0));
+      const mineNet = -ids.reduce((n, id) => n + ((yearly ? byCat.get(id)?.y : byCat.get(id)?.m) ?? 0), 0);
+      if (!yearly) carvedNet += mineNet;
+      const s = Math.max(0, mineNet);
       return { category_id: r.category_id, amount: r.amount, spent: s, left: r.amount - s, pct: r.amount > 0 ? Math.round((s / r.amount) * 100) : 0 };
     }).sort((a, b) => b.pct - a.pct);
   };
@@ -198,10 +204,11 @@ export function computeBudget(month: string, today: string, rows: BudgetRow[], s
     const left = amount - spent;
     total = { amount, spent, left, per_day: perDay(left, daysLeft), percent: pct, base_month: pct != null ? base : null, base_income: inc, base_missing: pct != null ? income?.missing ?? 0 : 0, rollover };
     const carved = cats.reduce((s, c) => s + c.amount, 0);
-    const inCats = cats.reduce((s, c) => s + c.spent, 0);
     const over = cats.reduce((s, c) => s + Math.max(0, c.spent - c.amount), 0);
     const restAmount = amount - carved;
-    const restSpent = spent - inCats;
+    // Si toglie il netto dei ritagli, non lo speso bloccato a zero: un rimborso dentro una categoria con budget è suo e
+    // non deve regalare soldi a «tutto il resto» (audit dell'11 dic 2026).
+    const restSpent = Math.max(0, net - carvedNet);
     rest = { amount: restAmount, spent: restSpent, left: restAmount - restSpent - over };
   }
   return { month, days: { total: totalDays, elapsed }, total, categories: cats, yearly: list(true), year, rest, spent, missing_fx: sums.reduce((n, s) => n + s.mm, 0) };
