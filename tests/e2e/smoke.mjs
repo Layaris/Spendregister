@@ -150,6 +150,13 @@ check((await page.textContent('.periodbar-label')).includes('Quest’anno'), 'ca
 await page.getByRole('tab', { name: 'Flusso' }).click();
 await page.waitForSelector('text=Sto spendendo meno di quanto guadagno?');
 check(true, 'apre la vista del flusso di cassa');
+// La scheda sta nell'indirizzo: un collegamento la apre e il tasto Indietro riporta a quella di prima.
+check(page.url().endsWith('#/statistiche/flusso'), 'la vista scelta finisce nell’indirizzo');
+await page.evaluate(() => { window.location.hash = '#/statistiche/entrate'; });
+await page.getByRole('tab', { name: 'Entrate' }).and(page.locator('[aria-selected="true"]')).waitFor();
+await page.goBack();
+await page.getByRole('tab', { name: 'Flusso' }).and(page.locator('[aria-selected="true"]')).waitFor();
+check(true, 'indirizzo e tasto Indietro cambiano la vista');
 
 // Cattura: lettore creato da una notifica arrivata, già compilato; si scrive solo il nome della carta.
 await page.goto(`${BASE}/#/cattura`);

@@ -140,6 +140,54 @@ function TotalEditor({ total, thisMonth, onFixed, onPercent, onRollover, onRemov
   );
 }
 
+/** Quota spesa di una riga, per la barra e la percentuale mostrata. */
+const share = (spent: number, amount: number) => (amount > 0 ? Math.min(999, (spent / amount) * 100) : 0);
+const pctText = (n: number) => `${n.toFixed(n < 10 ? 1 : 0).replace('.', ',')}%`;
+
+/**
+ * Una riga della ripartizione: intestazione col colore della categoria, poi disponibile, speso e barra.
+ * Definita fuori dal componente: dentro, ogni ridisegno le dava un'identità nuova e React rimontava il campo
+ * dell'importo mentre lo scrivevi (audit dell'11 dic 2026).
+ */
+function Slice({ id, name, tint, amount, spent, left, pct, onOpen, open, children, foot }: {
+  id: string; name: string; tint: string; amount: number; spent: number; left: number; pct?: number;
+  onOpen?: () => void; open?: boolean; children?: React.ReactNode; foot?: React.ReactNode;
+}) {
+  return (
+    <div className="slice">
+      {onOpen ? (
+        <button className="slice-head" style={{ '--head-tint': tint } as React.CSSProperties} aria-expanded={!!open} onClick={onOpen}>
+          <CategoryIcon id={id} size={28} />
+          <span className="grow" style={{ fontWeight: 700 }}>{name}</span>
+          <span className="muted" style={{ fontSize: 14 }}>Tetto <b className="num money" style={{ color: 'var(--ink)' }}>{eur(amount)}</b></span>
+          <Icon name={open ? 'down' : 'next'} size={16} />
+        </button>
+      ) : (
+        <div className="slice-head" style={{ background: tint }}>
+          <span className="lrow-ic"><Icon name="dots" size={16} /></span>
+          <span className="grow" style={{ fontWeight: 700 }}>{name}</span>
+          <span className="muted" style={{ fontSize: 14 }}>Tetto <b className="num money" style={{ color: 'var(--ink)' }}>{eur(amount)}</b></span>
+        </div>
+      )}
+      <div className="slice-body">
+        <div className="slice-figs">
+          <div className="slice-fig">
+            <span>{left >= 0 ? 'Disponibili' : 'Oltre il tetto'}</span>
+            <b className="num money" style={{ color: left < 0 ? 'var(--neg)' : undefined }}>{eur(Math.abs(left))}</b>
+          </div>
+          <div className="slice-fig right">
+            <span>Spesi · {pctText(share(spent, amount))}</span>
+            <b className="num money">{eur(spent)}</b>
+          </div>
+        </div>
+        <BudgetBar spent={spent} amount={amount} dayPct={pct} height={8} />
+        {foot}
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export function Budget() {
   const store = useStore();
   const [offset, setOffset] = useState(0);
@@ -172,48 +220,6 @@ export function Budget() {
   const ro = v.total?.rollover ?? null;
   const yearPct = v.year.days ? (v.year.elapsed / v.year.days) * 100 : undefined;
   const yearLabel = month.slice(0, 4);
-
-  // Quota spesa di una riga, per la barra e la percentuale mostrata.
-  const share = (spent: number, amount: number) => (amount > 0 ? Math.min(999, (spent / amount) * 100) : 0);
-  const pctText = (n: number) => `${n.toFixed(n < 10 ? 1 : 0).replace('.', ',')}%`;
-
-  /** Una riga della ripartizione: intestazione col colore della categoria, poi disponibile, speso e barra. */
-  const Slice = ({ id, name, tint, amount, spent, left, pct, onOpen, open, children, foot }: {
-    id: string; name: string; tint: string; amount: number; spent: number; left: number; pct: number;
-    onOpen?: () => void; open?: boolean; children?: React.ReactNode; foot?: React.ReactNode;
-  }) => (
-    <div className="sheet" key={id}>
-      {onOpen ? (
-        <button className="sheet-head" style={{ '--head-tint': tint } as React.CSSProperties} aria-expanded={!!open} onClick={onOpen}>
-          <CategoryIcon id={id} size={28} />
-          <span className="grow" style={{ fontWeight: 700 }}>{name}</span>
-          <span className="muted" style={{ fontSize: 14 }}>Tetto <b className="num money" style={{ color: 'var(--ink)' }}>{eur(amount)}</b></span>
-          <Icon name={open ? 'down' : 'next'} size={16} />
-        </button>
-      ) : (
-        <div className="sheet-head" style={{ background: tint }}>
-          <span className="lrow-ic"><Icon name="dots" size={16} /></span>
-          <span className="grow" style={{ fontWeight: 700 }}>{name}</span>
-          <span className="muted" style={{ fontSize: 14 }}>Tetto <b className="num money" style={{ color: 'var(--ink)' }}>{eur(amount)}</b></span>
-        </div>
-      )}
-      <div className="sheet-body">
-        <div className="sheet-figs">
-          <div className="sheet-fig">
-            <span>{left >= 0 ? 'Disponibili' : 'Oltre il tetto'}</span>
-            <b className="num money" style={{ color: left < 0 ? 'var(--neg)' : undefined }}>{eur(Math.abs(left))}</b>
-          </div>
-          <div className="sheet-fig right">
-            <span>Spesi · {pctText(share(spent, amount))}</span>
-            <b className="num money">{eur(spent)}</b>
-          </div>
-        </div>
-        <BudgetBar spent={spent} amount={amount} dayPct={current ? pct : undefined} height={8} />
-        {foot}
-        {children}
-      </div>
-    </div>
-  );
 
   return (
     <div className="stack" style={{ gap: 14 }}>
@@ -312,26 +318,26 @@ export function Budget() {
               <div className="stack" style={{ gap: 10 }}>
                 {v.categories.map((c) => (
                   <Slice key={c.category_id} id={c.category_id} name={store.catName(c.category_id)} tint={`${store.cat(c.category_id)?.color ?? store.parentOf(c.category_id)?.color ?? '#7D8790'}22`}
-                    amount={c.amount} spent={c.spent} left={c.left} pct={dayPct ?? 0} open={editing === c.category_id}
+                    amount={c.amount} spent={c.spent} left={c.left} pct={current ? dayPct : undefined} open={editing === c.category_id}
                     onOpen={() => setEditing(editing === c.category_id ? null : c.category_id)}
                     foot={c.left < 0 ? <span style={{ fontSize: 13, color: 'var(--neg)' }}>{eur(-c.left)} oltre il tetto: tolti da tutto il resto</span> : undefined}>
                     {editing === c.category_id && <AmountEditor label={`Budget per ${store.catName(c.category_id)}`} initial={c.amount} onSave={(a) => put(c.category_id, a)} onRemove={() => put(c.category_id, null)} />}
                   </Slice>
                 ))}
                 {v.rest && (v.rest.amount < 0 ? (
-                  <div className="sheet">
-                    <div className="sheet-head" style={{ background: 'var(--warn-soft)' }}>
+                  <div className="slice">
+                    <div className="slice-head" style={{ background: 'var(--warn-soft)' }}>
                       <span className="lrow-ic"><Icon name="dots" size={16} /></span>
                       <span className="grow" style={{ fontWeight: 700 }}>Tutto il resto</span>
                       <span className="chip warn">Sovra-allocato di <span className="num money">{eur(-v.rest.amount)}</span></span>
                     </div>
                     {/* Le categorie insieme superano il tetto (caso 30): niente «−30 € liberi di −30 €», si dice cosa riequilibrare. */}
-                    <div className="sheet-body">
+                    <div className="slice-body">
                       <p className="muted" style={{ margin: 0, fontSize: 14 }}>I budget delle categorie sommano {eur(v.total!.amount - v.rest.amount)}, più del tetto di {eur(v.total!.amount)}: abbassa una categoria o alza il tetto.</p>
                     </div>
                   </div>
                 ) : (
-                  <Slice id="" name="Tutto il resto" tint="var(--accent-soft)" amount={v.rest.amount} spent={v.rest.amount - v.rest.left} left={v.rest.left} pct={dayPct ?? 0} />
+                  <Slice id="" name="Tutto il resto" tint="var(--accent-soft)" amount={v.rest.amount} spent={v.rest.amount - v.rest.left} left={v.rest.left} pct={current ? dayPct : undefined} />
                 ))}
               </div>
             </>
@@ -342,7 +348,7 @@ export function Budget() {
               <div className="stack" style={{ gap: 10 }}>
                 {v.yearly.map((c) => (
                   <Slice key={c.category_id} id={c.category_id} name={store.catName(c.category_id)} tint={`${store.cat(c.category_id)?.color ?? store.parentOf(c.category_id)?.color ?? '#7D8790'}22`}
-                    amount={c.amount} spent={c.spent} left={c.left} pct={yearPct ?? 0} open={editing === c.category_id}
+                    amount={c.amount} spent={c.spent} left={c.left} pct={current ? yearPct : undefined} open={editing === c.category_id}
                     onOpen={() => setEditing(editing === c.category_id ? null : c.category_id)}
                     foot={<span style={{ fontSize: 13, color: c.left < 0 ? 'var(--neg)' : 'var(--muted)' }}>
                       {c.left < 0 ? `${eur(-c.left)} oltre il budget dell'anno` : `Restano ${eur(c.left)} fino a dicembre`} · da gennaio a {monthName(month)}
@@ -371,7 +377,7 @@ export function Budget() {
             <button className="dashed" onClick={() => setAdding(true)}><Icon name="plus" size={17} /> Aggiungi un budget per categoria</button>
           )}
           {v.categories.length > 0 && (
-            <p className="note">Se una categoria supera il suo tetto, la differenza viene scalata da <b>Tutto il resto</b>.</p>
+            <p className="rulenote">Se una categoria supera il suo tetto, la differenza viene scalata da <b>Tutto il resto</b>.</p>
           )}
         </>
       )}

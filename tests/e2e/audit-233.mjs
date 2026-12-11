@@ -49,7 +49,7 @@ export async function checkAudit233(browser, base, storageState) {
     await page.reload();
     // Ripartizione a schede dall'11 dic 2026 (tavola 04): senza totale le categorie con budget restano visibili.
     await page.getByText('Ripartizione del budget', { exact: true }).waitFor({ timeout: 10000 });
-    assert.ok(await page.locator('.sheet', { hasText: cat.name }).first().isVisible(), '261: categoria con budget visibile senza totale');
+    assert.ok(await page.locator('.slice', { hasText: cat.name }).first().isVisible(), '261: categoria con budget visibile senza totale');
     await put('/api/budgets', { category_id: cat.id, amount: null });
 
     // 260 · una categoria senza movimenti ma con un budget: il dialogo chiede dove spostarlo.

@@ -56,7 +56,10 @@ const VIEWS: Array<{ id: View; label: string }> = [
 
 function Overview({ view }: { view: View }) {
   const { store, s, error, series, period } = useStatsData();
-  const [tab, setTab] = useState<View>(view);
+  // La scheda segue l'indirizzo e lo cambia: `App` rende sempre lo stesso componente, quindi senza questo un
+  // collegamento a `#/statistiche/<vista>` lasciava lo schermo sulla scheda di prima (audit dell'11 dic 2026).
+  const tab = view;
+  const setTab = (v: View) => go(`/statistiche/${v}`);
   const [more, setMore] = useState(false);
   const spec = usePeriodSpec();
   const [sheet, setSheet] = useState(false);
@@ -86,6 +89,10 @@ function Overview({ view }: { view: View }) {
         <>
           {tab === 'spese' ? <Spending s={s} label={period.label} /> : tab === 'entrate' ? <Income s={s} />
             : tab === 'flusso' ? <Cashflow s={s} /> : <Balance series={series} label={period.label} />}
+          {/* Il confronto col periodo prima stava nel riquadro del flusso: resta subito sotto i suoi numeri. */}
+          {tab === 'flusso' && prevFlow !== 0 && (
+            <span className="row" style={{ gap: 8, padding: '0 4px', fontSize: 14 }}><span className="muted">Rispetto al periodo precedente</span><Delta now={flow} before={prevFlow} up="good" /></span>
+          )}
           {tab !== 'saldo' && s.missing_fx > 0 && <p className="muted" style={{ margin: 0 }}>Totali parziali: {countOf(s.missing_fx, 'movimento', 'movimenti')} senza cambio {s.missing_fx === 1 ? 'vale' : 'valgono'} 0 € finché il cambio non arriva (Da rivedere).</p>}
           {/* Le analisi che non stanno nelle quattro viste restano qui, chiuse (tavola 03: «Altre analisi»). */}
           <section className="card" style={{ padding: 0, gap: 0 }}>
@@ -93,7 +100,7 @@ function Overview({ view }: { view: View }) {
               onClick={() => setMore(!more)} aria-expanded={more}>
               <span className="stack" style={{ gap: 2 }}>
                 <b style={{ fontSize: 17 }}>Altre analisi</b>
-                <span className="muted" style={{ fontSize: 14 }}>Reddito, mese per mese, paesi e carte</span>
+                <span className="muted" style={{ fontSize: 14 }}>Reddito, mese per mese, paesi e commissioni</span>
               </span>
               <Icon name={more ? 'down' : 'next'} size={18} />
             </button>
@@ -110,22 +117,9 @@ function Overview({ view }: { view: View }) {
                 </a>
                 <CountriesTile from={period.from} to={period.to} />
                 <FeesCard from={period.from} to={period.to} />
-                {s.by_card.some((x) => x.card) && (
-                  <section className="card" style={{ padding: '16px 18px', gap: 8 }}>
-                    <span className="label">Per carta</span>
-                    {s.by_card.slice(0, 5).map((x) => (
-                      <span key={x.card ?? 'none'} className="row between" style={{ fontSize: 15 }}>
-                        <span>{x.card ?? <span className="muted">Senza carta</span>}</span>
-                        <b className="num money">{eur(x.total)} <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{pct(x.total, s.spent)}%</span></b>
-                      </span>
-                    ))}
-                  </section>
-                )}
               </div>
             )}
           </section>
-          {/* Il confronto col periodo prima stava nei riquadri: resta qui, in una riga sola. */}
-          {tab === 'flusso' && <span className="row" style={{ gap: 8, padding: '0 4px', fontSize: 14 }} ><span className="muted">Rispetto al periodo precedente</span><Delta now={flow} before={prevFlow} up="good" /></span>}
         </>
       )}
     </div>

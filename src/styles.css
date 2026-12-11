@@ -934,16 +934,17 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
    Budget a schede per categoria, Statistiche a quattro viste, Home con saldo e andamento affiancati.
    Tutto usa i colori del tema: niente valori fissi oltre le trasparenze. */
 
-/* Scheda con intestazione colorata (Budget: una per categoria, col colore della categoria). */
-.sheet { background: var(--card); border: 1px solid var(--card-border); border-radius: 18px; box-shadow: var(--shadow-card); overflow: hidden; }
-.sheet-head { display: flex; align-items: center; gap: 9px; width: 100%; padding: 11px 13px; border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
-.sheet-head[aria-expanded] { background: var(--head-tint, var(--sunken)); }
-.sheet-body { padding: 11px 13px; display: flex; flex-direction: column; gap: 9px; }
-.sheet-figs { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
-.sheet-fig { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.sheet-fig > span { font-size: 13px; color: var(--muted); }
-.sheet-fig > b { font: 700 19px/1.15 var(--f-display); }
-.sheet-fig.right { text-align: right; align-items: flex-end; }
+/* Scheda con intestazione colorata (Budget: una per categoria, col colore della categoria).
+   Nomi `.slice-*` e non `.sheet-*`: `.sheet` è già dei pannelli modali (src/ui.tsx), e `.note` è già della riga Descrizione. */
+.slice { background: var(--card); border: 1px solid var(--card-border); border-radius: 18px; box-shadow: var(--shadow-card); overflow: hidden; }
+.slice-head { display: flex; align-items: center; gap: 9px; width: 100%; padding: 11px 13px; border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.slice-head[aria-expanded] { background: var(--head-tint, var(--sunken)); }
+.slice-body { padding: 11px 13px; display: flex; flex-direction: column; gap: 9px; }
+.slice-figs { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.slice-fig { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.slice-fig > span { font-size: 13px; color: var(--muted); }
+.slice-fig > b { font: 700 19px/1.15 var(--f-display); }
+.slice-fig.right { text-align: right; align-items: flex-end; }
 
 /* Legenda a pallini sotto una barra (Spesi / Disponibili). */
 .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; }
@@ -962,8 +963,8 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
 .dashed:hover { border-color: var(--accent); }
 
 /* Nota in fondo a una schermata: spiega una regola, non è un avviso. */
-.note { margin: 0; padding: 12px 14px; border-radius: 16px; background: var(--sunken); color: var(--muted); font-size: 14px; line-height: 1.45; }
-.note b { color: var(--ink); }
+.rulenote { margin: 0; padding: 12px 14px; border-radius: 16px; background: var(--sunken); color: var(--muted); font-size: 14px; line-height: 1.45; }
+.rulenote b { color: var(--ink); }
 
 /* Statistiche: le quattro viste. */
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
@@ -975,12 +976,6 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
 /* Barra impilata delle quote (Statistiche: peso di ogni categoria). */
 .stack-bar { display: flex; gap: 2px; height: 11px; }
 .stack-bar > i { display: block; border-radius: 3px; min-width: 2px; }
-
-/* Istogramma della spesa per giorno. */
-.daybars { display: flex; align-items: flex-end; gap: 2px; height: 108px; }
-.daybars > i { flex: 1 1 0; min-width: 0; border-radius: 2px 2px 0 0; background: var(--accent); display: block; }
-.daybars > i[data-top='1'] { background: var(--accent-deep); }
-.daybars-x { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
 
 /* Home: saldo a sinistra e andamento a destra nella stessa scheda. */
 .home-balance { display: flex; align-items: center; gap: 12px; }
