@@ -1038,6 +1038,15 @@ describe('lettura generica: audit Fable medio del 9 dic 2026', () => {
     // F6: verso.
     ['F6 rimborsato', 'Your payment of 30 EUR to Mario was refunded', '', ['income', 30, 'EUR', 'Mario']],
     ['F6 «in entrata»', 'Bonifico in entrata di 1.500,00 EUR da ACME SRL', '', ['income', 1500, 'EUR', 'ACME SRL']],
+    // Audit dell'11 dic 2026: un blocco temporaneo sulla carta (albergo, noleggio) non è una spesa, l'addebito vero
+    // arriva dopo con la sua notifica; e l'importo dopo un «=» è il totale, non il prezzo del singolo pezzo.
+    ['11 dic pre-autorizzazione', 'Pre-authorisation of EUR 150,00 at Hotel Luna', '', null],
+    ['11 dic pre-autorizzazione in italiano', 'Pre-autorizzazione di 150,00 EUR presso Hotel Luna', '', null],
+    ['11 dic blocco dell’importo', 'Authorization hold of USD 60.00 at Hertz', '', null],
+    ['11 dic «Pending:» in testa', 'Pending: EUR 25,00 at Hotel Luna', '', null],
+    ['11 dic controllo: il blocco citato dopo non toglie il pagamento', 'You paid EUR 25,00 at Hotel Luna. The authorization hold was released.', '', ['expense', 25, 'EUR', 'Hotel Luna']],
+    ['11 dic totale dopo l’uguale', '2 x Rp 25.000 = Rp 50.000 at Warung Sari', '', ['expense', 50000, 'IDR', 'Warung Sari']],
+    ['11 dic controllo: un codice con «=» non è un totale', 'Pagamento ref=12345 di 30,00 EUR presso LIDL', '', ['expense', 30, 'EUR', 'LIDL']],
   ] as Array<[string, string, string, unknown]>)('%s', (_n, text, title, want) => {
     expect(read(text, title)).toEqual(want);
   });

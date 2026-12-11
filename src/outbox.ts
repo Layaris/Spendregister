@@ -322,7 +322,14 @@ export const editFor = (id: string) => pendingEdits().find((e) => e.id === id &&
  */
 export function supersededEdits(path: string, json: unknown): (() => Promise<void>) | null {
   const m = json && typeof json === 'object' ? /^\/transactions\/([^/?]+)$/.exec(path) : null;
-  const old = m && pendingEdits().find((e) => (!e.owner || e.owner === owner) && (e.id === m[1] || encodeURIComponent(e.id) === m[1]));
+  // Anche una modifica messa in coda sulla riga provvisoria (`attesa-<codice>`) quando il PUT va all'id vero: è la stessa
+  // spesa, e senza questo il valore vecchio ripartiva dopo il salvataggio nuovo (audit dell'11 dic 2026).
+  const sameTx = (id: string) => {
+    if (id === m![1] || encodeURIComponent(id) === m![1]) return true;
+    const held = /^attesa-(.+)$/.exec(id);
+    return !!held && confirmedIdFor(held[1]) === m![1];
+  };
+  const old = m && pendingEdits().find((e) => (!e.owner || e.owner === owner) && sameTx(e.id));
   const keys = old ? Object.keys(json as object).filter((k) => k in old.patch) : [];
   if (!old || !keys.length) return null;
   return async () => {
