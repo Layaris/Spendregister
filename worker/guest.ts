@@ -68,7 +68,7 @@ function swap(id: string, from: string, to: string): string {
 }
 
 interface Cat { id: string; name: string; parent_id: string | null; kind: string }
-interface Named { id: string; name: string; currency?: string; archived?: number }
+interface Named { id: string; name: string; currency?: string; archived?: number; initial_balance?: number }
 interface RuleRow { id: string; definition: string }
 
 /**
@@ -99,8 +99,8 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   const [gCats, aCats, gAcc, aAcc, gLab, aLab, gRules, aRules, plans] = await Promise.all([
     all<Cat>('SELECT id, name, parent_id, kind FROM categories WHERE user_id = ? ORDER BY parent_id IS NOT NULL', g),
     all<Cat>('SELECT id, name, parent_id, kind FROM categories WHERE user_id = ?', a),
-    all<Named>('SELECT id, name, currency, archived FROM accounts WHERE user_id = ?', g),
-    all<Named>('SELECT id, name, currency, archived FROM accounts WHERE user_id = ?', a),
+    all<Named>('SELECT id, name, currency, archived, initial_balance FROM accounts WHERE user_id = ?', g),
+    all<Named>('SELECT id, name, currency, archived, initial_balance FROM accounts WHERE user_id = ?', a),
     all<Named>('SELECT id, name FROM labels WHERE user_id = ?', g),
     all<Named>('SELECT id, name FROM labels WHERE user_id = ?', a),
     all<RuleRow>('SELECT id, definition FROM rules WHERE user_id = ?', g),
@@ -149,7 +149,15 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
       const found = (same !== r.id && ids.has(same) && sameCur && sameName && (!twin?.archived || !!r.archived) ? same : null)
         ?? (r.archived ? archivedNames.get(nameKey(r)) ?? names.get(nameKey(r)) : names.get(nameKey(r)));
       const target = found && !(table === 'accounts' && taken.has(found)) ? found : undefined;
-      if (target) { map.set(r.id, target); taken.add(target); }
+      if (target) {
+        map.set(r.id, target); taken.add(target);
+        // Il conto dell'ospite sparisce dentro quello dell'account: il suo saldo iniziale va sommato, altrimenti quei
+        // soldi non tornano più da nessuna parte (audit dell'11 dic 2026: 100 € persi unendo due «Banca»). La valuta è
+        // la stessa, perché i conti si abbinano solo a parità di valuta.
+        if (table === 'accounts' && r.initial_balance) {
+          stmts.push(db.prepare('UPDATE accounts SET initial_balance = initial_balance + ? WHERE id = ? AND user_id = ?').bind(r.initial_balance, target, a));
+        }
+      }
       else stmts.push(db.prepare(`UPDATE ${table} SET user_id = ? WHERE id = ?`).bind(a, r.id));
     }
     return map;

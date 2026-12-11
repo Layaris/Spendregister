@@ -251,6 +251,22 @@ describe('verifica 3 dic (6) · unione di archivi (315, 333)', () => {
     const who = way === 'unione' ? g : owner;
     expect((await live(who)).map((t) => t.amount)).toEqual([-80_000, -80_000]);
   });
+  // Audit dell'11 dic 2026: il movimento del file che l'account aveva già con lo stesso id esterno non si riscrive, e
+  // chi lo nomina deve puntare alla riga già presente. Notifiche e campione del ricarico della carta non lo facevano:
+  // restavano attaccati a un id che non esiste e in Cattura la spesa collegata spariva.
+  it('«Aggiungi»: la notifica del file resta attaccata al movimento che l’account aveva già', async () => {
+    const code = `aggiungi-11dic-${Date.now()}`;
+    const a = await guest();
+    const tx = (await a.post('/api/transactions', { amount: 42, currency: 'EUR', merchant: 'Ferramenta Nord', client_id: code })).json.id;
+    const file = await exportFile(a);
+    file.tables.captures = [{ id: `cap-${code}`, device_id: null, received_at: new Date().toISOString(), posted_at: null, app: null,
+      title: 'Banca', text: 'Hai pagato 42,00 EUR presso Ferramenta Nord', hint: null, hash: `h-${code}`, status: 'created', detail: null, transaction_id: tx }];
+    const b = await guest();
+    await b.post('/api/transactions', { amount: 42, currency: 'EUR', merchant: 'Ferramenta Nord', client_id: code });
+    await addFile(b, file);
+    const cap = ((await b.get('/api/capture/captures')).json.items as any[]).find((x) => x.hash === `h-${code}`);
+    expect(cap.tx_merchant).toBe('Ferramenta Nord');
+  });
   it('315 · un conto archiviato omonimo non assorbe il conto attivo del file', async () => {
     const a = await guest();
     await acc(a, 'Fondo viaggi', 'EUR', 500);

@@ -1,7 +1,7 @@
 import { checkPlan } from '../shared/income';
 import { Hono } from 'hono';
 import { drainInbound, pendingHints } from './capture';
-import { isCurrencyCode, roundMilli, toMilli } from '../shared/money';
+import { isCurrencyCode, MAX_AMOUNT, roundMilli, toMilli } from '../shared/money';
 import { evaluateRules, NATURES, usableDefinition, type Nature, type RuleActions, type RuleDefinition } from '../shared/rules';
 import { isDay, isValidTimeZone } from '../shared/time';
 import { accountInfo, FEATURE_DEFAULTS } from './auth';
@@ -94,7 +94,7 @@ catalogApi.post('/accounts', async (c) => {
   const currency = String(b.currency ?? 'EUR').toUpperCase();
   if (!isCurrencyCode(currency)) bad('Valuta non valida');
   const initial = Number(b.initial_balance ?? 0);
-  if (!Number.isFinite(initial) || Math.abs(initial) > 1e13) bad('Saldo iniziale non valido');
+  if (!Number.isFinite(initial) || Math.abs(initial) > MAX_AMOUNT) bad('Saldo iniziale non valido');
   const color = optText(b.color, 30, 'Colore') ?? null;
   const db = c.env.DB;
   const u = uid(c);
@@ -201,7 +201,7 @@ catalogApi.post('/accounts/:id/adjust', async (c) => {
   if (gap) bad(gap);
   // Solo un numero vero: `null`, «», `false` e `[]` valevano zero e azzeravano il saldo (U40).
   const target = b.balance;
-  if (typeof target !== 'number' || !Number.isFinite(target) || Math.abs(target) > 1e13) bad('Saldo non valido');
+  if (typeof target !== 'number' || !Number.isFinite(target) || Math.abs(target) > MAX_AMOUNT) bad('Saldo non valido');
   const diff = roundMilli(roundMilli(toMilli(target), now.currency) - now.balance, now.currency);
   if (!diff) return c.json({ diff: 0 });
   const fx = await convertToEur(db, diff, now.currency, nowUtc);
@@ -234,7 +234,7 @@ catalogApi.put('/accounts/:id', async (c) => {
   const name = b.name !== undefined ? text(b.name, 80, 'Nome del conto mancante') : undefined;
   const kind = optText(b.type, 30, 'Tipo di conto');
   const color = optText(b.color, 30, 'Colore');
-  if (b.initial_balance != null && !(Number.isFinite(Number(b.initial_balance)) && Math.abs(Number(b.initial_balance)) <= 1e13)) bad('Saldo iniziale non valido');
+  if (b.initial_balance != null && !(Number.isFinite(Number(b.initial_balance)) && Math.abs(Number(b.initial_balance)) <= MAX_AMOUNT)) bad('Saldo iniziale non valido');
   if (b.currency != null && typeof b.currency !== 'string') bad('Valuta non valida');
   // Valuta cambiata senza chiudere il conto: il saldo iniziale si converte al cambio di oggi.
   // I movimenti restano nella loro valuta originale.

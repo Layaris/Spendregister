@@ -1,4 +1,5 @@
 // Importi e valute. Tutti gli importi salvati sono interi in millesimi (x1000).
+import { fxMissing } from './review';
 
 // Senza decimali per ISO 4217, più quelle che nella pratica non li usano mai (rupia, kip, kyat, riel).
 const ZERO_DECIMALS = new Set(['IDR', 'VND', 'JPY', 'KRW', 'CLP', 'ISK', 'PYG', 'UGX', 'XAF', 'XOF', 'XPF', 'LAK', 'MMK', 'KHR',
@@ -182,7 +183,8 @@ export function formatMoney(milli: number, currency: string, opts: { sign?: bool
 export interface MovementAmount { currency: string; amount: number; amount_eur: number; fx_rate?: number | null }
 
 export function missingExchangeRate(t: MovementAmount): boolean {
-  return t.currency !== 'EUR' && t.amount !== 0 && t.amount_eur === 0 && t.fx_rate == null;
+  // Una definizione sola (shared/review.ts): erano due, e questa dava «con cambio» a una riga senza il campo.
+  return fxMissing(t);
 }
 
 export function formatMovementAmount(t: MovementAmount, display: string, perEur: number): string {

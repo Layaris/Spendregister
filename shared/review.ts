@@ -12,6 +12,10 @@ export const AMBIGUOUS = 'Separatore ambiguo';
 export const ASK_CATEGORY = 'Scegli la categoria';
 export const NO_CATEGORY = 'Categoria da scegliere';
 export const ARCHIVED_TARGET = 'Il conto scelto per questa fonte è archiviato: controlla il conto';
+/** Lettura della notifica poco sicura: manca il nome del negozio. */
+export const LOW_CONFIDENCE = 'Lettura incerta';
+/** Una regola dell'utente chiede di controllare il movimento. */
+export const RULE_REVIEW = 'Da controllare per regola';
 
 export const reasonList = (r: string | null | undefined) => (r ?? '').split(' · ').map((x) => x.trim()).filter(Boolean);
 
@@ -25,7 +29,7 @@ export const SOLVED_BY_CATEGORY = (r: string) => !r.startsWith(FX_MISSING) && r 
  * Controvalore in euro mancante: valuta diversa dall'euro, né tasso né controvalore (il controvalore 0 non è uno zero
  * vero; un movimento importato da Wallet ha il controvalore senza tasso, caso 175).
  */
-type FxFields = { currency: string; fx_rate: number | null; amount: number; amount_eur?: number | null };
+type FxFields = { currency: string; fx_rate?: number | null; amount: number; amount_eur?: number | null };
 export const fxMissing = (t: FxFields) => t.currency !== 'EUR' && t.fx_rate == null && t.amount !== 0 && !t.amount_eur;
 /** Lo stesso per una riga della copia sul telefono, che non ha i tipi delle colonne. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

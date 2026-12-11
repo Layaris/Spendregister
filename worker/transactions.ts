@@ -1,10 +1,10 @@
 import { Hono } from 'hono';
 import { foldSearch, foldSql } from '../shared/text';
 import { isCurrencyCode, roundMilli, toMilli } from '../shared/money';
-import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, SOLVED_BY_CATEGORY } from '../shared/review';
+import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY } from '../shared/review';
 
 // I motivi di revisione stanno in shared/review.ts (li usa anche l'app): da qui li prendono gli altri file del Worker.
-export { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, SOLVED_BY_CATEGORY };
+export { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY };
 import { cleanMerchantName } from '../shared/notification';
 import { canonicalMerchant } from './merchants';
 import { budgetPush } from './push';

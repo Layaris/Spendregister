@@ -643,7 +643,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     inserted += await runBatchCount(db, stmts);
     return c.json({ inserted, skipped: rows.length - inserted });
   } else if (table === 'card_settings') {
-    const txId = await translator(db, 'transactions', rows.map((r) => r.sample_tx_id), u);
+    const txId = await translator(db, 'transactions', rows.map((r) => r.sample_tx_id), u, maps.transactions);
     out = rows.map((r) => ({ ...r, sample_tx_id: txId(r.sample_tx_id), updated_at: r.updated_at ?? nowIso() }));
   } else if (table === 'merchant_aliases') {
     out = rows.filter((r) => r.alias && r.merchant).map((r) => ({ ...r, alias: String(r.alias).toLowerCase(), created_at: r.created_at ?? nowIso() }));
@@ -652,7 +652,10 @@ async function importChunk(c: AppContext): Promise<Response> {
     out = rows.map((r) => ({ ...r, account_id: acc(r.account_id), updated_at: r.updated_at ?? nowIso() }));
   } else if (table === 'captures') {
     const id = await translator(db, 'captures', rows.map((r) => r.id), u);
-    const txId = await translator(db, 'transactions', rows.map((r) => r.transaction_id), u);
+    // `maps.transactions`: un movimento che l'account aveva già con lo stesso id esterno non si riscrive, e il suo id nel
+    // file vale per la riga già presente. Senza la mappa la notifica restava attaccata a un id che non esiste e in
+    // Cattura non mostrava più la spesa (audit dell'11 dic 2026); lo stesso per il campione del ricarico della carta.
+    const txId = await translator(db, 'transactions', rows.map((r) => r.transaction_id), u, maps.transactions);
     const dev = await translator(db, 'devices', rows.map((r) => r.device_id), u);
     const own = new Set((await db.prepare('SELECT id FROM devices WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((d) => d.id));
     out = rows.map((r) => {

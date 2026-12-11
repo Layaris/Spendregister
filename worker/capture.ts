@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { appLabel, cardEnding, guessAppFromTitle, sourceKey, titleKey } from '../shared/apps';
 import { bankReference, isLikelyDuplicate, sha256Hex } from '../shared/dedupe';
 import { foldSearch } from '../shared/text';
-import { formatMoney, isCurrencyCode, roundMilli, toMilli } from '../shared/money';
+import { formatMoney, isCurrencyCode, MAX_AMOUNT, roundMilli, toMilli } from '../shared/money';
 import { canonicalMerchant } from './merchants';
 import { parseMacroBody } from '../shared/macrodroid';
 import { QUEUE_SEPARATOR, splitShortcutQueue } from '../shared/shortcutQueue';
@@ -15,7 +15,7 @@ import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource, renameCardStatements } from './cards';
 import { accountInfo } from './auth';
 import { isSeed } from './seed';
-import { activeAccount, AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, NO_CATEGORY, categoryFromWords, DUPLICATE, FX_MISSING, PICK_SOURCE, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, ruleInputFromTx, type NewTx, type TxRow } from './transactions';
+import { activeAccount, AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, NO_CATEGORY, categoryFromWords, DUPLICATE, FX_MISSING, LOW_CONFIDENCE, RULE_REVIEW, PICK_SOURCE, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, ruleInputFromTx, type NewTx, type TxRow } from './transactions';
 
 interface CapturePayload {
   text?: string;
@@ -196,6 +196,12 @@ async function undoAttempt(db: D1Database, userId: string, captureId: string, si
   ]);
 }
 
+/**
+ * Motivi «da rivedere» che i due lati di un prelievo non ereditano dalla spesa: un prelievo non ha categoria, e
+ * «Lettura incerta» dice solo che manca il nome del negozio, che a un prelievo non serve (audit dell'8 dic sera, A3).
+ */
+const SKIP_ON_LEG = new Set([NO_CATEGORY, ASK_CATEGORY, LOW_CONFIDENCE]);
+
 async function processClaimed(db: D1Database, userId: string, deviceId: string | null, p: CapturePayload & { title: string | null; app: string | null }, text: string,
   hint: AiHint | null, ref: string | null, hash: string, captureId: string, received: string, existingCaptureId?: string, opts: CaptureOptions = {}): Promise<CaptureResult> {
 
@@ -229,9 +235,9 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   }
 
   const parsed = parseNotification({ app: p.app, title: p.title, text, hint }, await loadParsers(db, userId));
-  // Lo stesso tetto degli importi scritti a mano (1e13, U18): oltre è un numero letto male (un telefono, un codice) e
+  // Lo stesso tetto degli importi scritti a mano (`MAX_AMOUNT`, U18): oltre è un numero letto male (un telefono, un codice) e
   // rovinerebbe `account_totals` anche dopo l'eliminazione (audit Fable del 9 dic).
-  if (!parsed || !(parsed.amount <= 1e13)) {
+  if (!parsed || !(parsed.amount <= MAX_AMOUNT)) {
     await save('unrecognized', 'Nessun importo riconosciuto');
     return { status: 'unrecognized', capture_id: captureId };
   }
@@ -331,27 +337,23 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   if (parsed.ambiguous) reasons.push(AMBIGUOUS);
   if (!conv) reasons.push(FX_MISSING);
   if (!category && !rules.ask) reasons.push(isQrMerchant(finalMerchant) ? 'Pagato a un QR: scegli la categoria (la prossima volta allo stesso QR va da sola)' : NO_CATEGORY);
-  if (parsed.confidence === 'low') reasons.push('Lettura incerta');
-  if (rules.review) reasons.push('Da controllare per regola');
+  if (parsed.confidence === 'low') reasons.push(LOW_CONFIDENCE);
+  if (rules.review) reasons.push(RULE_REVIEW);
   const status = reasons.length ? 'review' : 'confirmed';
 
   // Prelievo al bancomat (o cambio valuta): i soldi passano dal conto principale ai contanti della valuta prelevata.
   // Non è una spesa: la spesa vera arriva quando si pagano i contanti. Si spegne in Funzioni (atm_transfer).
   if (parsed.direction !== 'income' && isSeed(category, 'cat_fin_atm') && (await accountInfo(db, userId)).features.atm_transfer) {
     const cash = await cashAccountFor(db, userId, parsed.currency);
-    // Lo stesso conto imparato (e la stessa lettura) di poco sopra: non si richiede al database una seconda volta.
-    const wanted = wantedAccount;
+    // Lo stesso conto imparato di poco sopra: non si richiede al database una seconda volta.
     const learned = chosenAccount;
     // Conto da cui si preleva: mai lo stesso contante in cui entrano i soldi (caso 52). Se non si sa, si chiede.
     const fallback = await defaultAccountId(db, userId);
     const from = learned && learned !== cash ? learned : fallback && fallback !== cash && !learned ? fallback : null;
     // I motivi della lettura e delle regole valgono anche qui (audit dell'8 dic sera, A3): un importo letto male non
-    // diventa un giroconto confermato. La categoria no: un prelievo non ne ha. «Lettura incerta» nemmeno: vuol dire solo
-    // che manca il nome del negozio, che a un prelievo non serve.
-    const legReasons = [
-      wanted && !learned ? ARCHIVED_TARGET : null, twin ? DUPLICATE : null, from ? null : PICK_SOURCE,
-      parsed.ambiguous ? AMBIGUOUS : null, conv ? null : FX_MISSING, rules.review ? 'Da controllare per regola' : null,
-    ].filter(Boolean) as string[];
+    // diventa un giroconto confermato. Si parte da quelli della spesa invece di riscriverli (audit dell'11 dic): erano
+    // due elenchi a mano, e un motivo nuovo non arrivava qui, dove senza motivi il lato nasce confermato e muove i saldi.
+    const legReasons = [...reasons.filter((r) => !SKIP_ON_LEG.has(r) && !r.startsWith('Pagato a un QR')), ...(from ? [] : [PICK_SOURCE])];
     const group = newId('trf');
     const abs = Math.abs(amount);
     const absEur = conv ? Math.abs(conv.amount_eur) : 0;
