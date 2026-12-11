@@ -10,7 +10,9 @@ Il confronto affianca due catture della web app in Chromium a 390 × 844 CSS px,
 | 05 · Aggiungi | Inserisci un importo, tocca Descrizione e verifica che l’azione di salvataggio rimanga visibile. | [Prima e implementato](05-aggiungi-prima-implementato.jpg) |
 | 06 · Temi e Personalizza | Confronta le sei anteprime, scegli il tema e riordina le schede con le frecce. | [Prima e implementato](06-temi-prima-implementato.jpg) |
 
-## Proposte in attesa della scelta del proprietario
+## Proposte approvate l'11 dicembre 2026 e implementate
+
+Il proprietario ha approvato tutte e tre le proposte l'11 dicembre 2026. Il codice le segue; il Budget tiene in più le funzioni aggiunte dopo la tavola (percentuale delle entrate, riporto, budget annuali). Dettagli in `CLAUDE.md`, sezione «Tavole approvate l'11 dicembre 2026».
 
 A sinistra compare la schermata di partenza. A destra compare un prototipo della stessa vista con i medesimi dati. Le proposte si possono approvare singolarmente.
 
@@ -29,4 +31,4 @@ La tavola confronta i precedenti simboli Lucide con i disegni Ledgy alla stessa 
 - [Catalogo completo di sei pagine](catalogo-icone-ledgy.pdf)
 - [69 SVG, sprite, indice e marchio facoltativo](set-ledgy-69-svg.zip)
 
-L’interfaccia usa il [file SVG approvato](../../../src/assets/ledgy-icons.svg). I colori seguono il tema e le icone sono disponibili anche nella PWA offline. La tazzina identifica Bar e caffè in elenco e nel dettaglio anche per i conti esistenti. Le tre proposte di schermata e il marchio a quaderno attendono una decisione separata.
+L’interfaccia usa il [file SVG approvato](../../../src/assets/ledgy-icons.svg). I colori seguono il tema e le icone sono disponibili anche nella PWA offline. La tazzina identifica Bar e caffè in elenco e nel dettaglio anche per i conti esistenti. Le tre proposte di schermata sono approvate e implementate; il marchio a quaderno attende ancora una decisione.

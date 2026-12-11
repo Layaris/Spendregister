@@ -186,22 +186,24 @@ export function Home() {
           <a href="#/budget" className="card hero-card" style={{ textDecoration: 'none', color: 'inherit', gap: 12 }}>
             <div className="bud-top" style={{ flexWrap: 'wrap' }}>
               <div className="ctitle"><BudgetWallet /><h2 className="h2">Budget mensile</h2></div>
-              {bud.left > 0 && dayPct != null && (
-                <div className="daypill"><Icon name="days" size={18} /><span>Puoi ancora spendere<br /><b className="num money">{eur(bud.per_day)}</b> al giorno<small>fino a fine mese</small></span></div>
-              )}
+              <Icon name="next" size={18} />
             </div>
             <div className="bud-body">
-              {ring(pct, budgetTone(pct), `${pct}%`, 'del budget')}
-              <div className="grow stack" style={{ gap: 10, minWidth: 0 }}>
-                <div className="bstats">
-                  {stat('Speso', eur(bud.spent))}
-                  {stat(bud.left < 0 ? 'Oltre il budget' : 'Disponibili', eur(Math.abs(bud.left)), bud.left < 0 ? 'var(--neg)' : 'var(--pos)')}
-                </div>
+              <div className="grow stack" style={{ gap: 8, minWidth: 0 }}>
+                <span className="money" style={{ font: `700 ${fitSize(eur(bud.spent), 27)}px var(--f-display)` }}>{eur(bud.spent)}</span>
+                <span className="muted" style={{ fontSize: 14 }}>spesi su <span className="num money">{eur(bud.amount)}</span></span>
+                <span className={`chip ${bud.left < 0 ? 'warn' : 'ok'}`} style={{ alignSelf: 'flex-start' }}>
+                  <span className="num money">{eur(Math.abs(bud.left))}</span> {bud.left < 0 ? 'oltre il budget' : 'disponibili'}
+                </span>
                 <BudgetBar spent={bud.spent} amount={bud.amount} dayPct={dayPct} />
+                {bud.left > 0 && dayPct != null && (
+                  <span className="muted" style={{ fontSize: 13 }}>Puoi spendere <b className="num money" style={{ color: 'var(--ink)' }}>{eur(bud.per_day)}</b> al giorno fino a fine mese</span>
+                )}
                 <span className="budget-caption">
                   <Icon name="calendar" size={15} /><span>{bud.rollover ? 'Questo mese' : 'Budget'}: <b className="num money" style={{ color: 'var(--ink)' }}>{eur(bud.amount)}</b>{bud.rollover && bud.rollover.carried !== 0 ? ` (${eur(bud.rollover.base)} ${bud.rollover.carried > 0 ? '+' : '−'} ${eur(Math.abs(bud.rollover.carried))} riportati)` : ''}</span>{s && dayPct != null ? <span>Giorno {s.days.elapsed} di {s.days.total}</span> : null}
                 </span>
               </div>
+              {ring(pct, budgetTone(pct), `${pct}%`, 'usato')}
             </div>
           </a>
         );
@@ -363,22 +365,25 @@ export function Home() {
         <a href="#/rivedere" style={{ fontSize: 14, fontWeight: 600, textDecoration: 'none' }}>Rivedi {store.review_count === 1 ? 'il movimento' : `tutti e ${store.review_count}`}</a>
       </section>
     ) : null,
+    // Titolo fuori dalla scheda e riquadri col colore del conto (tavola 01, approvata l'11 dic 2026).
     accounts: store.accounts.length > 0 ? (
-      <section className="card">
-        <CardTitle icon="bank" title="Conti" right={
+      <div className="stack" style={{ gap: 8 }}>
+        <div className="row between" style={{ padding: '0 4px' }}>
+          <h2 className="h2" style={{ margin: 0 }}>Conti</h2>
           <a href="#/altro" className="row" style={{ gap: 4, textDecoration: 'none', color: 'var(--muted)', fontSize: 14 }}>
             Totale <b className={`num money ${total < 0 ? 'neg' : ''}`} style={{ color: total < 0 ? undefined : 'var(--ink)', fontSize: fitSize(eur(total), 16) }}>{eur(total)}</b><Icon name="next" size={16} />
-          </a>} />
-        <div className="tiles">
+          </a>
+        </div>
+        <div className="tiles accounts">
           {store.accounts.map((a) => (
-            <div key={a.id} className="tile">
+            <div key={a.id} className="tile" style={a.color ? { '--tile-tint': `${a.color}1f`, '--tile-ink': a.color } as React.CSSProperties : undefined}>
               <Icon name={a.type === 'cash' ? 'cash' : a.type === 'card' ? 'card' : a.type === 'bank' ? 'bank' : 'wallet'} size={22} />
               <span>{a.name}</span>
               <b className="money" style={{ fontSize: fitSize(formatMoney(a.balance, a.currency), 16) }}>{formatMoney(a.balance, a.currency)}</b>
             </div>
           ))}
         </div>
-      </section>
+      </div>
     ) : null,
     cashflow: s ? (
       <a href="#/statistiche/flusso" className="card" style={{ textDecoration: 'none', color: 'inherit' }}>
@@ -603,15 +608,28 @@ function BalanceCard({ series, total }: { series: Array<{ day: string; balance: 
       </svg>
     );
   }
+  const dayShort = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', timeZone: 'UTC' }).replace('.', '');
   return (
     <a href="#/statistiche/saldo" className="card saldo" style={{ textDecoration: 'none' }}>
       <h2 className="saldo-title">Saldo totale dei conti</h2>
-      <div className="row" style={{ gap: 10, alignItems: 'center' }}>
-        <span className="saldo-amount money" style={{ fontSize: eur(total).length <= 13 ? 26 : fitSize(eur(total), 26) }}>{eur(total)}</span>
-        {pct != null && <span className={`chip ${pct >= 0 ? 'pos' : 'neg'}`}>{pct > 0 ? '+' : ''}{pct}%</span>}
+      {/* Saldo a sinistra e andamento a destra nella stessa scheda (tavola 01, approvata l'11 dic 2026). */}
+      <div className="home-balance">
+        <div className="fig stack" style={{ gap: 4 }}>
+          <span className="saldo-amount money" style={{ fontSize: eur(total).length <= 11 ? 26 : fitSize(eur(total), 26) }}>{eur(total)}</span>
+          {pct != null && (
+            <span className="row" style={{ gap: 6, fontSize: 14 }}>
+              <b style={{ color: pct >= 0 ? 'var(--pos)' : 'var(--neg)' }}>{pct > 0 ? '+' : ''}{pct}%</b>
+              <span className="saldo-sub" style={{ padding: 0 }}>in {countOf(values.length - 1, 'giorno', 'giorni')}</span>
+            </span>
+          )}
+        </div>
+        {chart && (
+          <div className="spark stack" style={{ gap: 2 }}>
+            {chart}
+            <div className="row between saldo-sub"><span>{dayShort(series[0].day)}</span><span>{dayShort(series[series.length - 1].day)}</span></div>
+          </div>
+        )}
       </div>
-      {chart}
-      {values.length > 1 && <div className="row between saldo-sub"><span>30 giorni fa</span><span>Oggi</span></div>}
     </a>
   );
 }

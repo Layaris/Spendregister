@@ -31,12 +31,22 @@ Funzioni scelte, decisioni e note tecniche: [docs/funzioni.md](docs/funzioni.md)
 - `src/`: web app React. Navigazione con l'hash (`#/movimenti`, `#/m/<id>`).
 - `migrations/`: schema D1. Importi interi in millesimi; segno negativo = uscita. `occurred_at` tiene il fuso del telefono, `occurred_utc` serve per ordinare e confrontare.
 
+## Tavole approvate l'11 dicembre 2026 (Home, Statistiche, Budget)
+
+Le tre proposte rimaste in sospeso dal 30 novembre sono state approvate e implementate. Lo stile condiviso è nel blocco «Tavole del 30 novembre 2026» in fondo a `src/styles.css` (`.sheet`, `.legend`, `.splitbar`, `.dashed`, `.note`, `.tabs`, `.stack-bar`, `.home-balance`, `.tiles.accounts`): usa solo i colori del tema.
+
+- **01 · Home.** Saldo e andamento stanno nella stessa scheda, affiancati, con la variazione sotto l'importo e le due date agli estremi del grafico. «Budget mensile» mostra lo speso in grande, «spesi su <tetto>», la pillola dei disponibili, la barra con la tacca di oggi e l'anello della quota usata a destra. I conti hanno il titolo fuori dalla scheda e stanno su due colonne, col colore del conto.
+- **03 · Statistiche.** Una pagina sola con quattro viste (Spese, Entrate, Flusso, Saldo) scelte da schede; il periodo è in alto a destra, non più nella barra in basso. Gli indirizzi di prima (`#/statistiche/spese`, `flusso`, `entrate`, `saldo`) aprono la scheda corrispondente, quindi i collegamenti salvati continuano a funzionare. In Spese: totale del periodo, istogramma per giorno con il giorno di punta, e «Per categoria» con la barra impilata delle quote e la percentuale su ogni riga. Reddito, mese per mese, paesi, carte e previsione stanno in «Altre analisi», chiusa di base. Tolti perché non più usati: `Detail`, `MiniBars`, `Donut`, `Spark`.
+- **04 · Budget.** Scheda del tetto con importo, barra a due segmenti e legenda Spesi/Disponibili; poi «Ripartizione del budget» con una scheda per categoria (intestazione col colore della categoria, disponibile, speso e percentuale) e «Tutto il resto» della stessa forma; il modulo si apre dal pulsante tratteggiato; in fondo la nota sullo sforamento. **Le funzioni aggiunte dopo la tavola restano tutte**: percentuale delle entrate, riporto (con base, riporto e conto dell'anno), `rollover_past`, budget annuali in «All'anno», avvisi delle spese senza cambio.
+
+Prove aggiornate: `tests/e2e/smoke.mjs` (vista Flusso dalle schede, «Per carta» dentro «Altre analisi», riquadro Budget della Home), `tests/e2e/audit-233.mjs` (caso 261 sulle schede della ripartizione), `tests/e2e/movimenti-budget.mjs` (il giorno del mese sta nella didascalia).
+
 ## Interfaccia approvata il 30 novembre 2026
 
 - **02 · Movimenti.** Ricerca e filtri sopra i gruppi giornalieri, netto accanto alla data e righe a tre colonne. L’importo principale segue la valuta di visualizzazione. La seconda riga mostra l’originale quando le valute differiscono. Il componente `TxRow` usa la variante `inMovements` per questa schermata.
 - **05 · Aggiungi.** Importo e valuta hanno uno spazio dedicato. Il tasto di cancellazione elimina una cifra. Il tastierino e la barra mostrata durante la scrittura hanno la stessa azione «Salva spesa» o «Salva entrata». I preferiti si aprono dalla stella in alto. La stella del tastierino salva il movimento anche nei preferiti.
 - **06 · Personalizza.** `src/ThemePicker.tsx` presenta le sei anteprime anche in Altro › Impostazioni. «Acqua 1 · Classico» conserva l’identificatore `aqua1`. Nel pannello nativo della Home, le schede si riordinano con le frecce e i nomi possono andare a capo. Lo stato e l’ordine passano da `home_layout`.
-- Le tre tavole riguardano queste schermate. I colori e i controlli dedicati sono in fondo a `src/styles.css`. Le proposte per Home, Budget, Statistiche e il marchio a quaderno sono in attesa della scelta del proprietario. Le 69 icone dell’interfaccia sono approvate.
+- Le tre tavole riguardano queste schermate. I colori e i controlli dedicati sono in fondo a `src/styles.css`. Le proposte per Home, Budget e Statistiche sono state approvate l'11 dicembre 2026 (vedi sopra); resta in attesa solo il marchio a quaderno. Le 69 icone dell’interfaccia sono approvate.
 
 Le [tavole approvate e le proposte](docs/grafica/2026-11-30/README.md) distinguono il codice pubblicato dai disegni in attesa. Il [verbale di audit](docs/audit-2026-11-30.md) riporta i difetti riprodotti, i criteri contabili e le prove per riprendere il lavoro. Per le correzioni usa il [registro completo dell’audit](docs/audit-completo-2026-11-30.md). Riunisce i casi del secondo audit e le verifiche aggiuntive, con priorità, criteri di accettazione e il comando per Claude Code.
 

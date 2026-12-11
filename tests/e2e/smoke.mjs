@@ -146,9 +146,10 @@ await page.goto(`${BASE}/#/statistiche`);
 await page.click('.periodbar-label');
 await page.click('.sheet-option:has-text("Quest’anno")');
 check((await page.textContent('.periodbar-label')).includes('Quest’anno'), 'cambia il periodo delle statistiche');
-await page.click('a[href="#/statistiche/flusso"]');
+// Le quattro viste stanno nella stessa pagina (tavola 03, approvata l'11 dic 2026).
+await page.getByRole('tab', { name: 'Flusso' }).click();
 await page.waitForSelector('text=Sto spendendo meno di quanto guadagno?');
-check(true, 'apre il dettaglio del flusso di cassa');
+check(true, 'apre la vista del flusso di cassa');
 
 // Cattura: lettore creato da una notifica arrivata, già compilato; si scrive solo il nome della carta.
 await page.goto(`${BASE}/#/cattura`);
@@ -165,6 +166,8 @@ await page.waitForSelector('text=Banca E2E');
 check(true, 'la pagina Carte e banche mostra la carta');
 await page.goto(`${BASE}/#/statistiche/spese`);
 await page.waitForSelector('text=Per categoria');
+// «Per carta» è dentro «Altre analisi», che si apre con un tocco.
+await page.getByRole('button', { name: /Altre analisi/ }).click();
 check(await page.isVisible('text=Per carta') || (await api('/api/transactions?limit=500')).items.every((t) => !t.card || t.occurred_at.slice(0, 7) !== new Date().toISOString().slice(0, 7)), 'statistiche: spesa per carta');
 await page.goto(`${BASE}/#/cattura`);
 const bankNotice = page.locator('.capture-notification').filter({ has: page.locator('button[aria-label="Carta della notifica: Banca E2E"]') }).first();
@@ -330,11 +333,13 @@ const sumEur = (await api('/api/bootstrap')).accounts.reduce((t, a) => t + (a.ba
 const conti = (await page.textContent('h2:has-text("Conti") >> xpath=../..')).replace(/\s/g, '');
 check(conti.includes((Math.abs(sumEur) / 1000).toFixed(2).replace('.', ',')), 'il totale dei conti è la somma dei conti');
 check(!(await page.isVisible('text=Cattura attiva')) && !(await page.isVisible('text=Collega un telefono')), 'lo stato della cattura non è più in Home');
-// Budget compatto (mockup 4): restano, barra con la tacca, quanto al giorno.
+// Budget mensile (tavola 01, approvata l'11 dic 2026): speso, disponibili, anello della quota usata e quanto al giorno.
 await api('/api/budgets', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ category_id: '*', amount: 5_000_000 }) });
 await page.reload();
-await page.waitForSelector('.hero-card >> text=Disponibili');
-check(await page.isVisible('.hero-card >> text=Budget mensile') && await page.isVisible('.hero-card >> text=del budget') && await page.isVisible('.hero-card >> text=Puoi ancora spendere'), 'con il budget il riquadro mostra anello, quanto resta e quanto al giorno');
+await page.waitForSelector('.hero-card >> text=disponibili');
+check(await page.isVisible('.hero-card >> text=Budget mensile') && await page.isVisible('.hero-card >> text=spesi su')
+  && await page.isVisible('.hero-card .budget-ring >> text=usato') && await page.isVisible('.hero-card >> text=Puoi spendere'),
+  'con il budget il riquadro mostra speso, disponibili, anello e quanto al giorno');
 // Periodo della Home: tocco sul nome → anno, da inizio anno, date a scelta.
 await page.click('.periodpill-label');
 await page.click('[aria-label="Seleziona periodo"] button:has-text("Quest’anno")');

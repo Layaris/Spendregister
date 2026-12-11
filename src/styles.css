@@ -928,3 +928,66 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
   .home { columns: 3; }
   .app:has(.home) { max-width: 1400px; }
 }
+
+/* ===== Tavole del 30 novembre 2026, approvate dal proprietario l'11 dicembre =====
+   Budget a schede per categoria, Statistiche a quattro viste, Home con saldo e andamento affiancati.
+   Tutto usa i colori del tema: niente valori fissi oltre le trasparenze. */
+
+/* Scheda con intestazione colorata (Budget: una per categoria, col colore della categoria). */
+.sheet { background: var(--card); border: 1px solid var(--card-border); border-radius: 18px; box-shadow: var(--shadow-card); overflow: hidden; }
+.sheet-head { display: flex; align-items: center; gap: 9px; width: 100%; padding: 11px 13px; border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.sheet-head[aria-expanded] { background: var(--head-tint, var(--sunken)); }
+.sheet-body { padding: 11px 13px; display: flex; flex-direction: column; gap: 9px; }
+.sheet-figs { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.sheet-fig { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.sheet-fig > span { font-size: 13px; color: var(--muted); }
+.sheet-fig > b { font: 700 19px/1.15 var(--f-display); }
+.sheet-fig.right { text-align: right; align-items: flex-end; }
+
+/* Legenda a pallini sotto una barra (Spesi / Disponibili). */
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.legend > div { display: flex; flex-direction: column; gap: 1px; }
+.legend .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
+.legend .k { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.legend .v { font: 700 17px/1.2 var(--f-display); }
+
+/* Barra a due segmenti: speso e disponibile, senza spazi vuoti. */
+.splitbar { display: flex; gap: 3px; height: 10px; }
+.splitbar > i { display: block; border-radius: 5px; min-width: 3px; }
+
+/* Pulsante tratteggiato per aggiungere (Budget: un budget di categoria). */
+.dashed { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 14px; border: 1.5px dashed var(--line);
+  border-radius: 18px; background: none; color: var(--accent-deep); font: 600 15px var(--f-body); cursor: pointer; }
+.dashed:hover { border-color: var(--accent); }
+
+/* Nota in fondo a una schermata: spiega una regola, non è un avviso. */
+.note { margin: 0; padding: 12px 14px; border-radius: 16px; background: var(--sunken); color: var(--muted); font-size: 14px; line-height: 1.45; }
+.note b { color: var(--ink); }
+
+/* Statistiche: le quattro viste. */
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tabs button { flex: 1 0 auto; border: 0; background: none; padding: 10px 12px 9px; font: 600 15px var(--f-body); color: var(--muted);
+  border-bottom: 2.5px solid transparent; margin-bottom: -1px; cursor: pointer; white-space: nowrap; }
+.tabs button[aria-selected='true'] { color: var(--accent-deep); border-bottom-color: var(--accent); }
+
+/* Barra impilata delle quote (Statistiche: peso di ogni categoria). */
+.stack-bar { display: flex; gap: 2px; height: 11px; }
+.stack-bar > i { display: block; border-radius: 3px; min-width: 2px; }
+
+/* Istogramma della spesa per giorno. */
+.daybars { display: flex; align-items: flex-end; gap: 2px; height: 108px; }
+.daybars > i { flex: 1 1 0; min-width: 0; border-radius: 2px 2px 0 0; background: var(--accent); display: block; }
+.daybars > i[data-top='1'] { background: var(--accent-deep); }
+.daybars-x { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+
+/* Home: saldo a sinistra e andamento a destra nella stessa scheda. */
+.home-balance { display: flex; align-items: center; gap: 12px; }
+.home-balance > .fig { min-width: 0; flex: 1 1 auto; }
+.home-balance > .spark { flex: 0 1 46%; min-width: 96px; }
+
+/* Conti nella Home: due colonne e il colore del conto (tavola 01). */
+.tiles.accounts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; overflow: visible; padding: 0; margin: 0; }
+.tiles.accounts .tile { min-width: 0; background: var(--tile-tint, var(--tile)); gap: 3px; padding: 12px 13px; }
+.tiles.accounts .tile > svg { color: var(--tile-ink, var(--accent)); }
+.tiles.accounts .tile span { white-space: normal; overflow-wrap: anywhere; font-weight: 600; }

@@ -45,53 +45,89 @@ export function Stats({ view }: { view?: string }) {
   if (view === 'piano-reddito') return <PlanEditor />;
   if (view === 'mesi') return <Months />;
   if (view === 'paesi') return <Countries />;
-  if (view === 'spese' || view === 'flusso' || view === 'entrate' || view === 'saldo') return <Detail view={view} />;
-  return <Overview />;
+  // Le quattro viste stanno nella stessa pagina (tavola 03, approvata l'11 dic 2026); gli indirizzi di prima aprono la
+  // loro scheda, così i collegamenti salvati continuano a funzionare.
+  return <Overview view={view === 'flusso' || view === 'entrate' || view === 'saldo' ? view : 'spese'} />;
 }
 
-function Overview() {
+const VIEWS: Array<{ id: View; label: string }> = [
+  { id: 'spese', label: 'Spese' }, { id: 'entrate', label: 'Entrate' }, { id: 'flusso', label: 'Flusso' }, { id: 'saldo', label: 'Saldo' },
+];
+
+function Overview({ view }: { view: View }) {
   const { store, s, error, series, period } = useStatsData();
+  const [tab, setTab] = useState<View>(view);
+  const [more, setMore] = useState(false);
+  const spec = usePeriodSpec();
+  const [sheet, setSheet] = useState(false);
+  const arrows = periodArrows(spec.kind);
   const flow = s ? s.income - s.spent : 0;
   const prevFlow = s ? s.previous.income - s.previous.spent : 0;
   const ongoing = s ? s.days.elapsed > 0 && s.days.elapsed < s.days.total : false;
   return (
     <div className={`stack stats-wide ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
-      <h1 className="page-title">Statistiche</h1>
+      <div className="row between" style={{ flexWrap: 'wrap', rowGap: 6 }}>
+        <h1 className="page-title" style={{ margin: 0 }}>Statistiche</h1>
+        <div className="row" style={{ gap: 2, marginLeft: 'auto' }}>
+          <button className="iconbtn" aria-label="Periodo precedente" disabled={!arrows} onClick={() => setPeriod({ ...spec, offset: spec.offset - 1 })}><Icon name="back" size={18} /></button>
+          <button className="periodbar-label" style={{ fontSize: 14, padding: '6px 10px' }} onClick={() => setSheet(true)} aria-haspopup="dialog">{period.label} <span aria-hidden="true">▾</span></button>
+          <button className="iconbtn" aria-label="Periodo successivo" disabled={!arrows || spec.offset >= 0} onClick={() => setPeriod({ ...spec, offset: spec.offset + 1 })}><Icon name="next" size={18} /></button>
+        </div>
+      </div>
+      {sheet && <PeriodSheet onClose={() => setSheet(false)} />}
+      <div className="tabs" role="tablist" aria-label="Vista delle statistiche">
+        {VIEWS.map((v) => (
+          <button key={v.id} role="tab" aria-selected={tab === v.id} onClick={() => setTab(v.id)}>{v.label}</button>
+        ))}
+      </div>
       {displayCurrency() !== store.settings.display_currency && <p className="muted" style={{ margin: 0 }}>Cambio di oggi per {store.settings.display_currency} non disponibile: importi in euro.</p>}
       <ErrorBox error={error} />
       {!s ? <Loading /> : (
         <>
-          <Tile to="saldo" label="Saldo" value={series?.length ? eur(series[series.length - 1].balance) : '—'} chart={series?.length ? <Spark values={series.map((p) => p.balance)} /> : undefined} />
-          <Tile to="spese" label="Spesa" value={eur(s.spent)} chart={<Donut parts={s.by_category.map((c) => ({ value: c.total, color: store.cat(c.category_id)?.color ?? GREY }))} />} />
-          <Tile to="flusso" label="Flusso di cassa" value={eur(flow, true)} tone={flow >= 0 ? 'pos' : 'neg'}
-            chart={<MiniBars income={s.income} spent={s.spent} />} extra={<Delta now={flow} before={prevFlow} up="good" />} />
-          <IncomeTile from={period.from} to={period.to} />
-          {ongoing && <Tile to="spese" label="Previsione a fine periodo" value={eur(s.forecast)} note={`Spesa finora ${eur(s.spent_to_date)} in ${s.days.elapsed} di ${s.days.total} giorni${s.planned ? ` · già fissati ${eur(s.planned)} nei prossimi giorni` : ''}`} />}
-          {s.missing_fx > 0 && <p className="muted" style={{ margin: 0 }}>Totali parziali: {countOf(s.missing_fx, 'movimento', 'movimenti')} senza cambio {s.missing_fx === 1 ? 'vale' : 'valgono'} 0 € finché il cambio non arriva (Da rivedere).</p>}
-          {s.by_card.some((x) => x.card) && (
-            <a href="#/statistiche/spese" onClick={() => setTimeout(() => document.getElementById('per-carta')?.scrollIntoView({ behavior: 'smooth' }), 400)} className="card" style={{ textDecoration: 'none', color: 'inherit', padding: '16px 18px', gap: 8 }}>
-              <span className="label">Per carta</span>
-              {s.by_card.slice(0, 3).map((x) => (
-                <span key={x.card ?? 'none'} className="row between" style={{ fontSize: 15 }}>
-                  <span>{x.card ?? <span className="muted">Senza carta</span>}</span>
-                  <b className="num money">{eur(x.total)} <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{pct(x.total, s.spent)}%</span></b>
-                </span>
-              ))}
-            </a>
-          )}
-          <Tile to="entrate" label="Entrate" value={eur(s.income)} tone="pos" extra={<Delta now={s.income} before={s.previous.income} up="good" />} note={s.previous.income ? 'rispetto al periodo precedente' : undefined} />
-          <a href="#/statistiche/mesi" className="card" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, textDecoration: 'none', color: 'inherit', padding: '16px 18px' }}>
-            <span className="grow stack" style={{ gap: 4 }}>
-              <span className="label">Mese per mese</span>
-              <span style={{ fontSize: 15 }}>Ogni categoria negli ultimi 6 mesi: dove la spesa cresce</span>
-            </span>
-            <Icon name="next" size={18} />
-          </a>
-          <CountriesTile from={period.from} to={period.to} />
-          <FeesCard from={period.from} to={period.to} />
+          {tab === 'spese' ? <Spending s={s} label={period.label} /> : tab === 'entrate' ? <Income s={s} />
+            : tab === 'flusso' ? <Cashflow s={s} /> : <Balance series={series} label={period.label} />}
+          {tab !== 'saldo' && s.missing_fx > 0 && <p className="muted" style={{ margin: 0 }}>Totali parziali: {countOf(s.missing_fx, 'movimento', 'movimenti')} senza cambio {s.missing_fx === 1 ? 'vale' : 'valgono'} 0 € finché il cambio non arriva (Da rivedere).</p>}
+          {/* Le analisi che non stanno nelle quattro viste restano qui, chiuse (tavola 03: «Altre analisi»). */}
+          <section className="card" style={{ padding: 0, gap: 0 }}>
+            <button className="row between" style={{ background: 'none', border: 0, padding: '14px 18px', color: 'inherit', textAlign: 'left' }}
+              onClick={() => setMore(!more)} aria-expanded={more}>
+              <span className="stack" style={{ gap: 2 }}>
+                <b style={{ fontSize: 17 }}>Altre analisi</b>
+                <span className="muted" style={{ fontSize: 14 }}>Reddito, mese per mese, paesi e carte</span>
+              </span>
+              <Icon name={more ? 'down' : 'next'} size={18} />
+            </button>
+            {more && (
+              <div className="stack" style={{ gap: 12, padding: '0 14px 14px' }}>
+                <IncomeTile from={period.from} to={period.to} />
+                {ongoing && <Tile to="spese" label="Previsione a fine periodo" value={eur(s.forecast)} note={`Spesa finora ${eur(s.spent_to_date)} in ${s.days.elapsed} di ${s.days.total} giorni${s.planned ? ` · già fissati ${eur(s.planned)} nei prossimi giorni` : ''}`} />}
+                <a href="#/statistiche/mesi" className="card" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, textDecoration: 'none', color: 'inherit', padding: '16px 18px' }}>
+                  <span className="grow stack" style={{ gap: 4 }}>
+                    <span className="label">Mese per mese</span>
+                    <span style={{ fontSize: 15 }}>Ogni categoria negli ultimi 6 mesi: dove la spesa cresce</span>
+                  </span>
+                  <Icon name="next" size={18} />
+                </a>
+                <CountriesTile from={period.from} to={period.to} />
+                <FeesCard from={period.from} to={period.to} />
+                {s.by_card.some((x) => x.card) && (
+                  <section className="card" style={{ padding: '16px 18px', gap: 8 }}>
+                    <span className="label">Per carta</span>
+                    {s.by_card.slice(0, 5).map((x) => (
+                      <span key={x.card ?? 'none'} className="row between" style={{ fontSize: 15 }}>
+                        <span>{x.card ?? <span className="muted">Senza carta</span>}</span>
+                        <b className="num money">{eur(x.total)} <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{pct(x.total, s.spent)}%</span></b>
+                      </span>
+                    ))}
+                  </section>
+                )}
+              </div>
+            )}
+          </section>
+          {/* Il confronto col periodo prima stava nei riquadri: resta qui, in una riga sola. */}
+          {tab === 'flusso' && <span className="row" style={{ gap: 8, padding: '0 4px', fontSize: 14 }} ><span className="muted">Rispetto al periodo precedente</span><Delta now={flow} before={prevFlow} up="good" /></span>}
         </>
       )}
-      <PeriodBar />
     </div>
   );
 }
@@ -126,33 +162,27 @@ export function pendingText(s: { missing_fx: number; missing_fx_by_type?: { expe
 export const catLink = (id: string | null, from: string, to: string, type?: 'expense' | 'income', exact = false) =>
   `/movimenti/${id ? encodeURIComponent(id) : '-'}?from=${from}&to=${dayBefore(to)}${type ? `&type=${type}` : ''}${exact ? '&exact=1' : ''}`;
 
-function Detail({ view }: { view: View }) {
-  const { store, period, s, error, series } = useStatsData();
-  const title = { spese: 'Spese', flusso: 'Flusso di cassa', entrate: 'Entrate', saldo: 'Saldo' }[view];
-  return (
-    <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
-      <TopBar title={title} backTo="/statistiche" />
-      <ErrorBox error={error} />
-      {!s ? <Loading /> : view === 'spese' ? <Spending s={s} /> : view === 'flusso' ? <Cashflow s={s} /> : view === 'entrate' ? <Income s={s} /> : <Balance series={series} label={period.label} />}
-      <PeriodBar />
-    </div>
-  );
-}
 
 // ---- Dettagli ----
 
-function Spending({ s }: { s: StatsData }) {
+function Spending({ s, label }: { s: StatsData; label?: string }) {
   const store = useStore();
   const [open, setOpen] = useState<string | null>(null);
   const { buckets } = bucketize(s.from, s.to, s.daily, ['must', 'need', 'want', 'spent']);
   const max = Math.max(1, ...buckets.map((b) => b.spent));
+  // Giorno con più spese del periodo: la tavola lo mette sotto l'istogramma.
+  const top = s.daily.reduce<{ day: string; spent: number } | null>((a, d) => (d.spent > (a?.spent ?? 0) ? { day: d.day, spent: d.spent } : a), null);
   return (
     <>
       <section className="card">
         <div className="row between">
-          <span className="stack" style={{ gap: 2 }}><span className="label">Spesa</span><span className="big money neg" style={{ fontSize: 28 }}>{eur(s.spent)}</span></span>
+          <span className="stack" style={{ gap: 2 }}>
+            <span style={{ fontWeight: 700, fontSize: 15 }}>{label ? `Spesa totale · ${label}` : 'Spesa'}</span>
+            <span className="big money neg" style={{ fontSize: 28 }}>{eur(s.spent)}</span>
+          </span>
           <Delta now={s.spent} before={s.previous.spent} up="bad" />
         </div>
+        <span className="muted" style={{ fontSize: 14 }}>Spesa per giorno</span>
         <StackedBars buckets={buckets.map((b) => ({ label: b.label, parts: [
           { value: b.must, color: NATURE_COLOR.must }, { value: b.need, color: NATURE_COLOR.need }, { value: b.want, color: NATURE_COLOR.want },
           { value: Math.max(0, b.spent - b.must - b.need - b.want), color: NATURE_COLOR.none },
@@ -162,9 +192,23 @@ function Spending({ s }: { s: StatsData }) {
           {/* Il grigio delle barre: spese senza natura, con il loro totale (caso 149). */}
           {(() => { const none = s.by_nature.filter((x) => !x.nature).reduce((a, x) => a + x.total, 0); return none > 0 ? <Legend color={NATURE_COLOR.none} label={`Natura non assegnata ${eur(none)}`} /> : null; })()}
         </div>
+        {top && top.spent > 0 && (
+          <span className="muted" style={{ fontSize: 14 }}>Giorno con più spese <b className="num money" style={{ color: 'var(--ink)' }}>{dayShort(top.day)} · {eur(top.spent)}</b></span>
+        )}
       </section>
       <section className="card">
-        <span className="label">Per categoria</span>
+        <div className="row between">
+          <span style={{ fontWeight: 700, fontSize: 15 }}>Per categoria</span>
+          <span className="muted" style={{ fontSize: 13 }}>Quota delle spese</span>
+        </div>
+        {/* Quanto pesa ogni categoria sul totale, in una barra sola (tavola 03). */}
+        {s.by_category.length > 1 && s.spent > 0 && (
+          <div className="stack-bar" aria-hidden="true">
+            {s.by_category.filter((c) => c.total > 0).map((c) => (
+              <i key={c.category_id ?? 'none'} style={{ flex: c.total, background: store.cat(c.category_id)?.color ?? GREY }} />
+            ))}
+          </div>
+        )}
         {/* Spese senza cambio non sono «nessuna spesa» (caso 155). */}
         {s.by_category.length === 0 && <p className="empty" style={{ padding: 8 }}>{pendingText(s, 'expense') ?? 'Nessuna spesa in questo periodo.'}</p>}
         {s.by_category.length > 0 && pendingText(s, 'expense') && <p className="muted" style={{ margin: 0 }}>{pendingText(s, 'expense')}</p>}
@@ -177,11 +221,14 @@ function Spending({ s }: { s: StatsData }) {
             <div key={id} className="stack" style={{ gap: 8 }}>
               <button onClick={() => (subs.length ? setOpen(open === id ? null : id) : go(catLink(c.category_id, s.from, s.to, 'expense')))}
                 className="stack" style={{ gap: 6, background: 'none', border: 0, padding: 0, textAlign: 'left', cursor: 'pointer', color: 'inherit' }}>
-                <span className="row between" style={{ fontSize: 16, fontWeight: 600 }}>
-                  <span>{store.catName(c.category_id)}{subs.length > 0 && <span className="muted" style={{ fontWeight: 400 }}> {open === id ? '▴' : '▾'}</span>}</span>
+                <span className="row between" style={{ fontSize: 16, fontWeight: 600, gap: 10 }}>
+                  <span className="row grow" style={{ gap: 7, minWidth: 0 }}>
+                    <i className="dot" style={{ width: 9, height: 9, borderRadius: '50%', flex: 'none', background: store.cat(c.category_id)?.color ?? GREY }} />
+                    <span style={{ minWidth: 0 }}>{store.catName(c.category_id)}{subs.length > 0 && <span className="muted" style={{ fontWeight: 400 }}> {open === id ? '▴' : '▾'}</span>}</span>
+                  </span>
+                  <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{pct(c.total, s.spent)}%</span>
                   <span className="num money">{eur(c.total)}</span>
                 </span>
-                <span className="bar" style={{ height: 12, borderRadius: 6 }}><span style={{ display: 'block', height: '100%', borderRadius: 6, width: `${(c.total / s.by_category[0].total) * 100}%`, background: store.cat(c.category_id)?.color ?? GREY }} /></span>
               </button>
               {open === id && direct && (
                 <a href={`#${catLink(c.category_id, s.from, s.to, 'expense', true)}`} className="row between" style={{ fontSize: 15, paddingLeft: 12, textDecoration: 'none', color: 'inherit' }}>
@@ -351,47 +398,8 @@ function FlowRow({ label, value, max, color }: { label: string; value: number; m
   );
 }
 
-function MiniBars({ income, spent }: { income: number; spent: number }) {
-  const max = Math.max(income, spent, 1);
-  return (
-    <span className="stack" style={{ gap: 6, width: 96 }}>
-      <span className="bar" style={{ height: 10 }}><span style={{ display: 'block', height: '100%', width: `${(income / max) * 100}%`, background: 'var(--pos)', borderRadius: 4 }} /></span>
-      <span className="bar" style={{ height: 10 }}><span style={{ display: 'block', height: '100%', width: `${(spent / max) * 100}%`, background: 'var(--neg)', borderRadius: 4 }} /></span>
-    </span>
-  );
-}
 
-function Donut({ parts }: { parts: Array<{ value: number; color: string }> }) {
-  const total = parts.reduce((a, p) => a + p.value, 0);
-  const r = 26;
-  const c = 2 * Math.PI * r;
-  let acc = 0;
-  return (
-    <svg width={64} height={64} viewBox="0 0 64 64" aria-hidden="true">
-      <circle cx={32} cy={32} r={r} fill="none" stroke="var(--sunken)" strokeWidth={9} />
-      {total > 0 && parts.map((p, i) => {
-        const len = (p.value / total) * c;
-        const el = <circle key={i} cx={32} cy={32} r={r} fill="none" stroke={p.color} strokeWidth={9} strokeDasharray={`${Math.max(0, len - 1.5)} ${c}`} strokeDashoffset={-acc} transform="rotate(-90 32 32)" />;
-        acc += len;
-        return el;
-      })}
-    </svg>
-  );
-}
 
-function Spark({ values }: { values: number[] }) {
-  if (values.length < 2) return null;
-  const w = 96;
-  const h = 40;
-  const min = Math.min(...values);
-  const span = Math.max(...values) - min || 1;
-  const pts = values.map((v, i) => `${((i / (values.length - 1)) * (w - 4) + 2).toFixed(1)},${(h - 4 - ((v - min) / span) * (h - 8)).toFixed(1)}`);
-  return (
-    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
-      <polyline points={pts.join(' ')} fill="none" stroke="var(--accent)" strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" />
-    </svg>
-  );
-}
 
 function Line({ values, first, last }: { values: number[]; first: string; last: string }) {
   const w = 340;
