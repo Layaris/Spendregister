@@ -371,7 +371,8 @@ backupApi.post('/import/remove', async (c) => {
 
 /** Un blocco di righe di una tabella. In "aggiungi" restituisce come sono stati abbinati gli id per nome. */
 backupApi.post('/import/chunk', async (c) => {
-  const b = await c.req.json<{ mode?: string; table?: string; rows?: unknown[] }>().catch(() => ({} as { mode?: string; table?: string; rows?: unknown[] }));
+  // Unica rotta che leggeva il corpo da sé: con «null» il primo campo dava un errore interno (12 dic, quinto giro).
+  const b = await body<{ mode?: string; table?: string; rows?: unknown[] }>(c);
   const table = String(b.table ?? '');
   const n = Array.isArray(b.rows) ? b.rows.length : 0;
   // "Aggiungi": ogni blocco controlla il limite di oggi. "Sostituisci" a differenze controlla dentro, sulle righe che

@@ -25,6 +25,13 @@ export const unitToEur = (milli: number, unit: { perEur: number }) => Math.round
 export const toDisplay = (milli: number) => Math.round(milli * display.perEur);
 /** Un importo in millesimi di euro, mostrato nella valuta scelta nelle Impostazioni. */
 export const eur = (milli: number, sign = false) => formatMoney(toDisplay(milli), display.currency, { sign });
+/** Come eur(), ma senza centesimi da un'unità in su (colonne strette): arrotondato, non tagliato (12 dic, quinto giro). */
+export const eurRound = (milli: number) => {
+  const v = toDisplay(milli);
+  if (Math.abs(v) < 1000) return formatMoney(v, display.currency);
+  // Arrotondato e poi senza la virgola: tagliare la stringa scriveva «1 €» per 1,99 € (12 dic, quinto giro).
+  return formatMoney(Math.round(v / 1000) * 1000, display.currency).replace(/,\d+(?=\D*$)/, '');
+};
 export const movementAmount = (t: MovementAmount) => maskAmount(formatMovementAmount(t, display.currency, display.perEur));
 /** Carattere più piccolo per gli importi lunghi, così stanno su una riga: base fino a 9 caratteri, poi scende. */
 export const fitSize = (text: string, base: number, min = Math.round(base * 0.6)) => Math.max(min, Math.min(base, Math.round(base * (10 / Math.max(text.length, 10)))));

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { budgetTone, share, spentLabel } from '../../src/pages/Budget';
-import { periodChange } from '../../src/util';
+import { eurRound, periodChange } from '../../src/util';
 
 // Audit del 12 dic 2026, secondo giro.
 describe('tetto a zero: ogni spesa è già oltre', () => {
@@ -31,5 +31,17 @@ describe('variazione rispetto al periodo prima: stessa regola in Home e Statisti
     ['periodo prima negativo (flusso)', -50_000, -100_000, 50],
   ])('%s', (_n, now, before, want) => {
     expect(periodChange(now, before)).toBe(want);
+  });
+});
+
+// Audit del 12 dic 2026, quinto giro: «Mese per mese» toglieva i centesimi tagliando la stringa, non arrotondando.
+describe('importi senza centesimi (Mese per mese)', () => {
+  it.each([
+    ['sotto l’euro i centesimi restano', 750, '0,75 €'],
+    ['per eccesso', 1_990, '2 €'],
+    ['per difetto', 19_490, '19 €'],
+    ['tondo', 339_000, '339 €'],
+  ])('%s', (_n, milli, want) => {
+    expect(eurRound(milli)).toBe(want);
   });
 });

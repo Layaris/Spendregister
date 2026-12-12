@@ -873,13 +873,64 @@ describe('categorie spente (audit del 12 dic 2026, quarto giro)', () => {
     expect((await catalog(g)).items.find((x) => x.id === child.id)!.archived).toBe(1);
   });
 
-  it('creare una categoria con il nome di una spenta riaccende quella', async () => {
+  it('creare una categoria con il nome di una spenta riaccende quella, con le figlie e la natura', async () => {
     const g = await guest();
-    const { group } = await catalog(g);
+    const { group, child } = await catalog(g);
+    const before = (await g.get('/categories')).json.items as { id: string; nature: string | null }[];
+    const nature = before.find((x) => x.id === group.id)!.nature;
     const r = await g.post('/categories', { name: 'Famiglia e figli', kind: 'expense' });
     expect(r.json.id).toBe(group.id);
     const items = (await catalog(g)).items.filter((x) => x.name === 'Famiglia e figli');
     expect(items.length).toBe(1);
     expect(items[0].archived).toBe(0);
+    // Quinto giro: il gruppo tornava acceso con le sottocategorie ancora spente e senza più interruttore su di loro,
+    // e la natura si azzerava (l'app non la manda nel POST).
+    expect((await catalog(g)).items.find((x) => x.id === child.id)!.archived).toBe(0);
+    expect(((await g.get('/categories')).json.items as { id: string; nature: string | null }[]).find((x) => x.id === group.id)!.nature).toBe(nature);
+  });
+
+  // Quinto giro: la spenta vinceva sull'accesa, quindi restavano due categorie accese con lo stesso nome.
+  it('con una accesa dello stesso nome non si riaccende la spenta', async () => {
+    const g = await guest();
+    const { group, open } = await catalog(g);
+    expect((await g.put(`/categories/${open.id}`, { name: 'Famiglia e figli' })).status).toBe(200);
+    const r = await g.post('/categories', { name: 'Famiglia e figli', kind: 'expense' });
+    expect(r.json.repeated).toBe(true);
+    expect(r.json.id).toBe(open.id);
+    expect((await catalog(g)).items.find((x) => x.id === group.id)!.archived).toBe(1);
+  });
+
+  it('una figlia non si riaccende dal PUT lasciando la madre spenta', async () => {
+    const g = await guest();
+    const { child } = await catalog(g);
+    expect((await g.put(`/categories/${child.id}`, { archived: false })).status).toBe(400);
+    expect((await catalog(g)).items.find((x) => x.id === child.id)!.archived).toBe(1);
+  });
+});
+
+describe('minori smaltiti (audit del 12 dic 2026, quinto giro)', () => {
+  // Un numero enorme diventava Infinity e D1 rifiutava il confronto con un 500: l'app lo legge come
+  // «server irraggiungibile» e rimanda la richiesta all'infinito.
+  it('«after» di /sync/full fuori scala non è un 500', async () => {
+    const g = await guest();
+    expect((await g.get('/sync/full?table=accounts&limit=5&after=1e999')).status).toBe(200);
+  });
+
+  // L'unica rotta che leggeva il corpo da sé: con «null» il primo campo dava un errore interno.
+  it('il ripristino con corpo «null» è 400, non 500', async () => {
+    const g = await guest();
+    expect((await g.post('/backup/import/chunk', null as unknown as Record<string, unknown>)).status).toBe(400);
+  });
+
+  it('un preferito ripetuto resta uno solo e rifiuta un importo fuori scala', async () => {
+    const g = await guest();
+    const body = { name: 'Caffè', amount: 25000, currency: 'IDR', merchant: 'Warung' };
+    const a = await g.post('/favorites', body);
+    const b = await g.post('/favorites', body);
+    expect(b.json.id).toBe(a.json.id);
+    expect(((await g.get('/favorites')).json.items as unknown[]).length).toBe(1);
+    const big = await g.post('/favorites', { name: 'Enorme', amount: 1e300, currency: 'EUR' });
+    const saved = ((await g.get('/favorites')).json.items as { id: string; amount: number | null }[]).find((x) => x.id === big.json.id)!;
+    expect(saved.amount).toBe(null);
   });
 });

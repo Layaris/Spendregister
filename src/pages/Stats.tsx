@@ -10,7 +10,7 @@ import { shiftDay } from '../../shared/time';
 import { useApi, useStore } from '../store';
 import { HowItWorks, ErrorBox, Loading, TopBar, TxRow } from '../ui';
 import { IncomePage, IncomeTile, PlanEditor } from './IncomeSplit';
-import { bucketize, displayCurrency, eur, formatMoney, formatPercent, localDay, NATURE_LABEL, pct, periodOf, periodChange, countOf, svgPath, formatDayShort } from '../util';
+import { bucketize, displayCurrency, eur, eurRound, formatMoney, formatPercent, localDay, NATURE_LABEL, pct, periodOf, periodChange, countOf, svgPath, formatDayShort } from '../util';
 
 const NATURE_COLOR: Record<string, string> = { must: '#D9483B', need: '#F09A2E', want: '#2BB673', none: '#A9B6C7' };
 const GREY = '#A9B6C7';
@@ -514,7 +514,7 @@ function Months() {
   const label = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString('it-IT', { month: 'short', timeZone: 'UTC' }).replace('.', '');
   // Senza decimali da un euro in su, così le colonne si leggono incolonnate; sotto l'euro restano, altrimenti
   // 0,75 € diventerebbe 0 € (caso 150; audit grafico del 12 dic 2026).
-  const short = (v: number) => (!v ? '–' : v >= 1000 ? eur(v).replace(/,\d+(?=\D*$)/, '') : eur(v));
+  const short = (v: number) => (!v ? '–' : eurRound(v));
   const SHOWN = 12;
   return (
     <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 24 }}>

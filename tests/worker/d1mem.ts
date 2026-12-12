@@ -16,6 +16,9 @@ export function memoryD1(withMigrations = true): D1Database {
   const stmt = (sql: string, args: unknown[] = []) => ({
     bind: (...a: unknown[]) => {
       if (a.length > MAX_BOUND) throw new Error(`D1_ERROR: too many SQL variables (${a.length} > ${MAX_BOUND})`);
+      // D1 rifiuta Infinity e NaN (un «1e999» arrivato dal browser): node:sqlite li accetterebbe e il difetto
+      // si vedrebbe solo in produzione come 500 (audit del 12 dic 2026, quinto giro).
+      for (const v of a) if (typeof v === 'number' && !Number.isFinite(v)) throw new Error('D1_TYPE_ERROR: Wrong API parameter');
       return stmt(sql, a);
     },
     first: async <T>() => (db.prepare(sql).get(...(args as never[])) ?? null) as T | null,

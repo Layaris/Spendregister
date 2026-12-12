@@ -215,8 +215,10 @@ textarea.input { min-height: 90px; resize: vertical; }
 .conn { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border-radius: 14px; background: var(--warn-soft); color: var(--warn); font-size: 14px; line-height: 1.4; box-shadow: inset 0 0 0 1px var(--warn-line); }
 .conn svg { flex-shrink: 0; margin-top: 1px; }
 /* La sfumatura a destra dice che la tabella scorre: a 390 px le ultime colonne restavano tagliate di netto. */
-.mscroll { position: relative; overflow-x: auto; }
-.mscroll::after { content: ''; position: sticky; float: right; top: 0; right: 0; width: 26px; height: 100%; margin-left: -26px; background: linear-gradient(to left, var(--card), transparent); pointer-events: none; }
+/* Flex per la sfumatura: da sola («float» e «height: 100%») restava alta zero, perché il contenitore non ha altezza. */
+.mscroll { position: relative; overflow-x: auto; display: flex; }
+.mscroll > * { flex: 0 0 auto; min-width: 100%; }
+.mscroll::after { content: ''; position: sticky; right: 0; flex: 0 0 26px; margin-left: -26px; align-self: stretch; background: linear-gradient(to left, var(--card), transparent); pointer-events: none; }
 .mtable { border-collapse: collapse; width: 100%; font-size: 13.5px; white-space: nowrap; }
 .mtable th, .mtable td { padding: 9px 10px; text-align: left; border-bottom: 1px solid var(--line); }
 .mtable th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: capitalize; }
@@ -278,7 +280,7 @@ textarea.input { min-height: 90px; resize: vertical; }
 .pos { color: var(--pos); }
 .neg { color: var(--neg); }
 
-/* Barra del periodo in basso (Statistiche), sopra la barra delle sezioni. */
+/* Pillola del periodo (Statistiche, Reddito, Paesi: `PeriodPicker`), in alto accanto al titolo. */
 .periodbar-label { flex: 1; min-width: 0; min-height: 44px; border: 0; border-radius: 13px; background: var(--card); color: var(--accent); font-weight: 700; font-size: 16px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sheet-option { border: 0; background: transparent; color: var(--ink); text-align: left; font-size: 17px; padding: 14px 4px; border-bottom: 1px solid var(--line); cursor: pointer; min-height: 48px; }
 .sheet-option[aria-pressed='true'] { color: var(--accent); font-weight: 700; }

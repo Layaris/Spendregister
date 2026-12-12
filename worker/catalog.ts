@@ -18,7 +18,7 @@ import { zonedIso } from '../shared/time';
  * Crea una riga solo se la stessa (colonne di `same`) non è stata creata da meno di un minuto: un'unica istruzione, quindi
  * vale anche per due richieste in parallelo (doppio tocco, risposta persa e reinvio, due schede con lo stesso modulo).
  */
-export async function createOnce(db: D1Database, table: 'accounts' | 'rules' | 'trips', id: string, userId: string,
+export async function createOnce(db: D1Database, table: 'accounts' | 'rules' | 'trips' | 'favorites', id: string, userId: string,
   same: Record<string, unknown>, more: Record<string, unknown>): Promise<{ id: string; repeated: boolean }> {
   const now = nowIso();
   const since = new Date(Date.now() - 60_000).toISOString();
@@ -315,14 +315,21 @@ catalogApi.post('/categories', async (c) => {
   await checkParent(c.env.DB, uid(c), parent, kind);
   await checkActiveParent(c.env.DB, uid(c), parent);
   // Una categoria spenta con lo stesso nome si riaccende invece di crearne una seconda identica: altrimenti
-  // nello storico restavano due voci indistinguibili (audit del 12 dic 2026, quarto giro).
-  const sleeping = await c.env.DB
-    .prepare('SELECT id FROM categories WHERE user_id = ? AND name = ? AND parent_id IS ? AND kind = ? AND archived = 1')
-    .bind(uid(c), name, parent, kind).first<{ id: string }>();
-  if (sleeping) {
-    await c.env.DB.prepare('UPDATE categories SET archived = 0, nature = ?, color = COALESCE(?, color), icon = COALESCE(?, icon) WHERE id = ? AND user_id = ?')
-      .bind(nature, color, icon, sleeping.id, uid(c)).run();
-    return c.json({ id: sleeping.id, reused: true });
+  // nello storico restavano due voci indistinguibili (audit del 12 dic 2026, quarto giro). Prima però vale una
+  // accesa con lo stesso nome, altrimenti rinominandone una si finiva con due accese uguali (quinto giro).
+  const twins = await c.env.DB
+    .prepare('SELECT id, archived FROM categories WHERE user_id = ? AND name = ? AND parent_id IS ? AND kind = ? ORDER BY archived LIMIT 1')
+    .bind(uid(c), name, parent, kind).first<{ id: string; archived: number }>();
+  if (twins && !twins.archived) return c.json({ id: twins.id, repeated: true });
+  if (twins) {
+    // La natura non si azzera (l'app non la manda mai nel POST) e le sottocategorie si riaccendono con il gruppo,
+    // come fa l'interruttore: una figlia spenta sotto una madre accesa non si riaccende più (quinto giro).
+    await c.env.DB.batch([
+      c.env.DB.prepare('UPDATE categories SET archived = 0, nature = COALESCE(?, nature), color = COALESCE(?, color), icon = COALESCE(?, icon) WHERE id = ? AND user_id = ?')
+        .bind(nature, color, icon, twins.id, uid(c)),
+      c.env.DB.prepare('UPDATE categories SET archived = 0 WHERE parent_id = ? AND user_id = ?').bind(twins.id, uid(c)),
+    ]);
+    return c.json({ id: twins.id, reused: true });
   }
   const id = newId('cat');
   // Un doppio tocco su «Crea» manda due richieste uguali: la seconda trova la prima e non ne crea un'altra (caso 127).
@@ -376,7 +383,13 @@ catalogApi.put('/categories/:id', async (c) => {
   if (nature !== undefined) { sets.push('nature = ?'); vals.push(nature); }
   if (color !== undefined) { sets.push('color = ?'); vals.push(color); }
   if (icon !== undefined) { sets.push('icon = ?'); vals.push(icon); }
-  if (b.archived != null) { sets.push('archived = ?'); vals.push(b.archived ? 1 : 0); }
+  if (b.archived != null) {
+    // Riaccendere una figlia lasciando la madre spenta la rendeva orfana nei menu, come in /enabled (quinto giro).
+    // `parent` è `null` anche quando si sposta a «Gruppo a sé»: lì non c'è madre da controllare.
+    if (!b.archived) await checkActiveParent(c.env.DB, uid(c), parent !== undefined ? parent : (cat.parent_id as string | null));
+    sets.push('archived = ?');
+    vals.push(b.archived ? 1 : 0);
+  }
   if (sets.length) await c.env.DB.prepare(`UPDATE categories SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`).bind(...vals, c.req.param('id'), uid(c)).run();
   return c.json({ ok: true });
 });
@@ -526,18 +539,19 @@ catalogApi.post('/favorites', async (c) => {
   const merchant = optText(b.merchant, 120, 'Negozio') ?? null;
   const note = optText(b.note, 500, 'Nota') ?? null;
   const name = text(b.name ?? merchant, 60, 'Dai un nome al preferito');
-  const amount = b.amount != null && Number.isFinite(Number(b.amount)) && Number(b.amount) > 0 ? Number(b.amount) : null;
+  // Stesso tetto dei movimenti: un preferito da 1e300 avrebbe fatto fallire ogni spesa creata da lì (12 dic, quinto giro).
+  const n = Number(b.amount);
+  const amount = b.amount != null && Number.isFinite(n) && n > 0 && n <= MAX_AMOUNT ? n : null;
   const categoryId = optText(b.category_id, 120, 'Categoria') ?? null;
   const accountId = optText(b.account_id, 120, 'Conto') ?? null;
   await checkOwned(c.env.DB, 'categories', categoryId, uid(c));
   await checkOwned(c.env.DB, 'accounts', accountId, uid(c));
-  const id = newId('fav');
-  await c.env.DB
-    .prepare(`INSERT INTO favorites (id, user_id, name, type, amount, currency, merchant, category_id, account_id, note, position, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM favorites WHERE user_id = ?), ?)`)
-    .bind(id, uid(c), name, b.type === 'income' ? 'income' : 'expense', amount, currency, merchant, categoryId, accountId, note, uid(c), nowIso())
-    .run();
-  return c.json({ id }, 201);
+  // Un doppio tocco sulla stella dava due preferiti uguali, come prima per conti, regole e viaggi (caso 127).
+  const pos = (await c.env.DB.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM favorites WHERE user_id = ?').bind(uid(c)).first<{ p: number }>())?.p ?? 1;
+  const made = await createOnce(c.env.DB, 'favorites', newId('fav'), uid(c),
+    { name, type: b.type === 'income' ? 'income' : 'expense', amount, currency, merchant, category_id: categoryId, account_id: accountId },
+    { note, position: pos });
+  return c.json(made.repeated ? { id: made.id, repeated: true } : { id: made.id }, made.repeated ? 200 : 201);
 });
 
 catalogApi.delete('/favorites/:id', async (c) => {

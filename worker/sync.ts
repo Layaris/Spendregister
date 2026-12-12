@@ -150,7 +150,8 @@ syncApi.get('/full', async (c) => {
     const last = results[results.length - 1];
     return c.json({ rows: results, next: results.length === limit ? `${last._r}.${hex(last.occurred_at)}` : null });
   }
-  const after = Number(c.req.query('after')) || 0;
+  // «1e999» diventava Infinity e D1 rifiutava il confronto con un 500 (audit del 12 dic, quinto giro).
+  const after = intBetween(c.req.query('after'), 0, 0, Number.MAX_SAFE_INTEGER);
   const alias = t.from.endsWith(' t') ? 't.' : '';
   const by = FULL_INDEX[table] ? `INDEXED BY ${FULL_INDEX[table]}` : 'NOT INDEXED';
   const { results } = await c.env.DB.prepare(`SELECT ${alias}rowid AS _rowid, ${t.select} FROM ${t.from} ${by} WHERE ${alias}user_id = ? AND ${alias}rowid > ? ORDER BY ${alias}rowid LIMIT ?`)
