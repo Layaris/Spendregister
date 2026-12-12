@@ -1,0 +1,12 @@
+{"kind": "parser", "reverse": false, "sameRRN": true, "status": ["created", "duplicate", "duplicate", "duplicate"], "balance": -80000, "expected": -92000}
+{"kind": "parser", "reverse": false, "sameRRN": false, "status": ["created", "created", "duplicate", "duplicate"], "balance": -92000, "expected": -92000}
+{"kind": "parser", "reverse": true, "sameRRN": true, "status": ["created", "created", "duplicate", "duplicate"], "balance": -92000, "expected": -92000}
+{"kind": "parser", "reverse": true, "sameRRN": false, "status": ["created", "created", "duplicate", "duplicate"], "balance": -92000, "expected": -92000}
+{"kind": "titolo", "reverse": false, "sameRRN": true, "status": ["created", "duplicate", "duplicate", "duplicate"], "balance": -80000, "expected": -92000}
+{"kind": "titolo", "reverse": false, "sameRRN": false, "status": ["created", "created", "duplicate", "duplicate"], "balance": -92000, "expected": -92000}
+{"kind": "titolo", "reverse": true, "sameRRN": true, "status": ["created", "duplicate", "duplicate", "duplicate"], "balance": -12000, "expected": -92000}
+{"kind": "titolo", "reverse": true, "sameRRN": false, "status": ["created", "created", "duplicate", "duplicate"], "balance": -92000, "expected": -92000}
+{"kind": "controllo", "reverse": false, "sameRRN": true, "status": ["created", "created", "duplicate", "duplicate"], "balance": -92000, "expected": -92000}
+{"kind": "controllo", "reverse": false, "sameRRN": false, "status": ["created", "created", "duplicate", "duplicate"], "balance": -92000, "expected": -92000}
+{"kind": "controllo", "reverse": true, "sameRRN": true, "status": ["created", "created", "duplicate", "duplicate"], "balance": -92000, "expected": -92000}
+{"kind": "controllo", "reverse": true, "sameRRN": false, "status": ["created", "created", "duplicate", "duplicate"], "balance": -92000, "expected": -92000}

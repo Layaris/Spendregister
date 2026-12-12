@@ -1,0 +1,24 @@
+{"device": "md2", "title": true, "sameRRN": true, "reversed": true, "ack": [["created", "duplicate"], ["duplicate", "duplicate"]], "rows": 1, "balance": -12000, "expected": -92000}
+{"device": "md2", "title": true, "sameRRN": true, "reversed": false, "ack": [["created", "duplicate"], ["duplicate", "duplicate"]], "rows": 1, "balance": -80000, "expected": -92000}
+{"device": "md2", "title": true, "sameRRN": false, "reversed": true, "ack": [["created", "created"], ["duplicate", "duplicate"]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "md2", "title": true, "sameRRN": false, "reversed": false, "ack": [["created", "created"], ["duplicate", "duplicate"]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "md2", "title": false, "sameRRN": true, "reversed": true, "ack": [["created", "created"], ["duplicate", "duplicate"]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "md2", "title": false, "sameRRN": true, "reversed": false, "ack": [["created", "created"], ["duplicate", "duplicate"]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "md2", "title": false, "sameRRN": false, "reversed": true, "ack": [["created", "created"], ["duplicate", "duplicate"]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "md2", "title": false, "sameRRN": false, "reversed": false, "ack": [["created", "created"], ["duplicate", "duplicate"]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "7", "title": true, "sameRRN": true, "reversed": true, "ack": [[2, null, 0], [2, null, 0]], "rows": 1, "balance": -12000, "expected": -92000}
+{"device": "7", "title": true, "sameRRN": true, "reversed": false, "ack": [[2, null, 0], [2, null, 0]], "rows": 1, "balance": -80000, "expected": -92000}
+{"device": "7", "title": true, "sameRRN": false, "reversed": true, "ack": [[2, null, 0], [2, null, 0]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "7", "title": true, "sameRRN": false, "reversed": false, "ack": [[2, null, 0], [2, null, 0]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "7", "title": false, "sameRRN": true, "reversed": true, "ack": [[2, null, 0], [2, null, 0]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "7", "title": false, "sameRRN": true, "reversed": false, "ack": [[2, null, 0], [2, null, 0]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "7", "title": false, "sameRRN": false, "reversed": true, "ack": [[2, null, 0], [2, null, 0]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "7", "title": false, "sameRRN": false, "reversed": false, "ack": [[2, null, 0], [2, null, 0]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "8", "title": true, "sameRRN": true, "reversed": true, "ack": [[2, "", 2], [2, "", 2]], "rows": 1, "balance": -12000, "expected": -92000}
+{"device": "8", "title": true, "sameRRN": true, "reversed": false, "ack": [[2, "", 2], [2, "", 2]], "rows": 1, "balance": -80000, "expected": -92000}
+{"device": "8", "title": true, "sameRRN": false, "reversed": true, "ack": [[2, "", 2], [2, "", 2]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "8", "title": true, "sameRRN": false, "reversed": false, "ack": [[2, "", 2], [2, "", 2]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "8", "title": false, "sameRRN": true, "reversed": true, "ack": [[2, "", 2], [2, "", 2]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "8", "title": false, "sameRRN": true, "reversed": false, "ack": [[2, "", 2], [2, "", 2]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "8", "title": false, "sameRRN": false, "reversed": true, "ack": [[2, "", 2], [2, "", 2]], "rows": 2, "balance": -92000, "expected": -92000}
+{"device": "8", "title": false, "sameRRN": false, "reversed": false, "ack": [[2, "", 2], [2, "", 2]], "rows": 2, "balance": -92000, "expected": -92000}

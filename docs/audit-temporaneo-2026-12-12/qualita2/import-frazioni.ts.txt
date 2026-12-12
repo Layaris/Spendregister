@@ -1,0 +1,41 @@
+// Prova manuale. Copiare temporaneamente in tests/worker/ in un clone di laboratorio.
+import { expect, it } from 'vitest';
+import worker from '../../worker/index';
+import { memoryD1 } from './d1mem';
+import { LocalDb } from '../../shared/local';
+
+it('dimostra il passaggio di millesimi frazionari da un import alla copia locale', async () => {
+  const db = memoryD1();
+  const env = { DB: db, FX_FIXED: 'USD:0.95', GUEST_LIMITS: '1000,100000' } as never;
+  const ctx = { waitUntil() {}, passThroughOnException() {} } as never;
+  const root = 'https://ledgy.test/api';
+  const guest = await worker.fetch(new Request(root + '/guest', { method: 'POST' }), env, ctx);
+  const cookie = guest.headers.get('set-cookie')!.split(';')[0];
+  async function call(path: string, data?: unknown) {
+    const r = await worker.fetch(new Request(root + path, {
+      method: data ? 'POST' : 'GET', headers: { cookie, origin: 'https://ledgy.test', 'content-type': 'application/json' },
+      body: JSON.stringify(data),
+    }), env, ctx);
+    expect(r.status).toBe(200);
+    return await r.json() as any;
+  }
+  const stamp = '2026-12-03T04:00:00+08:00';
+  const rows = [-0.1, -4.1, -0.8].map((amount_eur, i) => {
+    const occurred_at = '2026-12-0' + [2, 3, 1][i] + 'T09:00:00+08:00';
+    return { id: 'x' + i, amount: -1000, currency: 'USD', amount_eur, type: 'expense', status: 'confirmed', source: 'manual',
+      merchant: 'Esempio ' + i, occurred_at, occurred_utc: new Date(occurred_at).toISOString(), created_at: stamp, updated_at: stamp };
+  });
+  await call('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows });
+  const { rows: transactions } = await call('/sync/full?table=transactions&after=0&limit=1000');
+  expect(transactions).toHaveLength(3);
+  const extras = { user_id: 'u', today: '2026-12-12', rates: {}, devices: [], settings: {}, account: { email: null } };
+  const trips = [{ id: 't', name: 'Viaggio', start_date: '2026-12-01', end_date: '2026-12-03' }];
+  const local = new LocalDb({ cursor: 1, extras, tables: { transactions, trips } });
+  local.bootstrap();
+  const values = local.snapshot().tables.transactions.map(t => t.amount_eur);
+  const list = local.trips().items[0].spent;
+  const detail = local.tripDetail('t')?.spent;
+  console.log(JSON.stringify({values, list, detail}));
+  expect(values).toEqual(rows.map(t => t.amount_eur));
+  expect(list).toBe(detail);
+});

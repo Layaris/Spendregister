@@ -1,0 +1,6 @@
+{"check": "same_origin", "values": []}
+{"check": "automatic", "values": [["manual", -45000, 0, null, 6], ["recurring", -45000, 0, 1, 2], ["recurring", -45000, 1, 1, 2], ["recurring", -45000, 1, 2, 2], ["recurring", -45000, 2, 2, 2]]}
+{"check": "transfer_groups", "values": [[4, 10000, 2]]}
+{"check": "same_origin", "values": [["adjustment", 500000, 500000, 1], ["manual", -80000, -80000, 1]]}
+{"check": "automatic", "values": []}
+{"check": "transfer_groups", "values": []}

@@ -1,0 +1,8 @@
+{"first": "Your refund of EUR 28.50 is being processed.", "sameRRN": true, "history": [["review", 28500], ["duplicate", 28500]]}
+{"first": "Your refund of EUR 28.50 is being processed.", "sameRRN": false, "history": [["review", 28500], ["unrecognized", 28500]]}
+{"first": "Your refund of EUR 28.50 is pending.", "sameRRN": true, "history": [["unrecognized", 0], ["duplicate", 0]]}
+{"first": "Your refund of EUR 28.50 is pending.", "sameRRN": false, "history": [["unrecognized", 0], ["unrecognized", 0]]}
+{"first": "Your refund of EUR 28.50 is complete.", "sameRRN": true, "history": [["created", 28500], ["duplicate", 28500]]}
+{"first": "Your refund of EUR 28.50 is complete.", "sameRRN": false, "history": [["created", 28500], ["unrecognized", 28500]]}
+{"first": "Your refund of EUR 28.50 was declined.", "sameRRN": true, "history": [["unrecognized", 0], ["duplicate", 0]]}
+{"first": "Your refund of EUR 28.50 was declined.", "sameRRN": false, "history": [["unrecognized", 0], ["unrecognized", 0]]}

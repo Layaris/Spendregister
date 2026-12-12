@@ -1,0 +1,6 @@
+{"mode":"fresh","profiles":[{"balances":[0,90000],"rows":[[-10000,"confirmed",false]]},{"balances":[0],"rows":[]}],"after":{"balances":[-10000,0],"rows":[[-10000,"confirmed",false]]}}
+{"mode":"replace","profiles":[{"balances":[0,90000],"rows":[[-10000,"confirmed",false]]},{"balances":[0],"rows":[]}],"after":{"balances":[0,90000],"rows":[[-10000,"confirmed",false]]}}
+{"mode":"add","profiles":[{"balances":[0,90000],"rows":[[-10000,"confirmed",false]]},{"balances":[0,180000],"rows":[[-20000,"confirmed",false]]}],"after":{"balances":[0,170000],"rows":[[-20000,"confirmed",false],[-10000,"confirmed",false]]}}
+{"mode":"repeat","profiles":[{"balances":[0,90000],"rows":[[-10000,"confirmed",false]]},{"balances":[0,180000],"rows":[[-20000,"confirmed",false]]}],"after":{"balances":[0,170000],"rows":[[-20000,"confirmed",false],[-10000,"confirmed",false]]}}
+{"mode":"login","profiles":[{"balances":[0,90000],"rows":[[-10000,"confirmed",false]]},{"balances":[0,180000],"rows":[[-20000,"confirmed",false]]}],"after":{"balances":[0,270000],"rows":[[-20000,"confirmed",false],[-10000,"confirmed",false]]}}
+{"mode":"same_origin","profiles":[{"balances":[0,90000],"rows":[[-10000,"confirmed",false]]},{"balances":[0,83000],"rows":[[-7000,"confirmed",false],[-10000,"confirmed",false]]}],"after":{"balances":[0,183000],"rows":[[-7000,"confirmed",false],[-10000,"confirmed",false]]}}

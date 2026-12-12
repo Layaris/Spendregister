@@ -1,0 +1,8 @@
+{"amounts": [80, 12, 12], "sameRRN": true, "status": ["created", "created", "duplicate", "duplicate"], "expected": -104000, "balance": -92000}
+{"amounts": [80, 12, 12], "sameRRN": false, "status": ["created", "created", "created", "duplicate"], "expected": -104000, "balance": -104000}
+{"amounts": [12, 12, 80], "sameRRN": true, "status": ["created", "created", "created", "duplicate"], "expected": -104000, "balance": -104000}
+{"amounts": [12, 12, 80], "sameRRN": false, "status": ["created", "created", "created", "duplicate"], "expected": -104000, "balance": -104000}
+{"amounts": [80, 12, 13], "sameRRN": true, "status": ["created", "created", "created", "duplicate"], "expected": -105000, "balance": -105000}
+{"amounts": [80, 12, 13], "sameRRN": false, "status": ["created", "created", "created", "duplicate"], "expected": -105000, "balance": -105000}
+{"amounts": [12, 12, 12], "sameRRN": true, "status": ["created", "created", "created", "duplicate"], "expected": -36000, "balance": -36000}
+{"amounts": [12, 12, 12], "sameRRN": false, "status": ["created", "created", "created", "duplicate"], "expected": -36000, "balance": -36000}

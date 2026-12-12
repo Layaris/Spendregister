@@ -1,0 +1,19 @@
+v24.22.3 base 8357b6288bbb113bbc552f5c327dd515c041af04
+OK 1114112 posizioni Unicode nelle due funzioni, 2880 testi misti contro SQLite
+OK 1024 risposte complete di Movimenti, prima e dopo modifica, rimozione e reinserimento
+OK 56 pagine confrontate con SQLite su cinque campi
+Mediane 21 campioni alternati per versione, ms. Righe | query | risultati | CPU base | CPU patch | tempo base | tempo patch
+5000 | spesa assente | 0 | 11.341 | 3.301 | 11.379 | 3.341
+5000 | caffè | 309 | 16.634 | 4.775 | 16.710 | 4.511
+5000 | 广州 | 927 | 10.971 | 3.348 | 11.119 | 3.631
+5000 | VISA | 3960 | 13.110 | 4.774 | 13.187 | 4.768
+5000 | ca gennaio 2026 | 17 | 0.153 | 0.071 | 0.149 | 0.069
+5000 | spesa assente solo negozio | 0 | 2.667 | 1.024 | 2.822 | 1.029
+5000 | caffè solo negozio | 309 | 3.180 | 1.352 | 3.237 | 1.355
+20000 | spesa assente | 0 | 46.854 | 13.878 | 47.939 | 13.981
+20000 | caffè | 1237 | 43.075 | 14.683 | 44.742 | 15.082
+20000 | 广州 | 3712 | 45.396 | 14.695 | 46.563 | 15.140
+20000 | VISA | 15841 | 49.688 | 21.074 | 52.668 | 21.063
+20000 | ca gennaio 2026 | 67 | 0.899 | 0.367 | 0.895 | 0.365
+20000 | spesa assente solo negozio | 0 | 12.138 | 4.993 | 12.119 | 4.987
+20000 | caffè solo negozio | 1237 | 11.801 | 5.203 | 12.044 | 5.291

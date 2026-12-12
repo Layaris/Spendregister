@@ -1,0 +1,7 @@
+{"utc": "15:17:41", "stage": "ready"}
+{"utc": "15:19:49", "stage": "offline", "amount": 17, "digest": "d80d933708c7bdca"}
+{"utc": "15:20:38", "stage": "lost", "amount": 17, "digest": "d80d933708c7bdca", "code": 200, "status": "review", "capture": true, "posted": "2026-12-12T15:18:07.834+0"}
+{"utc": "15:21:17", "stage": "ok", "amount": 17, "digest": "d80d933708c7bdca", "code": 200, "status": "duplicate", "capture": true, "posted": "2026-12-12T15:18:07.834+0"}
+{"utc": "15:22:34", "stage": "ok", "amount": 23, "digest": "ce0bbe3f08b2f184", "code": 200, "status": "review", "capture": true, "posted": "2026-12-12T15:21:24.536+0"}
+{"utc": "15:24:25", "stage": "ok", "amount": 13, "digest": "e87f71e410ae433b", "code": 200, "status": "review", "capture": true, "posted": "2026-12-12T15:23:24.905+0"}
+{"utc": "15:24:25", "stage": "ok", "amount": 11, "digest": "34e451917a7d49ca", "code": 200, "status": "review", "capture": true, "posted": "2026-12-12T15:23:16.797+0"}

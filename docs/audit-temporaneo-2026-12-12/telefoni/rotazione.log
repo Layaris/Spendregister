@@ -1,0 +1,16 @@
+{"version": 7, "size": 5, "rotate": false, "ack": 5, "references": null, "keepLength": null, "count": 5, "actual": -15000, "expected": -15000}
+{"version": 7, "size": 5, "rotate": true, "ack": 5, "references": null, "keepLength": null, "count": 5, "actual": -15000, "expected": -15000}
+{"version": 7, "size": 6, "rotate": false, "ack": 6, "references": null, "keepLength": null, "count": 6, "actual": -21000, "expected": -21000}
+{"version": 7, "size": 6, "rotate": true, "ack": 6, "references": null, "keepLength": null, "count": 6, "actual": -21000, "expected": -21000}
+{"version": 7, "size": 24, "rotate": false, "ack": 24, "references": null, "keepLength": null, "count": 24, "actual": -300000, "expected": -300000}
+{"version": 7, "size": 24, "rotate": true, "ack": 24, "references": null, "keepLength": null, "count": 24, "actual": -300000, "expected": -300000}
+{"version": 7, "size": 51, "rotate": false, "ack": 51, "references": null, "keepLength": null, "count": 51, "actual": -1326000, "expected": -1326000}
+{"version": 7, "size": 51, "rotate": true, "ack": 51, "references": null, "keepLength": null, "count": 51, "actual": -1326000, "expected": -1326000}
+{"version": 8, "size": 5, "rotate": false, "ack": 5, "references": 5, "keepLength": 0, "count": 5, "actual": -15000, "expected": -15000}
+{"version": 8, "size": 5, "rotate": true, "ack": 5, "references": 5, "keepLength": 0, "count": 5, "actual": -15000, "expected": -15000}
+{"version": 8, "size": 6, "rotate": false, "ack": 6, "references": 6, "keepLength": 0, "count": 6, "actual": -21000, "expected": -21000}
+{"version": 8, "size": 6, "rotate": true, "ack": 6, "references": 6, "keepLength": 0, "count": 6, "actual": -21000, "expected": -21000}
+{"version": 8, "size": 24, "rotate": false, "ack": 24, "references": 24, "keepLength": 0, "count": 24, "actual": -300000, "expected": -300000}
+{"version": 8, "size": 24, "rotate": true, "ack": 24, "references": 24, "keepLength": 0, "count": 24, "actual": -300000, "expected": -300000}
+{"version": 8, "size": 51, "rotate": false, "ack": 51, "references": 51, "keepLength": 0, "count": 51, "actual": -1326000, "expected": -1326000}
+{"version": 8, "size": 51, "rotate": true, "ack": 51, "references": 51, "keepLength": 0, "count": 51, "actual": -1326000, "expected": -1326000}

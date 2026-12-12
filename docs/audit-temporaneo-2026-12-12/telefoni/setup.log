@@ -1,0 +1,6 @@
+{"utc": "11:08:53", "booted": "16"}
+{"utc": "11:10:15", "macro": "Ledgy \u00b7 Conserva una notifica MD2", "active": false, "shell": false, "local": false}
+{"utc": "11:10:17", "macro": "Ledgy \u2022 Invia coda MD2", "active": true, "shell": false, "local": true}
+{"utc": "11:10:19", "macro": "Ledgy \u2022 Salva spese MD2", "active": true, "shell": true, "local": false}
+{"utc": "11:10:21", "matches": {"save": true, "send": true}, "notificationAccess": true}
+{"utc": "11:10:23", "files": [], "amounts": [], "balance": 0, "rows": 0}

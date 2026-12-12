@@ -1,0 +1,18 @@
+{"utc": "15:17:58", "release": "16"}
+{"utc": "15:18:34", "action": "save", "result": "[\"null\"]"}
+{"utc": "15:18:35", "ready": 1, "amounts": [], "balance": 0, "rows": 0}
+{"utc": "15:18:35", "mode": "disconnected"}
+{"utc": "15:19:00", "action": "send", "result": "[\"null\"]"}
+{"utc": "15:19:03", "ready": 1, "amounts": [], "balance": 0, "rows": 0}
+{"utc": "15:19:03", "mode": "off"}
+{"utc": "15:19:52", "action": "send", "result": "[\"null\"]"}
+{"utc": "15:19:56", "ready": 1, "amounts": [], "balance": 0, "rows": 0}
+{"utc": "15:19:56", "mode": "lost"}
+{"utc": "15:20:41", "action": "send", "result": "[\"null\"]"}
+{"utc": "15:20:44", "ready": 1, "amounts": [-17000], "balance": -17000, "rows": 1}
+{"utc": "15:20:44", "mode": "ok"}
+{"utc": "15:21:21", "action": "send", "result": "[\"null\"]"}
+{"utc": "15:21:24", "ready": 0, "amounts": [-17000], "balance": -17000, "rows": 1}
+{"utc": "15:22:06", "action": "save", "result": "[\"null\"]"}
+{"utc": "15:22:37", "action": "send", "result": "[\"null\"]"}
+{"utc": "15:22:38", "ready": 0, "amounts": [-23000, -17000], "balance": -40000, "rows": 2}

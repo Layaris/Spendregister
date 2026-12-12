@@ -1,0 +1,7 @@
+{"test": "same", "accounts": [-80000], "rows": [[-80000, "review", true], [-80000, "confirmed", false]]}
+{"test": "first", "accounts": [-80000], "rows": [[-80000, "review", true], [-20000, "confirmed", false], [-60000, "confirmed", false]]}
+{"test": "last", "accounts": [-160000], "rows": [[-20000, "confirmed", false], [-60000, "confirmed", false], [-80000, "confirmed", false]]}
+{"test": "both", "accounts": [-160000], "rows": [[-20000, "confirmed", false], [-60000, "confirmed", false], [-20000, "confirmed", false], [-60000, "confirmed", false]]}
+{"test": "other_amount", "accounts": [-80000], "rows": [[-12000, "review", true], [-80000, "confirmed", false]]}
+{"test": "other_shop", "accounts": [-80000], "rows": [[-80000, "review", true], [-80000, "confirmed", false]]}
+{"test": "control", "accounts": [-160000], "rows": [[-80000, "confirmed", false], [-80000, "confirmed", false]]}

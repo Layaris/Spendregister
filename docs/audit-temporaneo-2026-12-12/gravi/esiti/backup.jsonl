@@ -1,0 +1,8 @@
+{"method":"client","divided":{"balances":[-80000],"rows":[[-20000,"confirmed",false],[-60000,"confirmed",false]]},"restored":{"balances":[-80000],"rows":[[-80000,"confirmed",false]]},"merged":{"balances":[-80000],"rows":[[-80000,"confirmed",false]]}}
+{"method":"capture","divided":{"balances":[-80000],"rows":[[-20000,"confirmed",false],[-60000,"confirmed",false]]},"restored":{"balances":[-80000],"rows":[[-80000,"confirmed",false]]},"merged":{"balances":[-80000],"rows":[[-80000,"confirmed",false]]}}
+{"method":"legacy","divided":{"balances":[-80000],"rows":[[-20000,"confirmed",false],[-60000,"confirmed",false]]},"restored":{"balances":[-80000],"rows":[[-80000,"confirmed",false]]},"merged":{"balances":[-80000],"rows":[[-80000,"confirmed",false]]}}
+{"mode":"same","merged":{"balances":[-80000],"rows":[[-80000,"review",true],[-80000,"confirmed",false]]}}
+{"mode":"last","merged":{"balances":[-160000],"rows":[[-20000,"confirmed",false],[-60000,"confirmed",false],[-80000,"confirmed",false]]}}
+{"mode":"first","merged":{"balances":[-80000],"rows":[[-20000,"confirmed",false],[-80000,"review",true],[-60000,"confirmed",false]]}}
+{"mode":"other","merged":{"balances":[-80000],"rows":[[-12000,"review",true],[-80000,"confirmed",false]]}}
+{"mode":"other_control","merged":{"balances":[-92000],"rows":[[-12000,"confirmed",false],[-80000,"confirmed",false]]}}

@@ -1,0 +1,2 @@
+{"values":[-0.1,-4.1,-0.8],"order":[2,3,1],"choice":null,"warm":true,"initial":{"list":4.999999999999999,"detail":4.999999999999999},"first":{"list":5,"detail":4.999999999999999},"revised":{"list":4.999999999999999,"detail":4.999999999999999}}
+{"base":"8357b6288bbb113bbc552f5c327dd515c041af04","tested":288,"oldMismatch":42,"revisedMismatch":0}

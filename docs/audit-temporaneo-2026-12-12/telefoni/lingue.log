@@ -1,0 +1,28 @@
+{"case": 1, "expected": -28500, "currency": "CNY", "result": "review", "actual": -28500, "observedCurrency": ["CNY"], "message": "支付成功：28.50 CNY。商户：百货商店。"}
+{"case": 2, "expected": 28500, "currency": "CNY", "result": "review", "actual": 28500, "observedCurrency": ["CNY"], "message": "退款到账：28.50 CNY。商户：百货商店。"}
+{"case": 3, "expected": -28500, "currency": "CNY", "result": "review", "actual": -28500, "observedCurrency": ["CNY"], "message": "微信支付成功，支付金额：28.50元，收款方：广州便利店。"}
+{"case": 4, "expected": -28500, "currency": "CNY", "result": "review", "actual": 28500, "observedCurrency": ["CNY"], "message": "您已向小李转账28.50元，对方已收款。"}
+{"case": 5, "expected": -28500, "currency": "CNY", "result": "review", "actual": 28500, "observedCurrency": ["CNY"], "message": "你向小李转账28.50 CNY，对方已收款。"}
+{"case": 6, "expected": 0, "currency": "CNY", "result": "review", "actual": 28500, "observedCurrency": ["CNY"], "message": "退款申请已提交，金额28.50 CNY，等待商家处理。"}
+{"case": 7, "expected": 0, "currency": "CNY", "result": "review", "actual": 28500, "observedCurrency": ["CNY"], "message": "商家已同意退款，28.50 CNY 预计1-3个工作日到账。"}
+{"case": 8, "expected": 0, "currency": "CNY", "result": "review", "actual": 28500, "observedCurrency": ["CNY"], "message": "退款处理中：28.50 CNY，预计明天到账。"}
+{"case": 9, "expected": 0, "currency": "CNY", "result": "review", "actual": 28500, "observedCurrency": ["CNY"], "message": "您收到一笔转账28.50 CNY，请确认收款。"}
+{"case": 10, "expected": -28500, "currency": "CNY", "result": "review", "actual": 28500, "observedCurrency": ["CNY"], "message": "您向小李转账28.50 CNY已到账。"}
+{"case": 11, "expected": -28500, "currency": "CNY", "result": "review", "actual": 28500, "observedCurrency": ["CNY"], "message": "支付成功：28.50 CNY。收款账户：广州便利店。"}
+{"case": 12, "expected": 0, "currency": "EUR", "result": "review", "actual": 28500, "observedCurrency": ["EUR"], "message": "Hai richiesto un rimborso di 28,50 EUR. La richiesta è in lavorazione."}
+{"case": 13, "expected": 0, "currency": "EUR", "result": "unrecognized", "actual": 0, "observedCurrency": [], "message": "Rimborso di 28,50 EUR in attesa di approvazione."}
+{"case": 14, "expected": 0, "currency": "EUR", "result": "review", "actual": 28500, "observedCurrency": ["EUR"], "message": "Il rimborso di 28,50 EUR verrà accreditato entro 5 giorni lavorativi."}
+{"case": 15, "expected": 28500, "currency": "EUR", "result": "review", "actual": -28500, "observedCurrency": ["EUR"], "message": "Ti abbiamo restituito 28,50 EUR per il pagamento presso Bar Cedro."}
+{"case": 16, "expected": 28500, "currency": "EUR", "result": "review", "actual": 28500, "observedCurrency": ["EUR"], "message": "Pagamento stornato. Riaccreditati 28,50 EUR sulla carta."}
+{"case": 17, "expected": -28500, "currency": "EUR", "result": "review", "actual": 28500, "observedCurrency": ["EUR"], "message": "Hai inviato 28,50 EUR a Marco. Il destinatario ha ricevuto il pagamento."}
+{"case": 18, "expected": -28500, "currency": "EUR", "result": "review", "actual": -28500, "observedCurrency": ["EUR"], "message": "Hai pagato 28,50 EUR presso Bar Cedro e ricevuto 0,50 EUR di cashback."}
+{"case": 19, "expected": -28500, "currency": "EUR", "result": "review", "actual": -28500, "observedCurrency": ["EUR"], "message": "Hai pagato 28,50 EUR presso Bar Cedro. Hai ricevuto 0,50 EUR di cashback."}
+{"case": 20, "expected": 0, "currency": "EUR", "result": "created", "actual": 28500, "observedCurrency": ["EUR"], "message": "Your refund of EUR 28.50 is being processed."}
+{"case": 21, "expected": 0, "currency": "EUR", "result": "unrecognized", "actual": 0, "observedCurrency": [], "message": "Refund requested for EUR 28.50. Awaiting approval."}
+{"case": 22, "expected": 28500, "currency": "EUR", "result": "review", "actual": -28500, "observedCurrency": ["EUR"], "message": "We returned EUR 28.50 to your card."}
+{"case": 23, "expected": -28500, "currency": "EUR", "result": "review", "actual": 28500, "observedCurrency": ["EUR"], "message": "You sent 28.50 EUR to Marco. The recipient has received the money."}
+{"case": 24, "expected": -28500, "currency": "EUR", "result": "review", "actual": -28500, "observedCurrency": ["EUR"], "message": "You paid EUR 28.50 at Cedro. You received EUR 0.50 cashback."}
+{"case": 25, "expected": 0, "currency": "IDR", "result": "unrecognized", "actual": 0, "observedCurrency": [], "message": "Pengembalian dana Rp28.500 sedang diproses."}
+{"case": 26, "expected": 28500000, "currency": "IDR", "result": "review", "actual": -28500000, "observedCurrency": ["IDR"], "message": "Dana sebesar Rp28.500 telah dikembalikan ke saldo Anda."}
+{"case": 27, "expected": -28500000, "currency": "IDR", "result": "review", "actual": -28500000, "observedCurrency": ["IDR"], "message": "Pembayaran Rp28.500 di Toko Bunga berhasil."}
+{"case": 28, "expected": -28500000, "currency": "IDR", "result": "review", "actual": 28500000, "observedCurrency": ["IDR"], "message": "Transfer Rp28.500 ke Budi berhasil. Dana sudah diterima oleh penerima."}

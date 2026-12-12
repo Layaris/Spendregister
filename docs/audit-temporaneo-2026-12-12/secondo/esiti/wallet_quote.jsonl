@@ -1,0 +1,2 @@
+{"split": false, "pages": [[0, 0, 120], [0, 90, 119], [1, 0, 119], [1, 90, 119]], "inserted": 120, "removed": 1, "syncRemoved": 1, "before": {"count": 119, "spent": 119000, "balance": -119000, "orphan": []}, "after": {"count": 119, "spent": 119000, "balance": 881000, "orphan": []}}
+{"split": true, "pages": [[0, 0, 120], [0, 90, 119], [1, 0, 119], [1, 90, 119]], "inserted": 120, "removed": 1, "syncRemoved": 1, "before": {"count": 120, "spent": 139000, "balance": -139000, "orphan": [-20000]}, "after": {"count": 120, "spent": 139000, "balance": 881000, "orphan": [-20000]}}

@@ -1,0 +1,5 @@
+{"started": 4, "window_minutes": 31.0}
+{"merged": false, "ref": false, "changed_forward_time": false, "status": "duplicate", "visible": 1, "ledger": [[-31000, "confirmed", false]], "balance": -31000}
+{"merged": true, "ref": false, "changed_forward_time": false, "status": "duplicate", "visible": 1, "ledger": [[-31000, "confirmed", false]], "balance": -31000}
+{"merged": true, "ref": true, "changed_forward_time": false, "status": "duplicate", "visible": 1, "ledger": [[-31000, "confirmed", false]], "balance": -31000}
+{"merged": true, "ref": false, "changed_forward_time": true, "status": "duplicate", "visible": 1, "ledger": [[-31000, "confirmed", false]], "balance": -31000}

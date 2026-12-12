@@ -1,0 +1,17 @@
+v24.22.3 base bfdb2072f428c16073487818a7608b12f40053af
+OK 22450 confronti su 500 archivi, cinque stati per archivio
+Base letture di occurred_at dopo bootstrap / dopo cambio tema 212150 212150
+Patch letture di occurred_at dopo bootstrap / dopo cambio tema 814 814
+Righe | viaggi | ordine | percorso | indice | ms base | ms patch | rapporto
+5000 | 1 | misto | /trips | assente | 0.3051 | 0.1713 | 1.8
+5000 | 1 | misto | /trips | pronto | 0.3025 | 0.0065 | 46.4
+5000 | 1 | misto | /trips/v0 | pronto | 0.6365 | 0.3204 | 2.0
+5000 | 30 | misto | /trips | assente | 13.1778 | 3.4569 | 3.8
+5000 | 30 | misto | /trips | pronto | 11.3834 | 0.0991 | 114.9
+5000 | 30 | misto | /trips/v0 | pronto | 0.3461 | 0.2025 | 1.7
+5000 | 30 | cronologico | /trips | assente | 7.4254 | 0.2707 | 27.4
+5000 | 30 | cronologico | /trips | pronto | 13.4316 | 0.0991 | 135.6
+5000 | 30 | cronologico | /trips/v0 | pronto | 0.3441 | 0.2015 | 1.7
+25000 | 100 | misto | /trips | assente | 427.9774 | 54.1804 | 7.9
+25000 | 100 | misto | /trips | pronto | 345.3057 | 1.9711 | 175.2
+25000 | 100 | misto | /trips/v0 | pronto | 3.2534 | 1.5432 | 2.1

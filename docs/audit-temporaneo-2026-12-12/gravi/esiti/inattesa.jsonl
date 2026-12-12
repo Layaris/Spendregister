@@ -1,0 +1,7 @@
+{"cases": 6, "started": "2026-12-12T10:40:52+00:00", "minutes": 31}
+{"transition": "guest", "stable": false, "variant": "pending", "expected": -80000, "balance": -80000, "states": ["review"], "status": "duplicate", "finished": "2026-12-12T11:11:52+00:00"}
+{"transition": "guest", "stable": true, "variant": "pending", "expected": -80000, "balance": -80000, "states": ["review"], "status": "duplicate", "finished": "2026-12-12T11:11:52+00:00"}
+{"transition": "merge", "stable": false, "variant": "pending", "expected": -80000, "balance": -160000, "states": ["review", "review"], "status": "review", "finished": "2026-12-12T11:11:52+00:00"}
+{"transition": "merge", "stable": true, "variant": "pending", "expected": -80000, "balance": -80000, "states": ["review"], "status": "duplicate", "finished": "2026-12-12T11:11:52+00:00"}
+{"transition": "replace", "stable": false, "variant": "pending", "expected": -80000, "balance": -160000, "states": ["review", "review"], "status": "review", "finished": "2026-12-12T11:11:53+00:00"}
+{"transition": "replace", "stable": true, "variant": "pending", "expected": -80000, "balance": -80000, "states": ["review"], "status": "duplicate", "finished": "2026-12-12T11:11:53+00:00"}

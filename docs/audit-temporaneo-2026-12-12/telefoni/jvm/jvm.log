@@ -1,0 +1,17 @@
+salva-spese ["null"]
+POST off 45886180ec97f7ce
+invia-coda ["null"]
+files ['45886180ec97f7ce'] rows [] balance 0
+POST lost 45886180ec97f7ce
+WORKER review
+invia-coda ["null"]
+files ['45886180ec97f7ce'] rows [-17000] balance -17000
+POST ok 45886180ec97f7ce
+WORKER duplicate
+invia-coda ["null"]
+files [] rows [-17000] balance -17000
+salva-spese ["null"]
+POST ok fbd73be111223d6c
+WORKER review
+invia-coda ["null"]
+files [] rows [-23000, -17000] balance -40000

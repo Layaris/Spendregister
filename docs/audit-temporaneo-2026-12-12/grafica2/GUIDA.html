@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Ledgy · Sei proposte per l’interfaccia</title>
+<style>
+:root {--ink:#14242b;--muted:#485e66;--paper:#f5f7f6;--edge:#d5dfe0;--brand-light:#8ebca5;--brand-mid:#16704d;--brand-dark:#064b35;font:16px/1.48 system-ui,sans-serif;color:var(--ink);background:var(--paper)}
+* {box-sizing:border-box;min-width:0}
+body {margin:0;padding:0 max(16px,3vw) 36px}
+body>header,main,footer {margin:0 auto;max-width:1680px}
+a {color:var(--brand-dark);text-underline-offset:.19em;font-weight:620}
+header,.brand,.section-head,.tools,.links,footer,figcaption,.choices,.device {display:flex;align-items:center;flex-wrap:wrap;gap:12px;justify-content:space-between}
+header {padding-block:22px;border-bottom:1px solid var(--edge)}
+.brand {font-size:1.3rem;font-weight:700;letter-spacing:-.04em;justify-content:flex-start;gap:9px;color:var(--brand-dark)}
+.brand svg {width:32px;height:32px}
+.brand span {font-size:.94rem;font-weight:550;border-left:1px solid var(--edge);padding-left:16px;margin-left:8px;letter-spacing:-.015em;color:var(--ink)}
+.sub,small,footer,.meta {color:var(--muted);font-size:.86rem}
+.tools {padding:20px 0;align-items:flex-end}
+.choices,.device {justify-content:flex-start;gap:10px}
+fieldset {border:0;padding:0;margin:0}
+legend {font-size:.81rem;font-weight:640;color:var(--muted);margin-bottom:6px;padding-left:2px}
+.switch {display:flex;gap:3px;flex-wrap:wrap;background:#e6ebea;border-radius:13px;padding:3px}
+.switch label {display:block;position:relative;flex:1 1 auto}
+.switch input {opacity:0;position:absolute;width:1px;height:1px}
+.switch span {display:flex;gap:9px;justify-content:center;align-items:center;padding:8px 15px;min-height:44px;border-radius:10px;font-size:.9rem;font-weight:620;line-height:1.25;cursor:pointer;color:#34484e}
+.switch input:checked+span {background:white;box-shadow:0 1px 5px #14242b19;color:var(--brand-dark)}
+#area input:checked+span {background:var(--brand-dark);color:white}
+.switch input:focus-visible+span, a:focus-visible,summary:focus-visible {outline:3px solid #936114;outline-offset:2px}
+.switch input:not(:checked)+span:hover {background:#f8f9f8}
+h1,h2,h3,p,figure {margin:0}
+.section-head {margin:10px 0 17px;gap:12px}
+h1 {font-size:clamp(1.55rem,3vw,2.45rem);line-height:1.12;letter-spacing:-.047em;margin-bottom:5px}
+.section-head a {font-size:.92rem;min-height:44px;display:flex;align-items:center}
+.meta {display:flex;align-items:center;gap:8px}
+.meta:before {content:"";width:14px;height:14px;border-radius:100%;background:linear-gradient(130deg,var(--brand-light),var(--brand-dark))}
+.grid {display:grid;gap:clamp(14px,2vw,30px);grid-template-columns:1fr 1fr;margin:0 auto;align-items:start}
+.grid[data-mode=prima],.grid[data-mode=dopo] {grid-template-columns:1fr;max-width:1366px}
+.grid[data-device=mobile] {max-width:822px}
+.grid[data-device=mobile]:not([data-mode=confronto]) {max-width:396px}
+.grid[data-mode=prima] #b,.grid[data-mode=dopo] #a {display:none}
+figcaption {justify-content:flex-start;gap:10px;font-size:.88rem;color:var(--muted);margin-bottom:10px}
+figcaption b {letter-spacing:.055em;font-size:.76rem;line-height:1;padding:8px 11px;background:#dde4e6;color:#27414d;border-radius:7px}
+#b figcaption b {background:var(--brand-dark);color:white}
+.shot {position:relative;overflow:hidden;aspect-ratio:1366 / 900;box-shadow:0 0 0 1px #14242b25,0 8px 23px #14242b08;background:white}
+.shot img {display:block;width:210.83455344%;height:auto;position:absolute;top:-32.8888889%;left:-3.80673499%;max-width:none}
+#b .shot img {left:-107.02781845%}
+[data-device=mobile] .shot {aspect-ratio:390 / 844}
+[data-device=mobile] .shot img {width:226.66666667%;top:-21.32701422%;left:-9.23076923%}
+[data-device=mobile] #b .shot img {left:-117.43589744%}
+.description {font-size:.96rem;margin:13px 0 0;max-width:75ch;color:#354a52}
+.insights {margin:32px auto 0;border-block:1px solid var(--edge);padding:26px 0;display:grid;grid-template-columns:1fr 1fr 1fr;gap:clamp(18px,3vw,48px)}
+.insights p {color:#30434b;font-size:.976rem;max-width:60ch}
+.insights h2 {font-size:1.09rem;letter-spacing:-.02em;color:var(--brand-dark);margin-bottom:6px}
+details {border-bottom:1px solid var(--edge)}
+summary {font-weight:650;padding:18px 0;cursor:pointer}
+details p,details ul {max-width:86ch;margin:0 0 16px;line-height:1.55;color:#30434b}
+details a {display:inline-flex;align-items:center;min-height:44px}
+.links {justify-content:flex-start;gap:10px 24px;margin-bottom:12px}
+footer {padding-top:24px;gap:8px}
+code {font-size:.88em;overflow-wrap:anywhere}
+[hidden] {display:none!important}
+@media(max-width:820px){
+ .insights {grid-template-columns:1fr;gap:20px}
+ .tools {gap:10px}
+ header {padding-block:14px}
+ .tools,.device,.choices {width:100%}
+ .choices>fieldset {width:100%}
+ .device {gap:12px}
+ .device fieldset {flex:auto}
+ .switch span {font-size:.84rem;padding-inline:9px}
+ .section-head {margin:3px 0 12px;gap:6px}
+ .section-head a {margin-top:-3px}
+}
+@media(max-width:520px){
+ .grid {gap:10px}
+ .brand span {font-size:.85rem}
+ .grid[data-mode=confronto] figcaption {font-size:.74rem;gap:5px}
+ .grid[data-mode=confronto] figcaption b {padding:7px 8px}
+ .grid[data-mode=confronto] .description {font-size:.85rem}
+ .tools {padding:14px 0}
+ .switch span {font-size:.82rem;padding-inline:7px}
+ .switch {gap:2px}
+ .insights {margin-top:22px;padding-block:20px}
+ .description {font-size:.93rem}
+}
+@media print{
+ .tools,footer,.section-head a,details {display:none}
+ body {padding:0}
+ .insights {break-inside:avoid}
+ .grid {max-width:100%}
+ .shot {break-inside:avoid}
+}
+
+.tools {align-items:flex-start}
+#area .switch {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+#area .switch b {font-weight:600;font-size:0.75rem}
+#area .switch span {height:100%;justify-content:flex-start;line-height:1.17;gap:6px}
+.device {flex-wrap:wrap;flex:0 1 500px}
+.device fieldset {flex:1 1 auto}
+@media(min-width:1000px){.choices {flex:1 1 auto} #area {width:100%}}
+@media(max-width:1090px){.device {flex:1 1 100%}.choices {width:100%}#area {width:100%}.switch span {padding-inline:9px}}
+@media(max-width:580px){
+ #area .switch {grid-template-columns:repeat(2,minmax(0,1fr))}
+ #area .switch span {justify-content:start}
+ .device {display:grid;grid-template-columns:1fr 1.45fr;gap:8px}
+ .device .switch {display:grid;grid-auto-flow:column;grid-auto-columns:1fr}
+ .device .switch span {font-size:.77rem;letter-spacing:-.02em;padding-inline:3px}
+ .device .switch label:first-child:has(input[value=confronto]) span {font-size:0}
+ .device .switch label:first-child:has(input[value=confronto]) span:after {content:"Insieme";font-size:.76rem}
+}
+@media(max-width:375px){
+ .device {grid-template-columns:1fr}
+ .device .switch span{font-size:.82rem}
+ #area .switch span{font-size:.80rem;padding-inline:6px;gap:5px}
+}
+
+h1 {text-wrap:balance}
+@media screen and (max-width:820px){
+ .tools {display:contents}
+ .choices {margin:12px 0 3px}
+ .device {padding-block:9px;background:var(--paper)}
+ .section-head {margin-top:6px}
+}
+@media screen and (min-width:376px) and (max-width:820px) and (min-height:610px){
+ .device {position:sticky;top:0;z-index:2;border-bottom:1px solid var(--edge);padding-top:max(8px,env(safe-area-inset-top,0px))}
+ .section-head {margin-top:13px}
+ .grid {scroll-margin-block-start:95px}
+}
+
+#interactive {container-type:inline-size}
+#area .switch b,.meta:before {flex:none}
+h1,h2,figcaption,.meta,p,summary {overflow-wrap:anywhere}
+@container (width < 21rem) {
+ .device {position:static;grid-template-columns:1fr}
+ .device .switch {grid-auto-columns:auto}
+ .device .switch span {font-size:.82rem;letter-spacing:normal}
+ .device .switch label:first-child:has(input[value=confronto]) span:after {font-size:.82rem}
+}
+@container (width < 16rem) {
+ #area .switch {grid-template-columns:1fr}
+ .device .switch:has(input[value=confronto]) {grid-auto-flow:row;grid-template-columns:1fr}
+ .grid[data-mode=confronto] figcaption {flex-direction:column;align-items:start}
+ .grid[data-mode=confronto] figcaption b {max-width:100%;overflow-wrap:anywhere}
+}
+</style>
+</head>
+<body>
+<header><div class="brand"><svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="leaf" x2=".85" y2="1"><stop stop-color="var(--brand-light)"/><stop offset=".55" stop-color="var(--brand-mid)"/><stop offset="1" stop-color="var(--brand-dark)"/></linearGradient></defs><rect x="1" y="1" width="62" height="62" rx="14" fill="url(#leaf)"/><path d="M14 50C15 28 28 15 50 14C49 36 36 49 14 50Z" fill="#fff"/><path d="M14 50C24 38 38 24 50 14C49 36 36 49 14 50Z" fill="var(--brand-light)"/></svg>Ledgy<span>Prima e dopo</span></div><p class="sub">12 dicembre 2026 · Dati di prova</p></header>
+<main>
+<noscript>Apri le dodici tavole dai collegamenti in fondo alla guida.</noscript>
+<div id="interactive" hidden>
+<div class="tools">
+ <div class="choices">
+ <fieldset id="area"><legend>Schermata</legend><div class="switch"><label><input type="radio" name="area" value="0"><span><b>01</b>Da rivedere</span></label>
+<label><input type="radio" name="area" value="1"><span><b>02</b>Carte e banche</span></label>
+<label><input type="radio" name="area" value="2"><span><b>03</b>Viaggi</span></label>
+<label><input type="radio" name="area" value="3" checked><span><b>04</b>Dividi la spesa</span></label>
+<label><input type="radio" name="area" value="4"><span><b>05</b>Wallet</span></label>
+<label><input type="radio" name="area" value="5"><span><b>06</b>Per paese</span></label></div></fieldset>
+ </div>
+ <div class="device">
+ <fieldset><legend>Dispositivo</legend><div class="switch">
+ <label><input type="radio" name="device" value="desktop" checked><span>Desktop</span></label>
+ <label><input type="radio" name="device" value="mobile"><span>Mobile</span></label>
+ </div></fieldset>
+ <fieldset><legend>Vista</legend><div class="switch">
+ <label><input type="radio" name="mode" value="confronto" checked><span>Affiancati</span></label>
+ <label><input type="radio" name="mode" value="prima"><span>Prima</span></label>
+ <label><input type="radio" name="mode" value="dopo"><span>Dopo</span></label>
+ </div></fieldset>
+ </div>
+</div>
+<div class="section-head"><div aria-live="polite"><h1 id="title"></h1><div id="meta" class="meta"></div></div><a id="full" target="_blank" rel="noopener">Apri la tavola PNG</a></div>
+<div class="grid" id="comparison">
+ <figure id="a"><figcaption><b>PRIMA</b>Interfaccia attuale</figcaption><div class="shot"><img id="img-a" alt=""></div><p class="description" id="before"></p></figure>
+ <figure id="b"><figcaption><b>DOPO</b>Proposta</figcaption><div class="shot"><img id="img-b" alt=""></div><p class="description" id="after"></p></figure>
+</div>
+<div class="insights">
+ <div><h2>Scelta di progetto</h2><p id="choice"></p></div>
+ <div><h2>Compromesso</h2><p id="cost"></p></div>
+ <div><h2>Prova di lettura</h2><p id="test"></p></div>
+</div>
+<details><summary>Comportamento previsto e casi particolari</summary><div id="notes"></div></details>
+</div>
+<details><summary>Come leggere le tavole</summary>
+<p>Le schermate a sinistra sono quelle delle build locali di Ledgy in Chromium su Linux. Le prime tre sono state prodotte su <code>bfdb2072</code>, con Worker e database locali. Le successive tre su <code>8357b628</code>, con risposte locali simulate e gli stessi calcoli del frontend. Le coppie usano ciascuna dati sintetici coerenti e lo stesso tema sui due lati.</p>
+<p>La destra mostra un’ipotesi di modifica. I comandi nelle immagini sono illustrativi. Le dimensioni indicano lo spazio visibile simulato. I sei temi originali sono rappresentati due volte ciascuno.</p>
+<p>Per confrontare a tutto schermo scegli «Prima», poi «Dopo». Sul telefono la guida parte da «Dopo». Sui telefoni verticali con spazio sufficiente la barra dei comandi ti segue mentre scorri la tavola. Per esaminare la tavola intera apri il PNG. I dettagli sono nelle note delle <a href="../grafica/LEGGIMI.md">tavole 01–03</a> e delle <a href="LEGGIMI.md">tavole 04–06</a>.</p>
+</details>
+<details id="links" open><summary>Tutte le tavole in PNG</summary><div class="links"><a href="../grafica/01-rivedere-desktop.png">01 · Da rivedere · desktop</a><a href="../grafica/01-rivedere-mobile.png">01 · Da rivedere · mobile</a><a href="../grafica/02-carte-desktop.png">02 · Carte e banche · desktop</a><a href="../grafica/02-carte-mobile.png">02 · Carte e banche · mobile</a><a href="../grafica/03-viaggi-desktop.png">03 · Viaggi · desktop</a><a href="../grafica/03-viaggi-mobile.png">03 · Viaggi · mobile</a><a href="04-divisione-desktop.png">04 · Dividi la spesa · desktop</a><a href="04-divisione-mobile.png">04 · Dividi la spesa · mobile</a><a href="05-wallet-desktop.png">05 · Importa da Wallet · desktop</a><a href="05-wallet-mobile.png">05 · Importa da Wallet · mobile</a><a href="06-paesi-desktop.png">06 · Per paese · desktop</a><a href="06-paesi-mobile.png">06 · Per paese · mobile</a></div></details>
+</main>
+<footer><span>Layaris/Spendregister · 6 proposte · 12 tavole</span><span>Proposte grafiche · Nessuna modifica pubblicata</span></footer>
+<script>
+const boards=[["01", "rivedere", "Da rivedere", "È la stessa spesa?", ["Salvia", "Acqua 1 · Classico"], ["Per Bali Buda si vede un solo movimento. Il comando per i pronti è lontano dalle spese che conferma.", "Per Bali Buda si vede una sola spesa. Manca l’orario della registrazione originale."], ["A sinistra confronti le due spese. A destra vedi i tre movimenti che il pulsante confermerà.", "Fonte, ora e importo sono allineati. Prima di unire sai già quale spesa resterà."]], ["02", "carte", "Carte e banche", "Questo mese o da sempre?", ["Acqua 2", "Minimal"], ["Su ogni riga il numero di spese è storico e l’importo è mensile. Aprire Wise sposta le altre carte.", "Per N26 si leggono 5 spese e 0,00 € senza distinguere i due periodi."], ["I periodi sono espliciti. Aprendo Wise, la lista resta ferma e a destra compare la stima del ricarico.", "N26 ha 5 spese nello storico e 0,00 € a dicembre. Rinomina e rimozione sono in «Gestisci carta»."]], ["03", "viaggi", "Viaggi", "Quanto costa un giorno in viaggio?", ["Navy", "Sakura Pop"], ["La barra degli alloggi occupa tutta la larghezza perché è la categoria di spesa maggiore.", "La barra degli alloggi è piena. Per capire che quota è del viaggio devi fare il calcolo."], ["Le medie sono sulla stessa scala. La barra mostra il totale e ogni riga ne indica la quota.", "Confronti 86,74 € al giorno con i soliti 51,35 €. Gli alloggi valgono il 39,2% del totale."]], ["04", "divisione", "Dividi la spesa", "Come si dividono 720.000 Rp?", ["Minimal", "Acqua 2"], ["Le cifre precedono i nomi. La prima cambia mentre scrivi le altre, senza un’indicazione sul perché.", "La prima categoria è troncata. La valuta compare nel titolo della divisione, lontano dai campi."], ["Il totale resta accanto alle quote. Ogni riga mostra nome, peso sul totale e importo in rupie.", "Il nome va a capo. Vedi subito la quota per la casa e quale importo si ricalcola."]], ["05", "wallet", "Importa da Wallet", "Il 1° novembre è incluso?", ["Navy", "Salvia"], ["«Fino al 1 nov» e il totale sul pulsante possono far pensare che si importi anche il 1° novembre.", "«Fino al 1 nov» lascia il dubbio. Il totale di Wallet comprende anche il conto escluso."], ["Le date chiariscono il passaggio fra le due app. La conferma riguarda solo la selezione.", "Si importa fino al 31 ottobre. L’avviso spiega che allineare i saldi può modificarli."]], ["06", "paesi", "Per paese", "Dove spendi di più al giorno?", ["Sakura Pop", "Acqua 1 · Classico"], ["Nelle schede il totale è in evidenza. Per confrontare le medie devi cercarle fra giorni e numero di spese.", "In ogni scheda la media è fra i giorni e il numero di spese. Distinguerla dal totale richiede attenzione."], ["Il totale maggiore è in Indonesia. La media più alta è a Singapore. A destra trovi i soggiorni.", "Confronti una colonna alla volta. I soggiorni rimangono a portata di mano sotto la tabella."]]],palette={"light": ["#8ebca5", "#16704d", "#064b35"], "blue": ["#5bb4ca", "#14758d", "#06465c"], "aqua1": ["#5bb4ca", "#14758d", "#06465c"], "navy": ["#94c9ee", "#417fb5", "#1c446d"], "minimal": ["#959dbb", "#505c7a", "#252f45"], "sakura": ["#bd6598", "#913d78", "#612c56"]},themeNames={"Salvia": "light", "Acqua 1 · Classico": "aqua1", "Acqua 2": "blue", "Minimal": "minimal", "Navy": "navy", "Sakura Pop": "sakura"};
+const extra=[["Per Bali Buda la scheda confronta l’inserimento manuale delle 13:21 e la notifica delle 13:23. La scelta riguarda queste due righe. La conferma collettiva riguarda solo i tre movimenti pronti.", "Sul telefono i pronti richiedono un tocco in più. In cambio, il comando collettivo compare solo accanto alle spese che può confermare. Se restano solo pronti, si apre direttamente quella scheda.", "Quale riga resta se unisci le due spese? Riesci a rispondere senza aprire il dettaglio? Nella proposta rimane la spesa manuale delle 13:21.", ["Se l’originale manca, la scheda offre l’apertura del movimento e la possibilità di tenerlo. Unisci resta disabilitato finché manca la verifica dell’originale.", "Una scelta rapida di categoria mantiene il gesto attuale. Se si usa il selettore completo si conserva la conferma esplicita. La proposta mantiene modifica, conferma singola e scarto aprendo la riga.", "Le due righe in verticale consentono di allineare gli importi senza dimezzare lo spazio per nome e ora. L’elenco usa gli identificativi già caricati. Oltre 200 movimenti bisogna indicare il limite. In modalità discreta si nascondono gli importi di entrambe le righe e gli eventuali testi grezzi."]], ["La riga di N26 spiega come possano coesistere cinque spese nello storico e zero euro a dicembre. La quota di Wise è il 41,7% dei 738,70 € pagati con carta in questo mese.", "Per rinominare o togliere la carta serve aprire «Gestisci carta». Il ricarico e la spesa di riferimento rimangono visibili anche con i comandi di modifica chiusi.", "Le 16 spese di Wise sono tutte di dicembre? La schermata indica 16 nello storico. Gli importi di dicembre sono separati dal conteggio.", ["La lista mantiene confrontabili cinque importi senza sfogliare una carta alla volta. Il totale include le spese del mese con una carta associata. La percentuale usa questo totale come denominatore. Se vale zero, le quote si omettono.", "L’1,25% deriva da una singola spesa di prova. Senza campione si propone di registrare l’addebito di una spesa in valuta estera. Un dato assente rimane distinto da un ricarico pari a zero.", "Rimozione e rinomina riguardano lo storico. Prima della rimozione resta una conferma con il conteggio. I colori delle miniature seguono il tema e non identificano circuiti bancari."]], ["Il confronto giornaliero usa una scala comune. Le quote delle categorie hanno una base diversa, pari ai 607,20 € del viaggio. Ogni importo in valuta originale ha il proprio controvalore.", "Una barra unica rende più chiaro il peso di ciascuna categoria. Le quote molto piccole possono essere difficili da distinguere. Percentuali, nomi e importi restano leggibili anche senza riconoscere i colori.", "Il +69% indica l’aumento della media giornaliera, da 51,35 € a 86,74 €. Gli alloggi valgono invece il 39,2% dei 607,20 € spesi in sette giorni.", ["La barra sottile lascia in vista entrambe le valute. Se un totale lungo come 12.144.000 Rp non entra comodamente, «Vedi i 19 movimenti» passa sotto la cifra. Se il viaggio è ancora in corso, la media segue i giorni trascorsi. Senza uno storico sufficiente si omette il confronto. Se manca un cambio, il totale è parziale e l’importo da convertire resta visibile in originale.", "«Vedi i 19 movimenti» mantiene il filtro del viaggio. Gli eventuali doppioni restano fuori dai totali e si indicano a parte. L’eliminazione passa in «Modifica», con conferma e conservazione dei movimenti.", "Nell’esempio le percentuali di categoria sono ripartite al decimo con i maggiori resti per ottenere 100,0%. Gli importi restano invariati."]], ["Nel dettaglio della spesa si apre un pannello dedicato. Il totale, le quote e il controllo della somma stanno nella stessa vista. Il colore di ogni tratto richiama l’icona della categoria.", "L’editor prende il posto dei campi secondari. Si esce con «Annulla» o con la freccia. Tornando al movimento vanno mantenuti i dati appena inseriti e il punto di scorrimento.", "Se la casa passa da 180.000 a 200.000 Rp, la prima quota scende da 432.000 a 412.000 Rp. Le tre quote fanno ancora 720.000 Rp.", ["La somma viene controllata nella valuta originale. Le percentuali servono a leggere il disegno, gli importi conservano la precisione di Ledgy.", "La prima parte si aggiorna se il resto è positivo. Se le altre quote coprono o superano il totale, il testo deve dire quanto manca o di quanto si supera il totale. Il pulsante finale deve spiegare perché non è utilizzabile.", "Con tastiera aperta tenere visibili il campo attivo e lo stato. Se si elimina una riga, mostrare l’importo ancora da assegnare."]], ["Il 31 ottobre è l’ultimo giorno da importare. La riga continua indica i giorni di Wallet da importare, la tratteggiata indica i giorni già coperti da Ledgy. Le lunghezze separano le scelte e non misurano la durata.", "Il pulsante evita di promettere un numero non disponibile. Il riepilogo finale può già dire quanti movimenti sono stati importati. L’allineamento dei saldi resta una scelta indipendente.", "Un pagamento del 31 ottobre alle 23:59:59 rientra nella selezione. Uno del 1° novembre alle 00:00:00 resta fuori, secondo il fuso del bilancio.", ["Il totale di Wallet include conti scartati e date escluse. Nel modello i 1.248 movimenti sono quelli di tutto l’archivio. Viaggi resta escluso e due categorie richiedono una verifica.", "Con «Tutto lo storico» mantenere ben visibile il rischio di doppioni. Se Wallet e Ledgy usano valute diverse, mantenere l’avviso sul conto e suggerire un conto nuovo.", "Nel test locale sul confine di data il totale dichiarato da Wallet era due. Con il filtro è entrata una sola spesa. L’importazione ha applicato il filtro previsto. Le etichette attuali lasciano il risultato in dubbio."]], ["Le due colonne rispondono a domande diverse. Ciascuna ha una scala propria e i paesi rimangono nello stesso ordine. La media usa soltanto i giorni in cui hai speso.", "Per raggiungere tutte le spese di un paese occorre aprire la riga. Le date dei singoli soggiorni rimangono invece accessibili direttamente. Con cifre lunghe si passa a righe sovrapposte.", "La spesa totale più alta è in Indonesia, 1.682,50 €. Il giorno con spese costa in media di più a Singapore, 86,74 €. Per la Thailandia la media è 51,38 €.", ["La prima barra piena rappresenta 1.682,50 €. Nella seconda colonna una barra piena vale 86,74 €. Leggere sempre in verticale e tenere le cifre visibili.", "Il dettaglio mantiene il grafico per categorie e l’apertura dei movimenti. Gli eventuali cambi mancanti e i giorni stimati devono restare visibili senza aprire la riga.", "Le tre medie dividono l’importo per i soli giorni con spese. Nella simulazione sono 35 giorni in Indonesia, sette a Singapore e quattro in Thailandia."]]];
+const el=id=>document.getElementById(id);
+const radio=name=>document.querySelector('input[name="'+name+'"]:checked').value;
+if(matchMedia('(max-width:760px)').matches){
+ document.querySelector('[value="mobile"]').checked=true;
+ document.querySelector('[value="dopo"]').checked=true;
+}
+function paint(){
+ const index=Number(radio('area')),device=radio('device'),mode=radio('mode'),i=Number(device==='mobile');
+ const [n,k,label,title,themes,before,after]=boards[index],theme=themes[i],file=(index<3?'../grafica/':'')+n+'-'+k+'-'+device+'.png';
+ const [choice,cost,test,notes]=extra[index];
+ const themeColors=palette[themeNames[theme]];
+ ['light','mid','dark'].forEach((name,j)=>document.documentElement.style.setProperty('--brand-'+name,themeColors[j]));
+ el('title').textContent=title.replace('720.000 Rp','720.000 Rp');
+ el('meta').textContent=theme+' · '+(i?'390 × 844 px':'1366 × 900 px')+' · '+(mode==='confronto'?'Confronto':mode==='prima'?'Prima':'Dopo');
+ el('full').href=file;
+ el('comparison').dataset.mode=mode;
+ el('comparison').dataset.device=device;
+ for(let side of ['a','b']){
+  const img=el('img-'+side);
+  if(img.getAttribute('src')!==file)img.setAttribute('src',file);
+  img.alt=label+' · '+device+' · '+(side==='a'?'Prima':'Dopo');
+ }
+ el('before').textContent=before[i];el('after').textContent=after[i];
+ el('choice').textContent=choice;el('cost').textContent=cost;el('test').textContent=test;
+ el('notes').replaceChildren(...notes.map(s=>{const p=document.createElement('p');p.textContent=s;return p}));
+}
+document.querySelectorAll('input[type=radio]').forEach(e=>e.addEventListener('change',paint));
+el('interactive').hidden=false;
+el('links').open=false;
+paint();
+</script>
+</body></html>

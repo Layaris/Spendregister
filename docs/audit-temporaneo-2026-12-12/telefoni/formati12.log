@@ -1,0 +1,15 @@
+{"format": "md2", "events": 1, "received": {"review": 1, "duplicate": 2}, "visible": 1, "balance": -1000, "expected": -1000, "match": true}
+{"format": "md2", "events": 5, "received": {"review": 5, "duplicate": 10}, "visible": 5, "balance": -15000, "expected": -15000, "match": true}
+{"format": "md2", "events": 6, "received": {"review": 6, "duplicate": 12}, "visible": 6, "balance": -21000, "expected": -21000, "match": true}
+{"format": "md2", "events": 19, "received": {"review": 19, "duplicate": 38}, "visible": 19, "balance": -190000, "expected": -190000, "match": true}
+{"format": "md2", "events": 51, "received": {"review": 51, "duplicate": 102}, "visible": 51, "balance": -1326000, "expected": -1326000, "match": true}
+{"format": "7", "events": 1, "received": {"batch_ok": 2}, "visible": 1, "balance": -1000, "expected": -1000, "match": true}
+{"format": "7", "events": 5, "received": {"batch_ok": 2}, "visible": 5, "balance": -15000, "expected": -15000, "match": true}
+{"format": "7", "events": 6, "received": {"batch_ok": 2}, "visible": 6, "balance": -21000, "expected": -21000, "match": true}
+{"format": "7", "events": 19, "received": {"batch_ok": 2}, "visible": 19, "balance": -190000, "expected": -190000, "match": true}
+{"format": "7", "events": 51, "received": {"batch_ok": 2}, "visible": 51, "balance": -1326000, "expected": -1326000, "match": true}
+{"format": "8", "events": 1, "received": {"batch_ok": 2}, "visible": 1, "balance": -1000, "expected": -1000, "match": true}
+{"format": "8", "events": 5, "received": {"batch_ok": 2}, "visible": 5, "balance": -15000, "expected": -15000, "match": true}
+{"format": "8", "events": 6, "received": {"batch_ok": 2}, "visible": 6, "balance": -21000, "expected": -21000, "match": true}
+{"format": "8", "events": 19, "received": {"batch_ok": 2}, "visible": 19, "balance": -190000, "expected": -190000, "match": true}
+{"format": "8", "events": 51, "received": {"batch_ok": 2}, "visible": 51, "balance": -1326000, "expected": -1326000, "match": true}

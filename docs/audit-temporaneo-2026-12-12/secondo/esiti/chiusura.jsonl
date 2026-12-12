@@ -1,0 +1,2 @@
+{"closeNow":false,"dropWhenBack":[false],"ledgerBeforeClose":[-42000],"ledgerAfter":[],"balance":0,"queue":[]}
+{"closeNow":true,"dropWhenBack":[false],"ledgerBeforeClose":[-42000],"ledgerAfter":[-42000],"balance":-42000,"queue":[]}

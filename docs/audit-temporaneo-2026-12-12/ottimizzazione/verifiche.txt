@@ -1,0 +1,48 @@
+Unitari di base
+> ledgy@0.1.0 test:unit
+> vitest run --project unit
+Test Files  12 passed (12)
+Tests  657 passed (657)
+Duration  10.05s (tests 74%, transform 17%, import 8%, worker 1%)
+
+Unitari con patch
+> ledgy@0.1.0 test:unit
+> vitest run --project unit
+Test Files  13 passed (13)
+Tests  661 passed (661)
+Duration  26.47s (tests 86%, import 8%, transform 5%, worker 1%)
+
+Prima integrazione durante lo sviluppo
+> ledgy@0.1.0 test:integration
+> vitest run --project integration
+FAIL  |integration| tests/integration/audit2.test.ts > verifica 30 nov · comando iPhone v4/v5 (file della coda) > 188 · un file grande (115 spese, oltre 400.000 caratteri) arriva tutto: nessuna spesa tagliata mentre il telefono svuota il file
+Error: Test timed out in 30000ms.
+Test Files  1 failed | 9 passed (10)
+Tests  1 failed | 477 passed (478)
+Duration  560.91s (tests 100%)
+
+Integrazione con patch definitiva
+> ledgy@0.1.0 test:integration
+> vitest run --project integration --testTimeout=120000
+FAIL  |integration| tests/integration/audit.test.ts > audit 30 nov · spese ricorrenti > 83 · gli addebiti ogni 4 mesi si riconoscono
+Error: Test timed out in 120000ms.
+Test Files  1 failed | 9 passed (10)
+Tests  1 failed | 477 passed (478)
+Duration  697.93s (tests 100%)
+
+Ripetizione mirata con patch definitiva
+> ledgy@0.1.0 test:integration
+> vitest run --project integration tests/integration/audit.test.ts tests/integration/audit2.test.ts --testTimeout=120000 -t 83 · gli addebiti|188 · un file grande|133, 136, 137 e 135
+Test Files  2 passed (2)
+Tests  3 passed | 139 skipped (142)
+Duration  65.03s (tests 99%, import 1%)
+
+Confronti mirati
+OK 10800 confronti mirati su giorno bisestile, fusi, segni, precisione, inserimento e sincronizzazione
+
+Rilascio delle righe al termine della sincronizzazione
+v24.22.3 base bfdb2072f428c16073487818a7608b12f40053af
+normali righe ancora raggiungibili dopo la rimozione 0 su 5150
+sovrapposti righe ancora raggiungibili dopo la rimozione 0 su 5150
+manuali righe ancora raggiungibili dopo la rimozione 0 su 10030
+precisione righe ancora raggiungibili dopo la rimozione 0 su 5150

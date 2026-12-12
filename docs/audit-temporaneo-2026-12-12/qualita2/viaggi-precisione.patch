@@ -1,0 +1,42 @@
+diff --git a/shared/local.ts b/shared/local.ts
+index 8ddfcd5fb083ff90ad8b58c311df68245df51ea1..3eedc90f26aca9ba62b9971df92bb6fc18eccea3 100644
+--- a/shared/local.ts
++++ b/shared/local.ts
+@@ -810,13 +810,16 @@ export class LocalDb {
+     let spent = 0;
+     let missing = 0;
+     let magnitude = 0;
++    let fractional = false;
+     for (const t of expenses) {
+       spent -= t.amount_eur;
+       magnitude += Math.abs(t.amount_eur);
++      if (!Number.isInteger(t.amount_eur)) fractional = true;
+       if (fxMissingRow(t)) missing++;
+     }
+-    // Oltre la precisione intera di JavaScript conta l'ordine delle somme. Mantieni quello del dettaglio.
+-    if (!Number.isSafeInteger(magnitude)) {
++    // Anche un backup con millesimi frazionari può dare un totale intero. Come per le somme
++    // oltre la precisione di JavaScript, conserva l'ordine del dettaglio.
++    if (fractional || !Number.isSafeInteger(magnitude)) {
+       const selected = new Set(expenses);
+       spent = 0;
+       for (const t of this.tables.transactions.values()) if (selected.has(t)) spent -= t.amount_eur;
+diff --git a/tests/local-trips.test.ts b/tests/local-trips.test.ts
+index d97c07e8efb4b466e28b1a51bf7688fd3fe7bf02..2bba14578a2a697be59baf9d557514c7de27f520 100644
+--- a/tests/local-trips.test.ts
++++ b/tests/local-trips.test.ts
+@@ -66,6 +66,14 @@ describe('viaggi nella copia sul telefono', () => {
+     expect(db.trips().items[0].spent).toBe(db.tripDetail('a')?.spent);
+   });
+ 
++  it('mantiene l’ordine del dettaglio se i millesimi frazionari danno una somma intera', () => {
++    const transactions = [-0.1, -4.1, -0.8].map((amount_eur, i) =>
++      expense(String(i), '2026-12-01T0' + [2, 3, 1][i] + ':00:00+08:00', { amount_eur }));
++    const db = new LocalDb({ cursor: 1, extras, tables: { trips: [trip], transactions } });
++    db.bootstrap();
++    expect(db.trips().items[0].spent).toBe(db.tripDetail('a')?.spent);
++  });
++
+   it('con indice pronto non rilegge tutto lo storico per viaggio, anche dopo un cambio di impostazioni', () => {
+     let reads = 0;
+     const transactions = Array.from({ length: 1000 }, (_, i) => ({

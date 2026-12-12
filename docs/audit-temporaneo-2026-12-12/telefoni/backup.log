@@ -1,0 +1,3 @@
+{"started":2,"minutes":31}
+{"restore":false,"statusWithoutRef":"duplicate","statusWithRef":"duplicate","rows":2,"balance":-30000}
+{"restore":true,"statusWithoutRef":"duplicate","statusWithRef":"duplicate","rows":2,"balance":-30000}

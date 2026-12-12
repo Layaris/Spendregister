@@ -1,0 +1,18 @@
+{"utc": "15:22:48", "bound": true, "alive": true}
+{"utc": "15:23:07", "airplane": "1", "wifi": "0", "routes": 1}
+{"utc": "15:23:15", "power": "mWakefulness=Asleep"}
+{"utc": "15:23:16", "post": 17, "ok": true}
+{"utc": "15:23:23", "action": "save", "result": "[\"null\"]"}
+{"utc": "15:23:24", "ready": 1, "amounts": [-23000, -17000], "balance": -40000, "rows": 2}
+{"utc": "15:23:30", "action": "save", "result": "[\"null\"]"}
+{"utc": "15:23:31", "ready": 2, "amounts": [-23000, -17000], "balance": -40000, "rows": 2}
+{"utc": "15:23:31", "mode": "airplane"}
+{"utc": "15:23:38", "action": "send", "result": "[\"null\"]"}
+{"utc": "15:23:38", "ready": 2, "amounts": [-23000, -17000], "balance": -40000, "rows": 2}
+{"utc": "15:23:39", "power": "mWakefulness=Asleep"}
+{"utc": "15:23:40", "files": [], "amounts": [], "balance": 0, "rows": 0}
+{"utc": "15:23:40", "mode": "ok"}
+{"utc": "15:23:56", "airplane": "0", "wifi": "1", "routes": 3}
+{"utc": "15:24:26", "action": "send", "result": "[\"null\"]"}
+{"utc": "15:24:28", "ready": 0, "amounts": [-23000, -17000, -13000, -11000], "balance": -64000, "rows": 4}
+{"utc": "15:24:29", "files": [], "amounts": [], "balance": 0, "rows": 0}

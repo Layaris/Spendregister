@@ -1,0 +1,86 @@
+Esecuzioni su 8357b6288bbb113bbc552f5c327dd515c041af04 con Node v24.22.3
+
+Build base
+dist/assets/index-CaJ60Mdv.js         702.52 kB │ gzip: 207.52 kB
+✓ built in 410ms
+
+Solo Ricerca, typecheck
+
+> ledgy@0.1.0 typecheck
+> tsc -b
+
+Solo Ricerca, build
+dist/assets/index-i0ojwXOY.js         702.53 kB │ gzip: 207.53 kB
+✓ built in 805ms
+
+Solo Ricerca, unitari
+> ledgy@0.1.0 test:unit
+> vitest run --project unit --maxWorkers=1
+ Test Files  13 passed (13)
+      Tests  660 passed (660)
+   Duration  18.84s (tests 86%, transform 9%, import 5%)
+
+Ricerca e Viaggi, build
+dist/assets/index-BUt3fA7P.js         703.10 kB │ gzip: 207.78 kB
+✓ built in 414ms
+
+Ricerca e Viaggi, unitari
+> ledgy@0.1.0 test:unit
+> vitest run --project unit --maxWorkers=1
+ Test Files  14 passed (14)
+      Tests  664 passed (664)
+   Duration  9.54s (tests 86%, import 8%, transform 5%, worker 1%)
+
+Ricerca e Viaggi, controlli mirati
+v24.22.3 base 8357b6288bbb113bbc552f5c327dd515c041af04
+OK 1114112 posizioni Unicode nelle due funzioni, 2880 testi misti contro SQLite
+OK 1024 risposte complete di Movimenti, prima e dopo modifica, rimozione e reinserimento
+OK 56 pagine confrontate con SQLite su cinque campi
+v24.22.3 base bfdb2072f428c16073487818a7608b12f40053af
+OK 10800 confronti mirati su giorno bisestile, fusi, segni, precisione, inserimento e sincronizzazione
+
+Ricerca e Viaggi, integrazione su Worker e D1 locali
+> ledgy@0.1.0 test:integration
+> vitest run --project integration --testTimeout=180000
+ Test Files  10 passed (10)
+      Tests  478 passed (478)
+   Duration  371.17s (tests 99%)
+
+Prima proposta Viaggi, scenario frazionario sul Worker in memoria prima della correzione
+{"values":[-0.1,-4.1,-0.8],"list":5,"detail":4.999999999999999}
+AssertionError: expected 5 to be 4.999999999999999 // Object.is equality
+
+Revisione Viaggi, stesso scenario in memoria e controlli mirati
+> ledgy@0.1.0 test:unit
+> vitest run --project unit tests/worker/import-frazioni.test.ts tests/local-trips.test.ts --maxWorkers=1
+ Test Files  2 passed (2)
+      Tests  6 passed (6)
+   Duration  887ms (transform 50%, import 36%, tests 13%, worker 1%)
+
+Tre patch applicate, typecheck completo e build
+> ledgy@0.1.0 typecheck
+> tsc -b --force
+dist/assets/index-DENKUQ-f.js         703.15 kB │ gzip: 207.80 kB
+✓ built in 307ms
+
+Tre patch applicate, unitari senza la prova manuale temporanea
+> ledgy@0.1.0 test:unit
+> vitest run --project unit --maxWorkers=1
+ Test Files  14 passed (14)
+      Tests  665 passed (665)
+   Duration  8.44s (tests 87%, import 10%, transform 3%, worker 1%)
+
+Tre patch, confronti finali
+v24.22.3 base 8357b6288bbb113bbc552f5c327dd515c041af04
+OK 1114112 posizioni Unicode nelle due funzioni, 2880 testi misti contro SQLite
+OK 1024 risposte complete di Movimenti, prima e dopo modifica, rimozione e reinserimento
+OK 56 pagine confrontate con SQLite su cinque campi
+v24.22.3 base bfdb2072f428c16073487818a7608b12f40053af
+OK 10800 confronti mirati su giorno bisestile, fusi, segni, precisione, inserimento e sincronizzazione
+
+Tre patch applicate, integrazione finale su nuovo D1 locale
+> ledgy@0.1.0 test:integration
+> vitest run --project integration --testTimeout=180000
+ Test Files  10 passed (10)
+      Tests  478 passed (478)
+   Duration  210.45s (tests 100%)

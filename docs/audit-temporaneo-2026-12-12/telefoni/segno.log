@@ -1,0 +1,22 @@
+{"pair": "destinatario", "test": "controllo", "expected": -28500, "actual": -28500, "states": ["review", "duplicate"], "rows": 1, "accountBalance": -28500, "text": "Hai inviato 28,50 EUR a Marco."}
+{"pair": "destinatario", "test": "variante", "expected": -28500, "actual": 28500, "states": ["review", "duplicate"], "rows": 1, "accountBalance": 28500, "text": "Hai inviato 28,50 EUR a Marco. Il destinatario ha ricevuto il pagamento."}
+{"pair": "recipient", "test": "controllo", "expected": -28500, "actual": -28500, "states": ["review", "duplicate"], "rows": 1, "accountBalance": -28500, "text": "You sent 28.50 EUR to Marco."}
+{"pair": "recipient", "test": "variante", "expected": -28500, "actual": 28500, "states": ["review", "duplicate"], "rows": 1, "accountBalance": 28500, "text": "You sent 28.50 EUR to Marco. The recipient has received the money."}
+{"pair": "penerima", "test": "controllo", "expected": -28500000, "actual": -28500000, "states": ["review", "duplicate"], "rows": 1, "accountBalance": -1430, "text": "Transfer Rp28.500 ke Budi berhasil."}
+{"pair": "penerima", "test": "variante", "expected": -28500000, "actual": 28500000, "states": ["review", "duplicate"], "rows": 1, "accountBalance": 1430, "text": "Transfer Rp28.500 ke Budi berhasil. Dana sudah diterima oleh penerima."}
+{"pair": "ricevente", "test": "controllo", "expected": -28500, "actual": -28500, "states": ["review", "duplicate"], "rows": 1, "accountBalance": 0, "text": "你向小李转账28.50 CNY。"}
+{"pair": "ricevente", "test": "variante", "expected": -28500, "actual": 28500, "states": ["review", "duplicate"], "rows": 1, "accountBalance": 0, "text": "你向小李转账28.50 CNY，对方已收款。"}
+{"pair": "beneficiario", "test": "controllo", "expected": -28500, "actual": -28500, "states": ["review", "duplicate"], "rows": 1, "accountBalance": 0, "text": "支付成功：28.50 CNY。收款方：广州便利店。"}
+{"pair": "beneficiario", "test": "variante", "expected": -28500, "actual": 28500, "states": ["review", "duplicate"], "rows": 1, "accountBalance": 0, "text": "支付成功：28.50 CNY。收款账户：广州便利店。"}
+{"pair": "rimborso", "test": "controllo", "expected": 28500, "actual": 28500, "states": ["created", "duplicate"], "rows": 1, "accountBalance": 28500, "text": "Hai ricevuto un rimborso di 28,50 EUR."}
+{"pair": "rimborso", "test": "variante", "expected": 28500, "actual": -28500, "states": ["review", "duplicate"], "rows": 1, "accountBalance": -28500, "text": "Ti abbiamo restituito 28,50 EUR per il pagamento presso Bar Cedro."}
+{"pair": "refund", "test": "controllo", "expected": 28500, "actual": 28500, "states": ["created", "duplicate"], "rows": 1, "accountBalance": 28500, "text": "Your refund of EUR 28.50 is complete."}
+{"pair": "refund", "test": "variante", "expected": 28500, "actual": -28500, "states": ["review", "duplicate"], "rows": 1, "accountBalance": -28500, "text": "We returned EUR 28.50 to your card."}
+{"pair": "pengembalian", "test": "controllo", "expected": 28500000, "actual": 28500000, "states": ["created", "duplicate"], "rows": 1, "accountBalance": 1430, "text": "Pengembalian dana Rp28.500 berhasil."}
+{"pair": "pengembalian", "test": "variante", "expected": 28500000, "actual": -28500000, "states": ["review", "duplicate"], "rows": 1, "accountBalance": -1430, "text": "Dana sebesar Rp28.500 telah dikembalikan ke saldo Anda."}
+{"pair": "pendente", "test": "controllo", "expected": 0, "actual": 0, "states": ["unrecognized", "duplicate"], "rows": 0, "accountBalance": 0, "text": "Rimborso di 28,50 EUR in attesa di approvazione."}
+{"pair": "pendente", "test": "variante", "expected": 0, "actual": 28500, "states": ["review", "duplicate"], "rows": 1, "accountBalance": 28500, "text": "Hai richiesto un rimborso di 28,50 EUR. La richiesta è in lavorazione."}
+{"pair": "processing", "test": "controllo", "expected": 0, "actual": 0, "states": ["unrecognized", "duplicate"], "rows": 0, "accountBalance": 0, "text": "Your refund of EUR 28.50 is pending."}
+{"pair": "processing", "test": "variante", "expected": 0, "actual": 28500, "states": ["created", "duplicate"], "rows": 1, "accountBalance": 28500, "text": "Your refund of EUR 28.50 is being processed."}
+{"pair": "richiesta", "test": "controllo", "expected": 0, "actual": 28500, "states": ["review", "duplicate"], "rows": 1, "accountBalance": 0, "text": "退款失败：28.50 CNY。"}
+{"pair": "richiesta", "test": "variante", "expected": 0, "actual": 28500, "states": ["review", "duplicate"], "rows": 1, "accountBalance": 0, "text": "退款申请已提交，金额28.50 CNY，等待商家处理。"}

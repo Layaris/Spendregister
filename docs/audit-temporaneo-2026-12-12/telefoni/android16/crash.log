@@ -1,0 +1,3 @@
+12-12 23:09:09.796  3090  3090 F libc    : Fatal signal 5 (SIGTRAP), code 128 (SI_KERNEL), fault addr 0x0 in tid 3090 (soft.macrodroid)
+12-12 23:17:24.341  4394  4394 F libc    : Fatal signal 5 (SIGTRAP), code 128 (SI_KERNEL), fault addr 0x0 in tid 4394 (soft.macrodroid)
+12-12 23:25:12.065  5750  5750 F libc    : Fatal signal 5 (SIGTRAP), code 128 (SI_KERNEL), fault addr 0x0 in tid 5750 (soft.macrodroid)

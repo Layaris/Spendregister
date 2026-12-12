@@ -1,0 +1,13 @@
+{"cases": 12, "started": "2026-12-12T10:37:37+00:00", "minutes": 31}
+{"transition": "guest", "stable": false, "variant": "money", "expected": -50000, "balance": -50000, "states": ["confirmed", "confirmed"], "status": "duplicate", "finished": "2026-12-12T11:08:37+00:00"}
+{"transition": "guest", "stable": false, "variant": "shop", "expected": -62000, "balance": -62000, "states": ["confirmed", "confirmed"], "status": "duplicate", "finished": "2026-12-12T11:08:37+00:00"}
+{"transition": "guest", "stable": true, "variant": "money", "expected": -50000, "balance": -50000, "states": ["confirmed", "confirmed"], "status": "duplicate", "finished": "2026-12-12T11:08:37+00:00"}
+{"transition": "guest", "stable": true, "variant": "shop", "expected": -62000, "balance": -62000, "states": ["confirmed", "confirmed"], "status": "duplicate", "finished": "2026-12-12T11:08:37+00:00"}
+{"transition": "merge", "stable": false, "variant": "money", "expected": -50000, "balance": -69000, "states": ["confirmed", "confirmed", "confirmed"], "status": "created", "finished": "2026-12-12T11:08:37+00:00"}
+{"transition": "merge", "stable": false, "variant": "shop", "expected": -62000, "balance": -93000, "states": ["confirmed", "confirmed", "confirmed"], "status": "created", "finished": "2026-12-12T11:08:37+00:00"}
+{"transition": "merge", "stable": true, "variant": "money", "expected": -50000, "balance": -50000, "states": ["confirmed", "confirmed"], "status": "duplicate", "finished": "2026-12-12T11:08:37+00:00"}
+{"transition": "merge", "stable": true, "variant": "shop", "expected": -62000, "balance": -62000, "states": ["confirmed", "confirmed"], "status": "duplicate", "finished": "2026-12-12T11:08:37+00:00"}
+{"transition": "replace", "stable": false, "variant": "money", "expected": -50000, "balance": -69000, "states": ["confirmed", "confirmed", "confirmed"], "status": "created", "finished": "2026-12-12T11:08:37+00:00"}
+{"transition": "replace", "stable": false, "variant": "shop", "expected": -62000, "balance": -93000, "states": ["confirmed", "confirmed", "confirmed"], "status": "created", "finished": "2026-12-12T11:08:37+00:00"}
+{"transition": "replace", "stable": true, "variant": "money", "expected": -50000, "balance": -50000, "states": ["confirmed", "confirmed"], "status": "duplicate", "finished": "2026-12-12T11:08:37+00:00"}
+{"transition": "replace", "stable": true, "variant": "shop", "expected": -62000, "balance": -62000, "states": ["confirmed", "confirmed"], "status": "duplicate", "finished": "2026-12-12T11:08:38+00:00"}

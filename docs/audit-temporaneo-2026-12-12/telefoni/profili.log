@@ -1,0 +1,9 @@
+{"waitMinutes": 31.0, "cases": 8}
+{"transition": "guest", "stableRef": false, "status": "duplicate", "count": 1, "balance": -19000}
+{"transition": "guest", "stableRef": true, "status": "duplicate", "count": 1, "balance": -19000}
+{"transition": "register", "stableRef": false, "status": "duplicate", "count": 1, "balance": -19000}
+{"transition": "register", "stableRef": true, "status": "duplicate", "count": 1, "balance": -19000}
+{"transition": "merge", "stableRef": false, "status": "duplicate", "count": 1, "balance": -19000}
+{"transition": "merge", "stableRef": true, "status": "duplicate", "count": 1, "balance": -19000}
+{"transition": "replace", "stableRef": false, "status": "duplicate", "count": 1, "balance": -19000}
+{"transition": "replace", "stableRef": true, "status": "duplicate", "count": 1, "balance": -19000}

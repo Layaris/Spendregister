@@ -1,0 +1,7 @@
+{"mode": "singolo", "retries": ["created"], "rows": 1, "uniqueCaptureIds": 1, "balance": -80000, "expected": -80000}
+{"mode": "sequenza", "retries": ["created", "Questa notifica ha gi\u00e0 creato un movimento"], "rows": 1, "uniqueCaptureIds": 1, "balance": -80000, "expected": -80000}
+{"mode": "simultaneo", "retries": ["Questa notifica ha gi\u00e0 creato un movimento", "created"], "rows": 1, "uniqueCaptureIds": 1, "balance": -80000, "expected": -80000}
+{"mode": "simultaneo", "retries": ["Questa notifica ha gi\u00e0 creato un movimento", "created"], "rows": 1, "uniqueCaptureIds": 1, "balance": -80000, "expected": -80000}
+{"mode": "simultaneo", "retries": ["Questa notifica ha gi\u00e0 creato un movimento", "created"], "rows": 1, "uniqueCaptureIds": 1, "balance": -80000, "expected": -80000}
+{"mode": "conferma", "retries": [], "rows": 1, "uniqueCaptureIds": 1, "balance": -80000, "expected": -80000}
+{"mode": "conferma_poi_rilettura", "retries": ["review"], "rows": 2, "uniqueCaptureIds": 2, "balance": -80000, "expected": -80000}

@@ -1,0 +1,4 @@
+{"case":"campo","field":"amount","interrupted":1,"queue":0,"amount":-45000,"originalAccount":true}
+{"case":"campo","field":"account","interrupted":1,"queue":0,"amount":-45000,"originalAccount":true}
+{"case":"wallet","choice":"replace","first":{"suggested":"Conto nuovo","selected":"In Viaggio","balances":[["Contanti",0],["Viaggio",420000]],"sum":420000,"count":1},"merged":{"balances":[["Contanti",0],["Viaggio",420000]],"sum":420000,"count":1},"second":{"suggested":"In Viaggio","selected":"In Viaggio","balances":[["Contanti",0],["Viaggio",420000]],"sum":420000,"count":1}}
+{"case":"wallet","choice":"merge","first":{"suggested":"Conto nuovo","selected":"In Viaggio","balances":[["Contanti",0],["Viaggio",420000]],"sum":420000,"count":1},"merged":{"balances":[["Contanti",0],["Viaggio",420000]],"sum":420000,"count":1},"second":{"suggested":"Conto nuovo","selected":"Conto nuovo","balances":[["Banca Cedro",420000],["Contanti",0],["Viaggio",420000]],"sum":840000,"count":1}}

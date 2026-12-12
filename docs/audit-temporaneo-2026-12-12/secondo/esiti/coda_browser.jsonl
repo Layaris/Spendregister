@@ -1,0 +1,6 @@
+{"case":"modifiche","field":"note","late":false,"interim":"Seconda definitiva","seen":["Prima in attesa","Seconda in attesa","Seconda definitiva"],"final":"Seconda definitiva","queued":0,"rows":[["manual",-15000,"Prima"],["manual",-15000,"Seconda"]],"balance":-30000}
+{"case":"modifiche","field":"note","late":true,"interim":"Seconda definitiva","seen":["Prima in attesa","Seconda definitiva","Seconda in attesa"],"final":"Seconda in attesa","queued":0,"rows":[["manual",-15000,"Prima"],["manual",-15000,"Seconda"]],"balance":-30000}
+{"case":"modifiche","field":"merchant","late":false,"interim":"Palestra Cedro","seen":["Prima in attesa","Seconda in attesa","Palestra Cedro"],"final":"Palestra Cedro","queued":0,"rows":[["manual",-15000,"Prima in attesa"],["manual",-45000,"Palestra Cedro"]],"balance":-60000}
+{"case":"modifiche","field":"merchant","late":true,"interim":"Palestra Cedro","seen":["Prima in attesa","Palestra Cedro","Seconda in attesa"],"final":"Seconda in attesa","queued":0,"rows":[["manual",-15000,"Prima in attesa"],["manual",-45000,"Seconda in attesa"],["recurring",-45000,"Palestra Cedro"]],"balance":-105000}
+{"case":"schede","failed":false,"dropBefore":[],"dropAfter":[],"deletions":1,"ledger":[],"balance":0,"queued":0}
+{"case":"schede","failed":true,"dropBefore":[true],"dropAfter":[],"deletions":1,"ledger":[-42000],"balance":-42000,"queued":0}
