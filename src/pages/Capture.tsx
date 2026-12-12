@@ -416,7 +416,7 @@ function DeviceLog({ id }: { id: string }) {
   return (
     <details onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
       <summary className="muted" style={{ cursor: 'pointer' }}>Ultime richieste dal telefono</summary>
-      {open && (!log.data ? <Loading /> : !log.data.items.length
+      {open && (!log.data ? <Loading error={log.error} /> : !log.data.items.length
         ? <p className="muted" style={{ margin: '6px 0 0' }}>Nessuna richiesta negli ultimi 7 giorni: l’automazione non arriva fino a Ledgy.</p>
         : (
           <div className="stack" style={{ gap: 6, marginTop: 6 }}>

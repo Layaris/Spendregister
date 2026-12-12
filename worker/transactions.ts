@@ -476,9 +476,10 @@ transactionsApi.get('/:id', async (c) => {
   const capture = row.capture_id
     ? await c.env.DB.prepare('SELECT id, app, title, text, received_at, posted_at, detail, device_id FROM captures WHERE id = ? AND user_id = ?').bind(row.capture_id, uid(c)).first()
     : null;
-  const ruleNames = tx.rule_ids.length
-    ? (await c.env.DB.prepare(`SELECT id, name FROM rules WHERE user_id = ? AND id IN (${placeholders(tx.rule_ids)})`).bind(uid(c), ...tx.rule_ids).all()).results
-    : [];
+  // A gruppi di 90: D1 accetta al massimo 100 valori per istruzione, e un movimento che ha incontrato tante regole
+  // (o un backup scritto a mano) faceva fallire il dettaglio con un 500 (audit del 12 dic 2026, terzo giro).
+  const ruleNames = (await Promise.all(groupsOf(tx.rule_ids).map(async (part) =>
+    (await c.env.DB.prepare(`SELECT id, name FROM rules WHERE user_id = ? AND id IN (${placeholders(part)})`).bind(uid(c), ...part).all()).results))).flat();
   const fx = row.card ? await c.env.DB.prepare('SELECT card, currency, markup_bp, sample_tx_id, sample_charged, updated_at FROM card_settings WHERE user_id = ? AND card = ?').bind(uid(c), row.card).first<CardFx>() : null;
   // Parti di una spesa divisa: le altre righe dello stesso gruppo.
   const split = row.split_group

@@ -724,6 +724,21 @@ describe('audit del 12 dic 2026, secondo giro: un gruppo con tante sottocategori
   });
 });
 
+describe('audit del 12 dic 2026, terzo giro: un movimento che ha incontrato tante regole si apre', () => {
+  // Stessa causa dei due casi del secondo giro: D1 accetta al massimo 100 valori per istruzione. Il dettaglio legava
+  // l'intero elenco di `rule_ids`, quindi un movimento passato per molte regole (o arrivato da un backup scritto a
+  // mano) rispondeva 500 e la schermata restava su «Caricamento…».
+  it('101 regole sul movimento', async () => {
+    const g = await guest();
+    const id = (await g.post('/transactions', { amount: 7, currency: 'EUR', merchant: 'Bar', category_id: g.expense[0] })).json.id as string;
+    const ids = Array.from({ length: 101 }, (_, i) => `rul_${i}`);
+    await g.db.prepare('UPDATE transactions SET rule_ids = ? WHERE id = ?').bind(JSON.stringify(ids), id).run();
+    const r = await g.get(`/transactions/${id}`);
+    expect(r.status).toBe(200);
+    expect(r.json.rules).toEqual([]);
+  });
+});
+
 describe('audit del 12 dic 2026, secondo giro: valori ostili nei numeri di pagina', () => {
   // Un valore non valido è sempre 400 o un valore sano, mai 500: l'app tratta i 5xx come «server irraggiungibile»,
   // mostra l'avviso in alto e rimanda la stessa richiesta. `limit` era già protetto, `offset` no: «1e999» diventava

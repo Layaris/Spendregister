@@ -80,7 +80,7 @@ export function Trips() {
       <h1 className="page-title">Viaggi</h1>
       <p className="lead">Scegli luogo, date e paese: Ledgy ti dice quanto hai speso in viaggio. Le spese restano nelle loro categorie (il ristorante resta Ristoranti).</p>
       {adding && <TripForm onSaved={(id) => go(`/viaggi/${id}`)} onCancel={() => setAdding(false)} />}
-      {!list.data ? <Loading /> : !list.data.items.length && !adding ? <p className="empty">Nessun viaggio. Creane uno con Nuovo.</p> : (
+      {!list.data ? <Loading error={list.error} /> : !list.data.items.length && !adding ? <p className="empty">Nessun viaggio. Creane uno con Nuovo.</p> : (
         <div className="list">
           {list.data.items.map((t) => (
             <a key={t.id} href={`#/viaggi/${t.id}`} className="lrow">

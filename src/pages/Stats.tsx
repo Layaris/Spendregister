@@ -332,7 +332,7 @@ function FlowDetail({ s }: { s: StatsData }) {
       </section>
       <section className="card">
         <span className="label">Tutti i movimenti</span>
-        {!txs.data ? <Loading /> : !txs.data.items.length ? <p className="empty" style={{ padding: 8 }}>Niente in questo periodo.</p>
+        {!txs.data ? <Loading error={txs.error} /> : !txs.data.items.length ? <p className="empty" style={{ padding: 8 }}>Niente in questo periodo.</p>
           : txs.data.items.map((t) => <TxRow key={t.id} t={t} />)}
         {txs.data && txs.data.items.length >= 200 && <span className="muted" style={{ fontSize: 13 }}>Sono i 200 più recenti: gli altri in Movimenti.</span>}
       </section>
