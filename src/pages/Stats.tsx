@@ -72,7 +72,7 @@ function Overview({ view }: { view: View }) {
         <h1 className="page-title" style={{ margin: 0 }}>Statistiche</h1>
         <div className="row" style={{ gap: 2, marginLeft: 'auto' }}>
           <button className="iconbtn" aria-label="Periodo precedente" disabled={!arrows} onClick={() => setPeriod({ ...spec, offset: spec.offset - 1 })}><Icon name="back" size={18} /></button>
-          <button className="periodbar-label" style={{ fontSize: 14, padding: '6px 10px' }} onClick={() => setSheet(true)} aria-haspopup="dialog">{period.label} <span aria-hidden="true">▾</span></button>
+          <button className="periodbar-label" style={{ fontSize: 13.5, padding: '6px 8px' }} onClick={() => setSheet(true)} aria-haspopup="dialog">{period.label} <span aria-hidden="true">▾</span></button>
           <button className="iconbtn" aria-label="Periodo successivo" disabled={!arrows || spec.offset >= 0} onClick={() => setPeriod({ ...spec, offset: spec.offset + 1 })}><Icon name="next" size={18} /></button>
         </div>
       </div>
@@ -177,7 +177,10 @@ function Spending({ s, label }: { s: StatsData; label?: string }) {
         </div>
         {/* Periodo senza spese: un riquadro vuoto e una legenda di zeri non dicono niente (audit del 12 dic 2026). */}
         {(s.spent !== 0 || s.missing_fx > 0) && <>
-        <span className="muted" style={{ fontSize: 14 }}>Spesa per giorno</span>
+        {/* I colori delle barre sono le nature (Devo/Ho bisogno/Voglio), quelli della scheda sotto sono le categorie:
+            due sistemi di colori diversi nella stessa pagina si leggevano come uno solo. La didascalia lo dice
+            (audit grafico del 12 dic 2026). */}
+        <span className="muted" style={{ fontSize: 14 }}>Spesa per giorno <span style={{ opacity: .75 }}>· per natura</span></span>
         <StackedBars buckets={buckets.map((b) => ({ label: b.label, parts: [
           { value: b.must, color: NATURE_COLOR.must }, { value: b.need, color: NATURE_COLOR.need }, { value: b.want, color: NATURE_COLOR.want },
           { value: Math.max(0, b.spent - b.must - b.need - b.want), color: NATURE_COLOR.none },

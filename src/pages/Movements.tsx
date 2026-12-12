@@ -224,7 +224,9 @@ export function Movements({ category }: { category?: string }) {
         <section key={day} className="movement-day">
           <header className="row between">
             <h2><time dateTime={day}>{formatWhen(day, false)}</time></h2>
-            <span>Netto <strong className="num money">{money(net[day] ?? 0)}</strong></span>
+            {/* Il netto del giorno è un'entrata o un'uscita: si legge col colore degli importi delle righe, non in nero
+                (audit grafico del 12 dic 2026). Lo zero resta neutro. */}
+            <span>Netto <strong className="num money" style={{ color: (net[day] ?? 0) > 0 ? 'var(--pos)' : (net[day] ?? 0) < 0 ? 'var(--neg)' : undefined }}>{money(net[day] ?? 0)}</strong></span>
           </header>
           <div className="movement-list">
             {byDay.get(day)!.map((t) => <TxRow key={t.id} t={t} inMovements sub={isSub(t)} />)}

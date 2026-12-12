@@ -16,19 +16,21 @@ const DISPLAY_CURRENCIES: Array<[string, string]> = [
   ['SGD', 'Dollaro di Singapore'], ['CNY', 'Yuan cinese'], ['THB', 'Baht thailandese'],
 ];
 
-const LINKS: Array<[string, string, string, string]> = [
-  ['#/rivedere', 'inbox', 'Da rivedere', 'Movimenti catturati che aspettano una scelta'],
-  ['#/budget', 'wallet', 'Budget', 'Tetto del mese e budget per categoria'],
-  ['#/viaggi', 'plane', 'Viaggi', 'Quanto spendi in ogni viaggio'],
-  ['#/ricorrenti', 'repeat', 'Abbonamenti', 'Abbonamenti e spese fisse: pagati, da pagare e quanto costano'],
-  ['#/cattura', 'bolt', 'Cattura automatica', 'Telefoni collegati, notifiche ricevute, lettori'],
-  ['#/carte', 'card', 'Carte e banche', 'Con quale carta paghi, quanto per carta, costo del cambio'],
-  ['#/negozi', 'store', 'Negozi', 'Unisci lo stesso negozio scritto in modi diversi'],
-  ['#/importa-wallet', 'download', 'Importa da Wallet', 'Movimenti, conti, categorie ed etichette da Wallet by BudgetBakers'],
-  ['#/regole', 'rules', 'Regole', 'Categoria in base a merchant, importo, ora'],
-  ['#/assistente', 'sparkle', 'Assistente AI', 'Domande sulle spese, scontrini, screenshot'],
+// Le voci in due gruppi: prima i soldi di tutti i giorni, poi gli strumenti. Un elenco unico di dieci righe uguali si
+// leggeva tutto allo stesso modo (audit grafico del 12 dic 2026); la barra laterale del computer era già divisa così.
+const LINKS: Array<[string, string, string, string, string]> = [
+  ['I tuoi soldi', '#/rivedere', 'inbox', 'Da rivedere', 'Movimenti catturati che aspettano una scelta'],
+  ['I tuoi soldi', '#/budget', 'wallet', 'Budget', 'Tetto del mese e budget per categoria'],
+  ['I tuoi soldi', '#/viaggi', 'plane', 'Viaggi', 'Quanto spendi in ogni viaggio'],
+  ['I tuoi soldi', '#/ricorrenti', 'repeat', 'Abbonamenti', 'Abbonamenti e spese fisse: pagati, da pagare e quanto costano'],
+  ['Strumenti', '#/cattura', 'bolt', 'Cattura automatica', 'Telefoni collegati, notifiche ricevute, lettori'],
+  ['Strumenti', '#/carte', 'card', 'Carte e banche', 'Con quale carta paghi, quanto per carta, costo del cambio'],
+  ['Strumenti', '#/negozi', 'store', 'Negozi', 'Unisci lo stesso negozio scritto in modi diversi'],
+  ['Strumenti', '#/importa-wallet', 'download', 'Importa da Wallet', 'Movimenti, conti, categorie ed etichette da Wallet by BudgetBakers'],
+  ['Strumenti', '#/regole', 'rules', 'Regole', 'Categoria in base a merchant, importo, ora'],
+  ['Strumenti', '#/assistente', 'sparkle', 'Assistente AI', 'Domande sulle spese, scontrini, screenshot'],
 ];
-
+const LINK_GROUPS = [...new Set(LINKS.map(([g]) => g))];
 interface Device { name: string; last_seen_at: string | null; last_capture_at: string | null }
 
 /** Stato della cattura (era nella Home): telefoni collegati, segnale, ultima spesa. */
@@ -70,18 +72,23 @@ export function More({ onAuthChange }: { onAuthChange: () => void }) {
           </div>
         </section>
       ) : <p className="lead">Account: <b>{store.account.email}</b></p>}
-      <div className="list">
-        {LINKS.map(([href, icon, title, text]) => (
-          <a key={href} href={href} className="lrow">
-            <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name={icon} size={18} /></span>
-            <span className="grow stack" style={{ gap: 0, minWidth: 0 }}><span style={{ fontWeight: 600 }}>{title}</span>{href === '#/cattura' && capture
-                ? <span className="row" style={{ gap: 6, fontSize: 13, alignItems: 'baseline' }}><span className={`dot ${capture.warn ? 'warn' : ''}`} style={{ flexShrink: 0, transform: 'translateY(-1px)' }} /><span className="muted">{capture.text}</span></span>
-                : <span className="muted" style={{ fontSize: 13 }}>{text}</span>}</span>
-            {href === '#/rivedere' && store.review_count > 0 && <span className="chip warn">{store.review_count}</span>}
-            <Icon name="next" size={18} />
-          </a>
-        ))}
-      </div>
+      {LINK_GROUPS.map((group) => (
+        <div key={group} className="stack" style={{ gap: 6 }}>
+          <span className="list-head">{group}</span>
+          <div className="list">
+            {LINKS.filter(([g]) => g === group).map(([, href, icon, title, text]) => (
+              <a key={href} href={href} className="lrow">
+                <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name={icon} size={18} /></span>
+                <span className="grow stack" style={{ gap: 0, minWidth: 0 }}><span style={{ fontWeight: 600 }}>{title}</span>{href === '#/cattura' && capture
+                    ? <span className="row" style={{ gap: 6, fontSize: 13, alignItems: 'baseline' }}><span className={`dot ${capture.warn ? 'warn' : ''}`} style={{ flexShrink: 0, transform: 'translateY(-1px)' }} /><span className="muted">{capture.text}</span></span>
+                    : <span className="muted" style={{ fontSize: 13 }}>{text}</span>}</span>
+                {href === '#/rivedere' && store.review_count > 0 && <span className="chip warn">{store.review_count}</span>}
+                <Icon name="next" size={18} />
+              </a>
+            ))}
+          </div>
+        </div>
+      ))}
       <Accounts />
       <BackupSection />
       <WipeBalance />

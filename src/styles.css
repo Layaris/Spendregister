@@ -705,6 +705,10 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
 .movements-page, .add-page { color: var(--form-ink); }
 .category-icon { color: var(--category-color); }
 .movements-page .page-title { padding: 0; font-size: 27px; letter-spacing: -.035em; }
+/* Statistiche: a 390 px il titolo grande e il periodo stavano su due righe e mangiavano 230 px prima delle schede.
+   Titolo un po' più piccolo e periodo più stretto: stanno insieme (audit grafico del 12 dic 2026). Sotto i 360 px
+   il contenitore va ancora a capo da solo. */
+.stats-wide > .row.between > .page-title { font-size: 27px; letter-spacing: -.03em; }
 .movement-search { gap: 8px; }
 .movement-search label { position: relative; }
 .movement-search label svg { position: absolute; top: 50%; left: 12px; transform: translateY(-50%); color: var(--form-muted); pointer-events: none; }
@@ -962,3 +966,7 @@ button.slice-head { cursor: pointer; }
 .tiles.accounts .tile { min-width: 0; background: var(--tile-tint, var(--tile)); gap: 3px; padding: 12px 13px; }
 .tiles.accounts .tile > svg { color: var(--tile-ink, var(--accent)); }
 .tiles.accounts .tile span { white-space: normal; overflow-wrap: anywhere; font-weight: 600; }
+/* Numero dispari di conti: l'ultimo riquadro prende tutta la riga invece di lasciare un buco (audit grafico del 12 dic 2026). */
+.tiles.accounts .tile:last-child:nth-child(odd) { grid-column: 1 / -1; }
+/* Titoletto di un gruppo di voci in Altro (audit grafico del 12 dic 2026). */
+.list-head { margin: 6px 12px 0; font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
