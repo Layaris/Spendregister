@@ -608,7 +608,6 @@ function BalanceCard({ series, total }: { series: Array<{ day: string; balance: 
       </svg>
     );
   }
-  const dayShort = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', timeZone: 'UTC' }).replace('.', '');
   return (
     <a href="#/statistiche/saldo" className="card saldo" style={{ textDecoration: 'none' }}>
       <h2 className="saldo-title">Saldo totale dei conti</h2>
@@ -626,7 +625,7 @@ function BalanceCard({ series, total }: { series: Array<{ day: string; balance: 
         {chart && (
           <div className="spark stack" style={{ gap: 2 }}>
             {chart}
-            <div className="row between saldo-sub"><span>{dayShort(series[0].day)}</span><span>{dayShort(series[series.length - 1].day)}</span></div>
+            <div className="row between saldo-sub"><span>{formatDayShort(series[0].day)}</span><span>{formatDayShort(series[series.length - 1].day)}</span></div>
           </div>
         )}
       </div>

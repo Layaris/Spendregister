@@ -8,14 +8,14 @@ import { mergeMerchants } from './merchants';
 import { civilToday, daysBetween, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
 import { bad, body, fxMissingSql, HttpError, newId, notFound, nowIso, optText, uid, type AppEnv, type Env } from './lib';
 import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, liveTx, reasonList, SOLVED_BY_CATEGORY, splitStatements } from './transactions';
-import { isCurrencyCode, roundMilli } from '../shared/money';
+import { isCurrencyCode, MAX_MILLI, roundMilli } from '../shared/money';
 
 /**
  * Importo in millesimi mandato dal browser: solo un numero vero, entro lo stesso tetto dei movimenti (1e13 unità). Prima
  * `true`, «5», `[5]` o 1e300 passavano da `Number()` e il cron li registrava come spese (audit Fable del 9 dic).
  */
 const milli = (v: unknown) => {
-  if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > 1e16) bad('Importo non valido');
+  if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > MAX_MILLI) bad('Importo non valido');
   return v;
 };
 
@@ -81,7 +81,7 @@ recurringApi.post('/', async (c) => {
   // senza cambio (0 €) vale con il suo importo originale.
   const amount = typeof b.amount_eur === 'number' ? Math.round(b.amount_eur) : NaN;
   const givenOriginal = typeof b.currency === 'string' && b.amount != null && Math.round(milli(b.amount)) !== 0;
-  if (!Number.isFinite(amount) || Math.abs(amount) > 1e16 || (amount === 0 && status === 'confirmed' && !givenOriginal)) bad('Importo non valido');
+  if (!Number.isFinite(amount) || Math.abs(amount) > MAX_MILLI || (amount === 0 && status === 'confirmed' && !givenOriginal)) bad('Importo non valido');
   let cat = optText(b.category_id, 120, 'Categoria') ?? null;
   if (cat && !(await db.prepare('SELECT 1 FROM categories WHERE id = ? AND user_id = ?').bind(cat, u).first())) cat = null;
   // Una ricorrente è una spesa: una categoria di entrata faceva registrare al cron spese confermate lì (U06).

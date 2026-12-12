@@ -2,7 +2,7 @@
 // Ogni funzione rifà la query del server che ha lo stesso percorso (worker/*.ts); i test d'integrazione confrontano
 // le due risposte sullo stesso archivio (tests/integration, "copia completa"). Se cambi una query del server,
 // cambia anche qui.
-import { displayValue, isCurrencyCode, roundMilli } from './money';
+import { displayValue, intBetween, isCurrencyCode, roundMilli } from './money';
 import { foldSearch } from './text';
 import { fxMissingRow } from './review';
 import { balanceRange, balanceSeries } from './balance';
@@ -333,7 +333,7 @@ export class LocalDb {
       return true;
     });
     rows.sort((a, b) => cmp(b.occurred_utc, a.occurred_utc) || cmp(b.created_at, a.created_at) || cmp(b.id, a.id));
-    const limit = Math.min(Math.max(Math.floor(Number(q.limit)) || 100, 1), 500);
+    const limit = intBetween(q.limit, 100, 1, 500);
     const offset = Math.max(Math.floor(Number(q.offset)) || 0, 0);
     const page = rows.slice(offset, offset + limit);
     const names = this.labelNames();
@@ -546,7 +546,7 @@ export class LocalDb {
   /** Mese per mese (worker/stats.ts, /stats/months). */
   months(q: Record<string, string>, utcToday: string) {
     const today = isDay(q.today) ? q.today : utcToday;
-    const n = Math.min(Math.max(Math.floor(Number(q.months)) || 6, 2), 12);
+    const n = intBetween(q.months, 6, 2, 12);
     const months = lastMonths(today, n);
     const parentOf = this.parentOf();
     const grouped = new Map<string, { m: string; category_id: string | null; total: number }>();

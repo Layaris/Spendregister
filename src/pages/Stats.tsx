@@ -10,7 +10,7 @@ import { shiftDay } from '../../shared/time';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar, TxRow } from '../ui';
 import { IncomePage, IncomeTile, PlanEditor } from './IncomeSplit';
-import { bucketize, displayCurrency, eur, formatMoney, formatPercent, localDay, NATURE_LABEL, pct, periodOf, countOf, svgPath } from '../util';
+import { bucketize, displayCurrency, eur, formatMoney, formatPercent, localDay, NATURE_LABEL, pct, periodOf, countOf, svgPath, formatDayShort } from '../util';
 
 const NATURE_COLOR: Record<string, string> = { must: '#D9483B', need: '#F09A2E', want: '#2BB673', none: '#A9B6C7' };
 const GREY = '#A9B6C7';
@@ -187,7 +187,7 @@ function Spending({ s, label }: { s: StatsData; label?: string }) {
           {(() => { const none = s.by_nature.filter((x) => !x.nature).reduce((a, x) => a + x.total, 0); return none > 0 ? <Legend color={NATURE_COLOR.none} label={`Natura non assegnata ${eur(none)}`} /> : null; })()}
         </div>
         {top && top.spent > 0 && (
-          <span className="muted" style={{ fontSize: 14 }}>Giorno con più spese <b className="num money" style={{ color: 'var(--ink)' }}>{dayShort(top.day)} · {eur(top.spent)}</b></span>
+          <span className="muted" style={{ fontSize: 14 }}>Giorno con più spese <b className="num money" style={{ color: 'var(--ink)' }}>{formatDayShort(top.day)} · {eur(top.spent)}</b></span>
         )}
       </section>
       <section className="card">
@@ -568,7 +568,6 @@ interface CountriesData {
   }>;
 }
 
-const dayShort = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', timeZone: 'UTC' }).replace('.', '');
 
 /** Riquadro in Statistiche: i paesi del periodo, se ce n'è più di uno. */
 function CountriesTile({ from, to }: { from: string; to: string }) {
@@ -632,7 +631,7 @@ function Countries() {
             <div className="stack" style={{ gap: 4 }}>
               {c.stays.map((st) => (
                 <button key={st.from} className="row between chip-row" style={{ background: 'var(--sunken)', border: 0, borderRadius: 10, padding: '8px 10px', color: 'inherit' }} onClick={() => showMovements(c.country, st.from, st.to)}>
-                  <span style={{ fontSize: 14 }}>{dayShort(st.from)} – {dayShort(st.to)} · {st.days} giorni</span>
+                  <span style={{ fontSize: 14 }}>{formatDayShort(st.from)} – {formatDayShort(st.to)} · {st.days} giorni</span>
                   <span className="num money" style={{ fontSize: 14 }}>{eur(st.spent)}</span>
                 </button>
               ))}
