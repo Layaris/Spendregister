@@ -6,7 +6,7 @@ import { sameMerchant } from '../shared/merchants';
 import { stringList } from '../shared/text';
 import { mergeMerchants } from './merchants';
 import { civilToday, daysBetween, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
-import { bad, body, fxMissingSql, HttpError, newId, notFound, nowIso, optText, uid, type AppEnv, type Env } from './lib';
+import { bad, body, fxMissingSql, HttpError, newId, notFound, nowIso, optText, text, uid, type AppEnv, type Env } from './lib';
 import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, liveTx, reasonList, SOLVED_BY_CATEGORY, splitStatements } from './transactions';
 import { isCurrencyCode, MAX_MILLI, roundMilli } from '../shared/money';
 
@@ -62,8 +62,9 @@ recurringApi.post('/', async (c) => {
     auto_add?: boolean; account_id?: string | null; amount?: number | null; currency?: string | null }>(c);
   const db = c.env.DB;
   const u = uid(c);
-  let merchant = String(b.merchant ?? '').trim().slice(0, 200);
-  if (!merchant) bad('Negozio mancante');
+  // Dal browser arriva solo testo: un oggetto o un elenco diventavano «[object Object]» salvato (audit del 12 dic
+  // 2026, terzo giro), invece di un 400 come dappertutto.
+  let merchant = text(b.merchant, 200, 'Negozio mancante');
   if (!b.period || !PERIODS.includes(b.period)) bad('Ogni quanto?');
   const every = everyOf(b.every);
   if (!every) bad('Ogni quanto?');

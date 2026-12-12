@@ -2,7 +2,7 @@
 // (nome in minuscolo → nome scelto) che la cattura e l'inserimento a mano applicano ai movimenti nuovi.
 import { Hono } from 'hono';
 import { MAX_MERGE, suggestMerges } from '../shared/merchants';
-import { bad, body, nowIso, uid, type AppEnv } from './lib';
+import { bad, body, nowIso, optText, text, uid, type AppEnv } from './lib';
 
 /** Nome scelto per un negozio, se l'utente l'ha unito a un altro; altrimenti il nome com'è. */
 export async function canonicalMerchant(db: D1Database, userId: string, name: string | null): Promise<string | null> {
@@ -38,10 +38,10 @@ merchantsApi.post('/merge', async (c) => {
  * Unisce più nomi di negozio in `into`: rinomina lo storico, salva gli alias per le spese future e tiene una sola spesa
  * ricorrente tra quelle dei nomi uniti. Usata da «Negozi uniti» e da «È il rinnovo di…?» (worker/recurring.ts).
  */
-export async function mergeMerchants(db: D1Database, u: string, intoRaw: string, namesRaw: unknown[]): Promise<{ into: string; changed: number }> {
-  const into = String(intoRaw ?? '').trim().slice(0, 200); // come il negozio di un movimento
-  if (!into) bad('Scegli il nome da tenere');
-  const names = [...new Set(namesRaw.map((n) => String(n ?? '').trim()).filter(Boolean))];
+export async function mergeMerchants(db: D1Database, u: string, intoRaw: unknown, namesRaw: unknown[]): Promise<{ into: string; changed: number }> {
+  const into = text(intoRaw, 200, 'Scegli il nome da tenere'); // come il negozio di un movimento
+  // Solo testo: un elenco con dentro un oggetto salvava l'alias «[object object]» (audit del 12 dic 2026, terzo giro).
+  const names = [...new Set(namesRaw.map((n) => (optText(n, 200, 'Nome') ?? '')).filter(Boolean))];
   // Oltre il limite si rifiuta tutto: prima i nomi in più restavano fuori senza dirlo (audit del 10 dic, D19).
   if (names.length > MAX_MERGE) bad(`Al massimo ${MAX_MERGE} nomi per volta`);
   const others = names.filter((n) => n.toLowerCase() !== into.toLowerCase());

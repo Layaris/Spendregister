@@ -33,16 +33,20 @@ describe('verifica 3 dic (6) · ricevute con lo stesso riferimento della banca',
 
 describe('verifica 3 dic (6) · coda del comando iPhone (appendice)', () => {
   const rec = (ref: string, text: string) => `=====LEDGY=====\nledgy-q1\n${ref}\n${local()}T10:00:00+08:00\nBanca\n${text}\n`;
-  it('diretto e coda con lo stesso codice: una spesa; un file con un pezzo illeggibile non riceve «count» e la v8 sa cosa tenere', async () => {
+  // Audit del 12 dic 2026 (terzo giro): un pezzo illeggibile non blocca più il file. Non ha il segno o non ha testo,
+  // quindi non diventerà mai una spesa, e prima toglieva «count» per sempre: i comandi v5-v7 non svuotavano il file e
+  // ogni invio rimetteva in coda tutte le altre spese. Resta contato in `unreadable` (Altro › Cattura).
+  it('diretto e coda con lo stesso codice: una spesa; un pezzo illeggibile non blocca il file e la v8 non lo tiene', async () => {
     const c = await guest();
     const p = await phone(c);
     await c.post(p, { title: 'Banca', text: 'Pagati 15,00 EUR a Bar Molo', ref: 'R-1', posted_at: `${local()}T10:00:00+08:00`, v: '8' });
     const rotto = '=====LEDGY=====\nledgy-q1\nR-9\n2026-12-01T10:00:00+08:00\nBanca\n';
     const file = rec('R-1', 'Pagati 15,00 EUR a Bar Molo') + rec('R-2', 'Pagati 9,00 EUR a Edicola') + rotto;
     const old = (await c.req('POST', `${p}/batch?v=7`, file, { 'content-type': 'text/plain' })).json;
-    expect(old.count).toBeUndefined();
+    expect(old).toMatchObject({ count: 2, unreadable: 1 });
+    expect(old.partial).toBeUndefined();
     const v8 = (await c.req('POST', `${p}/batch?v=8`, file, { 'content-type': 'text/plain' })).json;
-    expect(v8).toMatchObject({ ok: '1', refs: ['R-1', 'R-2'], keep: rotto });
+    expect(v8).toMatchObject({ ok: '1', refs: ['R-1', 'R-2'], keep: '' });
     expect((await live(c)).map((t) => t.amount).sort((a, b) => a - b)).toEqual([-15_000, -9_000]);
   });
 });
@@ -486,5 +490,59 @@ describe('revisione dell’8 dic · categoria chiesta all’AI', () => {
     const r = await c.post(`/api/transactions/${id}/ai`);
     const kinds = Object.fromEntries((await c.get('/api/bootstrap')).json.categories.map((x: any) => [x.id, x.kind]));
     expect(kinds[r.json.category_id]).toBe('income');
+  });
+});
+
+describe('audit del 12 dic 2026, terzo giro · backup e unione dell’ospite', () => {
+  const poster = (c: Client): Post => (async (path: string, json: unknown) => {
+    const r = await c.post(`/api${path}`, json);
+    if (r.status !== 200) throw Object.assign(new Error(r.json?.error ?? `HTTP ${r.status}`), { status: r.status, data: r.json });
+    return r.json;
+  }) as Post;
+
+  // `devices.token_hash` è unico su tutto il database: ripristinando il backup di un profilo che esiste ancora, il
+  // telefono veniva scartato in silenzio (INSERT OR IGNORE) e le notifiche del file restavano senza telefono.
+  it('un telefono del backup entra anche se il suo indirizzo è ancora in uso altrove', async () => {
+    const a = await guest('10.113.0.1');
+    const url = await phone(a);
+    expect((await a.post(url, { title: 'Jago', text: 'Pembayaran Rp 85.000 di WARUNG X', posted_at: '2026-11-04T12:30:00+08:00' })).status).toBe(200);
+    const b = await guest('10.113.0.2');
+    await runRestore((await exportFile(a)) as any, (await exportFile(b)) as any, poster(b));
+    const file = (await exportFile(b)) as any;
+    expect(file.tables.devices).toHaveLength(1);
+    expect(file.tables.captures[0].device_id).toBe(file.tables.devices[0].id);
+    expect((await b.get('/api/capture/devices')).json.devices ?? (await b.get('/api/capture/devices')).json).toBeTruthy();
+    // L'indirizzo del profilo di partenza resta suo e continua a funzionare.
+    expect((await a.post(url, { title: 'Jago', text: 'Pembayaran Rp 12.000 di WARUNG Y', posted_at: '2026-11-05T12:30:00+08:00' })).status).toBe(200);
+  });
+
+  // Le quote di una spesa divisa il cui originale l'account ha già restano all'ospite e si cancellano con lui, ma le
+  // loro voci di viaggio erano già passate all'account: restava una riga che punta a un movimento inesistente.
+  it('l’unione dell’ospite non lascia voci di viaggio senza movimento', async () => {
+    const ext = `wallet:dupe-${Date.now()}`;
+    const tx = async (c: Client) => {
+      expect((await c.post('/api/backup/import/begin', { mode: 'merge', format: 'ledgy-backup', version: 1 })).status).toBe(200);
+      const id = `tx_${Math.random().toString(36).slice(2, 10)}`;
+      expect((await c.post('/api/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: [{
+        id, type: 'expense', amount: -100_000, currency: 'EUR', amount_eur: -100_000, fx_rate: 1, occurred_at: '2026-10-05T10:00:00+08:00',
+        occurred_utc: '2026-10-05T02:00:00.000Z', merchant: 'Cena condivisa', source: 'wallet', status: 'confirmed', external_id: ext,
+        created_at: '2026-10-05T02:00:00.000Z', updated_at: '2026-10-05T02:00:00.000Z' }] })).status).toBe(200);
+      return (await items(c)).find((x) => x.merchant === 'Cena condivisa')!.id as string;
+    };
+    const acct = new Client('10.113.0.3');
+    const email = `t3-${Date.now()}@example.com`;
+    expect((await acct.post('/api/register', { email, password: 'password-lunghissima' })).status).toBeLessThan(300);
+    await tx(acct);
+
+    const g = await guest('10.113.0.4');
+    const mine = await tx(g);
+    expect((await g.post(`/api/transactions/${mine}/split`, { parts: [{ amount: 40 }, { amount: 60 }] })).status).toBe(200);
+    const trip = (await g.post('/api/trips', { name: 'Viaggio quote', place: 'Bali', start_date: '2026-10-01', end_date: '2026-10-10' })).json;
+    for (const q of (await items(g)).filter((x) => x.split_group)) expect((await g.put(`/api/trips/of/${q.id}`, { trip_id: trip.id })).status).toBe(200);
+    expect((await g.post('/api/login', { email, password: 'password-lunghissima', choice: 'merge' })).status).toBe(200);
+
+    const file = (await exportFile(g)) as any;
+    const ids = new Set(file.tables.transactions.map((x: any) => x.id));
+    expect(file.tables.trip_items.filter((x: any) => !ids.has(x.transaction_id))).toEqual([]);
   });
 });

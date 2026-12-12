@@ -2803,9 +2803,10 @@ describe('ripristino del backup a differenze ("sostituisci")', () => {
     for (let i = 0; i < 2; i++) {
       await restore(d, backup);
       const got = await exportFile(d);
-      // I telefoni no: il loro indirizzo resta dell'altro account (le notifiche continuano ad andare a lui).
-      for (const t of RESTORE_ORDER.filter((x) => x !== 'settings' && x !== 'devices')) expect([t, got.tables[t].length]).toEqual([t, backup.tables[t].length]);
-      expect(got.tables.devices).toEqual([]);
+      // I telefoni entrano, ma con un indirizzo nuovo: quello del backup resta dell'altro account (le notifiche
+      // continuano ad andare a lui) e qui si rifà con «Nuovo indirizzo» (audit del 12 dic 2026, terzo giro).
+      for (const t of RESTORE_ORDER.filter((x) => x !== 'settings')) expect([t, got.tables[t].length]).toEqual([t, backup.tables[t].length]);
+      for (const dev of got.tables.devices) expect(backup.tables.devices.some((x: any) => x.token_hash === dev.token_hash)).toBe(false);
       // Le categorie di partenza dell'ospite non ci sono più: l'account è uguale al backup.
       expect((await d.get('/api/bootstrap')).json.categories.length).toBe(backup.tables.categories.filter((x: any) => !x.archived).length);
     }

@@ -398,8 +398,12 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
     transaction_id: txId,
     summary,
     ...(status === 'review' ? { notify: `Da rivedere: ${summary}` } : {}),
+    // Il verso serve a chi chiama anche quando la categoria c'è: con una notifica di entrata partiva lo stesso l'avviso
+    // «Budget del mese superato» (audit del 12 dic 2026, terzo giro: era restituito solo nel ramo `needs_ai`, quindi
+    // `direction !== 'income'` era sempre vero).
+    direction: parsed.direction === 'income' ? 'income' as const : 'expense' as const,
     // QR personale di WeChat o Alipay: il nome non c'è, né l'AI né Apple Intelligence possono indovinare.
-    ...(!category && !rules.ask && !isQrMerchant(finalMerchant) ? { needs_ai: true, direction: parsed.direction === 'income' ? 'income' as const : 'expense' as const } : {}),
+    ...(!category && !rules.ask && !isQrMerchant(finalMerchant) ? { needs_ai: true } : {}),
   };
 }
 
@@ -717,16 +721,19 @@ async function processQueueFile(env: Env, ctx: Pick<ExecutionContext, 'waitUntil
     }
   }
   ctx.waitUntil(drainInbound(env, ctx).catch(() => 0));
-  const all = taken.size === items.length && !broken.length;
+  const all = taken.size === items.length;
   // I comandi v5-v7 svuotano il file appena vedono «count»: si manda solo se ogni spesa del file è presa in carico, così
-  // un file letto a metà (pezzo illeggibile, consegna in corso) resta sul telefono e i reinvii non duplicano (codice).
+  // un file con una consegna ancora in corso resta sul telefono e i reinvii non duplicano (codice). Un pezzo illeggibile
+  // invece non lo blocca: non ha il segno o non ha testo, quindi non diventerà mai una spesa, e prima teneva il file
+  // pieno per sempre, rimettendo in coda tutte le altre spese a ogni invio (audit del 12 dic 2026, terzo giro).
+  // Resta contato in `unreadable`, che si legge in Altro › Cattura.
   const { in_flight: _f, ...lastOut } = last as Record<string, unknown> & { in_flight?: boolean };
   void _f;
   return {
     status: 200 as const,
     json: {
-      ...lastOut, ...(all ? { count: items.length } : { partial: true, read: items.length, unreadable: broken.length }), queued,
-      ...(v8 ? { ok: '1', refs: items.filter((_, i) => taken.has(i)).map((it) => it.ref), keep: keepText([...items.filter((_, i) => !taken.has(i)).map((it) => it.raw), ...broken]) } : {}),
+      ...lastOut, ...(all ? { count: items.length } : { partial: true, read: items.length }), ...(broken.length ? { unreadable: broken.length } : {}), queued,
+      ...(v8 ? { ok: '1', refs: items.filter((_, i) => taken.has(i)).map((it) => it.ref), keep: keepText(items.filter((_, i) => !taken.has(i)).map((it) => it.raw)) } : {}),
     },
   };
 }

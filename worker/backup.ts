@@ -537,6 +537,21 @@ async function importChunk(c: AppContext): Promise<Response> {
   } else if (table === 'parsers' || table === 'devices') {
     const id = await translator(db, table, rows.map((r) => r.id), u);
     out = rows.map((r) => ({ ...r, id: id(r.id) }));
+    if (table === 'devices') {
+      // `devices.token_hash` è unico su tutto il database: se il profilo d'origine del backup esiste ancora, l'indirizzo
+      // è occupato e `INSERT OR IGNORE` scartava il telefono in silenzio, lasciando le notifiche del file senza telefono
+      // e Altro › Cattura vuota (audit del 12 dic 2026, terzo giro). Il telefono entra con un indirizzo nuovo e
+      // irraggiungibile: quello vecchio resta dell'altro profilo e qui si rifà con «Nuovo indirizzo».
+      const hashes = out.map((r) => r.token_hash).filter((h): h is string => typeof h === 'string' && !!h);
+      const taken = new Set<string>();
+      for (const part of groupsOf(hashes)) {
+        for (const r of (await db.prepare(`SELECT token_hash FROM devices WHERE user_id != ? AND token_hash IN (${placeholders(part)})`)
+          .bind(u, ...part).all<{ token_hash: string }>()).results) taken.add(r.token_hash);
+      }
+      // Sostituto fisso (non casuale): «Sostituisci» ripetuto non riscrive la riga ogni volta.
+      if (taken.size) out = out.map((r) => (typeof r.token_hash === 'string' && taken.has(r.token_hash)
+        ? { ...r, token_hash: `ripristino:${u}:${r.id}`, token_hint: '' } : r));
+    }
   } else if (table === 'transactions') {
     // Movimenti che l'account ha già con lo stesso id esterno (es. lo stesso import da Wallet): si usa la sua riga, così
     // etichette e viaggi del backup si agganciano a lei (caso 95).

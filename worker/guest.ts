@@ -231,6 +231,10 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   for (const t of ['card_settings', 'merchant_aliases']) stmts.push(db.prepare(`UPDATE OR IGNORE ${t} SET user_id = ? WHERE user_id = ?`).bind(a, g));
   stmts.push(push);
   stmts.push(...deleteUserStatements(db, g));
+  // Le quote di una spesa divisa che restano all'ospite si cancellano con lui, ma le loro voci di viaggio erano già
+  // passate all'account (`trip_items` non ha chiave esterna): restava una riga che punta a un movimento che non esiste
+  // più, per sempre, anche nel backup e nella copia sul telefono (audit del 12 dic 2026, terzo giro).
+  stmts.push(db.prepare('DELETE FROM trip_items WHERE user_id = ? AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = trip_items.transaction_id AND t.user_id = ?)').bind(a, a));
   await runBatch(db, stmts);
   // La stessa ricevuta registrata nei due profili: la copia dell'ospite diventa un possibile doppione (caso 329).
   await markReceiptTwins(db, a);
