@@ -209,11 +209,14 @@ textarea.input { min-height: 90px; resize: vertical; }
 .fab { width: 52px; height: 52px; border-radius: 26px; flex-shrink: 0; margin: 0 6px; background: var(--primary-grad); color: #ffffff; display: flex; align-items: center; justify-content: center; box-shadow: 0 8px 20px rgba(15, 34, 51, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.25); }
 
 .key { border: 0; border-radius: 16px; background: var(--card); color: var(--ink); min-height: 54px; box-shadow: 0 1px 2px rgba(14, 26, 43, 0.06); font-family: var(--f-display); font-size: 24px; font-weight: 600; cursor: pointer; }
-.pills { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+.pills { display: flex; gap: 8px; overflow-x: auto; padding: 0 16px 2px; margin: 0 -16px; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent); }
 .pill { border: 0; border-radius: 999px; padding: 8px 14px; min-height: 40px; font-size: 15px; font-weight: 600; background: var(--card); color: var(--ink); white-space: nowrap; cursor: pointer; }
 .pill[aria-pressed='true'] { background: var(--accent); color: var(--accent-ink); }
 .conn { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border-radius: 14px; background: var(--warn-soft); color: var(--warn); font-size: 14px; line-height: 1.4; box-shadow: inset 0 0 0 1px var(--warn-line); }
 .conn svg { flex-shrink: 0; margin-top: 1px; }
+/* La sfumatura a destra dice che la tabella scorre: a 390 px le ultime colonne restavano tagliate di netto. */
+.mscroll { position: relative; overflow-x: auto; }
+.mscroll::after { content: ''; position: sticky; float: right; top: 0; right: 0; width: 26px; height: 100%; margin-left: -26px; background: linear-gradient(to left, var(--card), transparent); pointer-events: none; }
 .mtable { border-collapse: collapse; width: 100%; font-size: 13.5px; white-space: nowrap; }
 .mtable th, .mtable td { padding: 9px 10px; text-align: left; border-bottom: 1px solid var(--line); }
 .mtable th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: capitalize; }
@@ -276,9 +279,6 @@ textarea.input { min-height: 90px; resize: vertical; }
 .neg { color: var(--neg); }
 
 /* Barra del periodo in basso (Statistiche), sopra la barra delle sezioni. */
-.periodbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(76px + env(safe-area-inset-bottom, 0px)); width: min(528px, calc(100% - 32px)); display: flex; align-items: center; gap: 6px; padding: 5px; border-radius: 18px; background: var(--accent); box-shadow: var(--shadow); z-index: 19; }
-.periodbar .iconbtn { background: transparent; color: var(--accent-ink); width: 44px; height: 44px; }
-.periodbar .iconbtn:disabled { opacity: 0.35; }
 .periodbar-label { flex: 1; min-width: 0; min-height: 44px; border: 0; border-radius: 13px; background: var(--card); color: var(--accent); font-weight: 700; font-size: 16px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sheet-option { border: 0; background: transparent; color: var(--ink); text-align: left; font-size: 17px; padding: 14px 4px; border-bottom: 1px solid var(--line); cursor: pointer; min-height: 48px; }
 .sheet-option[aria-pressed='true'] { color: var(--accent); font-weight: 700; }
@@ -302,6 +302,9 @@ textarea.input { min-height: 90px; resize: vertical; }
 .lrow-label { flex-shrink: 0; }
 .lrow-value { flex: 1; min-width: 0; text-align: right; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lrow-value.set { color: var(--ink); }
+/* Senza la freccia il valore arrivava al bordo e le righe non erano incolonnate (audit grafico del 12 dic 2026). */
+.lrow > .lrow-value:last-child, .lrow > .lrow-input:last-child { padding-right: 30px; }
+.add-fields .lrow > .lrow-value:last-child, .add-fields .lrow > .lrow-input:last-child { padding-right: 26px; }
 .lrow-value.accent { color: var(--accent); font-weight: 600; }
 .lrow-chev { color: var(--muted); opacity: 0.6; flex-shrink: 0; }
 .lrow input.lrow-input, .lrow textarea.lrow-input { flex: 1; min-width: 0; border: 0; background: transparent; font-size: 16px; text-align: right; padding: 6px 0; color: var(--ink); outline: none; }
@@ -552,7 +555,7 @@ html { background: var(--chrome); }
 /* Barra in basso più vicina al bordo: sopra la riga di iPhone resta solo lo stretto necessario. */
 .tabbar { height: calc(56px + max(env(safe-area-inset-bottom, 0px) - 24px, 4px)); padding-bottom: max(env(safe-area-inset-bottom, 0px) - 24px, 4px); }
 .app { padding-bottom: calc(74px + max(env(safe-area-inset-bottom, 0px) - 24px, 4px)); }
-.periodbar, .toast { bottom: calc(64px + max(env(safe-area-inset-bottom, 0px) - 24px, 4px)); }
+.toast { bottom: calc(64px + max(env(safe-area-inset-bottom, 0px) - 24px, 4px)); }
 /* Navy nell'app installata: l'orologio è bianco e la pagina disegna sotto di esso; una fascia blu fissa lo tiene
    leggibile anche nelle pagine con lo sfondo chiaro e quando si scorre. Alta zero nel browser normale. */
 :root[data-theme='navy'] body::before { content: ''; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); background: var(--chrome); z-index: 30; pointer-events: none; }
@@ -864,7 +867,6 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
   .app:has(.movements-page) { max-width: 920px; }
   .app:has(.add-page) { max-width: 980px; }
   .toast { left: calc(50% + var(--side) / 2); bottom: 28px; }
-  .periodbar { left: calc(50% + var(--side) / 2); bottom: 20px; }
   .padsheet, .composer { left: var(--side); }
   .composer { bottom: 0; padding-inline: max(24px, calc((100% - 760px) / 2 + 12px)); }
 
@@ -878,9 +880,11 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
   .home-head .periodpill { margin-right: auto; }
 
   /* Statistiche: riquadri a griglia, titolo e note a tutta riga. */
-  .stats-wide { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; align-items: start; }
+  /* Colonne come la Home: con la griglia la colonna di destra finiva a metà pagina (audit grafico del 12 dic 2026). */
+  .stats-wide { display: block; columns: 2; column-gap: 16px; }
+  .stats-wide > * { break-inside: avoid; margin-bottom: 16px; }
   /* Intestazione col periodo e schede delle viste: sempre a tutta riga (tavola 03, approvata l'11 dic 2026). */
-  .stats-wide > :is(h1, p, .error, .empty, .periodbar, .tabs, .row) { grid-column: 1 / -1; }
+  .stats-wide > :is(h1, p, .error, .empty, .tabs, .row) { column-span: all; }
 
 
   /* Aggiungi: modulo a sinistra, tastierino fisso in un riquadro a destra. */
@@ -903,7 +907,7 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
   }
 }
 @media (min-width: 1440px) {
-  .home { columns: 3; }
+  .home, .stats-wide { columns: 3; }
   .app:has(.home) { max-width: 1400px; }
 }
 
@@ -970,3 +974,13 @@ button.slice-head { cursor: pointer; }
 .tiles.accounts .tile:last-child:nth-child(odd) { grid-column: 1 / -1; }
 /* Titoletto di un gruppo di voci in Altro (audit grafico del 12 dic 2026). */
 .list-head { margin: 6px 12px 0; font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+
+/* ---- Ritocchi dell'audit grafico del 12 dic 2026 ---- */
+.howto { padding: 0 4px; }
+.howto > summary { list-style: none; cursor: pointer; font-size: 13.5px; font-weight: 600; color: var(--muted); padding: 2px 0; }
+.howto > summary::-webkit-details-marker { display: none; }
+.howto > summary::after { content: ' ▾'; }
+.howto[open] > summary::after { content: ' ▴'; }
+.howto > .lead { margin-top: 6px; }
+.suggestion { display: flex; gap: 10px; align-items: flex-start; padding: 12px 0 2px; }
+.suggestion + .suggestion { border-top: 1px solid var(--line); padding-top: 14px; }

@@ -75,18 +75,20 @@ export function SuggestionCard({ s, onDone }: { s: Suggestion; onDone: () => voi
     }
   };
   return (
-    <div className="stack" style={{ gap: 8 }}>
-      <div className="row" style={{ gap: 10 }}>
-        <CategoryIcon id={s.category_id} size={36} />
-        <div className="grow stack" style={{ gap: 2 }}>
-          <span style={{ fontWeight: 600 }}>{s.merchant} · <span className="num money">{eur(-s.amount_eur)}</span> {everyLabel(s.period, s.every)}?</span>
-          <span className="muted" style={{ fontSize: 13 }}>{s.count} volte, l’ultima il {formatDayShort(s.last_date)} · {s.next_date < localDay() ? 'era attesa il' : 'prossima verso il'} {formatDayShort(s.next_date)}</span>
+    // Nome in grassetto da solo, importo e storia sotto, pulsanti allineati al testo: a tutta larghezza erano
+    // un muro verde, e a destra lasciavano la proposta sparsa su tutta la scheda (12 dic 2026).
+    <div className="suggestion">
+      <CategoryIcon id={s.category_id} size={36} />
+      <div className="stack" style={{ gap: 3, minWidth: 0 }}>
+        <span style={{ fontWeight: 650 }}>{s.merchant}</span>
+        <span className="muted" style={{ fontSize: 13 }}>
+          <span className="num money">{eur(-s.amount_eur)}</span> {everyLabel(s.period, s.every)} · {s.count} volte, l’ultima il {formatDayShort(s.last_date)}
+        </span>
+        <ErrorBox error={error} />
+        <div className="row" style={{ gap: 8, marginTop: 5 }}>
+          <button className="btn primary small" disabled={busy} onClick={() => answer('confirmed')}>Sì, è ricorrente</button>
+          <button className="btn small" disabled={busy} onClick={() => answer('dismissed')}>No</button>
         </div>
-      </div>
-      <ErrorBox error={error} />
-      <div className="row" style={{ gap: 8 }}>
-        <button className="btn grow" disabled={busy} onClick={() => answer('dismissed')}>No</button>
-        <button className="btn primary grow" disabled={busy} onClick={() => answer('confirmed')}>Sì, è ricorrente</button>
       </div>
     </div>
   );
@@ -160,6 +162,7 @@ export function Recurring() {
   const r = useRecurring();
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [allSuggestions, setAllSuggestions] = useState(false);
   // Il cambio si fissa all’apertura del modulo (casi 286, 306).
   const [unit, setUnit] = useState(draftUnit);
   if (r.error) return <div className="stack"><TopBar backTo="/altro" /><ErrorBox error={r.error} /></div>;
@@ -190,7 +193,13 @@ export function Recurring() {
       {d.suggestions.length > 0 && (
         <section className="card warn">
           <h2 className="h2">Sembrano abbonamenti</h2>
-          {d.suggestions.map((s) => <SuggestionCard key={s.merchant} s={s} onDone={r.reload} />)}
+          {/* Le prime due e basta: con sei proposte l'elenco degli abbonamenti veri finiva fuori schermo. */}
+          {d.suggestions.slice(0, allSuggestions ? undefined : 2).map((s) => <SuggestionCard key={s.merchant} s={s} onDone={r.reload} />)}
+          {!allSuggestions && d.suggestions.length > 2 && (
+            <button className="btn ghost" style={{ alignSelf: 'flex-start' }} onClick={() => setAllSuggestions(true)}>
+              {d.suggestions.length === 3 ? 'Un’altra da controllare' : `Altre ${d.suggestions.length - 2} da controllare`}
+            </button>
+          )}
         </section>
       )}
       {d.confirmed.length > 0 ? (

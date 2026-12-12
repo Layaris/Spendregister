@@ -8,7 +8,7 @@ import { PeriodSheet, periodArrows } from '../PeriodSheet';
 import { go } from '../router';
 import { shiftDay } from '../../shared/time';
 import { useApi, useStore } from '../store';
-import { ErrorBox, Loading, TopBar, TxRow } from '../ui';
+import { HowItWorks, ErrorBox, Loading, TopBar, TxRow } from '../ui';
 import { IncomePage, IncomeTile, PlanEditor } from './IncomeSplit';
 import { bucketize, displayCurrency, eur, formatMoney, formatPercent, localDay, NATURE_LABEL, pct, periodOf, periodChange, countOf, svgPath, formatDayShort } from '../util';
 
@@ -60,9 +60,6 @@ function Overview({ view }: { view: View }) {
   const tab = view;
   const setTab = (v: View) => go(`/statistiche/${v}`);
   const [more, setMore] = useState(false);
-  const spec = usePeriodSpec();
-  const [sheet, setSheet] = useState(false);
-  const arrows = periodArrows(spec.kind);
   const flow = s ? s.income - s.spent : 0;
   const prevFlow = s ? s.previous.income - s.previous.spent : 0;
   const ongoing = s ? s.days.elapsed > 0 && s.days.elapsed < s.days.total : false;
@@ -70,13 +67,8 @@ function Overview({ view }: { view: View }) {
     <div className={`stack stats-wide ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
       <div className="row between" style={{ flexWrap: 'wrap', rowGap: 6 }}>
         <h1 className="page-title" style={{ margin: 0 }}>Statistiche</h1>
-        <div className="row" style={{ gap: 2, marginLeft: 'auto' }}>
-          <button className="iconbtn" aria-label="Periodo precedente" disabled={!arrows} onClick={() => setPeriod({ ...spec, offset: spec.offset - 1 })}><Icon name="back" size={18} /></button>
-          <button className="periodbar-label" style={{ fontSize: 13.5, padding: '6px 8px' }} onClick={() => setSheet(true)} aria-haspopup="dialog">{period.label} <span aria-hidden="true">▾</span></button>
-          <button className="iconbtn" aria-label="Periodo successivo" disabled={!arrows || spec.offset >= 0} onClick={() => setPeriod({ ...spec, offset: spec.offset + 1 })}><Icon name="next" size={18} /></button>
-        </div>
+        <PeriodPicker />
       </div>
-      {sheet && <PeriodSheet onClose={() => setSheet(false)} />}
       <div className="tabs" role="tablist" aria-label="Vista delle statistiche">
         {VIEWS.map((v) => (
           <button key={v.id} role="tab" aria-selected={tab === v.id} onClick={() => setTab(v.id)}>{v.label}</button>
@@ -316,11 +308,12 @@ function FlowDetail({ s }: { s: StatsData }) {
   const color = kind === 'income' ? 'var(--pos)' : 'var(--neg)';
   return (
     <>
-      <div className="seg" role="group" aria-label="Dettaglio">
-        <button aria-pressed={kind === 'expense'} onClick={() => setKind('expense')}>Spese {eur(s.spent)}</button>
-        <button aria-pressed={kind === 'income'} onClick={() => setKind('income')}>Entrate {eur(s.income)}</button>
-      </div>
+      {/* Il selettore sta dentro la scheda che comanda: sospeso fra due schede non si capiva a cosa servisse. */}
       <section className="card">
+        <div className="seg" role="group" aria-label="Dettaglio">
+          <button aria-pressed={kind === 'expense'} onClick={() => setKind('expense')}>Spese {eur(s.spent)}</button>
+          <button aria-pressed={kind === 'income'} onClick={() => setKind('income')}>Entrate {eur(s.income)}</button>
+        </div>
         <span className="label">{kind === 'income' ? 'Entrate' : 'Spese'} per categoria</span>
         {!rows.length && <p className="empty" style={{ padding: 8 }}>{pendingText(s, kind) ?? `${kind === 'income' ? 'Nessuna entrata' : 'Nessuna spesa'} in questo periodo.`}</p>}
         {rows.map((c) => (
@@ -410,12 +403,13 @@ function Line({ values, first, last }: { values: number[]; first: string; last: 
   const line = svgPath(pts);
   return (
     <div className="stack" style={{ gap: 4 }}>
-      <div className="row between muted num" style={{ fontSize: 12 }}><span className="money">max {eur(max)}</span><span className="money">min {eur(min)}</span></div>
+      {/* Una riga sola: «max» a sinistra e «min» a destra sembravano riferiti ai due estremi del grafico. */}
+      <span className="muted num money" style={{ fontSize: 12 }}>min {eur(min)} · max {eur(max)}</span>
       <svg viewBox={`0 0 ${w} ${h}`} width="100%" height={h} preserveAspectRatio="none" role="img" aria-label="Andamento del saldo">
         <path d={`${line} L${pts.at(-1)![0]} ${h} L4 ${h} Z`} fill="var(--accent-soft)" />
         <path d={line} fill="none" stroke="var(--accent)" strokeWidth={2.5} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
       </svg>
-      <div className="row between muted" style={{ fontSize: 12 }}><span>{first.split('-').reverse().slice(0, 2).join('/')}</span><span>{last === localDay() ? 'oggi' : last.split('-').reverse().slice(0, 2).join('/')}</span></div>
+      <div className="row between muted" style={{ fontSize: 12 }}><span>{formatDayShort(first)}</span><span>{last === localDay() ? 'oggi' : formatDayShort(last)}</span></div>
     </div>
   );
 }
@@ -433,11 +427,15 @@ function StackedBars({ buckets, max }: { buckets: Array<{ label: string; parts: 
         ))}
       </div>
       <div style={{ display: 'flex', gap: buckets.length > 20 ? 2 : 4 }} className="muted">
-        {buckets.map((b, i) => <span key={i} style={{ flex: 1, minWidth: 0, fontSize: 11, textAlign: 'center', whiteSpace: 'nowrap', overflow: 'visible' }}>{i % step === 0 ? b.label : ''}</span>)}
+        {/* L'ultima etichetta sforava il bordo della scheda: si appoggia a destra (audit grafico del 12 dic 2026). */}
+        {buckets.map((b, i) => <span key={i} style={{ flex: 1, minWidth: 0, fontSize: 11, textAlign: edge(i, step, buckets.length), whiteSpace: 'nowrap', overflow: 'visible' }}>{i % step === 0 ? b.label : ''}</span>)}
       </div>
     </div>
   );
 }
+
+/** Dove appoggiare l'etichetta di un istogramma: la prima a sinistra, l'ultima a destra, le altre al centro. */
+const edge = (i: number, step: number, n: number): 'left' | 'right' | 'center' => (i === 0 ? 'left' : i + step > n - 1 ? 'right' : 'center');
 
 function PairBars({ buckets, max }: { buckets: Array<{ label: string; a: number; b: number }>; max: number }) {
   const step = Math.ceil(buckets.length / 6);
@@ -452,7 +450,7 @@ function PairBars({ buckets, max }: { buckets: Array<{ label: string; a: number;
         ))}
       </div>
       <div style={{ display: 'flex', gap: buckets.length > 20 ? 2 : 6 }} className="muted">
-        {buckets.map((x, i) => <span key={i} style={{ flex: 1, minWidth: 0, fontSize: 11, textAlign: 'center', whiteSpace: 'nowrap' }}>{i % step === 0 ? x.label : ''}</span>)}
+        {buckets.map((x, i) => <span key={i} style={{ flex: 1, minWidth: 0, fontSize: 11, textAlign: edge(i, step, buckets.length), whiteSpace: 'nowrap' }}>{i % step === 0 ? x.label : ''}</span>)}
       </div>
     </div>
   );
@@ -460,23 +458,25 @@ function PairBars({ buckets, max }: { buckets: Array<{ label: string; a: number;
 
 // ---- Periodo ----
 
-/** Barra del periodo in basso, come in Wallet: frecce per scorrere, tocco sul nome per scegliere. */
-export function PeriodBar() {
+/**
+ * Il periodo in alto a destra, accanto al titolo della pagina: frecce per scorrere, tocco sul nome per
+ * scegliere. Sostituisce la barra sospesa in basso, che copriva i numeri (audit grafico del 12 dic 2026).
+ */
+export function PeriodPicker() {
   const spec = usePeriodSpec();
   const period = periodOf(spec);
   const [open, setOpen] = useState(false);
   const arrows = periodArrows(spec.kind);
   return (
-    <>
-      <div className="periodbar">
-        <button className="iconbtn" aria-label="Periodo precedente" disabled={!arrows} onClick={() => setPeriod({ ...spec, offset: spec.offset - 1 })}><Icon name="back" size={20} /></button>
-        <button className="periodbar-label" onClick={() => setOpen(true)} aria-haspopup="dialog">{period.label} <span aria-hidden="true">▾</span></button>
-        <button className="iconbtn" aria-label="Periodo successivo" disabled={!arrows || spec.offset >= 0} onClick={() => setPeriod({ ...spec, offset: spec.offset + 1 })}><Icon name="next" size={20} /></button>
-      </div>
+    <div className="row" style={{ gap: 2, marginLeft: 'auto' }}>
+      <button className="iconbtn" aria-label="Periodo precedente" disabled={!arrows} onClick={() => setPeriod({ ...spec, offset: spec.offset - 1 })}><Icon name="back" size={18} /></button>
+      <button className="periodbar-label" style={{ fontSize: 13.5, padding: '6px 8px' }} onClick={() => setOpen(true)} aria-haspopup="dialog">{period.label} <span aria-hidden="true">▾</span></button>
+      <button className="iconbtn" aria-label="Periodo successivo" disabled={!arrows || spec.offset >= 0} onClick={() => setPeriod({ ...spec, offset: spec.offset + 1 })}><Icon name="next" size={18} /></button>
       {open && <PeriodSheet onClose={() => setOpen(false)} />}
-    </>
+    </div>
   );
 }
+
 
 /** Commissioni e prelievi del periodo, per carta. Nascosta se non ce ne sono. */
 function FeesCard({ from, to }: { from: string; to: string }) {
@@ -508,22 +508,24 @@ function FeesCard({ from, to }: { from: string; to: string }) {
 /** Mese per mese: le categorie principali negli ultimi mesi, con la variazione dell'ultimo mese intero sulla media. */
 function Months() {
   const store = useStore();
-  const [n, setN] = useState(6);
+  // Su uno schermo stretto 6 mesi non ci stanno e le cifre restavano tagliate: si parte da 3 (audit grafico del 12 dic).
+  const [n, setN] = useState(() => (typeof window !== 'undefined' && window.innerWidth < 500 ? 3 : 6));
   const r = useApi<{ months: string[]; categories: Array<{ category_id: string | null; values: number[]; total: number }>; totals: number[] }>(`/stats/months?months=${n}&today=${localDay()}`, [store.review_count]);
   const label = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString('it-IT', { month: 'short', timeZone: 'UTC' }).replace('.', '');
-  // Senza decimali solo dove l'arrotondamento non cambia la cifra: 0,75 € resta 0,75 € (caso 150).
-  const short = (v: number) => (!v ? '–' : v % 1000 === 0 || v >= 100_000 ? eur(v).replace(/,\d+(?=\D*$)/, '') : eur(v));
+  // Senza decimali da un euro in su, così le colonne si leggono incolonnate; sotto l'euro restano, altrimenti
+  // 0,75 € diventerebbe 0 € (caso 150; audit grafico del 12 dic 2026).
+  const short = (v: number) => (!v ? '–' : v >= 1000 ? eur(v).replace(/,\d+(?=\D*$)/, '') : eur(v));
   const SHOWN = 12;
   return (
     <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 24 }}>
-      <TopBar title="Mese per mese" backTo="/statistiche" />
+      <TopBar heading title="Mese per mese" backTo="/statistiche" />
       <div className="seg" role="group" aria-label="Quanti mesi">
         {[3, 6, 12].map((k) => <button key={k} aria-pressed={n === k} onClick={() => setN(k)}>{k} mesi</button>)}
       </div>
       <ErrorBox error={r.error} />
       {!r.data ? <Loading /> : !r.data.categories.length ? <p className="empty">Nessuna spesa in questi mesi.</p> : (
         <section className="card" style={{ padding: 0, overflow: 'hidden' }}>
-          <div style={{ overflowX: 'auto' }}>
+          <div className="mscroll">
             <table className="mtable">
               <thead>
                 <tr><th>Categoria</th>{r.data.months.map((m, i) => <th key={m} className="num">{label(m)}{i === r.data!.months.length - 1 ? '*' : ''}</th>)}<th className="num">Ultimo</th></tr>
@@ -606,8 +608,9 @@ function Countries() {
   };
   return (
     <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
-      <TopBar title="Per paese" backTo="/statistiche" />
-      <p className="lead">Ogni spesa conta nel paese dove eri quel giorno: lo dicono le spese del giorno, i viaggi con il paese e le tue correzioni. Un abbonamento in dollari non ti porta negli Stati Uniti. I giorni all’estero vicini diventano un soggiorno.</p>
+      <TopBar heading title="Per paese" backTo="/statistiche" />
+      <PeriodPicker />
+      <HowItWorks>Ogni spesa conta nel paese dove eri quel giorno: lo dicono le spese del giorno, i viaggi con il paese e le tue correzioni. Un abbonamento in dollari non ti porta negli Stati Uniti. I giorni all’estero vicini diventano un soggiorno.</HowItWorks>
       <ErrorBox error={r.error} />
       {!r.data ? <Loading /> : !r.data.countries.length ? <p className="empty">Nessuna spesa in questo periodo.</p> : r.data.countries.map((c) => (
         <section key={c.country} className="card" style={{ gap: 8 }}>
@@ -649,7 +652,6 @@ function Countries() {
       {r.data && r.data.countries.length > 0 && (
         <p className="muted" style={{ fontSize: 13, margin: 0, padding: '0 6px' }}>Un giorno è stimato quando non ci sono spese che dicono dove eri: vale il paese dove sei stato di più negli ultimi 6 mesi. Se è sbagliato, apri una spesa di quel giorno e scegli il paese.</p>
       )}
-      <PeriodBar />
     </div>
   );
 }

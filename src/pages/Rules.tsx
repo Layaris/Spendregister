@@ -5,7 +5,7 @@ import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
-import { CategorySelect, ErrorBox, Loading, Toggle, TopBar } from '../ui';
+import { HowItWorks, CategorySelect, ErrorBox, Loading, Toggle, TopBar } from '../ui';
 import { NATURE_LABEL } from '../util';
 
 const FIELDS: Array<[ConditionField, string]> = [
@@ -35,9 +35,8 @@ export function RulesList() {
   };
   return (
     <div className="stack" style={{ gap: 14 }}>
-      <TopBar backTo="/altro" right={<a className="btn primary" href="#/regole/nuova"><Icon name="plus" size={18} />Nuova</a>} />
-      <h1 className="page-title">Regole</h1>
-      <p className="lead">Si applicano in ordine, dall'alto: la prima che sceglie la categoria vince, le etichette si sommano.</p>
+      <TopBar heading title="Regole" backTo="/altro" right={<a className="btn primary" href="#/regole/nuova"><Icon name="plus" size={18} />Nuova</a>} />
+      <HowItWorks>Si applicano in ordine, dall'alto: la prima che sceglie la categoria vince, le etichette si sommano.</HowItWorks>
       <ErrorBox error={error} />
       {!data ? <Loading /> : (
         [{ title: 'Le tue regole', note: 'Vincono sempre.', items: data.items.filter((r) => !r.definition.soft), closed: false },

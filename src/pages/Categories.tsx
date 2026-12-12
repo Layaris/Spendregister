@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { api, type Category } from '../api';
 import { useApi, useStore } from '../store';
-import { CategorySelect, ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
+import { HowItWorks, CategorySelect, ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
 import { countOf } from '../util';
 
 type Item = Category & { archived: number; count: number };
@@ -27,7 +27,7 @@ export function Categories() {
     }
   };
 
-  if (!data) return <div className="stack"><TopBar title="Categorie" backTo="/altro" /><ErrorBox error={error} />{!error && <Loading />}</div>;
+  if (!data) return <div className="stack"><TopBar heading title="Categorie" backTo="/altro" /><ErrorBox error={error} />{!error && <Loading />}</div>;
   const items = data.items;
   const groups = (kind: 'expense' | 'income') => items.filter((c) => !c.parent_id && c.kind === kind);
   const kids = (id: string) => items.filter((c) => c.parent_id === id);
@@ -69,8 +69,8 @@ export function Categories() {
 
   return (
     <div className="stack" style={{ gap: 16 }}>
-      <TopBar title="Categorie" backTo="/altro" />
-      <p className="lead">Le categorie spente spariscono dai menu ma non perdono nulla: riaccendendole ritrovi tutto.</p>
+      <TopBar heading title="Categorie" backTo="/altro" />
+      <HowItWorks>Le categorie spente spariscono dai menu ma non perdono nulla: riaccendendole ritrovi tutto.</HowItWorks>
       <ErrorBox error={err} />
       {section('expense', 'Spese')}
       {section('income', 'Entrate')}

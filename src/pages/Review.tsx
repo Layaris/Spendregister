@@ -34,7 +34,7 @@ export function Review() {
 
   return (
     <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 16 }}>
-      <TopBar backTo="/" right={ready > 0 ? (
+      <TopBar heading title="Da rivedere" backTo="/" right={ready > 0 ? (
         <button className="btn" onClick={async () => {
           setError(null);
           try {
@@ -46,7 +46,6 @@ export function Review() {
         }}>Conferma i {ready} pronti</button>
       ) : undefined} />
       <div className="stack" style={{ gap: 4 }}>
-        <h1 className="page-title">Da rivedere</h1>
         <p className="lead">{list.data ? (list.data.items.length ? `${Math.max(store.review_count, list.data.items.length)} movimenti aspettano una tua scelta${store.review_count > list.data.items.length ? ` (qui i primi ${list.data.items.length})` : ''}.` : 'Niente da rivedere.') : ''}</p>
       </div>
       <ErrorBox error={error ?? list.error} />

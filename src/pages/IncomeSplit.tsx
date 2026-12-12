@@ -11,7 +11,7 @@ import { ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
 import { countOf, eur, localDay, MONTH_NAMES, periodOf } from '../util';
 import { BLOCKS, DEFAULT_PCT, defaultPlan, formatBp, INCOME_GROUPS, OUT_NAME, parsePercent, type AllocId, type CatAmount, type CatTarget, type GroupDef, type GroupId, type GroupLine, type IncomePlan, type IncomeScope, type IncomeView } from '../../shared/income';
 import { daysBetween, monthStart, shiftDay } from '../../shared/time';
-import { catLink, PeriodBar } from './Stats';
+import { catLink, PeriodPicker } from './Stats';
 
 const G = Object.fromEntries(INCOME_GROUPS.map((g) => [g.id, g])) as Record<GroupId, GroupDef>;
 const SPEND: GroupId[] = ['home', 'food', 'ess', 'fun'];
@@ -116,14 +116,15 @@ export function IncomePage() {
   const [open, setOpen] = useState<GroupId | 'none' | 'out' | null>(null);
   return (
     <div className={`stack finance-page income-page ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
+      {/* Il periodo sta qui in alto, come in Statistiche: la barra sospesa in basso copriva le quote (audit grafico del 12 dic 2026). */}
       <TopBar heading title="Ripartizione del reddito" backTo="/statistiche"
         right={<button className="iconbtn" aria-label="Il tuo piano" onClick={() => go('/statistiche/piano-reddito')}><Icon name="filters" size={20} /></button>} />
+      <PeriodPicker />
       <ErrorBox error={error} />
       {!data ? <Loading error={error} /> : (
         <IncomeBody v={data} title={period.label} today={today} onOpen={setOpen} />
       )}
       {data && open && <GroupSheet v={data} id={open} onClose={() => setOpen(null)} />}
-      <PeriodBar />
     </div>
   );
 }
@@ -486,7 +487,7 @@ export function PlanEditor() {
   const r = useApi<IncomeView>(`/stats/income?from=${lastMonth}&to=${thisMonth}&today=${today}`, [store.settings.income_plan?.updated_at]);
   return (
     <div className="stack" style={{ gap: 12, paddingBottom: 24 }}>
-      <TopBar title="Il tuo piano" backTo="/statistiche/reddito" />
+      <TopBar heading title="Il tuo piano" backTo="/statistiche/reddito" />
       {!r.data ? <Loading error={r.error} /> : <PlanForm key={r.data.plan.updated_at ?? 'default'} view={r.data} startTab={startTab === 'cat' || startTab === 'base' ? startTab : 'pct'} lastMonth={lastMonth} />}
     </div>
   );
