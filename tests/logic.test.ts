@@ -1053,6 +1053,19 @@ describe('lettura generica: audit Fable medio del 9 dic 2026', () => {
     ['11 dic/2 cambio dopo l’uguale', 'Pembayaran USD 9.99 ke NETFLIX berhasil. Kurs: 1 USD = IDR 16.100', '', ['expense', 9.99, 'USD', 'NETFLIX']],
     ['11 dic/2 cambio in italiano', 'Pagamento di USD 50,00 presso AMAZON. Tasso di cambio 1 EUR = 1,08 USD', '', ['expense', 50, 'USD', 'AMAZON']],
     ['11 dic/2 addebito pre-autorizzato eseguito', 'Pre-authorized payment of EUR 29,00 to PALESTRA processed', '', ['expense', 29, 'EUR', 'PALESTRA']],
+    // 12 dic: fra più importi vale quello della frase che dice che il pagamento è avvenuto. Saldi, limiti, tassi di
+    // cambio, promozioni e voucher stanno in un'altra frase; allungare le liste di parole curava il singolo caso.
+    ['12 dic saldo in un’altra frase', 'Saldo rekening Rp 1.000.000\nPembayaran Rp 35.000 di WARUNG berhasil', '', ['expense', 35000, 'IDR', 'WARUNG']],
+    ['12 dic limite della carta', 'Sisa limit kartu kredit Rp 9.750.000. Transaksi Rp 250.000 di SOGO berhasil.', '', ['expense', 250000, 'IDR', 'SOGO']],
+    ['12 dic cambio prima del pagamento', 'Kurs 1 USD = Rp 16.300. Pembayaran Rp 150.000 di TOKO ABC berhasil.', '', ['expense', 150000, 'IDR', 'TOKO ABC']],
+    ['12 dic cambio prima, in inglese', '1 USD = 0.92 EUR. Card payment of €18.40 at CARREFOUR', '', ['expense', 18.4, 'EUR', 'CARREFOUR']],
+    ['12 dic promozione prima', 'Promo hingga Rp 30.000! Pembayaran Rp 45.000 di GOFOOD berhasil.', '', ['expense', 45000, 'IDR', 'GOFOOD']],
+    ['12 dic cashback «hingga»', 'Dapatkan cashback hingga Rp 25.000. Transaksi Rp 120.000 di ALFAMART berhasil.', '', ['expense', 120000, 'IDR', 'ALFAMART']],
+    ['12 dic voucher usato', 'Voucher Rp 15.000 dipakai. Pembayaran Rp 85.000 di TOKOPEDIA berhasil.', '', ['expense', 85000, 'IDR', 'TOKOPEDIA']],
+    ['12 dic commissione con una parola in mezzo', 'Biaya layanan Rp 2.000. Pembayaran Rp 48.000 di GOFOOD berhasil.', '', ['expense', 48000, 'IDR', 'GOFOOD']],
+    ['12 dic minimo di spesa, stessa parola di pagamento', 'Minimal transaksi Rp 100.000 untuk promo. Pembayaran Rp 150.000 di GRAB berhasil.', '', ['expense', 150000, 'IDR', 'GRAB']],
+    ['12 dic controllo: commissione e pagamento già giusti', 'Admin fee $0.50. Payment of $25.00 at SHOP', '', ['expense', 25, 'USD', 'SHOP']],
+    ['12 dic controllo: sconto nella stessa frase del totale', 'Hai pagato 35,00 EUR presso LIDL (sconto 5,00 EUR)', '', ['expense', 35, 'EUR', 'LIDL']],
   ] as Array<[string, string, string, unknown]>)('%s', (_n, text, title, want) => {
     expect(read(text, title)).toEqual(want);
   });

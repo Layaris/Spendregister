@@ -344,8 +344,13 @@ export function supersededEdits(path: string, json: unknown): (() => Promise<voi
 export async function flushEdits(onRejected?: (msg: string) => void): Promise<number> {
   if (!owner) return 0;
   let sent = 0;
-  const waiting = new Set(pending().map((p) => `attesa-${p.client_id}`));
+  const all = pending();
+  const waiting = new Set(all.filter((p) => !p.drop).map((p) => `attesa-${p.client_id}`));
+  // Spesa segnata come eliminata: la sua modifica non serve più. Restava in coda per sempre e, tolta la spesa, partiva
+  // un PUT su un movimento cancellato che il server rifiutava con un avviso inutile (audit del 12 dic 2026).
+  const dropped = new Set(all.filter((p) => p.drop).map((p) => `attesa-${p.client_id}`));
   for (const e of pendingEdits().filter((x) => !x.owner || x.owner === owner)) {
+    if (dropped.has(e.id)) { await changeEdits((list) => list.filter((x) => x.id !== e.id || x.at !== e.at)); continue; }
     // La spesa non è ancora partita: la modifica aspetta lei (caso 235), poi il server la trova dal codice.
     if (waiting.has(e.id)) continue;
     try {
