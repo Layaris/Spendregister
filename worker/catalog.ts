@@ -279,10 +279,14 @@ catalogApi.put('/accounts/:id', async (c) => {
   return c.json({ ok: true, currency, initial_balance: initial });
 });
 
-async function checkActiveParent(db: D1Database, u: string, parent: string | null | undefined) {
-  if (!parent) return;
+async function parentOff(db: D1Database, u: string, parent: string | null | undefined) {
+  if (!parent) return false;
   const p = await db.prepare('SELECT archived FROM categories WHERE id = ? AND user_id = ?').bind(parent, u).first<{ archived: number }>();
-  if (p?.archived) bad('Questo gruppo è spento: riaccendilo prima di metterci una categoria');
+  return !!p?.archived;
+}
+
+async function checkActiveParent(db: D1Database, u: string, parent: string | null | undefined) {
+  if (await parentOff(db, u, parent)) bad('Questo gruppo è spento: riaccendilo prima di metterci una categoria');
 }
 
 /** Il gruppo scelto per una categoria: dell'account, un gruppo principale (due livelli soli) e dello stesso tipo. */
@@ -310,6 +314,16 @@ catalogApi.post('/categories', async (c) => {
   const icon = optText(b.icon, 40, 'Icona') ?? null;
   await checkParent(c.env.DB, uid(c), parent, kind);
   await checkActiveParent(c.env.DB, uid(c), parent);
+  // Una categoria spenta con lo stesso nome si riaccende invece di crearne una seconda identica: altrimenti
+  // nello storico restavano due voci indistinguibili (audit del 12 dic 2026, quarto giro).
+  const sleeping = await c.env.DB
+    .prepare('SELECT id FROM categories WHERE user_id = ? AND name = ? AND parent_id IS ? AND kind = ? AND archived = 1')
+    .bind(uid(c), name, parent, kind).first<{ id: string }>();
+  if (sleeping) {
+    await c.env.DB.prepare('UPDATE categories SET archived = 0, nature = ?, color = COALESCE(?, color), icon = COALESCE(?, icon) WHERE id = ? AND user_id = ?')
+      .bind(nature, color, icon, sleeping.id, uid(c)).run();
+    return c.json({ id: sleeping.id, reused: true });
+  }
   const id = newId('cat');
   // Un doppio tocco su «Crea» manda due richieste uguali: la seconda trova la prima e non ne crea un'altra (caso 127).
   const made = await c.env.DB
@@ -334,6 +348,7 @@ catalogApi.put('/categories/:id', async (c) => {
   const nature = checkNature(b.nature);
   const color = optText(b.color, 30, 'Colore');
   const icon = optText(b.icon, 40, 'Icona');
+  let wake = false;
   if (parent && parent !== cat.parent_id) {
     // Un gruppo sotto sé stesso o sotto un altro gruppo spariva dalle scelte con tutte le sue sottocategorie.
     if (parent === cat.id) bad('Una categoria non può stare sotto sé stessa');
@@ -342,11 +357,20 @@ catalogApi.put('/categories/:id', async (c) => {
       bad('Questo gruppo ha delle sottocategorie: spostale prima di metterlo sotto un altro gruppo');
     }
     // Una sottocategoria attiva non va sotto un gruppo spento: sparirebbe dalla scelta (caso 129).
-    if (!(b.archived ?? cat.archived)) await checkActiveParent(c.env.DB, uid(c), parent);
+    const off = await parentOff(c.env.DB, uid(c), parent);
+    if (!(b.archived ?? cat.archived)) {
+      if (off) bad('Questo gruppo è spento: riaccendilo prima di metterci una categoria');
+    } else if (!off && b.archived == null) {
+      // Una sottocategoria spenta spostata sotto un gruppo acceso si riaccende: l'interruttore sta solo sui
+      // gruppi, quindi restava spenta sotto una madre accesa e non c'era più modo di riaccenderla
+      // da sola (audit del 12 dic 2026, quarto giro).
+      wake = true;
+    }
   }
   // Solo i campi mandati: rinominare in una finestra e spostare nell'altra tiene entrambe le scelte (caso 266).
   const sets: string[] = [];
   const vals: unknown[] = [];
+  if (wake) sets.push('archived = 0');
   if (name !== undefined) { sets.push('name = ?'); vals.push(name); }
   if (parent !== undefined) { sets.push('parent_id = ?'); vals.push(parent); }
   if (nature !== undefined) { sets.push('nature = ?'); vals.push(nature); }
@@ -373,6 +397,11 @@ catalogApi.post('/categories/:id/enabled', async (c) => {
   const b = await body<{ enabled?: boolean }>(c);
   const id = c.req.param('id');
   await checkOwned(c.env.DB, 'categories', id, uid(c));
+  // Accendere una figlia lasciando la madre spenta la rendeva orfana nei menu raggruppati (audit del 12 dic, quarto giro).
+  if (b.enabled) {
+    const row = await c.env.DB.prepare('SELECT parent_id FROM categories WHERE id = ? AND user_id = ?').bind(id, uid(c)).first<{ parent_id: string | null }>();
+    await checkActiveParent(c.env.DB, uid(c), row?.parent_id);
+  }
   const off = b.enabled ? 0 : 1;
   await c.env.DB.batch([
     c.env.DB.prepare('UPDATE categories SET archived = ? WHERE id = ? AND user_id = ?').bind(off, id, uid(c)),

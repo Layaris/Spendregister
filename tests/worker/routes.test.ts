@@ -846,3 +846,40 @@ describe('correzione del saldo con una spesa partita senza risposta (audit del 1
     expect(acc.balance).toBe(balance);
   });
 });
+
+describe('categorie spente (audit del 12 dic 2026, quarto giro)', () => {
+  /** Il gruppo facoltativo «Famiglia e figli» nasce spento, con le sue sottocategorie. */
+  async function catalog(g: Guest) {
+    const items = (await g.get('/categories')).json.items as { id: string; name: string; kind: string; parent_id: string | null; archived: number }[];
+    const group = items.find((x) => x.name === 'Famiglia e figli')!;
+    return { items, group, child: items.find((x) => x.parent_id === group.id)!, open: items.find((x) => !x.parent_id && x.kind === 'expense' && !x.archived)! };
+  }
+
+  // L'interruttore sta solo sui gruppi: una figlia spenta sotto una madre accesa non si poteva più riaccendere.
+  it('una sottocategoria spenta spostata sotto un gruppo acceso si riaccende', async () => {
+    const g = await guest();
+    const { group, child, open } = await catalog(g);
+    expect(group.archived).toBe(1);
+    expect((await g.put(`/categories/${child.id}`, { parent_id: open.id })).status).toBe(200);
+    const after = (await catalog(g)).items.find((x) => x.id === child.id)!;
+    expect(after.parent_id).toBe(open.id);
+    expect(after.archived).toBe(0);
+  });
+
+  it('una sottocategoria non si accende lasciando la madre spenta', async () => {
+    const g = await guest();
+    const { child } = await catalog(g);
+    expect((await g.post(`/categories/${child.id}/enabled`, { enabled: true })).status).toBe(400);
+    expect((await catalog(g)).items.find((x) => x.id === child.id)!.archived).toBe(1);
+  });
+
+  it('creare una categoria con il nome di una spenta riaccende quella', async () => {
+    const g = await guest();
+    const { group } = await catalog(g);
+    const r = await g.post('/categories', { name: 'Famiglia e figli', kind: 'expense' });
+    expect(r.json.id).toBe(group.id);
+    const items = (await catalog(g)).items.filter((x) => x.name === 'Famiglia e figli');
+    expect(items.length).toBe(1);
+    expect(items[0].archived).toBe(0);
+  });
+});
