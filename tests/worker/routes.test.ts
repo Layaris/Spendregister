@@ -705,6 +705,45 @@ describe('audit Fable medio del 9 dic 2026: carte, coda, abbonamenti, regole, no
   });
 });
 
+describe('audit del 12 dic 2026, secondo giro: un gruppo con tante sottocategorie si elimina', () => {
+  // D1 accetta al massimo 100 valori per istruzione. L'eliminazione legava l'elenco di gruppo e figlie in cinque
+  // istruzioni: oltre 96 sottocategorie la categoria non si poteva più togliere (500). Ora le righe da spostare si
+  // cercano con una sottoquery, quindi i valori legati sono sempre quattro.
+  it('97 sottocategorie', async () => {
+    const g = await guest();
+    const group = (await g.post('/categories', { name: 'Gruppo grande', kind: 'expense' })).json.id as string;
+    for (let i = 0; i < 97; i++) expect((await g.post('/categories', { name: `Figlia ${i}`, kind: 'expense', parent_id: group })).status).toBe(201);
+    const into = g.expense[0];
+    const kid = (await g.get('/bootstrap')).json.categories.find((x: any) => x.parent_id === group).id as string;
+    expect((await g.post('/transactions', { amount: 12, currency: 'EUR', merchant: 'Bar', category_id: kid })).status).toBe(201);
+    expect((await g.del(`/categories/${group}?into=${into}`)).status).toBe(200);
+    const after = (await g.get('/bootstrap')).json.categories.map((x: any) => x.id);
+    expect(after).not.toContain(group);
+    expect(after).not.toContain(kid);
+    expect((await g.get('/transactions?limit=5')).json.items[0].category_id).toBe(into);
+  });
+});
+
+describe('audit del 12 dic 2026, secondo giro: valori ostili nei numeri di pagina', () => {
+  // Un valore non valido è sempre 400 o un valore sano, mai 500: l'app tratta i 5xx come «server irraggiungibile»,
+  // mostra l'avviso in alto e rimanda la stessa richiesta. `limit` era già protetto, `offset` no: «1e999» diventava
+  // Infinity, passava il «|| 0» e D1 rifiutava l'OFFSET.
+  it.each([
+    ['notazione esponenziale', '1e999'],
+    ['intero enorme', '9999999999999999999999'],
+    ['oltre il massimo', '1e20'],
+    ['negativo', '-5'],
+    ['testo', 'abc'],
+    ['con la virgola', '1.5'],
+  ])('%s', async (_n, offset) => {
+    const g = await guest();
+    const r = await g.get(`/transactions?limit=5&offset=${encodeURIComponent(offset)}`);
+    expect(r.status).toBe(200);
+    expect(Number.isSafeInteger(r.json.offset)).toBe(true);
+    expect(r.json.offset).toBeGreaterThanOrEqual(0);
+  });
+});
+
 describe('svuotamento con spese ancora in viaggio (caso 314, audit del 10 dic: D27)', () => {
   const ids = (n: number) => Array.from({ length: n }, (_, i) => `coda-${String(i).padStart(5, '0')}`);
   // Il server ricorda tutte le spese scartate, anche dopo un altro svuotamento: il loro invio arrivato dopo non le rimette.

@@ -1,0 +1,35 @@
+import { describe, expect, it } from 'vitest';
+import { budgetTone, share, spentLabel } from '../../src/pages/Budget';
+import { periodChange } from '../../src/util';
+
+// Audit del 12 dic 2026, secondo giro.
+describe('tetto a zero: ogni spesa è già oltre', () => {
+  // Con il totale «percentuale delle entrate» e un mese prima senza entrate il tetto vale 0 €: la barra restava verde e
+  // vuota e diceva «Spesi · 0,0%» accanto a «Hai superato di 3.599,92 €».
+  it.each([
+    ['tetto zero e spesa', 3_599_920, 0],
+    ['tetto negativo (riporto sforato) e spesa', 50_000, -10_000],
+  ])('%s', (_n, spent, amount) => {
+    expect(share(spent, amount)).toBeGreaterThan(100);
+    expect(budgetTone(share(spent, amount))).toBe('var(--neg)');
+    expect(spentLabel(spent, amount)).toBe('Spesi');
+  });
+  it('senza tetto e senza spese resta a zero, e col tetto la percentuale si vede', () => {
+    expect(share(0, 0)).toBe(0);
+    expect(budgetTone(share(0, 0))).toBe('var(--pos)');
+    expect(spentLabel(120_000, 300_000)).toBe('Spesi · 40%');
+  });
+});
+
+describe('variazione rispetto al periodo prima: stessa regola in Home e Statistiche', () => {
+  it.each([
+    ['periodo prima quasi vuoto', 300_000, 500, null],
+    ['periodo prima a zero', 300_000, 0, null],
+    ['differenza assurda', 20_000_000, 20_000, null],
+    ['differenza leggibile', 120_000, 100_000, 20],
+    ['in calo', 80_000, 100_000, -20],
+    ['periodo prima negativo (flusso)', -50_000, -100_000, 50],
+  ])('%s', (_n, now, before, want) => {
+    expect(periodChange(now, before)).toBe(want);
+  });
+});

@@ -400,13 +400,15 @@ catalogApi.delete('/categories/:id', async (c) => {
     const kinds = await db.prepare('SELECT id, kind FROM categories WHERE id IN (?, ?) AND user_id = ?').bind(id, into, u).all<{ id: string; kind: string }>();
     if (new Set(kinds.results.map((k) => k.kind)).size > 1) bad('Scegli una categoria dello stesso tipo (spese o entrate)');
   }
-  const marks = gone.map(() => '?').join(', ');
+  // Le righe da spostare si cercano con una sottoquery, non con l'elenco degli id: D1 accetta al massimo 100 valori per
+  // istruzione e un gruppo con 97 sottocategorie non si poteva più eliminare (audit del 12 dic 2026, secondo giro).
+  const inGone = '(category_id = ? OR category_id IN (SELECT id FROM categories WHERE user_id = ? AND parent_id = ?))';
   const rules = (await db.prepare('SELECT id, definition FROM rules WHERE user_id = ?').bind(u).all<{ id: string; definition: string }>()).results;
   // I movimenti spostati prendono la natura della categoria nuova, come «Applica al passato» e le rate (audit dell'8 dic sera, B4).
   const intoNature = await defaultNature(db, u, into);
   const stmts: D1PreparedStatement[] = [
-    db.prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(?, nature), updated_at = ? WHERE user_id = ? AND category_id IN (${marks})`)
-      .bind(into, intoNature, nowIso(), u, ...gone),
+    db.prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(?, nature), updated_at = ? WHERE user_id = ? AND ${inGone}`)
+      .bind(into, intoNature, nowIso(), u, id, u, id),
   ];
   const goneSet = new Set(gone);
   // Un elenco di categorie (scelte di «Chiedimi») dopo l'eliminazione: quelle tolte diventano la destinazione, senza doppioni.
@@ -442,15 +444,15 @@ catalogApi.delete('/categories/:id', async (c) => {
   // Ogni altro riferimento segue la categoria sostitutiva (o resta senza categoria): preferiti, ricorrenti, budget e
   // scelte delle spese da rivedere non puntano più a un id cancellato (caso 123).
   const now = nowIso();
-  stmts.push(db.prepare(`UPDATE favorites SET category_id = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, u, ...gone));
-  stmts.push(db.prepare(`UPDATE recurring SET category_id = ?, updated_at = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, now, u, ...gone));
+  stmts.push(db.prepare(`UPDATE favorites SET category_id = ? WHERE user_id = ? AND ${inGone}`).bind(into, u, id, u, id));
+  stmts.push(db.prepare(`UPDATE recurring SET category_id = ?, updated_at = ? WHERE user_id = ? AND ${inGone}`).bind(into, now, u, id, u, id));
   // Gli stanziamenti delle categorie eliminate si sommano a quello della destinazione: nessuno si perde (caso 254:
   // gruppo €150, figlia €250 e destinazione €100 diventavano €100 invece di €500). Solo dello stesso periodo (U05: 1.200 €
   // l'anno diventavano 1.200 € al mese): la destinazione senza budget prende il periodo di quelli tolti (il mese, se ce ne
   // sono dei due tipi); con un budget di un altro periodo tiene il suo e quello della categoria tolta si lascia cadere.
   if (into) {
-    const moved = (await db.prepare(`SELECT COALESCE(period, 'month') AS p, SUM(amount) AS s FROM budgets WHERE user_id = ? AND category_id IN (${marks}) GROUP BY p`)
-      .bind(u, ...gone).all<{ p: string; s: number }>()).results;
+    const moved = (await db.prepare(`SELECT COALESCE(period, 'month') AS p, SUM(amount) AS s FROM budgets WHERE user_id = ? AND ${inGone} GROUP BY p`)
+      .bind(u, id, u, id).all<{ p: string; s: number }>()).results;
     const target = await db.prepare('SELECT COALESCE(period, \'month\') AS p FROM budgets WHERE user_id = ? AND category_id = ?').bind(u, into).first<{ p: string }>();
     const p = target?.p ?? (moved.some((m) => m.p === 'month') ? 'month' : moved[0]?.p);
     const add = moved.find((m) => m.p === p);
@@ -458,7 +460,7 @@ catalogApi.delete('/categories/:id', async (c) => {
         ON CONFLICT (user_id, category_id) DO UPDATE SET amount = budgets.amount + excluded.amount, updated_at = excluded.updated_at
         WHERE COALESCE(budgets.period, 'month') = COALESCE(excluded.period, 'month')`).bind(u, into, add.s, p === 'year' ? 'year' : null, now));
   }
-  stmts.push(db.prepare(`DELETE FROM budgets WHERE user_id = ? AND category_id IN (${marks})`).bind(u, ...gone));
+  stmts.push(db.prepare(`DELETE FROM budgets WHERE user_id = ? AND ${inGone}`).bind(u, id, u, id));
   const choices = (await db.prepare(`SELECT id, review_choices, review_reason, duplicate_of, category_id FROM transactions WHERE user_id = ? AND review_choices IS NOT NULL AND deleted_at IS NULL`)
     .bind(u).all<{ id: string; review_choices: string; review_reason: string | null; duplicate_of: string | null; category_id: string | null }>()).results;
   for (const t of choices) {

@@ -9,7 +9,7 @@ import { outboxOwner } from '../outbox';
 import { confirmTx } from '../optimistic';
 import { ThemePicker } from '../ThemePicker';
 import { CategoryIcon, RowIcon, TxRow } from '../ui';
-import { eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, movementAmount, readStored, countOf, svgPath } from '../util';
+import { eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, movementAmount, readStored, countOf, svgPath } from '../util';
 import { BudgetBar, budgetTone, type BudgetView } from './Budget';
 import { SuggestionCard, useRecurring } from './Recurring';
 
@@ -139,8 +139,7 @@ export function Home() {
   const s = stats.data?.from === period.from && stats.data.to === period.to ? stats.data : null;
   const firstReview = review.data?.items[0];
   // Percentuale solo se il periodo prima non era quasi vuoto e la differenza non è assurda (+56279% non dice niente).
-  const rawDiff = s && s.previous.spent >= 10_000 ? Math.round(((s.spent - s.previous.spent) / s.previous.spent) * 100) : null;
-  const diff = rawDiff != null && Math.abs(rawDiff) <= 300 ? rawDiff : null;
+  const diff = s ? periodChange(s.spent, s.previous.spent) : null;
   const ongoing = s != null && period.from <= today && today < period.to;
   const daysLeft = ongoing ? s.days.total - s.days.elapsed + 1 : 0;
   const current = spec.offset === 0 && spec.kind !== 'custom';
@@ -227,12 +226,14 @@ export function Home() {
         </section>
       );
     })(),
-    budget: !budget.data ? null : on('hero') ? (budget.data.total && budget.data.categories.length ? (
+    // Solo sul mese in corso: i budget sono mensili e sotto l'intestazione di un altro periodo («Agosto 2026») si
+    // leggevano come i suoi, mentre sono sempre quelli di questo mese (audit del 12 dic 2026, secondo giro).
+    budget: !budget.data || !(spec.kind === 'month' && spec.offset === 0) ? null : on('hero') ? (budget.data.total && budget.data.categories.length ? (
       <a href="#/budget" className="card" style={{ textDecoration: 'none', color: 'inherit', gap: 10 }}>
         <CardTitle icon="piggy" title="Budget per categoria" right={<Icon name="next" size={18} />} />
         {budget.data.categories.slice(0, 4).map((c) => (
           <div key={c.category_id} className="stack" style={{ gap: 5 }}>
-            <span className="row between" style={{ fontSize: 14 }}><span>{store.catName(c.category_id)}</span><span className="num money"><b style={{ color: c.left < 0 ? 'var(--neg)' : undefined }}>{eur(c.spent)}</b> <span className="muted">di {eur(c.amount)}</span></span></span>
+            <span className="row between" style={{ fontSize: 14 }}><span>{store.catName(c.category_id)}</span><span className="num money" style={{ fontSize: fitSize(`${eur(c.spent)} di ${eur(c.amount)}`, 14) }}><b style={{ color: c.left < 0 ? 'var(--neg)' : undefined }}>{eur(c.spent)}</b> <span className="muted">di {eur(c.amount)}</span></span></span>
             <BudgetBar spent={c.spent} amount={c.amount} height={6} />
           </div>
         ))}
@@ -257,7 +258,7 @@ export function Home() {
         </span>
         {budget.data.categories.slice(0, 3).map((c) => (
           <div key={c.category_id} className="stack" style={{ gap: 5 }}>
-            <span className="row between" style={{ fontSize: 14 }}><span>{store.catName(c.category_id)}</span><span className="num money"><b style={{ color: c.left < 0 ? 'var(--neg)' : undefined }}>{eur(c.spent)}</b> <span className="muted">di {eur(c.amount)}</span></span></span>
+            <span className="row between" style={{ fontSize: 14 }}><span>{store.catName(c.category_id)}</span><span className="num money" style={{ fontSize: fitSize(`${eur(c.spent)} di ${eur(c.amount)}`, 14) }}><b style={{ color: c.left < 0 ? 'var(--neg)' : undefined }}>{eur(c.spent)}</b> <span className="muted">di {eur(c.amount)}</span></span></span>
             <BudgetBar spent={c.spent} amount={c.amount} height={6} />
           </div>
         ))}

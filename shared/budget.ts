@@ -172,7 +172,6 @@ export function computeBudget(month: string, today: string, rows: BudgetRow[], s
   const byCat = new Map(sums.map((s) => [s.category_id, s]));
   // Netto del mese senza bloccarlo a zero: con un rimborso più grande delle spese serve il valore vero a «tutto il resto».
   const net = -sums.reduce((n, s) => n + s.m, 0);
-  const spent = Math.max(0, net);
   const ordered = [...rows].sort((a, b) => (a.category_id < b.category_id ? -1 : a.category_id > b.category_id ? 1 : 0));
   const totalRow = totalOf(rows, month);
   // Ogni spesa usa il ritaglio più specifico: una sottocategoria col proprio budget (dello stesso periodo) non consuma anche quello della madre.
@@ -190,6 +189,11 @@ export function computeBudget(month: string, today: string, rows: BudgetRow[], s
     }).sort((a, b) => b.pct - a.pct);
   };
   const cats = list(false);
+  // Lo speso in testa è la somma di quello che la ripartizione mostra, non il netto di tutte le categorie bloccato a
+  // zero: un rimborso più grande delle spese dentro una categoria azzerava lo speso dell'intero mese mentre le schede
+  // sotto continuavano a mostrarlo (audit del 12 dic 2026, secondo giro; sui dati normali è lo stesso numero).
+  const restSpent = Math.max(0, net - carvedNet);
+  const spent = cats.reduce((n, c) => n + c.spent, 0) + restSpent;
   // Giorni rimasti contando oggi: il 17 di un mese di 30 ne restano 14.
   const daysLeft = today < from ? totalDays : today >= to ? 1 : totalDays - elapsed + 1;
   let total: BudgetView['total'] = null;
@@ -199,16 +203,15 @@ export function computeBudget(month: string, today: string, rows: BudgetRow[], s
     const inc = pct != null ? Math.max(0, income?.income ?? 0) : null;
     const w = windowOf(month, rows);
     const rollover = w ? rolloverView(month, totalRow.rollover_from!, w, totalRow.amount, totalRow.rollover_carry,
-      0 - sums.reduce((n, s) => n + s.b, 0), sums.reduce((n, s) => n + s.bm, 0), spent) : null;
+      sums.reduce((n, s) => n + Math.max(0, -s.b), 0), sums.reduce((n, s) => n + s.bm, 0), spent) : null;
     const amount = pct != null ? percentBudget(inc!, pct) : totalRow.amount + (rollover?.carried ?? 0);
     const left = amount - spent;
     total = { amount, spent, left, per_day: perDay(left, daysLeft), percent: pct, base_month: pct != null ? base : null, base_income: inc, base_missing: pct != null ? income?.missing ?? 0 : 0, rollover };
     const carved = cats.reduce((s, c) => s + c.amount, 0);
     const over = cats.reduce((s, c) => s + Math.max(0, c.spent - c.amount), 0);
     const restAmount = amount - carved;
-    // Si toglie il netto dei ritagli, non lo speso bloccato a zero: un rimborso dentro una categoria con budget è suo e
-    // non deve regalare soldi a «tutto il resto» (audit dell'11 dic 2026).
-    const restSpent = Math.max(0, net - carvedNet);
+    // «Tutto il resto» toglie il netto dei ritagli, non lo speso bloccato a zero: un rimborso dentro una categoria con
+    // budget è suo e non deve regalare soldi a «tutto il resto» (audit dell'11 dic 2026).
     rest = { amount: restAmount, spent: restSpent, left: restAmount - restSpent - over };
   }
   return { month, days: { total: totalDays, elapsed }, total, categories: cats, yearly: list(true), year, rest, spent, missing_fx: sums.reduce((n, s) => n + s.mm, 0) };

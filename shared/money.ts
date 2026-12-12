@@ -144,6 +144,8 @@ export const MAX_MILLI = MAX_AMOUNT * 1000;
  * `worker/lib.ts` perché `shared/` non può importare dal Worker: la copia sul telefono se la riscriveva a mano e
  * nessuno si accorgeva se i due limiti divergevano (audit del 12 dic 2026).
  */
+/** Pagina più lontana che si può chiedere in una lista: oltre non c'è niente da mostrare. */
+export const MAX_OFFSET = 1_000_000;
 export const intBetween = (v: unknown, fallback: number, min: number, max: number): number => Math.min(Math.max(Math.floor(Number(v)) || fallback, min), max);
 
 export const toMilli = (value: number): number => Math.round(value * 1000);

@@ -1,47 +1,17 @@
 // Test d'integrazione: il vero Worker con D1 locale e tassi fissi (IDR 0.00005, SGD 0.7).
 // I test sono in ordine e condividono il database. Il database parte con qualche ospite e account
 // creati "a gennaio" (vedi server.ts), per la pulizia notturna.
-import { beforeAll, describe, expect, inject, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { suggestPattern } from '../../shared/notification';
 import { AI_PORT, OLD, TEST_DB_DOWN, V1_CATEGORIES } from './server';
 import { LOCAL_TABLES, LocalDb } from '../../shared/local';
 import { RESTORE_ORDER, runRestore, type Post } from '../../shared/restore';
+import { BASE, Client, exportFile, guest as newGuest } from './helpers';
 
-const BASE = inject('baseUrl');
 const EMAIL = 'anna@example.com';
 const PASSWORD = 'password-di-prova-123';
 const NEW_PASSWORD = 'nuova-password-sicura-456';
 
-class Client {
-  cookie = '';
-  constructor(private ip = '127.0.0.1') {}
-  async req(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
-    const isJson = body !== undefined && typeof body !== 'string' && !(body instanceof URLSearchParams);
-    const res = await fetch(`${BASE}${path}`, {
-      method,
-      headers: {
-        ...(this.cookie ? { cookie: this.cookie } : {}),
-        ...(isJson ? { 'content-type': 'application/json' } : {}),
-        'cf-connecting-ip': this.ip,
-        ...headers,
-      },
-      body: isJson ? JSON.stringify(body) : (body as BodyInit | undefined),
-    });
-    const set = res.headers.get('set-cookie');
-    if (set) {
-      const m = set.match(/ledgy_session=([^;]*)/);
-      if (m) this.cookie = m[1] ? `ledgy_session=${m[1]}` : '';
-    }
-    const text = await res.text();
-    let json: any = null;
-    try { json = JSON.parse(text); } catch { json = text; }
-    return { status: res.status, json, rows: Number(res.headers.get('x-d1-rows') ?? 0) };
-  }
-  get = (p: string) => this.req('GET', p);
-  post = (p: string, b?: unknown, h?: Record<string, string>) => this.req('POST', p, b ?? {}, h);
-  put = (p: string, b: unknown) => this.req('PUT', p, b);
-  del = (p: string) => this.req('DELETE', p);
-}
 
 const me = new Client();
 let deviceUrl = '';
@@ -66,11 +36,6 @@ async function tx(id: string) {
   return (await me.get(`/api/transactions/${id}`)).json;
 }
 
-async function newGuest(ip: string) {
-  const c = new Client(ip);
-  expect((await c.post('/api/guest')).status).toBe(201);
-  return c;
-}
 async function newDevice(c: Client) {
   return (await c.post('/api/capture/devices', { name: 'Telefono', platform: 'ios', method: 'shortcut' })).json.url.replace(BASE, '') as string;
 }
@@ -567,20 +532,6 @@ async function exportAll(c: Client) {
   return { format: 'ledgy-backup', version: 1, exported_at: new Date().toISOString(), tables };
 }
 
-/** Tutte le tabelle del backup, come le esporta l'app. */
-async function fullExport(c: Client) {
-  const tables: Record<string, any[]> = {};
-  for (const t of RESTORE_ORDER) {
-    tables[t] = [];
-    for (let after = 0; ;) {
-      const r = (await c.get(`/api/backup/export?table=${t}&after=${after}&limit=1000`)).json;
-      tables[t].push(...r.rows);
-      if (r.next == null) break;
-      after = r.next;
-    }
-  }
-  return { format: 'ledgy-backup', version: 1, exported_at: new Date().toISOString(), tables };
-}
 const poster = (c: Client): Post => (async (path: string, json: unknown) => {
   const r = await c.post(`/api${path}`, json);
   if (r.status !== 200) throw Object.assign(new Error(r.json?.error ?? `HTTP ${r.status}`), { status: r.status, data: r.json });
@@ -590,7 +541,7 @@ const poster = (c: Client): Post => (async (path: string, json: unknown) => {
 /** "Aggiungi" a blocchi; "sostituisci" come fa l'app, a differenze (shared/restore.ts). */
 async function importAll(c: Client, b: any, mode: 'merge' | 'replace') {
   if (mode === 'replace') {
-    const r = await runRestore(b, await fullExport(c), poster(c));
+    const r = await runRestore(b, await exportFile(c), poster(c));
     return { status: 200, json: { inserted: r.inserted } };
   }
   const begin = await c.post('/api/backup/import/begin', { mode, format: b.format, version: b.version });
@@ -2755,7 +2706,7 @@ describe('revisione del 28 novembre: limite di scritture del piano gratuito', ()
 
 describe('ripristino del backup a differenze ("sostituisci")', () => {
   // Come fa l'app: prima esporta i dati attuali (copia di sicurezza), poi confronta e manda solo le differenze.
-  const restore = async (c: Client, b: any, post: Post = poster(c)) => runRestore(b, await fullExport(c), post);
+  const restore = async (c: Client, b: any, post: Post = poster(c)) => runRestore(b, await exportFile(c), post);
   /** Le tabelle come insiemi di righe (l'ordine non conta). */
   const rowsOf = (b: any) => Object.fromEntries(RESTORE_ORDER.filter((t) => t !== 'settings')
     .map((t) => [t, b.tables[t].map((r: any) => JSON.stringify(Object.entries(r).sort(([x], [y]) => x.localeCompare(y)))).sort()]));
@@ -2766,7 +2717,7 @@ describe('ripristino del backup a differenze ("sostituisci")', () => {
   let money: unknown;
   beforeAll(async () => {
     c = await richAccount();
-    backup = await fullExport(c);
+    backup = await exportFile(c);
     money = await balances(c);
   });
 
@@ -2774,7 +2725,7 @@ describe('ripristino del backup a differenze ("sostituisci")', () => {
     const r = await restore(c, backup);
     expect(r).toMatchObject({ inserted: 0, updated: 0, removed: 0, parts: false });
     expect(r.unchanged).toBeGreaterThan(200);
-    expect(rowsOf(await fullExport(c))).toEqual(rowsOf(backup));
+    expect(rowsOf(await exportFile(c))).toEqual(rowsOf(backup));
   });
 
   it('dopo modifiche di ogni tipo torna esattamente il backup, riscrivendo solo le differenze', async () => {
@@ -2788,10 +2739,10 @@ describe('ripristino del backup a differenze ("sostituisci")', () => {
     await c.put('/api/budgets', { category_id: '*', amount: 999_000 });
     await c.post('/api/accounts', { name: 'Conto dopo il backup', currency: 'EUR', initial_balance: 5 });
     await c.put('/api/settings', { theme: 'navy' });
-    expect(rowsOf(await fullExport(c))).not.toEqual(rowsOf(backup));
+    expect(rowsOf(await exportFile(c))).not.toEqual(rowsOf(backup));
 
     const r = await restore(c, backup);
-    expect(rowsOf(await fullExport(c))).toEqual(rowsOf(backup));
+    expect(rowsOf(await exportFile(c))).toEqual(rowsOf(backup));
     expect((await c.get(`/api/transactions/${added}`)).status).toBe(404);
     expect((await c.get('/api/bootstrap')).json.categories.some((x: any) => x.id === cat)).toBe(false);
     expect((await c.get('/api/bootstrap')).json.settings.theme).not.toBe('navy');
@@ -2807,7 +2758,7 @@ describe('ripristino del backup a differenze ("sostituisci")', () => {
     expect((await c.get('/api/transactions')).json.items).toEqual([]);
     const r = await restore(c, backup);
     expect(r.inserted).toBe(backup.tables.transactions.length + backup.tables.transaction_labels.length + backup.tables.captures.length + backup.tables.trip_items.length);
-    expect(rowsOf(await fullExport(c))).toEqual(rowsOf(backup));
+    expect(rowsOf(await exportFile(c))).toEqual(rowsOf(backup));
     expect(await balances(c)).toEqual(money);
   });
 
@@ -2818,14 +2769,14 @@ describe('ripristino del backup a differenze ("sostituisci")', () => {
       return poster(c)(path, json);
     }) as Post;
     await expect(restore(c, backup, stop)).rejects.toThrow('limite di oggi finito');
-    const half = await fullExport(c);
+    const half = await exportFile(c);
     expect(half.tables.transactions.length).toBe(backup.tables.transactions.length);
     expect(half.tables.transaction_labels.length).toBe(0);
     // Il giorno dopo: stesso file. I movimenti già rimessi sono uguali e non si riscrivono.
     const r = await restore(c, backup);
     expect(r.unchanged).toBeGreaterThanOrEqual(backup.tables.transactions.length);
     expect(r.inserted).toBe(backup.tables.transaction_labels.length + backup.tables.captures.length + backup.tables.trip_items.length);
-    expect(rowsOf(await fullExport(c))).toEqual(rowsOf(backup));
+    expect(rowsOf(await exportFile(c))).toEqual(rowsOf(backup));
     expect(await balances(c)).toEqual(money);
   });
 
@@ -2841,7 +2792,7 @@ describe('ripristino del backup a differenze ("sostituisci")', () => {
     const r2 = await begin({ writes: { transactions: Math.ceil((budget + 1) / 12) }, deletes: {} });
     expect(r2.json).toMatchObject({ ok: true, parts: true });
     // L'inizio non tocca niente.
-    expect(rowsOf(await fullExport(c))).toEqual(rowsOf(backup));
+    expect(rowsOf(await exportFile(c))).toEqual(rowsOf(backup));
   });
 
   it("il backup di un altro account si rimette con id propri, anche due volte, senza toccare l'altro", async () => {
@@ -2851,13 +2802,13 @@ describe('ripristino del backup a differenze ("sostituisci")', () => {
     expect(mine).toBeGreaterThan(50);
     for (let i = 0; i < 2; i++) {
       await restore(d, backup);
-      const got = await fullExport(d);
+      const got = await exportFile(d);
       // I telefoni no: il loro indirizzo resta dell'altro account (le notifiche continuano ad andare a lui).
       for (const t of RESTORE_ORDER.filter((x) => x !== 'settings' && x !== 'devices')) expect([t, got.tables[t].length]).toEqual([t, backup.tables[t].length]);
       expect(got.tables.devices).toEqual([]);
       // Le categorie di partenza dell'ospite non ci sono più: l'account è uguale al backup.
       expect((await d.get('/api/bootstrap')).json.categories.length).toBe(backup.tables.categories.filter((x: any) => !x.archived).length);
     }
-    expect(rowsOf(await fullExport(c))).toEqual(rowsOf(backup));
+    expect(rowsOf(await exportFile(c))).toEqual(rowsOf(backup));
   });
 });

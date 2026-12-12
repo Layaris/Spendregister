@@ -24,7 +24,9 @@ export function useBudget(month?: string) {
 
 /** Barra con la tacca di "oggi": a sinistra della tacca sei nel ritmo, a destra lo stai superando. */
 export function BudgetBar({ spent, amount, dayPct, height = 10 }: { spent: number; amount: number; dayPct?: number; height?: number }) {
-  const pct = amount > 0 ? (spent / amount) * 100 : 0;
+  // Senza tetto (0 €: percentuale delle entrate su un mese senza entrate) qualunque spesa è già oltre. Con 0 la barra
+  // restava vuota e verde accanto a «Hai superato di …» (audit del 12 dic 2026, secondo giro).
+  const pct = amount > 0 ? (spent / amount) * 100 : spent > 0 ? 999 : 0;
   return (
     <div style={{ position: 'relative', height, borderRadius: height / 2, background: 'var(--sunken)' }}>
       <div style={{ position: 'absolute', inset: 0, width: `${Math.min(pct, 100)}%`, borderRadius: height / 2, background: budgetTone(pct) }} />
@@ -140,9 +142,11 @@ function TotalEditor({ total, thisMonth, onFixed, onPercent, onRollover, onRemov
   );
 }
 
-/** Quota spesa di una riga, per la barra e la percentuale mostrata. */
-const share = (spent: number, amount: number) => (amount > 0 ? Math.min(999, (spent / amount) * 100) : 0);
+/** Quota spesa di una riga, per il colore della barra: senza tetto qualunque spesa è già oltre. */
+export const share = (spent: number, amount: number) => (amount > 0 ? Math.min(999, (spent / amount) * 100) : spent > 0 ? 999 : 0);
 const pctText = (n: number) => `${n.toFixed(n < 10 ? 1 : 0).replace('.', ',')}%`;
+/** «Spesi · 40%»; senza tetto non c'è una percentuale da dire e resta solo «Spesi». */
+export const spentLabel = (spent: number, amount: number) => (amount > 0 ? `Spesi · ${pctText(share(spent, amount))}` : 'Spesi');
 
 /**
  * Una riga della ripartizione: intestazione col colore della categoria, poi disponibile, speso e barra.
@@ -176,7 +180,7 @@ function Slice({ id, name, tint, amount, spent, left, pct, onOpen, open, childre
             <b className="num money" style={{ color: left < 0 ? 'var(--neg)' : undefined }}>{eur(Math.abs(left))}</b>
           </div>
           <div className="slice-fig right">
-            <span>Spesi · {pctText(share(spent, amount))}</span>
+            <span>{spentLabel(spent, amount)}</span>
             <b className="num money">{eur(spent)}</b>
           </div>
         </div>
@@ -259,7 +263,7 @@ export function Budget() {
             </div>
             <div className="legend">
               <div>
-                <span className="k"><i className="dot" style={{ background: budgetTone(share(v.total.spent, v.total.amount)) }} />Spesi · {pctText(share(v.total.spent, v.total.amount))}</span>
+                <span className="k"><i className="dot" style={{ background: budgetTone(share(v.total.spent, v.total.amount)) }} />{spentLabel(v.total.spent, v.total.amount)}</span>
                 <span className="v num money">{eur(v.total.spent)}</span>
               </div>
               <div>

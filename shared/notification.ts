@@ -271,7 +271,11 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   // vale solo se c'è un altro importo, come il cashback.
   // «Minimal transaksi Rp 100.000 untuk promo»: è la soglia di una promozione, non la spesa, e la sua frase contiene
   // comunque una parola di pagamento (audit del 12 dic 2026).
-  const threshold = (i: number) => /\b(minimal|minimum|minimo|minima|spesa minima|min\.)\b[^\d\n]{0,30}$/i.test(before(i));
+  // Vale anche per un tetto («cashback hingga Rp 25.000», «up to $20»): un importo introdotto da un minimo o da un
+  // massimo è il confine di una promozione, non quello che hai pagato. Non dipende dal sostantivo che lo precede, che
+  // può essere «promo», «cashback», «voucher» o nessuno (audit del 12 dic 2026, secondo giro: con «untuk transaksi
+  // berikutnya» nella stessa frase anche il filtro della frase di pagamento restava cieco).
+  const threshold = (i: number) => /\b(minimal|minimum|minimo|minima|spesa minima|min\.|hingga|sampai dengan|up to|fino a)\b[^\d\n]{0,30}$/i.test(before(i));
   const notAmount = (i: number) => isBalance(i) || threshold(i) || /\b(cashback|biaya(?: admin)?|admin(?: fee)?|fee|commission[ei]?)\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
   // Fra più importi vale quello della frase che dice che il pagamento è avvenuto: saldi, limiti, tassi di cambio,
   // promozioni, voucher e minimi di spesa stanno in un'altra frase. Allungare le liste di parole cura il singolo caso,

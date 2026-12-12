@@ -910,7 +910,9 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
 /* Scheda con intestazione colorata (Budget: una per categoria, col colore della categoria).
    Nomi `.slice-*` e non `.sheet-*`: `.sheet` è già dei pannelli modali (src/ui.tsx), e `.note` è già della riga Descrizione. */
 .slice { background: var(--card); border: 1px solid var(--card-border); border-radius: 18px; box-shadow: var(--shadow-card); overflow: hidden; }
-.slice-head { display: flex; align-items: center; gap: 9px; width: 100%; padding: 11px 13px; border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.slice-head { display: flex; align-items: center; gap: 9px; width: 100%; padding: 11px 13px; border: 0; font: inherit; color: inherit; text-align: left; }
+/* Solo la riga che si apre: su «Tutto il resto» il puntatore prometteva un'apertura che non c'è. */
+button.slice-head { cursor: pointer; }
 .slice-head[aria-expanded] { background: var(--head-tint, var(--sunken)); }
 .slice-body { padding: 11px 13px; display: flex; flex-direction: column; gap: 9px; }
 .slice-figs { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }

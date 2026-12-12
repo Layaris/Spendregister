@@ -10,7 +10,7 @@ import { shiftDay } from '../../shared/time';
 import { useApi, useStore } from '../store';
 import { ErrorBox, Loading, TopBar, TxRow } from '../ui';
 import { IncomePage, IncomeTile, PlanEditor } from './IncomeSplit';
-import { bucketize, displayCurrency, eur, formatMoney, formatPercent, localDay, NATURE_LABEL, pct, periodOf, countOf, svgPath, formatDayShort } from '../util';
+import { bucketize, displayCurrency, eur, formatMoney, formatPercent, localDay, NATURE_LABEL, pct, periodOf, periodChange, countOf, svgPath, formatDayShort } from '../util';
 
 const NATURE_COLOR: Record<string, string> = { must: '#D9483B', need: '#F09A2E', want: '#2BB673', none: '#A9B6C7' };
 const GREY = '#A9B6C7';
@@ -29,9 +29,8 @@ function useStatsData() {
 
 /** Variazione rispetto al periodo precedente; `up` dice se salire è un bene (entrate) o un male (spese). */
 function Delta({ now, before, up }: { now: number; before: number; up: 'good' | 'bad' }) {
-  if (!before) return null;
-  const pct = Math.round(((now - before) / Math.abs(before)) * 100);
-  if (!Number.isFinite(pct)) return null;
+  const pct = periodChange(now, before);
+  if (pct == null) return null;
   const good = pct === 0 ? null : (pct > 0) === (up === 'good');
   return (
     <span className="chip num" style={{ background: good == null ? 'var(--sunken)' : good ? 'var(--pos-soft)' : 'var(--neg-soft)', color: good == null ? 'var(--muted)' : good ? 'var(--pos)' : 'var(--neg)', fontSize: 13 }}>
@@ -176,6 +175,8 @@ function Spending({ s, label }: { s: StatsData; label?: string }) {
           </span>
           <Delta now={s.spent} before={s.previous.spent} up="bad" />
         </div>
+        {/* Periodo senza spese: un riquadro vuoto e una legenda di zeri non dicono niente (audit del 12 dic 2026). */}
+        {(s.spent !== 0 || s.missing_fx > 0) && <>
         <span className="muted" style={{ fontSize: 14 }}>Spesa per giorno</span>
         <StackedBars buckets={buckets.map((b) => ({ label: b.label, parts: [
           { value: b.must, color: NATURE_COLOR.must }, { value: b.need, color: NATURE_COLOR.need }, { value: b.want, color: NATURE_COLOR.want },
@@ -186,6 +187,7 @@ function Spending({ s, label }: { s: StatsData; label?: string }) {
           {/* Il grigio delle barre: spese senza natura, con il loro totale (caso 149). */}
           {(() => { const none = s.by_nature.filter((x) => !x.nature).reduce((a, x) => a + x.total, 0); return none > 0 ? <Legend color={NATURE_COLOR.none} label={`Natura non assegnata ${eur(none)}`} /> : null; })()}
         </div>
+        </>}
         {top && top.spent > 0 && (
           <span className="muted" style={{ fontSize: 14 }}>Giorno con più spese <b className="num money" style={{ color: 'var(--ink)' }}>{formatDayShort(top.day)} · {eur(top.spent)}</b></span>
         )}

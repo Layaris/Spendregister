@@ -954,6 +954,10 @@ describe('budget con riporto nell’anno e budget annuali di categoria (8 dic 20
       [{ category_id: 'food', m: 50_000, y: 50_000, b: 0, mm: 0, bm: 0 }, { category_id: 'fun', m: -200_000, y: -200_000, b: 0, mm: 0, bm: 0 }], [], null);
     expect(refund.categories).toEqual([{ category_id: 'food', amount: 300_000, spent: 0, left: 300_000, pct: 0 }]);
     expect(refund.rest).toEqual({ amount: 700_000, spent: 200_000, left: 500_000 });
+    // Audit del 12 dic 2026, secondo giro: lo speso in testa è la somma di quello che la ripartizione mostra (0 + 200
+    // €), non il netto di tutte le categorie (150 €). Prima il rimborso del cibo scontava anche le spese delle altre.
+    expect(refund.total).toMatchObject({ amount: 1_000_000, spent: 200_000, left: 800_000 });
+    expect(refund.spent).toBe(200_000);
     // Disponibile già finito per gli sforamenti dei mesi prima: la prima spesa del mese è oltre.
     const over = computeBudget('2026-03', '2026-03-05', [row()], sums(10_000, 13_000_000), [], null);
     expect(budgetAlerts(over, '2026-03-05')).toEqual([{ id: 'budget:*:2026-03:100', kind: 'budget', amount: -1_010_000, category_id: '*', pct: 100 }]);
@@ -1061,6 +1065,8 @@ describe('lettura generica: audit Fable medio del 9 dic 2026', () => {
     ['12 dic cambio prima, in inglese', '1 USD = 0.92 EUR. Card payment of €18.40 at CARREFOUR', '', ['expense', 18.4, 'EUR', 'CARREFOUR']],
     ['12 dic promozione prima', 'Promo hingga Rp 30.000! Pembayaran Rp 45.000 di GOFOOD berhasil.', '', ['expense', 45000, 'IDR', 'GOFOOD']],
     ['12 dic cashback «hingga»', 'Dapatkan cashback hingga Rp 25.000. Transaksi Rp 120.000 di ALFAMART berhasil.', '', ['expense', 120000, 'IDR', 'ALFAMART']],
+    ['12 dic/2 tetto con parola di pagamento nella stessa frase', 'Dapatkan cashback hingga Rp 25.000 untuk transaksi berikutnya! Pembayaran Rp 45.000 berhasil di GOFOOD.', '', ['expense', 45000, 'IDR', 'GOFOOD']],
+    ['12 dic/2 tetto in inglese', 'Earn up to $10 on your next transaction. Payment of $32.00 at SHELL completed.', '', ['expense', 32, 'USD', 'SHELL']],
     ['12 dic voucher usato', 'Voucher Rp 15.000 dipakai. Pembayaran Rp 85.000 di TOKOPEDIA berhasil.', '', ['expense', 85000, 'IDR', 'TOKOPEDIA']],
     ['12 dic commissione con una parola in mezzo', 'Biaya layanan Rp 2.000. Pembayaran Rp 48.000 di GOFOOD berhasil.', '', ['expense', 48000, 'IDR', 'GOFOOD']],
     ['12 dic minimo di spesa, stessa parola di pagamento', 'Minimal transaksi Rp 100.000 untuk promo. Pembayaran Rp 150.000 di GRAB berhasil.', '', ['expense', 150000, 'IDR', 'GRAB']],

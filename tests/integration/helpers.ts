@@ -1,4 +1,4 @@
-// Aiuti comuni ai test dell'audit (tests/integration/audit.test.ts).
+// Aiuti comuni a tutti i test d'integrazione.
 import { expect, inject } from 'vitest';
 
 export const BASE = inject('baseUrl');
@@ -7,7 +7,8 @@ export class Client {
   cookie = '';
   constructor(public ip = '127.0.0.1') {}
   async req(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
-    const isJson = body !== undefined && typeof body !== 'string';
+    // Un corpo che non è né testo né modulo si manda come JSON (un modulo serve alle prove di MacroDroid).
+    const isJson = body !== undefined && typeof body !== 'string' && !(body instanceof URLSearchParams);
     const res = await fetch(`${BASE}${path}`, {
       method,
       headers: { ...(this.cookie ? { cookie: this.cookie } : {}), ...(isJson ? { 'content-type': 'application/json' } : {}), 'cf-connecting-ip': this.ip, ...headers },
@@ -19,18 +20,19 @@ export class Client {
     const text = await res.text();
     let json: any = null;
     try { json = JSON.parse(text); } catch { json = text; }
-    return { status: res.status, json };
+    // `rows`: righe lette su D1 (intestazione x-d1-rows), per le soglie delle prove di prestazione.
+    return { status: res.status, json, rows: Number(res.headers.get('x-d1-rows') ?? 0) };
   }
   get = (p: string) => this.req('GET', p);
-  post = (p: string, b?: unknown) => this.req('POST', p, b ?? {});
+  post = (p: string, b?: unknown, h?: Record<string, string>) => this.req('POST', p, b ?? {}, h);
   put = (p: string, b: unknown) => this.req('PUT', p, b);
   del = (p: string) => this.req('DELETE', p);
 }
 
 let n = 0;
-/** Un ospite nuovo con i suoi dati iniziali (ogni test ha il suo account). */
-export async function guest(): Promise<Client> {
-  const c = new Client(`10.160.${Math.floor(n / 200)}.${(n++ % 200) + 1}`);
+/** Un ospite nuovo con i suoi dati iniziali (ogni test ha il suo account). `ip` per le prove del limite degli ospiti. */
+export async function guest(ip?: string): Promise<Client> {
+  const c = new Client(ip ?? `10.160.${Math.floor(n / 200)}.${(n++ % 200) + 1}`);
   expect((await c.post('/api/guest')).status).toBe(201);
   return c;
 }
