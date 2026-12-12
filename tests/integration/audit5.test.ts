@@ -135,7 +135,9 @@ describe('verifica 1 dic (5) · conti', () => {
     await g.post('/api/transactions', { amount: 20, currency: 'EUR', merchant: 'Spesa B', account_id: g1 });
     await g.post('/api/transactions', { amount: 30, currency: 'EUR', merchant: 'Spesa C', account_id: g2 });
     expect((await g.post('/api/login', { email, password: 'password-292-ok', choice: 'merge' })).status).toBe(200);
-    expect(await byName(g, 'Banca 292')).toEqual([70_000, 170_000]);
+    // Audit dell'11 dic 2026: il conto assorbito porta con sé il suo saldo iniziale (prima 70.000: i 100 € dell'ospite
+    // sparivano). 100 + 100 iniziali − 10 − 20 di spese = 170; il secondo conto resta a parte con 200 − 30.
+    expect(await byName(g, 'Banca 292')).toEqual([170_000, 170_000]);
   });
   it('296 · conto della regola archiviato: la bozza confermata va sul conto principale, da rivedere', async () => {
     const c = await guest();

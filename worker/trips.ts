@@ -2,7 +2,7 @@
 // più quelle aggiunte a mano (es. il volo comprato prima) e meno quelle tolte (es. l'affitto di casa).
 import { Hono } from 'hono';
 import { createOnce } from './catalog';
-import { bad, body, fxMissingSql, newId, notFound, uid, type AppEnv } from './lib';
+import { bad, body, fxMissingSql, newId, notFound, optText, text, uid, type AppEnv } from './lib';
 import { isCountryCode } from '../shared/countries';
 import { daysBetween, historyDays, isDay, shiftDay } from '../shared/time';
 
@@ -14,15 +14,15 @@ export const IN_TRIP = `((t.occurred_at >= (SELECT start_date FROM trips WHERE i
   OR t.id IN (SELECT transaction_id FROM trip_items WHERE trip_id = ?1 AND mode = 'in' AND user_id = t.user_id))`;
 const BASE = "t.user_id = ?2 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL";
 
-function check(b: { name?: string; place?: string | null; start_date?: string; end_date?: string; country?: string | null }) {
-  const name = String(b.name ?? b.place ?? '').trim().slice(0, 80);
-  if (!name) bad('Dai un nome al viaggio (es. Bangkok)');
+function check(b: { name?: unknown; place?: unknown; start_date?: string; end_date?: string; country?: string | null }) {
+  // Nome e luogo sono testo: un valore di un altro tipo è 400, non una riga con «1,2» dentro (audit del 12 dic 2026).
+  const name = text(b.name ?? b.place, 80, 'Dai un nome al viaggio (es. Bangkok)');
   if (!isDay(b.start_date) || !isDay(b.end_date)) bad('Scegli le date del viaggio');
   if (b.end_date < b.start_date) bad('La fine del viaggio è prima dell’inizio');
   // Paese del viaggio: i suoi giorni contano lì in Statistiche › Paesi (shared/countries.ts). Facoltativo.
   if (b.country != null && b.country !== '' && !isCountryCode(b.country)) bad('Paese non valido');
   const country = b.country ? b.country : b.country === undefined ? undefined : null;
-  return { name, place: b.place ? String(b.place).trim().slice(0, 120) || null : null, start: b.start_date, end: b.end_date, country };
+  return { name, place: optText(b.place, 120, 'Luogo') ?? null, start: b.start_date, end: b.end_date, country };
 }
 
 // Elenco: una sola somma per tutti i viaggi. Le spese dei giorni di ogni viaggio (dall'indice utente+data, senza quelle

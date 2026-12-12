@@ -83,12 +83,12 @@ export async function checkMovementsAndBudget(browser, base, storageState) {
     await calendar.getByRole('button', { name: 'Modifica', exact: true }).waitFor();
     assert.equal((await api('get', '/budgets')).total.amount, 130_001);
     await calendar.goto(`${base}/#/`);
-    await calendar.locator('.hero-card .daypill').waitFor();
+    await calendar.locator('.hero-card .budget-caption').waitFor();
     assert.match(await calendar.locator('.hero-card').innerText(), /Giorno 29 di 29/);
     assert.equal(await calendar.locator('.periodpill-sub').innerText(), 'Ultimo giorno');
     await calendar.clock.setFixedTime(new Date('2028-02-29T16:05:00Z'));
     await calendar.reload();
-    await calendar.locator('.hero-card .daypill').waitFor();
+    await calendar.locator('.hero-card .budget-caption').waitFor();
     assert.match(await calendar.locator('.hero-card').innerText(), /Giorno 1 di 31/);
     // Nel periodo futuro il saldo storico rimane vuoto. Un solo giorno valido ha comunque un saldo.
     const selectRange = async (from, to) => {

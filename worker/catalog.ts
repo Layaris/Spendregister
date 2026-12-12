@@ -1,7 +1,7 @@
 import { checkPlan } from '../shared/income';
 import { Hono } from 'hono';
 import { drainInbound, pendingHints } from './capture';
-import { isCurrencyCode, roundMilli, toMilli } from '../shared/money';
+import { isCurrencyCode, MAX_AMOUNT, roundMilli, toMilli } from '../shared/money';
 import { evaluateRules, NATURES, usableDefinition, type Nature, type RuleActions, type RuleDefinition } from '../shared/rules';
 import { isDay, isValidTimeZone } from '../shared/time';
 import { RULE_REVIEW } from '../shared/review';
@@ -19,7 +19,7 @@ import { zonedIso } from '../shared/time';
  * Crea una riga solo se la stessa (colonne di `same`) non è stata creata da meno di un minuto: un'unica istruzione, quindi
  * vale anche per due richieste in parallelo (doppio tocco, risposta persa e reinvio, due schede con lo stesso modulo).
  */
-export async function createOnce(db: D1Database, table: 'accounts' | 'rules' | 'trips', id: string, userId: string,
+export async function createOnce(db: D1Database, table: 'accounts' | 'rules' | 'trips' | 'favorites', id: string, userId: string,
   same: Record<string, unknown>, more: Record<string, unknown>): Promise<{ id: string; repeated: boolean }> {
   const now = nowIso();
   const since = new Date(Date.now() - 60_000).toISOString();
@@ -95,7 +95,7 @@ catalogApi.post('/accounts', async (c) => {
   const currency = String(b.currency ?? 'EUR').toUpperCase();
   if (!isCurrencyCode(currency)) bad('Valuta non valida');
   const initial = Number(b.initial_balance ?? 0);
-  if (!Number.isFinite(initial) || Math.abs(initial) > 1e13) bad('Saldo iniziale non valido');
+  if (!Number.isFinite(initial) || Math.abs(initial) > MAX_AMOUNT) bad('Saldo iniziale non valido');
   const color = optText(b.color, 30, 'Colore') ?? null;
   const db = c.env.DB;
   const u = uid(c);
@@ -202,7 +202,7 @@ catalogApi.post('/accounts/:id/adjust', async (c) => {
   if (gap) bad(gap);
   // Solo un numero vero: `null`, «», `false` e `[]` valevano zero e azzeravano il saldo (U40).
   const target = b.balance;
-  if (typeof target !== 'number' || !Number.isFinite(target) || Math.abs(target) > 1e13) bad('Saldo non valido');
+  if (typeof target !== 'number' || !Number.isFinite(target) || Math.abs(target) > MAX_AMOUNT) bad('Saldo non valido');
   const diff = roundMilli(roundMilli(toMilli(target), now.currency) - now.balance, now.currency);
   if (!diff) return c.json({ diff: 0 });
   const fx = await convertToEur(db, diff, now.currency, nowUtc);
@@ -235,7 +235,7 @@ catalogApi.put('/accounts/:id', async (c) => {
   const name = b.name !== undefined ? text(b.name, 80, 'Nome del conto mancante') : undefined;
   const kind = optText(b.type, 30, 'Tipo di conto');
   const color = optText(b.color, 30, 'Colore');
-  if (b.initial_balance != null && !(Number.isFinite(Number(b.initial_balance)) && Math.abs(Number(b.initial_balance)) <= 1e13)) bad('Saldo iniziale non valido');
+  if (b.initial_balance != null && !(Number.isFinite(Number(b.initial_balance)) && Math.abs(Number(b.initial_balance)) <= MAX_AMOUNT)) bad('Saldo iniziale non valido');
   if (b.currency != null && typeof b.currency !== 'string') bad('Valuta non valida');
   // Valuta cambiata senza chiudere il conto: il saldo iniziale si converte al cambio di oggi.
   // I movimenti restano nella loro valuta originale.
@@ -280,10 +280,14 @@ catalogApi.put('/accounts/:id', async (c) => {
   return c.json({ ok: true, currency, initial_balance: initial });
 });
 
-async function checkActiveParent(db: D1Database, u: string, parent: string | null | undefined) {
-  if (!parent) return;
+async function parentOff(db: D1Database, u: string, parent: string | null | undefined) {
+  if (!parent) return false;
   const p = await db.prepare('SELECT archived FROM categories WHERE id = ? AND user_id = ?').bind(parent, u).first<{ archived: number }>();
-  if (p?.archived) bad('Questo gruppo è spento: riaccendilo prima di metterci una categoria');
+  return !!p?.archived;
+}
+
+async function checkActiveParent(db: D1Database, u: string, parent: string | null | undefined) {
+  if (await parentOff(db, u, parent)) bad('Questo gruppo è spento: riaccendilo prima di metterci una categoria');
 }
 
 /** Il gruppo scelto per una categoria: dell'account, un gruppo principale (due livelli soli) e dello stesso tipo. */
@@ -311,6 +315,23 @@ catalogApi.post('/categories', async (c) => {
   const icon = optText(b.icon, 40, 'Icona') ?? null;
   await checkParent(c.env.DB, uid(c), parent, kind);
   await checkActiveParent(c.env.DB, uid(c), parent);
+  // Una categoria spenta con lo stesso nome si riaccende invece di crearne una seconda identica: altrimenti
+  // nello storico restavano due voci indistinguibili (audit del 12 dic 2026, quarto giro). Prima però vale una
+  // accesa con lo stesso nome, altrimenti rinominandone una si finiva con due accese uguali (quinto giro).
+  const twins = await c.env.DB
+    .prepare('SELECT id, archived FROM categories WHERE user_id = ? AND name = ? AND parent_id IS ? AND kind = ? ORDER BY archived LIMIT 1')
+    .bind(uid(c), name, parent, kind).first<{ id: string; archived: number }>();
+  if (twins && !twins.archived) return c.json({ id: twins.id, repeated: true });
+  if (twins) {
+    // La natura non si azzera (l'app non la manda mai nel POST) e le sottocategorie si riaccendono con il gruppo,
+    // come fa l'interruttore: una figlia spenta sotto una madre accesa non si riaccende più (quinto giro).
+    await c.env.DB.batch([
+      c.env.DB.prepare('UPDATE categories SET archived = 0, nature = COALESCE(?, nature), color = COALESCE(?, color), icon = COALESCE(?, icon) WHERE id = ? AND user_id = ?')
+        .bind(nature, color, icon, twins.id, uid(c)),
+      c.env.DB.prepare('UPDATE categories SET archived = 0 WHERE parent_id = ? AND user_id = ?').bind(twins.id, uid(c)),
+    ]);
+    return c.json({ id: twins.id, reused: true });
+  }
   const id = newId('cat');
   // Un doppio tocco su «Crea» manda due richieste uguali: la seconda trova la prima e non ne crea un'altra (caso 127).
   const made = await c.env.DB
@@ -335,6 +356,7 @@ catalogApi.put('/categories/:id', async (c) => {
   const nature = checkNature(b.nature);
   const color = optText(b.color, 30, 'Colore');
   const icon = optText(b.icon, 40, 'Icona');
+  let wake = false;
   if (parent && parent !== cat.parent_id) {
     // Un gruppo sotto sé stesso o sotto un altro gruppo spariva dalle scelte con tutte le sue sottocategorie.
     if (parent === cat.id) bad('Una categoria non può stare sotto sé stessa');
@@ -343,17 +365,32 @@ catalogApi.put('/categories/:id', async (c) => {
       bad('Questo gruppo ha delle sottocategorie: spostale prima di metterlo sotto un altro gruppo');
     }
     // Una sottocategoria attiva non va sotto un gruppo spento: sparirebbe dalla scelta (caso 129).
-    if (!(b.archived ?? cat.archived)) await checkActiveParent(c.env.DB, uid(c), parent);
+    const off = await parentOff(c.env.DB, uid(c), parent);
+    if (!(b.archived ?? cat.archived)) {
+      if (off) bad('Questo gruppo è spento: riaccendilo prima di metterci una categoria');
+    } else if (!off && b.archived == null) {
+      // Una sottocategoria spenta spostata sotto un gruppo acceso si riaccende: l'interruttore sta solo sui
+      // gruppi, quindi restava spenta sotto una madre accesa e non c'era più modo di riaccenderla
+      // da sola (audit del 12 dic 2026, quarto giro).
+      wake = true;
+    }
   }
   // Solo i campi mandati: rinominare in una finestra e spostare nell'altra tiene entrambe le scelte (caso 266).
   const sets: string[] = [];
   const vals: unknown[] = [];
+  if (wake) sets.push('archived = 0');
   if (name !== undefined) { sets.push('name = ?'); vals.push(name); }
   if (parent !== undefined) { sets.push('parent_id = ?'); vals.push(parent); }
   if (nature !== undefined) { sets.push('nature = ?'); vals.push(nature); }
   if (color !== undefined) { sets.push('color = ?'); vals.push(color); }
   if (icon !== undefined) { sets.push('icon = ?'); vals.push(icon); }
-  if (b.archived != null) { sets.push('archived = ?'); vals.push(b.archived ? 1 : 0); }
+  if (b.archived != null) {
+    // Riaccendere una figlia lasciando la madre spenta la rendeva orfana nei menu, come in /enabled (quinto giro).
+    // `parent` è `null` anche quando si sposta a «Gruppo a sé»: lì non c'è madre da controllare.
+    if (!b.archived) await checkActiveParent(c.env.DB, uid(c), parent !== undefined ? parent : (cat.parent_id as string | null));
+    sets.push('archived = ?');
+    vals.push(b.archived ? 1 : 0);
+  }
   if (sets.length) await c.env.DB.prepare(`UPDATE categories SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`).bind(...vals, c.req.param('id'), uid(c)).run();
   return c.json({ ok: true });
 });
@@ -374,6 +411,11 @@ catalogApi.post('/categories/:id/enabled', async (c) => {
   const b = await body<{ enabled?: boolean }>(c);
   const id = c.req.param('id');
   await checkOwned(c.env.DB, 'categories', id, uid(c));
+  // Accendere una figlia lasciando la madre spenta la rendeva orfana nei menu raggruppati (audit del 12 dic, quarto giro).
+  if (b.enabled) {
+    const row = await c.env.DB.prepare('SELECT parent_id FROM categories WHERE id = ? AND user_id = ?').bind(id, uid(c)).first<{ parent_id: string | null }>();
+    await checkActiveParent(c.env.DB, uid(c), row?.parent_id);
+  }
   const off = b.enabled ? 0 : 1;
   await c.env.DB.batch([
     c.env.DB.prepare('UPDATE categories SET archived = ? WHERE id = ? AND user_id = ?').bind(off, id, uid(c)),
@@ -401,13 +443,15 @@ catalogApi.delete('/categories/:id', async (c) => {
     const kinds = await db.prepare('SELECT id, kind FROM categories WHERE id IN (?, ?) AND user_id = ?').bind(id, into, u).all<{ id: string; kind: string }>();
     if (new Set(kinds.results.map((k) => k.kind)).size > 1) bad('Scegli una categoria dello stesso tipo (spese o entrate)');
   }
-  const marks = gone.map(() => '?').join(', ');
+  // Le righe da spostare si cercano con una sottoquery, non con l'elenco degli id: D1 accetta al massimo 100 valori per
+  // istruzione e un gruppo con 97 sottocategorie non si poteva più eliminare (audit del 12 dic 2026, secondo giro).
+  const inGone = '(category_id = ? OR category_id IN (SELECT id FROM categories WHERE user_id = ? AND parent_id = ?))';
   const rules = (await db.prepare('SELECT id, definition FROM rules WHERE user_id = ?').bind(u).all<{ id: string; definition: string }>()).results;
   // I movimenti spostati prendono la natura della categoria nuova, come «Applica al passato» e le rate (audit dell'8 dic sera, B4).
   const intoNature = await defaultNature(db, u, into);
   const stmts: D1PreparedStatement[] = [
-    db.prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(?, nature), updated_at = ? WHERE user_id = ? AND category_id IN (${marks})`)
-      .bind(into, intoNature, nowIso(), u, ...gone),
+    db.prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(?, nature), updated_at = ? WHERE user_id = ? AND ${inGone}`)
+      .bind(into, intoNature, nowIso(), u, id, u, id),
   ];
   const goneSet = new Set(gone);
   // Un elenco di categorie (scelte di «Chiedimi») dopo l'eliminazione: quelle tolte diventano la destinazione, senza doppioni.
@@ -443,15 +487,15 @@ catalogApi.delete('/categories/:id', async (c) => {
   // Ogni altro riferimento segue la categoria sostitutiva (o resta senza categoria): preferiti, ricorrenti, budget e
   // scelte delle spese da rivedere non puntano più a un id cancellato (caso 123).
   const now = nowIso();
-  stmts.push(db.prepare(`UPDATE favorites SET category_id = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, u, ...gone));
-  stmts.push(db.prepare(`UPDATE recurring SET category_id = ?, updated_at = ? WHERE user_id = ? AND category_id IN (${marks})`).bind(into, now, u, ...gone));
+  stmts.push(db.prepare(`UPDATE favorites SET category_id = ? WHERE user_id = ? AND ${inGone}`).bind(into, u, id, u, id));
+  stmts.push(db.prepare(`UPDATE recurring SET category_id = ?, updated_at = ? WHERE user_id = ? AND ${inGone}`).bind(into, now, u, id, u, id));
   // Gli stanziamenti delle categorie eliminate si sommano a quello della destinazione: nessuno si perde (caso 254:
   // gruppo €150, figlia €250 e destinazione €100 diventavano €100 invece di €500). Solo dello stesso periodo (U05: 1.200 €
   // l'anno diventavano 1.200 € al mese): la destinazione senza budget prende il periodo di quelli tolti (il mese, se ce ne
   // sono dei due tipi); con un budget di un altro periodo tiene il suo e quello della categoria tolta si lascia cadere.
   if (into) {
-    const moved = (await db.prepare(`SELECT COALESCE(period, 'month') AS p, SUM(amount) AS s FROM budgets WHERE user_id = ? AND category_id IN (${marks}) GROUP BY p`)
-      .bind(u, ...gone).all<{ p: string; s: number }>()).results;
+    const moved = (await db.prepare(`SELECT COALESCE(period, 'month') AS p, SUM(amount) AS s FROM budgets WHERE user_id = ? AND ${inGone} GROUP BY p`)
+      .bind(u, id, u, id).all<{ p: string; s: number }>()).results;
     const target = await db.prepare('SELECT COALESCE(period, \'month\') AS p FROM budgets WHERE user_id = ? AND category_id = ?').bind(u, into).first<{ p: string }>();
     const p = target?.p ?? (moved.some((m) => m.p === 'month') ? 'month' : moved[0]?.p);
     const add = moved.find((m) => m.p === p);
@@ -459,7 +503,7 @@ catalogApi.delete('/categories/:id', async (c) => {
         ON CONFLICT (user_id, category_id) DO UPDATE SET amount = budgets.amount + excluded.amount, updated_at = excluded.updated_at
         WHERE COALESCE(budgets.period, 'month') = COALESCE(excluded.period, 'month')`).bind(u, into, add.s, p === 'year' ? 'year' : null, now));
   }
-  stmts.push(db.prepare(`DELETE FROM budgets WHERE user_id = ? AND category_id IN (${marks})`).bind(u, ...gone));
+  stmts.push(db.prepare(`DELETE FROM budgets WHERE user_id = ? AND ${inGone}`).bind(u, id, u, id));
   const choices = (await db.prepare(`SELECT id, review_choices, review_reason, duplicate_of, category_id FROM transactions WHERE user_id = ? AND review_choices IS NOT NULL AND deleted_at IS NULL`)
     .bind(u).all<{ id: string; review_choices: string; review_reason: string | null; duplicate_of: string | null; category_id: string | null }>()).results;
   for (const t of choices) {
@@ -496,18 +540,19 @@ catalogApi.post('/favorites', async (c) => {
   const merchant = optText(b.merchant, 120, 'Negozio') ?? null;
   const note = optText(b.note, 500, 'Nota') ?? null;
   const name = text(b.name ?? merchant, 60, 'Dai un nome al preferito');
-  const amount = b.amount != null && Number.isFinite(Number(b.amount)) && Number(b.amount) > 0 ? Number(b.amount) : null;
+  // Stesso tetto dei movimenti: un preferito da 1e300 avrebbe fatto fallire ogni spesa creata da lì (12 dic, quinto giro).
+  const n = Number(b.amount);
+  const amount = b.amount != null && Number.isFinite(n) && n > 0 && n <= MAX_AMOUNT ? n : null;
   const categoryId = optText(b.category_id, 120, 'Categoria') ?? null;
   const accountId = optText(b.account_id, 120, 'Conto') ?? null;
   await checkOwned(c.env.DB, 'categories', categoryId, uid(c));
   await checkOwned(c.env.DB, 'accounts', accountId, uid(c));
-  const id = newId('fav');
-  await c.env.DB
-    .prepare(`INSERT INTO favorites (id, user_id, name, type, amount, currency, merchant, category_id, account_id, note, position, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM favorites WHERE user_id = ?), ?)`)
-    .bind(id, uid(c), name, b.type === 'income' ? 'income' : 'expense', amount, currency, merchant, categoryId, accountId, note, uid(c), nowIso())
-    .run();
-  return c.json({ id }, 201);
+  // Un doppio tocco sulla stella dava due preferiti uguali, come prima per conti, regole e viaggi (caso 127).
+  const pos = (await c.env.DB.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM favorites WHERE user_id = ?').bind(uid(c)).first<{ p: number }>())?.p ?? 1;
+  const made = await createOnce(c.env.DB, 'favorites', newId('fav'), uid(c),
+    { name, type: b.type === 'income' ? 'income' : 'expense', amount, currency, merchant, category_id: categoryId, account_id: accountId },
+    { note, position: pos });
+  return c.json(made.repeated ? { id: made.id, repeated: true } : { id: made.id }, made.repeated ? 200 : 201);
 });
 
 catalogApi.delete('/favorites/:id', async (c) => {

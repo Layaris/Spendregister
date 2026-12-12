@@ -1,10 +1,10 @@
 import { Hono } from 'hono';
 import { foldSearch, foldSql } from '../shared/text';
-import { isCurrencyCode, parseTypedAmount, roundMilli, toMilli } from '../shared/money';
-import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, SOLVED_BY_CATEGORY } from '../shared/review';
+import { isCurrencyCode, MAX_OFFSET, parseTypedAmount, roundMilli, toMilli } from '../shared/money';
+import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY } from '../shared/review';
 
 // I motivi di revisione stanno in shared/review.ts (li usa anche l'app): da qui li prendono gli altri file del Worker.
-export { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, SOLVED_BY_CATEGORY };
+export { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY };
 import { cleanMerchantName } from '../shared/notification';
 import { canonicalMerchant } from './merchants';
 import { budgetPush } from './push';
@@ -433,7 +433,9 @@ transactionsApi.get('/', async (c) => {
   }
   // Mai negativi: per SQLite «LIMIT -1» vuol dire tutte le righe (tutto lo storico letto in una richiesta).
   const limit = intBetween(q.limit, 100, 1, 500);
-  const offset = Math.max(Math.floor(Number(q.offset)) || 0, 0);
+  // Come `limit`: «1e999» e un intero enorme diventano Infinity o 1e22, passano il «|| 0» e D1 rifiuta l'OFFSET con un
+  // 500, che l'app crede un guasto del server e rimanda uguale all'infinito (audit del 12 dic 2026, secondo giro).
+  const offset = intBetween(q.offset, 0, 0, MAX_OFFSET);
   const sql = where.join(' AND ');
   // Con una data d'inizio si legge solo quel periodo (senza, l'ordine per data porterebbe a scorrere dal più recente in giù).
   const by = q.from ? ' INDEXED BY tx_user_occurred' : '';
@@ -474,9 +476,10 @@ transactionsApi.get('/:id', async (c) => {
   const capture = row.capture_id
     ? await c.env.DB.prepare('SELECT id, app, title, text, received_at, posted_at, detail, device_id FROM captures WHERE id = ? AND user_id = ?').bind(row.capture_id, uid(c)).first()
     : null;
-  const ruleNames = tx.rule_ids.length
-    ? (await c.env.DB.prepare(`SELECT id, name FROM rules WHERE user_id = ? AND id IN (${placeholders(tx.rule_ids)})`).bind(uid(c), ...tx.rule_ids).all()).results
-    : [];
+  // A gruppi di 90: D1 accetta al massimo 100 valori per istruzione, e un movimento che ha incontrato tante regole
+  // (o un backup scritto a mano) faceva fallire il dettaglio con un 500 (audit del 12 dic 2026, terzo giro).
+  const ruleNames = (await Promise.all(groupsOf(tx.rule_ids).map(async (part) =>
+    (await c.env.DB.prepare(`SELECT id, name FROM rules WHERE user_id = ? AND id IN (${placeholders(part)})`).bind(uid(c), ...part).all()).results))).flat();
   const fx = row.card ? await c.env.DB.prepare('SELECT card, currency, markup_bp, sample_tx_id, sample_charged, updated_at FROM card_settings WHERE user_id = ? AND card = ?').bind(uid(c), row.card).first<CardFx>() : null;
   // Parti di una spesa divisa: le altre righe dello stesso gruppo.
   const split = row.split_group
@@ -1090,8 +1093,11 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   // Parti in giorni diversi: riunirle sposterebbe una spesa in un altro mese (caso 171).
   if (new Set(parts.map((p) => p.occurred_at.slice(0, 10))).size > 1) bad('Le parti hanno date diverse: riportale allo stesso giorno prima di riunirle');
   // Parti messe in viaggi diversi (o una sì e una no): riunirle cambierebbe la spesa del viaggio (caso 220).
-  const trips = (await db.prepare(`SELECT transaction_id, group_concat(trip_id || ':' || mode) AS t FROM (SELECT * FROM trip_items WHERE user_id = ? AND transaction_id IN (${placeholders(parts)}) ORDER BY trip_id) GROUP BY transaction_id`)
-    .bind(userId, ...parts.map((p) => p.id)).all<{ transaction_id: string; t: string }>()).results;
+  // Le parti si cercano con una sottoquery, non con l'elenco dei loro id: dividendo più volte una parte il gruppo cresce
+  // oltre i 100 valori che D1 accetta per istruzione e «Riunisci» rispondeva 500 (audit del 12 dic 2026, secondo giro).
+  const inGroup = 'SELECT id FROM transactions WHERE user_id = ? AND split_group = ? AND deleted_at IS NULL';
+  const trips = (await db.prepare(`SELECT transaction_id, group_concat(trip_id || ':' || mode) AS t FROM (SELECT * FROM trip_items WHERE user_id = ? AND transaction_id IN (${inGroup}) ORDER BY trip_id) GROUP BY transaction_id`)
+    .bind(userId, userId, row.split_group).all<{ transaction_id: string; t: string }>()).results;
   const tripOf = new Map(trips.map((r) => [r.transaction_id, r.t]));
   if (new Set(parts.map((p) => tripOf.get(p.id) ?? '')).size > 1) bad('Le parti sono in viaggi diversi: mettile nello stesso viaggio (o toglile) prima di riunirle');
   // Note o etichette diverse fra le parti: riunendo si perderebbero quelle delle altre (caso 249: «Rimborsabile» su €40).
@@ -1113,7 +1119,11 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   const now = nowIso();
   // Una parte cambiata nel frattempo da un altro dispositivo: la riunione si annulla intera (caso 177: 110 diventava 100).
   const abort = abortUnlessChanged(db);
+  // L'addebito della carta scritto su una parte valeva per quella parte: sulla spesa riunita (o su una parte tolta) non è
+  // più un campione valido, come quando si cambia l'importo (caso 347). Il ricarico stimato resta.
   const stmts = [
+    // Prima delle modifiche: dopo, nessuna riga ha più questo `split_group` e la sottoquery non troverebbe niente.
+    db.prepare(`UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id IN (${inGroup})`).bind(userId, userId, row.split_group),
     db.prepare(`UPDATE transactions SET amount = ?, amount_eur = ?, fx_rate = ?, split_group = NULL, updated_at = ?,
         status = CASE WHEN ? THEN 'review' ELSE status END, review_reason = CASE WHEN ? THEN '${FX_MISSING}' ELSE review_reason END
         WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND amount = ? AND updated_at = ?`)
@@ -1124,9 +1134,6 @@ transactionsApi.post('/:id/unsplit', async (c) => {
         .bind(now, now, p.id, userId, p.amount, p.updated_at),
       abort,
     ]),
-    // L'addebito della carta scritto su una parte valeva per quella parte: sulla spesa riunita (o su una parte tolta) non è
-    // più un campione valido, come quando si cambia l'importo (caso 347). Il ricarico stimato resta.
-    db.prepare(`UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id IN (${placeholders(parts)})`).bind(userId, ...parts.map((p) => p.id)),
   ];
   try {
     await db.batch(stmts);

@@ -1,4 +1,5 @@
 import { isQrMerchant } from './notification';
+import { stripMarks } from './text';
 // Negozi con nomi diversi: la stessa catena arriva come "STARBUCKS SEMINYAK", "Starbucks Coffee", "PT Starbucks".
 // merchantKey toglie quello che cambia (maiuscole, accenti, numeri del punto vendita, sigle societarie);
 // suggestMerges propone i gruppi da unire, che l'utente conferma uno per uno.
@@ -23,9 +24,9 @@ export function merchantKey(name: string | null | undefined): string {
 }
 
 function computeKey(name: string): string {
-  const words = name
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
+  // `stripMarks` e non una lista di caratteri scritta a mano: quella copriva solo il primo blocco di segni combinanti
+  // e lasciava il segno al thai e agli alfabeti fuori blocco, che diventavano due negozi diversi (audit del 12 dic 2026).
+  const words = stripMarks(name)
     .toLowerCase()
     // Lettere di ogni alfabeto (caso 71: "广州地铁月票" prima diventava vuoto).
     .replace(/[^\p{L}\p{N}]+/gu, ' ')

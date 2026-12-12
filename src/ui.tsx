@@ -63,6 +63,19 @@ export function TxRow({ t, inMovements = false, sub = false }: { t: Tx; inMoveme
   );
 }
 
+/**
+ * La spiegazione della pagina, chiusa di base: quattro pagine si aprivano su un paragrafo grigio invece che
+ * sui dati (audit grafico del 12 dic 2026). Resta aperta quando non c'è ancora niente da mostrare.
+ */
+export function HowItWorks({ open = false, children }: { open?: boolean; children: ReactNode }) {
+  return (
+    <details className="howto" open={open}>
+      <summary>Come funziona</summary>
+      <p className="lead">{children}</p>
+    </details>
+  );
+}
+
 export function TopBar({ title, right, backTo = '/', heading = false }: { title?: string; right?: ReactNode; backTo?: string; heading?: boolean }) {
   return (
     <div className={heading ? 'finance-heading' : 'row between'}>

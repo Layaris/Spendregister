@@ -1,4 +1,5 @@
 // Importi e valute. Tutti gli importi salvati sono interi in millesimi (x1000).
+import { fxMissing } from './review';
 
 // Senza decimali per ISO 4217, più quelle che nella pratica non li usano mai (rupia, kip, kyat, riel).
 const ZERO_DECIMALS = new Set(['IDR', 'VND', 'JPY', 'KRW', 'CLP', 'ISK', 'PYG', 'UGX', 'XAF', 'XOF', 'XPF', 'LAK', 'MMK', 'KHR',
@@ -135,6 +136,17 @@ export function parseAmount(input: string, currency?: string): ParsedAmount | nu
 
 /** Importo massimo di un movimento, come il saldo dei conti: oltre, i millesimi non stanno più in un intero di SQLite. */
 export const MAX_AMOUNT = 1e13;
+/** Lo stesso tetto in millesimi, per chi salva già moltiplicato (abbonamenti, backup). */
+export const MAX_MILLI = MAX_AMOUNT * 1000;
+
+/**
+ * Numero intero di una richiesta, fra un minimo e un massimo (`limit`, `offset`, `months`). Sta qui e non in
+ * `worker/lib.ts` perché `shared/` non può importare dal Worker: la copia sul telefono se la riscriveva a mano e
+ * nessuno si accorgeva se i due limiti divergevano (audit del 12 dic 2026).
+ */
+/** Pagina più lontana che si può chiedere in una lista: oltre non c'è niente da mostrare. */
+export const MAX_OFFSET = 1_000_000;
+export const intBetween = (v: unknown, fallback: number, min: number, max: number): number => Math.min(Math.max(Math.floor(Number(v)) || fallback, min), max);
 
 export const toMilli = (value: number): number => Math.round(value * 1000);
 export const fromMilli = (milli: number): number => milli / 1000;
@@ -182,7 +194,8 @@ export function formatMoney(milli: number, currency: string, opts: { sign?: bool
 export interface MovementAmount { currency: string; amount: number; amount_eur: number; fx_rate?: number | null }
 
 export function missingExchangeRate(t: MovementAmount): boolean {
-  return t.currency !== 'EUR' && t.amount !== 0 && t.amount_eur === 0 && t.fx_rate == null;
+  // Una definizione sola (shared/review.ts): erano due, e questa dava «con cambio» a una riga senza il campo.
+  return fxMissing(t);
 }
 
 export function formatMovementAmount(t: MovementAmount, display: string, perEur: number): string {

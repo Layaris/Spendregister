@@ -132,7 +132,7 @@ describe('verifica 1 dic (4) · modifiche contemporanee', () => {
   });
 });
 
-describe('verifica 1 dic (4) · regole', () => {
+describe('verifica 1 dic (4) · regole applicate allo storico', () => {
   const rule = (c: Client, name: string, merchant: string, actions: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
     c.post('/api/rules', { name, definition: { conditions: [{ field: 'merchant', op: 'equals', value: merchant }], actions, ...extra } });
   const apply = async (c: Client, id: string, version?: string) => {

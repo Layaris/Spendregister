@@ -50,6 +50,35 @@ export async function checkInstant(browser, base, storageState) {
     assert.equal(await page.getByText('Subito 31').count(), 0);
     await page.unroute(`**/api/transactions/${id}`, slow);
 
+    // Eliminando una spesa in fondo all'elenco si torna al punto dello scorrimento, non in cima (9 dic 2026).
+    const many = [];
+    for (let i = 0; i < 40; i++) many.push((await post('/api/transactions', { amount: 10 + i, currency: 'EUR', merchant: `Scorri ${i}`, occurred_at: `2026-10-${String(1 + (i % 28)).padStart(2, '0')} 12:00:00` })).id);
+    await page.goto(`${base}/#/movimenti`);
+    await page.reload(); // la copia sul telefono scarica le spese appena create
+    const far = page.getByText('Scorri 3', { exact: true });
+    await far.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    const before = await page.evaluate(() => window.scrollY);
+    assert.ok(before > 1000, `elenco scorso in basso (${before})`);
+    await far.click();
+    await page.getByRole('button', { name: 'Elimina movimento' }).click();
+    await page.getByRole('button', { name: 'Elimina davvero' }).click();
+    await page.waitForURL('**/#/movimenti');
+    await page.getByText('Scorri 4', { exact: true }).waitFor();
+    await page.waitForFunction((y) => Math.abs(window.scrollY - y) < 120, before, { timeout: 2500 }).catch(() => {});
+    const after = await page.evaluate(() => window.scrollY);
+    assert.ok(Math.abs(after - before) < 120, `dopo l'eliminazione l'elenco resta dov'era (${before} → ${after})`);
+    assert.equal(await page.getByText('Scorri 3', { exact: true }).count(), 0);
+    // Una schermata nuova parte sempre dall'alto.
+    await page.getByText('Scorri 4', { exact: true }).click();
+    await page.getByRole('button', { name: 'Elimina movimento' }).waitFor();
+    assert.equal(await page.evaluate(() => window.scrollY), 0, 'il dettaglio si apre dall\'alto');
+    await page.goBack();
+    await page.getByText('Scorri 4', { exact: true }).waitFor();
+    await page.waitForTimeout(300);
+    assert.ok(Math.abs((await page.evaluate(() => window.scrollY)) - before) < 200, 'anche tornando indietro senza eliminare');
+    for (const x of many) await context.request.delete(`/api/transactions/${x}`);
+
     // Spesa nuova da Aggiungi col server fermo 2,5 secondi: il dettaglio compare prima della risposta (riga provvisoria),
     // poi passa al movimento vero, che in elenco c'è una volta sola.
     const pad = (k) => page.locator('.pad').getByRole('button', { name: k, exact: true }).click();

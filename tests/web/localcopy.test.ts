@@ -260,4 +260,27 @@ describe('copia sul telefono salvata in IndexedDB (audit del 10 dic: P03)', () =
     await saved(() => expect(idb.puts).toContain('v1'));
     expect(idb.entries()).toEqual([]);
   });
+
+  // Audit del 12 dic 2026: entrando con un altro account, le spese rimaste in coda del primo finivano nella copia di
+  // questo e si vedevano in Movimenti, nel saldo, in Statistiche e nel Budget.
+  it('le spese in coda di un altro account non entrano nella copia di questo', async () => {
+    const mem = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => { mem.set(k, v); },
+      removeItem: (k: string) => { mem.delete(k); },
+    });
+    vi.resetModules();
+    await import('../../src/api');
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    ob.enqueue({ client_id: 'c-altro', json: { type: 'expense', amount: 500, currency: 'EUR' }, at: '2026-12-12T08:00:00Z' });
+    ob.setOutboxOwner('usr_b');
+    const lc = await import('../../src/localcopy');
+    await lc.startLocal();
+    await lc.sync();
+    const items = (lc.localGet('/transactions?limit=200') as { items: Array<{ id: string }> }).items;
+    expect(ob.pending()).toHaveLength(1);
+    expect(items.map((t) => t.id)).not.toContain('attesa-c-altro');
+  });
 });

@@ -360,11 +360,20 @@ export function computeIncome(args: { from: string; to: string; today: string; p
       const spent = -r.total;
       const g = cat && kindOf.has(cat) ? groupOf(plan, parentOf, cat) : null;
       if (g === 'save' || g === 'inv') {
-        // Spesa nella categoria del risparmio da un conto di destinazione: è un'operazione dentro il broker, non conta.
-        if (acc) continue;
+        // Spesa nella categoria di una quota pagata dal conto di quella stessa quota: è un'operazione dentro il broker,
+        // i soldi erano già lì e non conta.
+        if (acc === g) continue;
         const l = lines.get(g)!;
         l.count += r.count; l.missing += r.missing; l.review += r.review;
         addCat(g, cat, spent, r.count);
+        // Pagata dal conto dell'altra quota (un ETF comprato coi soldi del deposito): esce da quella ed entra in questa,
+        // come il giroconto fra i due conti. Prima il conto scelto faceva saltare tutto e la spesa spariva da tutte e due
+        // le quote (audit dell'11 dic 2026).
+        if (acc) {
+          const o = lines.get(acc)!;
+          raw[acc].spent_from += spent;
+          o.count += r.count; o.missing += r.missing; o.review += r.review;
+        }
         // Anche qui una voce senza cambio o da rivedere rende provvisori i numeri della pagina (audit del 10 dic: D10).
         missing += r.missing; review += r.review;
         continue;

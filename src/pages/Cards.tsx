@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { api } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
-import { ErrorBox, Loading, RowIcon, TopBar, type CardInfo } from '../ui';
+import { HowItWorks, ErrorBox, Loading, RowIcon, TopBar, type CardInfo } from '../ui';
 import { eur, formatPercent, localDay, countOf } from '../util';
 
 export function Cards() {
@@ -32,8 +32,8 @@ export function Cards() {
   const total = data?.items.reduce((a, c) => a + c.month_spent, 0) ?? 0;
   return (
     <div className="stack" style={{ gap: 12 }}>
-      <TopBar title="Carte e banche" backTo="/altro" />
-      <p className="lead">Ogni spesa può dire con quale carta l’hai pagata. Le carte dividono il totale delle spese, non si sommano: 1 € di caffè pagato con Revolut è 1 € in tutto, di cui 1 € da Revolut.</p>
+      <TopBar heading title="Carte e banche" backTo="/altro" />
+      <HowItWorks>Ogni spesa può dire con quale carta l’hai pagata. Le carte dividono il totale delle spese, non si sommano: 1 € di caffè pagato con Revolut è 1 € in tutto, di cui 1 € da Revolut.</HowItWorks>
       <ErrorBox error={error ?? err} />
       {!data ? <Loading /> : !data.items.length ? (
         <div className="card">

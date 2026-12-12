@@ -93,8 +93,20 @@ const SKIP_WORDS = /\b(declined|rejected|rifiutat[aeio]?|respint[aeio]|non riusc
 const NOT_YET = /\b(cancell?ed|annullat[aeio]|not (?:been )?charged|non (?:è stat[ao] )?addebitat[aeio]|requires? your approval|awaiting (?:your )?approval|no money (?:has been|was) taken|(?:is|are|still) pending|in attesa di (?:approvazione|conferma|autorizzazione)|dibatalkan|menunggu (?:persetujuan|konfirmasi))\b/i;
 // Codici di verifica: un messaggio a sé. Il promemoria in fondo a una ricevuta («Non condividere mai il tuo OTP») non
 // toglie l'acquisto (caso 299): vale solo se il testo non dice anche che il pagamento è fatto.
+// Blocco temporaneo sulla carta (albergo, noleggio, benzinaio) e avvisi «Pending:» in testa: i soldi non sono ancora
+// usciti e l'addebito vero arriva dopo con la sua notifica, quindi contarli qui è contarli due volte (audit dell'11 dic 2026).
+// «Pre-authorized payment … processed» è invece un addebito vero: il blocco è il sostantivo («pre-authorisation») o
+// l'aggettivo seguito da «hold» (secondo giro dell'11 dic 2026).
+const HOLD = /\b(pre-?autho?ri[sz]ation|pre-?autorizzazione|preautorizzazione|autho?ri[sz](?:ation|ed) hold|hold (?:of|placed|for)|blocco temporaneo|importo bloccato)\b|(?:^|\n)\s*pending\b/i;
 const SECURITY_CODE = /\b(otp|codice di verifica|verification code|kode verifikasi|kode otp)\b/i;
 const PAID = /\b(hai pagato|you paid|paid|pagato|spent|charged|addebitat[aoie]|berhasil|sukses|completed|riuscit[aoie]|eseguit[aoie]|effettuat[aoie])\b/i;
+/**
+ * Frase che parla del pagamento, non del contorno. Serve a scegliere l'importo giusto quando il testo ne ha più d'uno:
+ * un saldo, un limite, un tasso di cambio, una promozione o un minimo di spesa stanno quasi sempre in un'altra frase
+ * (audit del 12 dic 2026: «Promo hingga Rp 30.000! Pembayaran Rp 45.000 di GOFOOD berhasil» registrava 30.000).
+ * Più larga di PAID: «Card payment of €18.40» non contiene «paid».
+ */
+const PAYMENT_SENTENCE = /\b(paid|pagat[oa]|pagament[oi]|payment|pembayaran|bayar|dibayar|transaksi|transaction|acquisto|purchase|addebit(?:o|i|at[aoie])|charged|spent|spes[oa]|berhasil|sukses|completed|riuscit[aoie]|eseguit[aoie]|effettuat[aoie]|prelievo|penarikan|withdraw(?:al|n)?)\b/i;
 // Rifiuti e addebiti non fatti in altre lingue e in cinese (caso 217); le parole accentate non hanno confini \b.
 const SKIP_INTL = /(?:^|[^\p{L}])(refus[ée]e?s?|rejet[ée]e?s?|[ée]chou[ée]e?|rechazad[ao]s?|denegad[ao]s?|fallid[ao]s?|abgelehnt|fehlgeschlagen|recusad[ao]s?|aucun d[ée]bit|ning[uú]n cargo)(?![\p{L}])/iu;
 const SKIP_CJK = /(支付失败|交易失败|扣款失败|付款失败|未扣款|已拒绝|被拒绝|交易关闭)/;
@@ -118,7 +130,7 @@ export const isPriceAlert = (text: string) => (PRICE_ALERT.test(text) || PRICE_A
 const DUE_REMINDER = /\b(jatuh tempo|payment due|due (?:on|date|by|in)|in scadenza|scade (?:il|tra|oggi|domani))\b/i;
 const PROMO = /\b(promo|diskon|discount|sconto|voucher|kupon|coupon)\b[^\n]*\b(hingga|up to|fino a)\b/i;
 const isReminderOrPromo = (text: string) => !PAID.test(text) && (DUE_REMINDER.test(text) || (PROMO.test(text) && !PAYMENT_WORDS.test(text)));
-export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text) || PASSWORD_ONLY(text)
+export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text) || HOLD.test(text) || PASSWORD_ONLY(text)
   || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text)) || isPriceAlert(text) || isReminderOrPromo(text);
 // «kepada» (a) e «a.n.»/«atas nama» (intestato a) in indonesiano. Il nome finisce prima del mezzo di pagamento («pakai
 // GoPay», «menggunakan Kartu Debit», «sul conto *9012»), di «for», «in data», «was/is», «Ref», di un'ora o una data
@@ -138,7 +150,7 @@ const AMOUNT_NAME = new RegExp(`^(?:(?:${CURRENCY_ALT})\\s?(?:${NUMBER})|(?:${NU
 // Un nome con dentro un importo non è il negozio («You made a purchase of $20.00 at Target» dava «purchase of $20»).
 const AMOUNT_INSIDE = new RegExp(`(?:^|[^A-Za-z])(?:${CURRENCY_ALT})\\s?\\d|\\d\\s?(?:${CURRENCY_ALT})(?![A-Za-z])`);
 // «complete» e «done» solo dopo il verbo («Mario Rossi is complete»): da soli possono essere il nome («Well Done»).
-const STATUS_TAIL = /(?:\s+(?:(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|approved|credited|eseguit[oa]|riuscit[oa]|completat[oa]|effettuat[oa])|(?:was|is|has been)\s+(?:complete|done)))+$/i;
+const STATUS_TAIL = /(?:\s+(?:(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|processed|approved|credited|eseguit[oa]|riuscit[oa]|completat[oa]|effettuat[oa])|(?:was|is|has been)\s+(?:complete|done)))+$/i;
 
 // Nemmeno il numero del conto («ke rekening 1234567890 a.n. KADEK»: il nome è dopo «a.n.») né l'inizio di una frase
 // inglese con l'articolo («A transaction of SGD 5.60 … at 7-ELEVEN»).
@@ -303,10 +315,34 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   const isBalance = (i: number) => /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|limit|limite|余额|余額|可用额度|剩余额度)(?:\s+(?:anda|kamu|is|now|akhir|tersedia|sekarang|attuale|residuo|ora|low|rendah|menipis|basso))*\s*[:：]?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
   // La commissione scritta prima del pagamento («Biaya admin Rp 6.500 untuk transfer Rp 500.000») non è l'importo (U12):
   // vale solo se c'è un altro importo, come il cashback.
-  const notAmount = (i: number) => isBalance(i) || /\b(cashback|biaya(?: admin)?|admin(?: fee)?|fee|commission[ei]?)\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
+  // «Minimal transaksi Rp 100.000 untuk promo»: è la soglia di una promozione, non la spesa, e la sua frase contiene
+  // comunque una parola di pagamento (audit del 12 dic 2026).
+  // Vale anche per un tetto («cashback hingga Rp 25.000», «up to $20»): un importo introdotto da un minimo o da un
+  // massimo è il confine di una promozione, non quello che hai pagato. Non dipende dal sostantivo che lo precede, che
+  // può essere «promo», «cashback», «voucher» o nessuno (audit del 12 dic 2026, secondo giro: con «untuk transaksi
+  // berikutnya» nella stessa frase anche il filtro della frase di pagamento restava cieco).
+  const threshold = (i: number) => /\b(minimal|minimum|minimo|minima|spesa minima|min\.|hingga|sampai dengan|up to|fino a)\b[^\d\n]{0,30}$/i.test(before(i));
+  const notAmount = (i: number) => isBalance(i) || threshold(i) || /\b(cashback|biaya(?: admin)?|admin(?: fee)?|fee|commission[ei]?)\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
+  // Fra più importi vale quello della frase che dice che il pagamento è avvenuto: saldi, limiti, tassi di cambio,
+  // promozioni, voucher e minimi di spesa stanno in un'altra frase. Allungare le liste di parole cura il singolo caso,
+  // non la causa (audit del 12 dic 2026). Si filtra solo se almeno un importo è in una frase di pagamento e almeno uno
+  // no: altrimenti non c'è niente da scegliere e vale la regola di prima.
+  if (candidates.length > 1) {
+    const ends = [...text.matchAll(/[.!?](?=\s|$)|\n/g)].map((m) => m.index ?? 0);
+    const inPayment = (c: (typeof candidates)[number]) => {
+      const from = Math.max(-1, ...ends.filter((i) => i < c.start)) + 1;
+      const to = Math.min(text.length, ...ends.filter((i) => i >= c.start));
+      return PAYMENT_SENTENCE.test(text.slice(from, to));
+    };
+    const paying = candidates.filter(inPayment);
+    if (paying.length && paying.length < candidates.length) candidates.splice(0, candidates.length, ...paying);
+  }
   let best: { cur: string; parsed: { value: number; ambiguous: boolean }; index: number; start: number; end: number } | null = null;
   // Prezzo, sconto e totale: vale l'importo addebitato, in qualunque ordine (caso 242: −€120 invece di −€100).
-  const TOTAL = /(totale|total|addebitat[oa]?|charged|importo pagato|amount paid|you paid|hai pagato|dibayar|消费金额|支付金额|付款金额|交易金额|实付金额|实付)[^\d\n]{0,30}$/i;
+  // L'importo dopo un «=» è il totale solo se prima c'è una moltiplicazione: «2 x Rp 25.000 = Rp 50.000» vale 50.000.
+  // Il solo «=» non basta: «Saldo = Rp 1.250.000» e «Kurs: 1 USD = IDR 16.100» ne hanno uno e non sono l'importo
+  // della spesa (audit dell'11 dic 2026, secondo giro: 75.000 Rp diventavano 1.250.000).
+  const TOTAL = /(?:(?:totale|total|addebitat[oa]?|charged|importo pagato|amount paid|you paid|hai pagato|dibayar|消费金额|支付金额|付款金额|交易金额|实付金额|实付)|\d\s{0,3}[x×*]\s{0,3}[^\n=]{0,30}=)[^\d\n]{0,30}$/i;
   const totals = candidates.filter((c) => TOTAL.test(text.slice(Math.max(0, c.index - 45), c.index + (text.slice(c.index).match(/^[^\d]*/)?.[0].length ?? 0))) && !notAmount(c.index));
   if (totals.length && candidates.length > 1) candidates.splice(0, candidates.length, ...totals, ...candidates.filter((c) => !totals.includes(c)));
   // Una notifica che comincia con «Cashback <importo>» parla del cashback: l'acquisto citato dopo («dari pembayaran

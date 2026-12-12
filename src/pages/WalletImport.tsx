@@ -137,8 +137,7 @@ export function WalletImport() {
 
   return (
     <div className="stack" style={{ gap: 14 }}>
-      <TopBar backTo="/altro" />
-      <h1 className="page-title">Importa da Wallet</h1>
+      <TopBar heading title="Importa da Wallet" backTo="/altro" />
 
       {result ? (
         <section className="card">

@@ -707,6 +707,60 @@ describe('audit Fable medio del 9 dic 2026: carte, coda, abbonamenti, regole, no
   });
 });
 
+describe('audit del 12 dic 2026, secondo giro: un gruppo con tante sottocategorie si elimina', () => {
+  // D1 accetta al massimo 100 valori per istruzione. L'eliminazione legava l'elenco di gruppo e figlie in cinque
+  // istruzioni: oltre 96 sottocategorie la categoria non si poteva più togliere (500). Ora le righe da spostare si
+  // cercano con una sottoquery, quindi i valori legati sono sempre quattro.
+  it('97 sottocategorie', async () => {
+    const g = await guest();
+    const group = (await g.post('/categories', { name: 'Gruppo grande', kind: 'expense' })).json.id as string;
+    for (let i = 0; i < 97; i++) expect((await g.post('/categories', { name: `Figlia ${i}`, kind: 'expense', parent_id: group })).status).toBe(201);
+    const into = g.expense[0];
+    const kid = (await g.get('/bootstrap')).json.categories.find((x: any) => x.parent_id === group).id as string;
+    expect((await g.post('/transactions', { amount: 12, currency: 'EUR', merchant: 'Bar', category_id: kid })).status).toBe(201);
+    expect((await g.del(`/categories/${group}?into=${into}`)).status).toBe(200);
+    const after = (await g.get('/bootstrap')).json.categories.map((x: any) => x.id);
+    expect(after).not.toContain(group);
+    expect(after).not.toContain(kid);
+    expect((await g.get('/transactions?limit=5')).json.items[0].category_id).toBe(into);
+  });
+});
+
+describe('audit del 12 dic 2026, terzo giro: un movimento che ha incontrato tante regole si apre', () => {
+  // Stessa causa dei due casi del secondo giro: D1 accetta al massimo 100 valori per istruzione. Il dettaglio legava
+  // l'intero elenco di `rule_ids`, quindi un movimento passato per molte regole (o arrivato da un backup scritto a
+  // mano) rispondeva 500 e la schermata restava su «Caricamento…».
+  it('101 regole sul movimento', async () => {
+    const g = await guest();
+    const id = (await g.post('/transactions', { amount: 7, currency: 'EUR', merchant: 'Bar', category_id: g.expense[0] })).json.id as string;
+    const ids = Array.from({ length: 101 }, (_, i) => `rul_${i}`);
+    await g.db.prepare('UPDATE transactions SET rule_ids = ? WHERE id = ?').bind(JSON.stringify(ids), id).run();
+    const r = await g.get(`/transactions/${id}`);
+    expect(r.status).toBe(200);
+    expect(r.json.rules).toEqual([]);
+  });
+});
+
+describe('audit del 12 dic 2026, secondo giro: valori ostili nei numeri di pagina', () => {
+  // Un valore non valido è sempre 400 o un valore sano, mai 500: l'app tratta i 5xx come «server irraggiungibile»,
+  // mostra l'avviso in alto e rimanda la stessa richiesta. `limit` era già protetto, `offset` no: «1e999» diventava
+  // Infinity, passava il «|| 0» e D1 rifiutava l'OFFSET.
+  it.each([
+    ['notazione esponenziale', '1e999'],
+    ['intero enorme', '9999999999999999999999'],
+    ['oltre il massimo', '1e20'],
+    ['negativo', '-5'],
+    ['testo', 'abc'],
+    ['con la virgola', '1.5'],
+  ])('%s', async (_n, offset) => {
+    const g = await guest();
+    const r = await g.get(`/transactions?limit=5&offset=${encodeURIComponent(offset)}`);
+    expect(r.status).toBe(200);
+    expect(Number.isSafeInteger(r.json.offset)).toBe(true);
+    expect(r.json.offset).toBeGreaterThanOrEqual(0);
+  });
+});
+
 describe('svuotamento con spese ancora in viaggio (caso 314, audit del 10 dic: D27)', () => {
   const ids = (n: number) => Array.from({ length: n }, (_, i) => `coda-${String(i).padStart(5, '0')}`);
   // Il server ricorda tutte le spese scartate, anche dopo un altro svuotamento: il loro invio arrivato dopo non le rimette.
@@ -792,6 +846,94 @@ describe('correzione del saldo con una spesa partita senza risposta (audit del 1
     if (!arrived) expect((await g.post('/transactions', { amount: 17, currency: 'EUR', merchant: 'Bar D26', account_id: g.account, client_id: 'viaggio-d26' })).status).toBe(201);
     const acc = (await g.get('/bootstrap')).json.accounts.find((a: { id: string }) => a.id === g.account);
     expect(acc.balance).toBe(balance);
+  });
+});
+
+describe('categorie spente (audit del 12 dic 2026, quarto giro)', () => {
+  /** Il gruppo facoltativo «Famiglia e figli» nasce spento, con le sue sottocategorie. */
+  async function catalog(g: Guest) {
+    const items = (await g.get('/categories')).json.items as { id: string; name: string; kind: string; parent_id: string | null; archived: number }[];
+    const group = items.find((x) => x.name === 'Famiglia e figli')!;
+    return { items, group, child: items.find((x) => x.parent_id === group.id)!, open: items.find((x) => !x.parent_id && x.kind === 'expense' && !x.archived)! };
+  }
+
+  // L'interruttore sta solo sui gruppi: una figlia spenta sotto una madre accesa non si poteva più riaccendere.
+  it('una sottocategoria spenta spostata sotto un gruppo acceso si riaccende', async () => {
+    const g = await guest();
+    const { group, child, open } = await catalog(g);
+    expect(group.archived).toBe(1);
+    expect((await g.put(`/categories/${child.id}`, { parent_id: open.id })).status).toBe(200);
+    const after = (await catalog(g)).items.find((x) => x.id === child.id)!;
+    expect(after.parent_id).toBe(open.id);
+    expect(after.archived).toBe(0);
+  });
+
+  it('una sottocategoria non si accende lasciando la madre spenta', async () => {
+    const g = await guest();
+    const { child } = await catalog(g);
+    expect((await g.post(`/categories/${child.id}/enabled`, { enabled: true })).status).toBe(400);
+    expect((await catalog(g)).items.find((x) => x.id === child.id)!.archived).toBe(1);
+  });
+
+  it('creare una categoria con il nome di una spenta riaccende quella, con le figlie e la natura', async () => {
+    const g = await guest();
+    const { group, child } = await catalog(g);
+    const before = (await g.get('/categories')).json.items as { id: string; nature: string | null }[];
+    const nature = before.find((x) => x.id === group.id)!.nature;
+    const r = await g.post('/categories', { name: 'Famiglia e figli', kind: 'expense' });
+    expect(r.json.id).toBe(group.id);
+    const items = (await catalog(g)).items.filter((x) => x.name === 'Famiglia e figli');
+    expect(items.length).toBe(1);
+    expect(items[0].archived).toBe(0);
+    // Quinto giro: il gruppo tornava acceso con le sottocategorie ancora spente e senza più interruttore su di loro,
+    // e la natura si azzerava (l'app non la manda nel POST).
+    expect((await catalog(g)).items.find((x) => x.id === child.id)!.archived).toBe(0);
+    expect(((await g.get('/categories')).json.items as { id: string; nature: string | null }[]).find((x) => x.id === group.id)!.nature).toBe(nature);
+  });
+
+  // Quinto giro: la spenta vinceva sull'accesa, quindi restavano due categorie accese con lo stesso nome.
+  it('con una accesa dello stesso nome non si riaccende la spenta', async () => {
+    const g = await guest();
+    const { group, open } = await catalog(g);
+    expect((await g.put(`/categories/${open.id}`, { name: 'Famiglia e figli' })).status).toBe(200);
+    const r = await g.post('/categories', { name: 'Famiglia e figli', kind: 'expense' });
+    expect(r.json.repeated).toBe(true);
+    expect(r.json.id).toBe(open.id);
+    expect((await catalog(g)).items.find((x) => x.id === group.id)!.archived).toBe(1);
+  });
+
+  it('una figlia non si riaccende dal PUT lasciando la madre spenta', async () => {
+    const g = await guest();
+    const { child } = await catalog(g);
+    expect((await g.put(`/categories/${child.id}`, { archived: false })).status).toBe(400);
+    expect((await catalog(g)).items.find((x) => x.id === child.id)!.archived).toBe(1);
+  });
+});
+
+describe('minori smaltiti (audit del 12 dic 2026, quinto giro)', () => {
+  // Un numero enorme diventava Infinity e D1 rifiutava il confronto con un 500: l'app lo legge come
+  // «server irraggiungibile» e rimanda la richiesta all'infinito.
+  it('«after» di /sync/full fuori scala non è un 500', async () => {
+    const g = await guest();
+    expect((await g.get('/sync/full?table=accounts&limit=5&after=1e999')).status).toBe(200);
+  });
+
+  // L'unica rotta che leggeva il corpo da sé: con «null» il primo campo dava un errore interno.
+  it('il ripristino con corpo «null» è 400, non 500', async () => {
+    const g = await guest();
+    expect((await g.post('/backup/import/chunk', null as unknown as Record<string, unknown>)).status).toBe(400);
+  });
+
+  it('un preferito ripetuto resta uno solo e rifiuta un importo fuori scala', async () => {
+    const g = await guest();
+    const body = { name: 'Caffè', amount: 25000, currency: 'IDR', merchant: 'Warung' };
+    const a = await g.post('/favorites', body);
+    const b = await g.post('/favorites', body);
+    expect(b.json.id).toBe(a.json.id);
+    expect(((await g.get('/favorites')).json.items as unknown[]).length).toBe(1);
+    const big = await g.post('/favorites', { name: 'Enorme', amount: 1e300, currency: 'EUR' });
+    const saved = ((await g.get('/favorites')).json.items as { id: string; amount: number | null }[]).find((x) => x.id === big.json.id)!;
+    expect(saved.amount).toBe(null);
   });
 });
 

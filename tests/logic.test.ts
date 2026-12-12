@@ -948,6 +948,16 @@ describe('budget con riporto nell’anno e budget annuali di categoria (8 dic 20
     // L'annuale non è un ritaglio: «tutto il resto» toglie solo il cibo, e le spese contano comunque nel mese.
     expect(v.rest).toEqual({ amount: 700_000, spent: 300_000, left: 400_000 });
     expect(budgetAlerts(v, '2026-12-08')).toEqual([{ id: 'budget:tech:2026:80', kind: 'budget', amount: 300_000, category_id: 'tech', pct: 85, yearly: true }]);
+    // Audit dell'11 dic 2026: un rimborso più grande delle spese dentro una categoria con budget resta suo. Prima
+    // «tutto il resto» se lo prendeva (150.000 spesi invece di 200.000) e regalava 50 € di disponibile.
+    const refund = computeBudget('2026-12', '2026-12-08', [{ category_id: '*', amount: 1_000_000 }, { category_id: 'food', amount: 300_000 }],
+      [{ category_id: 'food', m: 50_000, y: 50_000, b: 0, mm: 0, bm: 0 }, { category_id: 'fun', m: -200_000, y: -200_000, b: 0, mm: 0, bm: 0 }], [], null);
+    expect(refund.categories).toEqual([{ category_id: 'food', amount: 300_000, spent: 0, left: 300_000, pct: 0 }]);
+    expect(refund.rest).toEqual({ amount: 700_000, spent: 200_000, left: 500_000 });
+    // Audit del 12 dic 2026, secondo giro: lo speso in testa è la somma di quello che la ripartizione mostra (0 + 200
+    // €), non il netto di tutte le categorie (150 €). Prima il rimborso del cibo scontava anche le spese delle altre.
+    expect(refund.total).toMatchObject({ amount: 1_000_000, spent: 200_000, left: 800_000 });
+    expect(refund.spent).toBe(200_000);
     // Disponibile già finito per gli sforamenti dei mesi prima: la prima spesa del mese è oltre.
     const over = computeBudget('2026-03', '2026-03-05', [row()], sums(10_000, 13_000_000), [], null);
     expect(budgetAlerts(over, '2026-03-05')).toEqual([{ id: 'budget:*:2026-03:100', kind: 'budget', amount: -1_010_000, category_id: '*', pct: 100 }]);
@@ -1032,6 +1042,36 @@ describe('lettura generica: audit Fable medio del 9 dic 2026', () => {
     // F6: verso.
     ['F6 rimborsato', 'Your payment of 30 EUR to Mario was refunded', '', ['income', 30, 'EUR', 'Mario']],
     ['F6 «in entrata»', 'Bonifico in entrata di 1.500,00 EUR da ACME SRL', '', ['income', 1500, 'EUR', 'ACME SRL']],
+    // Audit dell'11 dic 2026: un blocco temporaneo sulla carta (albergo, noleggio) non è una spesa, l'addebito vero
+    // arriva dopo con la sua notifica; e l'importo dopo un «=» è il totale, non il prezzo del singolo pezzo.
+    ['11 dic pre-autorizzazione', 'Pre-authorisation of EUR 150,00 at Hotel Luna', '', null],
+    ['11 dic pre-autorizzazione in italiano', 'Pre-autorizzazione di 150,00 EUR presso Hotel Luna', '', null],
+    ['11 dic blocco dell’importo', 'Authorization hold of USD 60.00 at Hertz', '', null],
+    ['11 dic «Pending:» in testa', 'Pending: EUR 25,00 at Hotel Luna', '', null],
+    ['11 dic controllo: il blocco citato dopo non toglie il pagamento', 'You paid EUR 25,00 at Hotel Luna. The authorization hold was released.', '', ['expense', 25, 'EUR', 'Hotel Luna']],
+    ['11 dic totale dopo l’uguale', '2 x Rp 25.000 = Rp 50.000 at Warung Sari', '', ['expense', 50000, 'IDR', 'Warung Sari']],
+    ['11 dic controllo: un codice con «=» non è un totale', 'Pagamento ref=12345 di 30,00 EUR presso LIDL', '', ['expense', 30, 'EUR', 'LIDL']],
+    // Secondo giro dell'11 dic: il solo «=» non fa un totale. Il saldo e il tasso di cambio ne hanno uno e non sono
+    // l'importo della spesa; un addebito «pre-authorized … processed» è invece un pagamento vero.
+    ['11 dic/2 saldo dopo l’uguale', 'Transaksi Rp 75.000 di ALFAMART. Saldo = Rp 1.250.000', '', ['expense', 75000, 'IDR', 'ALFAMART']],
+    ['11 dic/2 cambio dopo l’uguale', 'Pembayaran USD 9.99 ke NETFLIX berhasil. Kurs: 1 USD = IDR 16.100', '', ['expense', 9.99, 'USD', 'NETFLIX']],
+    ['11 dic/2 cambio in italiano', 'Pagamento di USD 50,00 presso AMAZON. Tasso di cambio 1 EUR = 1,08 USD', '', ['expense', 50, 'USD', 'AMAZON']],
+    ['11 dic/2 addebito pre-autorizzato eseguito', 'Pre-authorized payment of EUR 29,00 to PALESTRA processed', '', ['expense', 29, 'EUR', 'PALESTRA']],
+    // 12 dic: fra più importi vale quello della frase che dice che il pagamento è avvenuto. Saldi, limiti, tassi di
+    // cambio, promozioni e voucher stanno in un'altra frase; allungare le liste di parole curava il singolo caso.
+    ['12 dic saldo in un’altra frase', 'Saldo rekening Rp 1.000.000\nPembayaran Rp 35.000 di WARUNG berhasil', '', ['expense', 35000, 'IDR', 'WARUNG']],
+    ['12 dic limite della carta', 'Sisa limit kartu kredit Rp 9.750.000. Transaksi Rp 250.000 di SOGO berhasil.', '', ['expense', 250000, 'IDR', 'SOGO']],
+    ['12 dic cambio prima del pagamento', 'Kurs 1 USD = Rp 16.300. Pembayaran Rp 150.000 di TOKO ABC berhasil.', '', ['expense', 150000, 'IDR', 'TOKO ABC']],
+    ['12 dic cambio prima, in inglese', '1 USD = 0.92 EUR. Card payment of €18.40 at CARREFOUR', '', ['expense', 18.4, 'EUR', 'CARREFOUR']],
+    ['12 dic promozione prima', 'Promo hingga Rp 30.000! Pembayaran Rp 45.000 di GOFOOD berhasil.', '', ['expense', 45000, 'IDR', 'GOFOOD']],
+    ['12 dic cashback «hingga»', 'Dapatkan cashback hingga Rp 25.000. Transaksi Rp 120.000 di ALFAMART berhasil.', '', ['expense', 120000, 'IDR', 'ALFAMART']],
+    ['12 dic/2 tetto con parola di pagamento nella stessa frase', 'Dapatkan cashback hingga Rp 25.000 untuk transaksi berikutnya! Pembayaran Rp 45.000 berhasil di GOFOOD.', '', ['expense', 45000, 'IDR', 'GOFOOD']],
+    ['12 dic/2 tetto in inglese', 'Earn up to $10 on your next transaction. Payment of $32.00 at SHELL completed.', '', ['expense', 32, 'USD', 'SHELL']],
+    ['12 dic voucher usato', 'Voucher Rp 15.000 dipakai. Pembayaran Rp 85.000 di TOKOPEDIA berhasil.', '', ['expense', 85000, 'IDR', 'TOKOPEDIA']],
+    ['12 dic commissione con una parola in mezzo', 'Biaya layanan Rp 2.000. Pembayaran Rp 48.000 di GOFOOD berhasil.', '', ['expense', 48000, 'IDR', 'GOFOOD']],
+    ['12 dic minimo di spesa, stessa parola di pagamento', 'Minimal transaksi Rp 100.000 untuk promo. Pembayaran Rp 150.000 di GRAB berhasil.', '', ['expense', 150000, 'IDR', 'GRAB']],
+    ['12 dic controllo: commissione e pagamento già giusti', 'Admin fee $0.50. Payment of $25.00 at SHOP', '', ['expense', 25, 'USD', 'SHOP']],
+    ['12 dic controllo: sconto nella stessa frase del totale', 'Hai pagato 35,00 EUR presso LIDL (sconto 5,00 EUR)', '', ['expense', 35, 'EUR', 'LIDL']],
   ] as Array<[string, string, string, unknown]>)('%s', (_n, text, title, want) => {
     expect(read(text, title)).toEqual(want);
   });
@@ -1381,6 +1421,13 @@ describe('ripartizione del reddito (9 dic 2026)', async () => {
     expect(s.saved).toBe(750 * E);
     expect(line(s, 'inv').alloc).toMatchObject({ from_categories: 500 * E, moved_in: 200 * E, transfers_in: 0 });
     expect(line(s, 'save').alloc).toMatchObject({ transfers_in: 300 * E, moved_out: 200 * E, withdrawn: 50 * E });
+    // Audit dell'11 dic 2026: un acquisto registrato come spesa in «Investimenti» ma pagato dal conto del risparmio è la
+    // stessa riclassifica del giroconto. Prima il conto scelto faceva saltare la riga e i 100 € sparivano da tutte e due.
+    const cross = run('2026-11-01', '2026-12-01', '2026-12-09',
+      [...nov, row('2026-11', 'cat_invest~u', -100 * E, 'expense', { account_id: 'save' })], transfers).total;
+    expect(line(cross, 'inv').amount).toBe(800 * E);
+    expect(line(cross, 'save').amount).toBe(-50 * E);
+    expect(cross.saved).toBe(750 * E);
   });
 
   it('Risparmio liquido senza conto né categoria: «Da configurare», non zero', () => {
@@ -1467,7 +1514,7 @@ describe('ripartizione del reddito (9 dic 2026)', async () => {
     // Un rimborso arrivato sul deposito (fuori dal reddito) e poi speso da lì: la quota resta a zero, non sotto.
     const refund = run('2026-11-01', '2026-12-01', '2026-12-09', [...base, row('2026-11', 'cat_income_refund~u', 100 * E, 'income', { account_id: 'save' }),
       row('2026-11', 'cat_shopping~u', -60 * E, 'expense', { account_id: 'save' }), row('2026-11', 'cat_fin_atm~u', -40 * E, 'expense', { account_id: 'save' }),
-      row('2026-11', 'cat_invest~u', -999 * E, 'expense', { account_id: 'save' })]).total;
+      row('2026-11', 'cat_invest~u', -999 * E, 'expense', { account_id: 'broker' })]).total; // dentro il broker: non conta
     expect(refund.income).toBe(1000 * E);
     expect(line(refund, 'save').amount).toBe(0);
     expect(refund.unassigned).toBe(940 * E);

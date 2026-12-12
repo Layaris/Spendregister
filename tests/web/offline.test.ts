@@ -134,6 +134,13 @@ describe('righe provvisorie della copia', () => {
     expect(provisionalRows([p], {}, [])).toHaveLength(1);
     expect(provisionalRows([p], {}, [{ id: 'tx_1', external_id: 'app:c20', deleted_at: null }])).toEqual([]);
   });
+  // Audit del 12 dic 2026: eliminando il movimento vero (risposta del POST persa, voce ancora in coda) la riga
+  // provvisoria tornava a vivere e continuava a pesare su saldo, statistiche e budget.
+  it('un movimento eliminato conta comunque come arrivato al server: la riga provvisoria non torna', async () => {
+    const { provisionalRows } = await import('../../src/pendingRows');
+    const p = item('c21', { type: 'expense', amount: 17, currency: 'EUR' });
+    expect(provisionalRows([p], {}, [{ id: 'tx_1', external_id: 'app:c21', deleted_at: '2026-12-12T08:00:00Z' }])).toEqual([]);
+  });
   it('09 · la spesa in coda tiene il cambio visto al salvataggio, come il server', async () => {
     const { provisionalRows } = await import('../../src/pendingRows');
     const [r] = provisionalRows([item('s', { type: 'expense', amount: 10, currency: 'SGD' }, { rate: 0.65 })], {}, []);
@@ -253,6 +260,18 @@ describe('modifiche fatte senza rete', () => {
     expect(calls.filter((c) => c.path === '/transactions/tx_1').map((c) => c.body)).toEqual([{ note: 'Nota scritta in viaggio' }, { note: 'Nota scritta in viaggio' }]);
     expect(ob.pendingEdits()).toEqual([]);
     expect(await ob.flushEdits()).toBe(0);
+  });
+  // Audit del 12 dic 2026: la spesa segnata come eliminata resta in coda per mandare la DELETE, ma la sua modifica
+  // non serve più: restava in attesa per sempre e poi faceva partire un PUT rifiutato, con un avviso inutile.
+  it('la modifica di una spesa poi eliminata si scarta invece di restare in coda', async () => {
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    ob.enqueue(item('c-del', { type: 'expense', amount: 5, currency: 'EUR' }));
+    expect(await ob.queueEdit('attesa-c-del', { note: 'Scritta senza rete' })).toBe(true);
+    await ob.markDropped('c-del');
+    expect(await ob.flushEdits()).toBe(0);
+    expect(ob.pendingEdits()).toEqual([]);
+    expect(calls.filter((c) => c.path.includes('c-del'))).toEqual([]);
   });
   it('un salvataggio riuscito supera la modifica più vecchia rimasta in coda, che non riparte dopo (audit del 10 dic, secondo giro)', async () => {
     const ob = await import('../../src/outbox');

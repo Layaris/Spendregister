@@ -25,6 +25,13 @@ export const unitToEur = (milli: number, unit: { perEur: number }) => Math.round
 export const toDisplay = (milli: number) => Math.round(milli * display.perEur);
 /** Un importo in millesimi di euro, mostrato nella valuta scelta nelle Impostazioni. */
 export const eur = (milli: number, sign = false) => formatMoney(toDisplay(milli), display.currency, { sign });
+/** Come eur(), ma senza centesimi da un'unità in su (colonne strette): arrotondato, non tagliato (12 dic, quinto giro). */
+export const eurRound = (milli: number) => {
+  const v = toDisplay(milli);
+  if (Math.abs(v) < 1000) return formatMoney(v, display.currency);
+  // Arrotondato e poi senza la virgola: tagliare la stringa scriveva «1 €» per 1,99 € (12 dic, quinto giro).
+  return formatMoney(Math.round(v / 1000) * 1000, display.currency).replace(/,\d+(?=\D*$)/, '');
+};
 export const movementAmount = (t: MovementAmount) => maskAmount(formatMovementAmount(t, display.currency, display.perEur));
 /** Carattere più piccolo per gli importi lunghi, così stanno su una riga: base fino a 9 caratteri, poi scende. */
 export const fitSize = (text: string, base: number, min = Math.round(base * 0.6)) => Math.max(min, Math.min(base, Math.round(base * (10 / Math.max(text.length, 10)))));
@@ -187,6 +194,16 @@ export function bucketize<T extends { day: string }, K extends keyof T & string>
 export const svgPath = (pts: number[][]): string => pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
 
 /** «1 movimento», «3 movimenti»: il numero con la parola al singolare o al plurale. */
+/**
+ * Variazione rispetto al periodo prima, o `null` quando non dice niente: il periodo prima quasi vuoto (sotto 10 €) o
+ * una differenza assurda. Stessa regola in Home e in Statistiche, che mostrava «+59900%» (audit del 12 dic 2026).
+ */
+export function periodChange(now: number, before: number): number | null {
+  if (Math.abs(before) < 10_000) return null;
+  const pct = Math.round(((now - before) / Math.abs(before)) * 100);
+  return Number.isFinite(pct) && Math.abs(pct) <= 300 ? pct : null;
+}
+
 export const countOf = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /**

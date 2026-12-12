@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { api } from '../api';
 import { useApi, useStore } from '../store';
-import { ErrorBox, Loading, RowIcon, TopBar } from '../ui';
+import { HowItWorks, ErrorBox, Loading, RowIcon, TopBar } from '../ui';
 import { countOf } from '../util';
 import { MAX_MERGE } from '../../shared/merchants';
 
@@ -68,8 +68,8 @@ export function Merchants() {
 
   return (
     <div className="stack" style={{ gap: 12 }}>
-      <TopBar title="Negozi" backTo="/altro" />
-      <p className="lead">Lo stesso negozio può arrivare con nomi diversi. Uniscili: i movimenti passati prendono il nome scelto e quelli nuovi lo ricevono da soli, con la sua categoria.</p>
+      <TopBar heading title="Negozi" backTo="/altro" />
+      <HowItWorks>Lo stesso negozio può arrivare con nomi diversi. Uniscili: i movimenti passati prendono il nome scelto e quelli nuovi lo ricevono da soli, con la sua categoria.</HowItWorks>
       <ErrorBox error={error ?? err} />
       {!data ? <Loading /> : (
         <>

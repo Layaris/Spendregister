@@ -3,7 +3,7 @@
 // Aggiornamento: GET /api/sync?since=<cursore> porta solo le righe cambiate (all'apertura, quando l'app torna in primo
 // piano, ogni minuto e dopo ogni modifica). La prima volta, o se la copia è troppo vecchia, si riscarica tutto a pagine.
 import { LOCAL_TABLES, LocalDb, type LocalSnapshot, type Row, type SyncExtras, type SyncResponse } from '../shared/local';
-import { pending } from './outbox';
+import { heldHere } from './outbox';
 import { provisionalRows } from './pendingRows';
 import { missingRefs } from '../shared/restore';
 import type { HomeAppearance } from './api';
@@ -216,11 +216,9 @@ export function rememberHomeAppearance(session: number, patch: HomeAppearance) {
 // ---- Spese aggiunte senza rete: compaiono subito nella copia, finché il server non le registra ----
 function provisional(): Row[] {
   if (!db) return [];
-  // Solo le spese dell'account di questa copia: la coda del telefono tiene anche quelle di un altro account (sessione
-  // scaduta, poi è entrato un altro) e finivano nell'elenco e nel saldo di chi non le aveva scritte. Quelle senza
-  // proprietario (versioni precedenti) sono dell'account attivo, come in flushOutbox.
-  const me = db.extras.user_id;
-  return provisionalRows(pending().filter((p) => !p.owner || p.owner === me), db.extras.rates, db.tables.transactions.values());
+  // Solo le spese di questo account: entrando con un altro account quelle rimaste in coda del primo finivano nella sua
+  // copia, e si vedevano in Movimenti, nel saldo, in Statistiche e nel Budget (audit del 12 dic 2026).
+  return provisionalRows(heldHere(), db.extras.rates, db.tables.transactions.values());
 }
 // ---- Modifiche mostrate subito (src/optimistic.ts) ----
 // Un ritocco sta sopra la copia finché il server non ha risposto e una sincronizzazione partita dopo la risposta ha

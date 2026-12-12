@@ -12,7 +12,7 @@ function offlineFiles(): Plugin {
     enforce: 'post',
     generateBundle(_, bundle) {
       const bundled = Object.keys(bundle).filter((name) => name.startsWith('assets/')).sort();
-      const fixed = ['theme.js', 'manifest.webmanifest', 'icon.svg', 'brand/apple-touch-icon-acqua.png', 'brand/app-icon-acqua-192.png', 'brand/app-icon-acqua-512.png'];
+      const fixed = ['theme.js', 'manifest.webmanifest', 'icon.svg', 'brand/apple-touch-icon-acqua.png', 'brand/app-icon-acqua-192.png', 'brand/app-icon-acqua-512.png', 'brand/app-icon-acqua-maskable-512.png'];
       const files = ['/', ...[...fixed, ...bundled].map((name) => '/' + name)];
       const template = readFileSync(new URL('./public/sw.js', import.meta.url), 'utf8');
       const hash = createHash('sha256').update(template).update(files.join('\n'));

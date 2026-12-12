@@ -13,7 +13,10 @@ import type { Pending } from './outbox';
 export function provisionalRows(list: Pending[], rates: Record<string, number | null | undefined>, transactions: Iterable<Row>): Row[] {
   if (!list.length) return [];
   const confirmed = new Set<string>();
-  for (const t of transactions) if (typeof t.external_id === 'string' && t.external_id.startsWith('app:') && !t.deleted_at) confirmed.add(t.external_id.slice(4));
+  // Anche un movimento cancellato conta come «arrivato al server»: eliminandolo la riga provvisoria tornava a vivere e
+  // continuava a pesare su saldo, statistiche e budget finché la coda non ripartiva (audit del 12 dic 2026). Il
+  // controllo dei doppioni del server guarda `external_id` senza il filtro sui cancellati, quindi non si duplica nulla.
+  for (const t of transactions) if (typeof t.external_id === 'string' && t.external_id.startsWith('app:')) confirmed.add(t.external_id.slice(4));
   return list.filter((p) => !p.drop && !confirmed.has(p.client_id)).map((p) => {
     const j = p.json as Record<string, unknown>;
     const currency = String(j.currency ?? 'EUR').toUpperCase();

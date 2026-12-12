@@ -11,7 +11,7 @@ import { addDismissed } from '../shared/insights';
 import { KEY_COLUMN, PAIR_KEY, sameValue } from '../shared/restore';
 import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
-import { isCurrencyCode } from '../shared/money';
+import { isCurrencyCode, MAX_MILLI } from '../shared/money';
 import { stringList } from '../shared/text';
 import { bad, body, groupsOf, intBetween, placeholders, nowIso, parseJson, runBatchCount, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
@@ -61,7 +61,7 @@ type Owned = (typeof OWNED)[number];
 type Row = Record<string, unknown>;
 type Maps = { categories?: Record<string, string>; accounts?: Record<string, string>; labels?: Record<string, string>; transactions?: Record<string, string> };
 
-const milliOk = (v: unknown, nullable = false) => (nullable && v == null) || (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e16);
+const milliOk = (v: unknown, nullable = false) => (nullable && v == null) || (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= MAX_MILLI);
 const validTxRow = (r: Row) => ['expense', 'income', 'transfer'].includes(String(r.type)) && (r.status == null || r.status === 'confirmed' || r.status === 'review')
   && isInstant(r.occurred_at) && isCurrencyCode(r.currency) && milliOk(r.amount) && milliOk(r.amount_eur);
 const validRecurringRow = (r: Row) => ['week', 'month', 'year'].includes(String(r.period)) && milliOk(r.amount_eur) && milliOk(r.amount, true);
@@ -371,7 +371,8 @@ backupApi.post('/import/remove', async (c) => {
 
 /** Un blocco di righe di una tabella. In "aggiungi" restituisce come sono stati abbinati gli id per nome. */
 backupApi.post('/import/chunk', async (c) => {
-  const b = await c.req.json<{ mode?: string; table?: string; rows?: unknown[] }>().catch(() => ({} as { mode?: string; table?: string; rows?: unknown[] }));
+  // Unica rotta che leggeva il corpo da sé: con «null» il primo campo dava un errore interno (12 dic, quinto giro).
+  const b = await body<{ mode?: string; table?: string; rows?: unknown[] }>(c);
   const table = String(b.table ?? '');
   const n = Array.isArray(b.rows) ? b.rows.length : 0;
   // "Aggiungi": ogni blocco controlla il limite di oggi. "Sostituisci" a differenze controlla dentro, sulle righe che
@@ -537,6 +538,21 @@ async function importChunk(c: AppContext): Promise<Response> {
   } else if (table === 'parsers' || table === 'devices') {
     const id = await translator(db, table, rows.map((r) => r.id), u);
     out = rows.map((r) => ({ ...r, id: id(r.id) }));
+    if (table === 'devices') {
+      // `devices.token_hash` è unico su tutto il database: se il profilo d'origine del backup esiste ancora, l'indirizzo
+      // è occupato e `INSERT OR IGNORE` scartava il telefono in silenzio, lasciando le notifiche del file senza telefono
+      // e Altro › Cattura vuota (audit del 12 dic 2026, terzo giro). Il telefono entra con un indirizzo nuovo e
+      // irraggiungibile: quello vecchio resta dell'altro profilo e qui si rifà con «Nuovo indirizzo».
+      const hashes = out.map((r) => r.token_hash).filter((h): h is string => typeof h === 'string' && !!h);
+      const taken = new Set<string>();
+      for (const part of groupsOf(hashes)) {
+        for (const r of (await db.prepare(`SELECT token_hash FROM devices WHERE user_id != ? AND token_hash IN (${placeholders(part)})`)
+          .bind(u, ...part).all<{ token_hash: string }>()).results) taken.add(r.token_hash);
+      }
+      // Sostituto fisso (non casuale): «Sostituisci» ripetuto non riscrive la riga ogni volta.
+      if (taken.size) out = out.map((r) => (typeof r.token_hash === 'string' && taken.has(r.token_hash)
+        ? { ...r, token_hash: `ripristino:${u}:${r.id}`, token_hint: '' } : r));
+    }
   } else if (table === 'transactions') {
     // Movimenti che l'account ha già con lo stesso id esterno (es. lo stesso import da Wallet): si usa la sua riga, così
     // etichette e viaggi del backup si agganciano a lei (caso 95).
@@ -643,7 +659,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     inserted += await runBatchCount(db, stmts);
     return c.json({ inserted, skipped: rows.length - inserted });
   } else if (table === 'card_settings') {
-    const txId = await translator(db, 'transactions', rows.map((r) => r.sample_tx_id), u);
+    const txId = await translator(db, 'transactions', rows.map((r) => r.sample_tx_id), u, maps.transactions);
     out = rows.map((r) => ({ ...r, sample_tx_id: txId(r.sample_tx_id), updated_at: r.updated_at ?? nowIso() }));
   } else if (table === 'merchant_aliases') {
     out = rows.filter((r) => r.alias && r.merchant).map((r) => ({ ...r, alias: String(r.alias).toLowerCase(), created_at: r.created_at ?? nowIso() }));
@@ -652,7 +668,10 @@ async function importChunk(c: AppContext): Promise<Response> {
     out = rows.map((r) => ({ ...r, account_id: acc(r.account_id), updated_at: r.updated_at ?? nowIso() }));
   } else if (table === 'captures') {
     const id = await translator(db, 'captures', rows.map((r) => r.id), u);
-    const txId = await translator(db, 'transactions', rows.map((r) => r.transaction_id), u);
+    // `maps.transactions`: un movimento che l'account aveva già con lo stesso id esterno non si riscrive, e il suo id nel
+    // file vale per la riga già presente. Senza la mappa la notifica restava attaccata a un id che non esiste e in
+    // Cattura non mostrava più la spesa (audit dell'11 dic 2026); lo stesso per il campione del ricarico della carta.
+    const txId = await translator(db, 'transactions', rows.map((r) => r.transaction_id), u, maps.transactions);
     const dev = await translator(db, 'devices', rows.map((r) => r.device_id), u);
     const own = new Set((await db.prepare('SELECT id FROM devices WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((d) => d.id));
     out = rows.map((r) => {

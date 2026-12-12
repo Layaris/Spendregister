@@ -2,7 +2,7 @@ import { useId } from 'react';
 /** Sagome vettoriali ricostruite dalla tavola: nessuna modifica alla mappa Lucide. */
 export function BrandMark() {
   const id = useId();
-  return <svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id={id} x2=".85" y2="1"><stop stopColor="var(--brand-light)"/><stop offset=".55" stopColor="var(--brand-mid)"/><stop offset="1" stopColor="var(--brand-dark)"/></linearGradient></defs><rect x="1" y="1" width="62" height="62" rx="18" fill={`url(#${id})`}/><path d="M13 48C16 26 27 17 51 13C47 35 36 46 13 48Z" fill="#f3fcff"/><path d="M13 48C24 34 37 23 51 13C39 34 26 44 13 48Z" fill="#cce8ed" opacity=".65"/></svg>;
+  return <svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id={id} x2=".85" y2="1"><stop stopColor="var(--brand-light)"/><stop offset=".55" stopColor="var(--brand-mid)"/><stop offset="1" stopColor="var(--brand-dark)"/></linearGradient></defs><rect x="1" y="1" width="62" height="62" rx="14" fill={`url(#${id})`}/><path d="M14 50C15 28 28 15 50 14C49 36 36 49 14 50Z" fill="#fff"/><path d="M14 50C24 38 38 24 50 14C49 36 36 49 14 50Z" fill="var(--brand-light)"/></svg>;
 }
 export function BudgetWallet() {
   const id = useId();

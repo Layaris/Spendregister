@@ -340,7 +340,14 @@ export const editFor = (id: string) => pendingEdits().find((e) => e.id === id &&
  */
 export function supersededEdits(path: string, json: unknown): (() => Promise<void>) | null {
   const m = json && typeof json === 'object' ? /^\/transactions\/([^/?]+)$/.exec(path) : null;
-  const old = m && pendingEdits().find((e) => (!e.owner || e.owner === owner) && (e.id === m[1] || encodeURIComponent(e.id) === m[1]));
+  // Anche una modifica messa in coda sulla riga provvisoria (`attesa-<codice>`) quando il PUT va all'id vero: è la stessa
+  // spesa, e senza questo il valore vecchio ripartiva dopo il salvataggio nuovo (audit dell'11 dic 2026).
+  const sameTx = (id: string) => {
+    if (id === m![1] || encodeURIComponent(id) === m![1]) return true;
+    const held = /^attesa-(.+)$/.exec(id);
+    return !!held && confirmedIdFor(held[1]) === m![1];
+  };
+  const old = m && pendingEdits().find((e) => (!e.owner || e.owner === owner) && sameTx(e.id));
   const keys = old ? Object.keys(json as object).filter((k) => k in old.patch) : [];
   if (!old || !keys.length) return null;
   return async () => {
@@ -355,8 +362,13 @@ export function supersededEdits(path: string, json: unknown): (() => Promise<voi
 export async function flushEdits(onRejected?: (msg: string) => void): Promise<number> {
   if (!owner) return 0;
   let sent = 0;
-  const waiting = new Set(pending().map((p) => `attesa-${p.client_id}`));
+  const all = pending();
+  const waiting = new Set(all.filter((p) => !p.drop).map((p) => `attesa-${p.client_id}`));
+  // Spesa segnata come eliminata: la sua modifica non serve più. Restava in coda per sempre e, tolta la spesa, partiva
+  // un PUT su un movimento cancellato che il server rifiutava con un avviso inutile (audit del 12 dic 2026).
+  const dropped = new Set(all.filter((p) => p.drop).map((p) => `attesa-${p.client_id}`));
   for (const e of pendingEdits().filter((x) => !x.owner || x.owner === owner)) {
+    if (dropped.has(e.id)) { await changeEdits((list) => list.filter((x) => x.id !== e.id || x.at !== e.at)); continue; }
     // La spesa non è ancora partita: la modifica aspetta lei (caso 235), poi il server la trova dal codice.
     if (waiting.has(e.id)) continue;
     try {
