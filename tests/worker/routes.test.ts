@@ -1215,3 +1215,66 @@ describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
     expect(await B.saldo('Banca Cedro')).toBe(420_000);
   });
 });
+
+describe('unione dei profili: niente copie dei movimenti tornati a casa (audit del 13 dic 2026)', () => {
+  // L'ospite nato da un backup dell'account ha gli stessi movimenti con l'id più il suo suffisso. Senza id esterno
+  // (una rettifica del saldo, le gambe di un prelievo) o con un id esterno tradotto (la rata registrata da Ledgy,
+  // `rec:<ricorrente>:<data>`) l'unione non li riconosceva e li aggiungeva una seconda volta.
+  it.each([
+    ['una rettifica del saldo', 'adjustment', false],
+    ['una rata registrata da Ledgy', 'recurring', true],
+  ])('%s non si somma due volte', async (_nome, source, conRata) => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', { email: 'a@test.it', password: 'password123' });
+    const conto = (await A.get('/bootstrap')).json.accounts[0];
+    // La rata registrata dal cron porta l'id della ricorrente nel suo id esterno: il backup lo traduce, quindi nel
+    // profilo dell'ospite quell'id esterno non è più quello dell'account.
+    const rec = conRata ? (await A.post('/recurring', { new: true, merchant: 'Palestra', period: 'month', every: 1, amount_eur: 45, auto_add: true, next_date: '2027-01-01' })).json.id as string : null;
+    const external = rec ? `rec:${rec}:2026-12-01` : null;
+    await db.prepare(`INSERT INTO transactions (id, user_id, type, amount, currency, amount_eur, fx_rate, occurred_at, occurred_utc, account_id, source, status, merchant, external_id, created_at, updated_at)
+      VALUES ('tx_uno', ?, 'transfer', 500000, 'EUR', 500000, 1, '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z', ?, ?, 'confirmed', 'Rettifica', ?, '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z')`)
+      .bind(A.user, conto.id, source, external).run();
+    expect(await A.saldo(conto.name)).toBe(500_000);
+
+    const B = await guest(db);
+    await B.post('/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+    const maps: Record<string, Record<string, string>> = {};
+    for (const t of ['accounts', 'recurring', 'transactions']) {
+      const r = await B.post('/backup/import/chunk', { mode: 'merge', table: t, rows: await tableRows(db, t, A.user), maps });
+      if (r.json?.map) maps[t] = r.json.map;
+    }
+    const suo = (await B.get('/bootstrap')).json.accounts.find((x: any) => x.name === conto.name);
+    await B.post('/transactions', { amount: 7, currency: 'EUR', merchant: 'Spesa B', account_id: suo.id, occurred_at: '2026-12-02 10:00:00' });
+    expect(await B.saldo(conto.name)).toBe(493_000);
+    expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
+    expect(await B.saldo(conto.name)).toBe(493_000);
+  });
+
+  it('il prelievo resta un giroconto con due sole gambe', async () => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', { email: 'a@test.it', password: 'password123' });
+    const banca = (await A.post('/accounts', { name: 'Banca Alfa', currency: 'EUR', initial_balance: 300 })).json;
+    const contanti = (await A.get('/bootstrap')).json.accounts[0];
+    const gamba = (id: string, acc: string, amount: number) => db.prepare(`INSERT INTO transactions (id, user_id, type, amount, currency, amount_eur, fx_rate, occurred_at, occurred_utc, account_id, source, status, merchant, transfer_group, created_at, updated_at)
+      VALUES (?, ?, 'transfer', ?, 'EUR', ?, 1, '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z', ?, 'capture', 'confirmed', 'ATM CENTRO', 'grp_atm', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z')`)
+      .bind(id, A.user, amount, amount, acc).run();
+    await gamba('tx_out', banca.id, -80_000);
+    await gamba('tx_in', contanti.id, 80_000);
+
+    const B = await guest(db);
+    await B.post('/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+    const maps: Record<string, Record<string, string>> = {};
+    for (const t of ['accounts', 'transactions']) {
+      const r = await B.post('/backup/import/chunk', { mode: 'merge', table: t, rows: await tableRows(db, t, A.user), maps });
+      if (r.json?.map) maps[t] = r.json.map;
+    }
+    expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
+    const gambe = await db.prepare("SELECT COUNT(*) n FROM transactions WHERE transfer_group = 'grp_atm' AND deleted_at IS NULL").first<{ n: number }>();
+    expect([gambe!.n, await B.saldo('Banca Alfa'), await B.saldo(contanti.name)]).toEqual([2, 220_000, 80_000]);
+    // Con quattro gambe la correzione del prelievo a 90 € ne toccava solo due: banca −170 e contanti +180.
+    expect((await B.put('/transactions/tx_out', { amount: -90 })).status).toBe(200);
+    expect([await B.saldo('Banca Alfa'), await B.saldo(contanti.name)]).toEqual([210_000, 90_000]);
+  });
+});
