@@ -1,6 +1,6 @@
 import { sameMerchant } from './merchants';
 import { stringList } from './text';
-import { daysBetween } from './time';
+import { daysBetween, shiftDay } from './time';
 
 // Spese ricorrenti: l'app propone, l'utente conferma o scarta. Per evitare errori una proposta nasce solo se:
 // stesso negozio (nome pulito), importo simile (entro il 15%), intervallo regolare (settimana, mese o anno,
@@ -27,20 +27,20 @@ const PERIODS: Array<{ period: Period; every: number; min: number; max: number; 
   { period: 'year', every: 1, min: 350, max: 380, grace: 30 },
 ];
 
-const dayMs = (d: string) => Date.parse(`${d}T00:00:00Z`);
 const between = daysBetween;
-const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+/** Ultimo giorno del mese (mese 1-12, come nelle date scritte): il giorno 0 del mese dopo. */
+const lastDayOf = (year: number, month: number) => new Date(Date.UTC(year, month, 0)).getUTCDate();
 
 /** Prossima data attesa: N settimane dopo, oppure stesso giorno N mesi/anni dopo (l'ultimo giorno se il mese è più corto). */
 export function nextDate(last: string, period: Period, every = 1, dayOfMonth?: number): string {
-  if (period === 'week') return iso(dayMs(last) + 7 * every * 86400_000);
+  if (period === 'week') return shiftDay(last, 7 * every);
   const [y, m, d0] = last.split('-').map(Number);
   // Il giorno scelto (es. il 31) vale per ogni mese: febbraio lo accorcia solo per sé (caso 75).
   const d = dayOfMonth ?? d0;
   const add = period === 'month' ? every : 12 * every;
   const ny = y + Math.floor((m - 1 + add) / 12);
   const nm = ((m - 1 + add) % 12) + 1;
-  const lastDay = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
+  const lastDay = lastDayOf(ny, nm);
   return `${ny}-${String(nm).padStart(2, '0')}-${String(Math.min(d, lastDay)).padStart(2, '0')}`;
 }
 
@@ -132,7 +132,7 @@ export function domFor(anchor: string | null, ref: string | null, period: Period
   if ((!anchor && !day) || !ref || period === 'week') return undefined;
   const want = day || Number(anchor!.slice(8, 10));
   const [y, m, d] = ref.split('-').map(Number);
-  const monthEnd = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const monthEnd = lastDayOf(y, m);
   return d === monthEnd && want > d ? want : undefined;
 }
 
@@ -235,7 +235,7 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
   for (const r of rows) keyOf.set(r, lowerKey(r.merchant));
   const lastOcc = new Map<string, string>();
   for (const r of rows) if (r.merchant) { const k = keyOf.get(r)!; const d = lastOcc.get(k); if (d === undefined || r.day > d) lastOcc.set(k, r.day); }
-  const known = new Set(saved.filter((r) => r.status === 'confirmed' || !r.updated_at || (lastOcc.get(lowerKey(r.merchant)) ?? '') <= iso(dayMs(r.updated_at.slice(0, 10)) + 86400_000))
+  const known = new Set(saved.filter((r) => r.status === 'confirmed' || !r.updated_at || (lastOcc.get(lowerKey(r.merchant)) ?? '') <= shiftDay(r.updated_at.slice(0, 10), 1))
     .map((r) => lowerKey(r.merchant)));
   const seen = new Map<string, number>();
   for (const r of rows) { const k = keyOf.get(r)!; seen.set(k, (seen.get(k) ?? 0) + 1); }
@@ -268,7 +268,7 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
     }
     const state: SubscriptionState = !next ? 'unknown' : next > today ? (l ? 'paid' : 'upcoming') : late ? 'late' : 'due';
     // Rata di Ledgy tolta nei giorni scorsi perché è arrivata la spesa vera: la pagina lo dice (niente doppioni).
-    const swapped = replaced.filter((x) => x.external_id?.startsWith(`rec:${r.id}:`) && x.day >= iso(dayMs(today) - REPLACED_DAYS * 86400_000))
+    const swapped = replaced.filter((x) => x.external_id?.startsWith(`rec:${r.id}:`) && x.day >= shiftDay(today, -REPLACED_DAYS))
       .reduce<string | null>((a, x) => (a == null || x.day > a ? x.day : a), null);
     const { rejected_tx: _rejected, ...rest } = r;
     void _rejected;
@@ -282,7 +282,7 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
   // «È il rinnovo di Netflix?»: un pagamento recente con un nome simile ma non uguale (es. «NETFLIX.COM») e un importo
   // simile, dopo l'ultimo pagamento riconosciuto. Solo se l'addebito di adesso non è già pagato con una spesa vera.
   const names = new Set(saved.filter((r) => r.status === 'confirmed').map((r) => lowerKey(r.merchant)));
-  const from = iso(dayMs(today) - CHECK_DAYS * 86400_000);
+  const from = shiftDay(today, -CHECK_DAYS);
   // Pagamenti degli ultimi 45 giorni con un nome che non è già di un abbonamento: gli stessi per tutti gli abbonamenti.
   const recent = rows.filter((o) => o.id && o.source !== 'recurring' && o.day >= from && o.day <= today && !names.has(keyOf.get(o)!));
   const checks: Array<{ id: string; merchant: string; tx_id: string; tx_merchant: string; day: string; amount_eur: number; amount: number | null; currency: string | null }> = [];

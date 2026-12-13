@@ -13,6 +13,7 @@ import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } 
 import { budgetAlerts, findDuplicates, hideDismissed, monthForecast, silentDevices, type Alert } from './insights';
 import { computeIncome, defaultPlan, resolvePlan, incomeRange, readPlan, type AccRow, type CatRow, type IncomeRow, type TransferRow } from './income';
 import { groupOccurrences, recurringView, REPLACED_DAYS, REPLACED_NOTE, type Period } from './recurring';
+import { monthsView, statsSums } from './stats';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type Row = Record<string, any>;
@@ -71,7 +72,17 @@ const fold = foldSearch;
  * `= … COLLATE NOCASE` di SQLite, usato dal server per i negozi di «spesa insolita» e delle ricorrenti: solo le lettere
  * A-Z diventano minuscole, «CAFFÈ» e «Caffè» restano diversi (U09: la copia li univa e le risposte cambiavano).
  */
-const nocaseKey = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+// Chiavi già calcolate: lo stesso nome torna su migliaia di movimenti (ricorrenti e «spesa insolita» lo piegano una
+// volta per riga). Si svuota oltre 5.000 nomi, come merchantKey (shared/merchants.ts).
+const nocaseMemo = new Map<string, string>();
+const nocaseKey = (s: string) => {
+  const known = nocaseMemo.get(s);
+  if (known !== undefined) return known;
+  if (nocaseMemo.size >= 5000) nocaseMemo.clear();
+  const key = s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  nocaseMemo.set(s, key);
+  return key;
+};
 export const nocaseEq = (a: string | null | undefined, b: string | null | undefined) => a != null && b != null && nocaseKey(a) === nocaseKey(b);
 const plusDay = (day: string) => shiftDay(day, 1);
 const parseJson = <T>(s: unknown, fallback: T): T => {
@@ -79,6 +90,8 @@ const parseJson = <T>(s: unknown, fallback: T): T => {
   try { return JSON.parse(s) as T; } catch { return fallback; }
 };
 const live = (t: Row) => t.deleted_at == null && t.duplicate_of == null;
+/** Ordine della lista dei movimenti (worker/transactions.ts): dal più recente, poi l'inserimento, poi l'id. */
+const byNewest = (a: Row, b: Row) => cmp(b.occurred_utc, a.occurred_utc) || cmp(b.created_at, a.created_at) || cmp(b.id, a.id);
 const sumBy = <T>(xs: T[], f: (x: T) => number) => xs.reduce((a, x) => a + f(x), 0);
 
 type TripChoices = Map<string, 'in' | 'out'>;
@@ -94,6 +107,8 @@ export class LocalDb {
   tables: Record<string, Map<string, Row>>;
   /** Movimenti ordinati per occurred_at (per i periodi): ricostruiti solo se cambiano i movimenti. */
   private byTime: Row[] | null = null;
+  /** Movimenti nell'ordine della lista (/transactions senza `from`): ricostruiti solo se cambiano i movimenti. */
+  private byNew: Row[] | null = null;
 
   constructor(s: LocalSnapshot) {
     this.cursor = s.cursor;
@@ -126,7 +141,7 @@ export class LocalDb {
     if (JSON.stringify(extras) !== JSON.stringify(this.extras)) changed = true;
     this.extras = extras;
     this.cursor = cursor;
-    if (changes?.transactions?.length || removed?.transactions?.length) this.byTime = null;
+    if (changes?.transactions?.length || removed?.transactions?.length) { this.byTime = null; this.byNew = null; }
     return changed;
   }
 
@@ -142,6 +157,14 @@ export class LocalDb {
   private txs(): Row[] {
     if (!this.byTime) this.byTime = this.rows('transactions').sort((a, b) => cmp(a.occurred_at, b.occurred_at));
     return this.byTime;
+  }
+  /**
+   * Tutti i movimenti nell'ordine della lista, se sono già pronti o se `build` dice di prepararli: filtrarli basta,
+   * perché `byNewest` finisce sull'id e due righe non finiscono mai a pari merito.
+   */
+  private txsNewest(build: boolean): Row[] | null {
+    if (!this.byNew && build) this.byNew = this.rows('transactions').sort(byNewest);
+    return this.byNew;
   }
   /** Movimenti con occurred_at in [from, to) (stringhe come in SQLite). */
   private period(from: string, to: string | null): Row[] {
@@ -334,7 +357,13 @@ export class LocalDb {
     const currency = q.currency && isCurrencyCode(q.currency) ? q.currency : null;
     const type = q.type && ['expense', 'income', 'transfer'].includes(q.type) ? q.type : null;
     const notAcc = q.notacc ? new Set(q.notacc.split(' ').filter(Boolean)) : null;
-    const rows = (q.from ? this.period(q.from, q.to || null) : this.rows('transactions')).filter((t) => {
+    // Una lettura senza filtri (l'elenco di Movimenti) ordina tutti i movimenti una volta sola e li lascia pronti:
+    // da lì in poi anche le letture filtrate li scorrono senza riordinare niente, perché il filtro tiene l'ordine.
+    // Con un filtro e l'elenco non ancora pronto si ordinano solo le righe trovate, come prima.
+    const wide = !q.to && !q.status && !q.account && !notAcc && !q.category && !q.merchant && !currency
+      && !inCountry && !type && !q.card && !q.label && min == null && max == null && !trip && !like;
+    const ready = q.from ? null : this.txsNewest(wide);
+    const rows = (ready ?? (q.from ? this.period(q.from, q.to || null) : this.rows('transactions'))).filter((t) => {
       if (t.deleted_at != null) return false;
       if (q.to && !(t.occurred_at < q.to)) return false;
       if (q.status && t.status !== q.status) return false;
@@ -357,7 +386,7 @@ export class LocalDb {
       if (like && ![t.merchant, t.merchant_raw, t.note, t.card, t.place].some((v) => v != null && fold(String(v)).includes(like))) return false;
       return true;
     });
-    rows.sort((a, b) => cmp(b.occurred_utc, a.occurred_utc) || cmp(b.created_at, a.created_at) || cmp(b.id, a.id));
+    if (!ready) rows.sort(byNewest);
     const limit = intBetween(q.limit, 100, 1, 500);
     const offset = intBetween(q.offset, 0, 0, MAX_OFFSET);
     const page = rows.slice(offset, offset + limit);
@@ -409,7 +438,7 @@ export class LocalDb {
       const s = m.get(k) ?? { total: 0, count: 0 };
       s.total += total; s.count += count; m.set(k, s);
     };
-    // Gruppi come nel server (categoria, tipo, carta, segno), poi le somme.
+    // Gruppi come nel server (categoria, tipo, carta, segno); le somme le fa statsSums (shared/stats.ts).
     const groups = new Map<string, { category_id: string | null; nature: string | null; card: string | null; sign: number; total: number; count: number }>();
     for (const t of rows) {
       // Importi minuscoli con il cambio (60 IDR → 0 €): contano lo stesso (caso 283).
@@ -419,27 +448,7 @@ export class LocalDb {
       g.total += t.amount_eur; g.count += 1; groups.set(k, g);
     }
     const gl = [...groups.values()].sort((a, b) => cmpNull(a.category_id, b.category_id) || cmpNull(a.nature, b.nature) || cmpNull(a.card, b.card) || a.sign - b.sign);
-    const totals = { spent: 0, income: 0, count: 0 };
-    const catSum = new Map<string | null, Sum>();
-    const subSum = new Map<string | null, Sum>();
-    const incomeSum = new Map<string | null, Sum>();
-    const natureSum = new Map<string | null, Sum>();
-    const cardSum = new Map<string | null, Sum>();
-    for (const g of gl) {
-      totals.count += g.count;
-      if (g.sign < 0) {
-        const spent = -g.total;
-        totals.spent += spent;
-        add(catSum, g.category_id ? parentOf.get(g.category_id) ?? null : null, spent, g.count);
-        add(subSum, g.category_id, spent, g.count);
-        add(natureSum, g.nature, spent, g.count);
-        add(cardSum, g.card, spent, g.count);
-      } else if (g.sign > 0) {
-        totals.income += g.total;
-        add(incomeSum, g.category_id, g.total, g.count);
-      }
-    }
-    const byDesc = (x: { total: number }, y: { total: number }) => y.total - x.total;
+    const { totals, by_category, by_subcategory, income_by_category, by_nature, by_card } = statsSums(gl, parentOf);
     const daily = new Map<string, { day: string; spent: number; income: number; must: number; need: number; want: number }>();
     for (const t of rows) {
       const day = t.occurred_at.slice(0, 10);
@@ -463,12 +472,9 @@ export class LocalDb {
       forecast, spent_to_date, planned, missing_fx: rows.filter(fxMissingRow).length,
       missing_fx_by_type: { expense: rows.filter((t) => fxMissingRow(t) && t.amount < 0).length, income: rows.filter((t) => fxMissingRow(t) && t.amount > 0).length },
       days: { total: totalDays, elapsed },
-      by_category: [...catSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc),
-      by_subcategory: [...subSum].map(([category_id, v]) => ({ category_id, parent_id: category_id ? parentOf.get(category_id) ?? null : null, ...v })).sort(byDesc),
-      income_by_category: [...incomeSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc),
-      by_nature: [...natureSum].map(([nature, v]) => ({ nature, total: v.total })),
+      by_category, by_subcategory, income_by_category, by_nature,
       by_merchant: [...merch].map(([merchant, v]) => ({ merchant, ...v })).sort((a, b) => b.total - a.total || cmp(a.merchant, b.merchant)).slice(0, 10),
-      by_card: [...cardSum].map(([card, v]) => ({ card, ...v })).sort(byDesc),
+      by_card,
       daily: dailyRows,
     };
   }
@@ -581,18 +587,8 @@ export class LocalDb {
       const g = grouped.get(k) ?? { m: t.occurred_at.slice(0, 7), category_id: t.category_id, total: 0 };
       g.total += -t.amount_eur; grouped.set(k, g);
     }
-    const by = new Map<string, number[]>();
-    for (const r of [...grouped.values()].sort((a, b) => cmp(a.m, b.m) || cmpNull(a.category_id, b.category_id))) {
-      const k = (r.category_id ? parentOf.get(r.category_id) : null) ?? '';
-      const i = months.indexOf(r.m);
-      if (i < 0) continue;
-      const arr = by.get(k) ?? new Array(n).fill(0);
-      arr[i] += r.total;
-      by.set(k, arr);
-    }
-    const categories = [...by].map(([category_id, values]) => ({ category_id: category_id || null, values, total: values.reduce((a, b) => a + b, 0) }))
-      .sort((a, b) => b.total - a.total || cmpNull(a.category_id, b.category_id));
-    return { months, categories, totals: months.map((_, i) => sumBy(categories, (x) => x.values[i])), current_partial: true };
+    // Righe nell'ordine del GROUP BY del server, poi la tabella da monthsView (shared/stats.ts).
+    return monthsView([...grouped.values()].sort((a, b) => cmp(a.m, b.m) || cmpNull(a.category_id, b.category_id)), months, parentOf);
   }
 
   // ---- /budgets (worker/budgets.ts) ----
@@ -629,11 +625,17 @@ export class LocalDb {
       if (recent.length) {
         const yearAgo = shiftDay(today, -365);
         const pool = this.period(yearAgo, null).filter((x) => L(x) && x.type === 'expense' && x.merchant != null && !fxMissingRow(x));
-        // Il nome di ogni negozio si piega una volta sola, non a ogni confronto (40 spese × un anno di movimenti).
-        const poolKeys = pool.map((x) => nocaseKey(x.merchant));
+        // Un gruppo per negozio, non un giro sull'anno intero per ognuna delle 40 spese (stesse righe e stesso
+        // ordine: il gruppo si riempie scorrendo il pool). Come i pagamenti degli abbonamenti, audit del 10 dic, P02.
+        const byMerchant = new Map<string, Row[]>();
+        for (const x of pool) {
+          const k = nocaseKey(x.merchant);
+          const g = byMerchant.get(k);
+          if (g) g.push(x); else byMerchant.set(k, [x]);
+        }
         for (const r of recent) {
           const key = nocaseKey(r.merchant);
-          const xs = pool.filter((x, i) => x.id !== r.id && x.occurred_at < r.occurred_at && poolKeys[i] === key);
+          const xs = (byMerchant.get(key) ?? []).filter((x) => x.id !== r.id && x.occurred_at < r.occurred_at);
           const n = xs.length;
           const avg = n ? sumBy(xs, (x) => -x.amount_eur) / n : null;
           const amount = -r.amount_eur;

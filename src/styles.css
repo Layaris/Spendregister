@@ -39,7 +39,6 @@
   --tabbar-ink: #5c6b62;
   --tabbar-active: #157041;
   --tabbar-active-bg: #e0f1e5;
-  --shadow: 0 10px 30px rgba(16, 36, 26, 0.12);
   --shadow-card: 0 1px 2px rgba(16, 36, 26, 0.05), 0 8px 24px rgba(16, 36, 26, 0.08);
   /* Carattere del telefono (scelta del proprietario): SF Pro su iPhone e Mac, Roboto su Android, Segoe UI su Windows.
      Niente font da scaricare: l'app si apre più in fretta e anche senza rete. */
@@ -71,7 +70,6 @@
   --tabbar-ink: #566878;
   --tabbar-active: #134e69;
   --tabbar-active-bg: #dcebf3;
-  --shadow: 0 10px 30px rgba(15, 34, 51, 0.12);
   --shadow-card: 0 1px 2px rgba(15, 34, 51, 0.05), 0 8px 24px rgba(15, 34, 51, 0.08);
 }
 /* Navy: come Acqua, ma la parte alta, il riquadro del saldo e la barra in basso sono blu notte. */
@@ -100,7 +98,7 @@
     --accent: #3cc49f; --accent-ink: #052118; --accent-soft: #143329; --accent-deep: #6fe0bf; --primary-grad: linear-gradient(145deg, #3cc49f 0%, #1e8a6c 100%);
     --pos: #3cc49f; --pos-soft: #143329; --neg: #f08a68; --neg-soft: #3a1f16; --out: #f08a68;
     --warn: #f0b867; --warn-soft: #33270f; --warn-line: #5a4519; --danger: #f08a68; --danger-soft: #3a1f16;
-    --blue-soft: #18243a; --blue-ink: #9cbcf0; --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    --blue-soft: #18243a; --blue-ink: #9cbcf0;
     --hero-bg: linear-gradient(135deg, #1a2420 0%, #142019 100%); --hero-ink: var(--ink); --hero-muted: var(--muted); --hero-line: #3cc49f;
     --head-ink: var(--ink); --head-btn: #161d1a; --tabbar-bg: rgba(22, 29, 26, 0.94); --tabbar-ink: #9aa8a0; --tabbar-active: #3cc49f; --tabbar-active-bg: #143329;
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.30);
@@ -114,7 +112,7 @@
     --accent: #3cc49f; --accent-ink: #052118; --accent-soft: #143329; --accent-deep: #6fe0bf; --primary-grad: linear-gradient(145deg, #3cc49f 0%, #1e8a6c 100%);
     --pos: #3cc49f; --pos-soft: #143329; --neg: #f08a68; --neg-soft: #3a1f16; --out: #f08a68;
     --warn: #f0b867; --warn-soft: #33270f; --warn-line: #5a4519; --danger: #f08a68; --danger-soft: #3a1f16;
-    --blue-soft: #18243a; --blue-ink: #9cbcf0; --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    --blue-soft: #18243a; --blue-ink: #9cbcf0;
     --hero-bg: linear-gradient(135deg, #1a2420 0%, #142019 100%); --hero-ink: var(--ink); --hero-muted: var(--muted); --hero-line: #3cc49f;
     --head-ink: var(--ink); --head-btn: #161d1a; --tabbar-bg: rgba(22, 29, 26, 0.94); --tabbar-ink: #9aa8a0; --tabbar-active: #3cc49f; --tabbar-active-bg: #143329;
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.30);
@@ -148,10 +146,6 @@ a { color: var(--accent); }
 .hero-amount { font-family: var(--f-display); font-size: 34px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.05; font-variant-numeric: tabular-nums; }
 .hero { gap: 10px; padding: 18px; }
 .hero .chip { font-size: 12px; }
-.metric { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
-.metric:last-child { border-bottom: 0; padding-bottom: 2px; }
-.metric span { font-size: 14px; color: var(--muted); min-width: 0; }
-.metric b { font-size: 16px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .periodpill { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; background: var(--head-btn); color: var(--head-ink); border-radius: 18px; padding: 3px; box-shadow: var(--shadow-card); }
 .periodpill .iconbtn { color: var(--head-ink); }
 .periodpill .iconbtn { width: 38px; height: 44px; background: transparent; flex-shrink: 0; }
@@ -627,7 +621,6 @@ html { background: var(--chrome); }
   --ring-track: #e6dbe4;
   --income-bar: #006748;
   --budget-warning: #824d11;
-  --shadow: 0 8px 26px #39203c26;
   --shadow-card: 2px 3px 0 #442d4e;
   --glass-edge: #fffcfe;
   --f-display: ui-rounded, 'Arial Rounded MT Bold', system-ui, sans-serif;

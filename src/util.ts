@@ -166,7 +166,7 @@ export const PERIOD_KINDS: Array<[PeriodKind, string]> = [
  * compresa (caso 34: prima si tenevano solo i primi 400 gruppi e la pagina usciva dallo schermo).
  */
 export function bucketize<T extends { day: string }, K extends keyof T & string>(from: string, to: string, rows: T[], keys: K[]) {
-  const days = Math.round((new Date(`${to}T12:00:00`).getTime() - new Date(`${from}T12:00:00`).getTime()) / 86400_000);
+  const days = daysBetween(from, to);
   const unit: 'day' | 'week' | 'month' | 'year' = days <= 31 ? 'day' : days <= 92 ? 'week' : days <= 1096 ? 'month' : 'year';
   const keyOf = (day: string) => {
     if (unit === 'day') return day;

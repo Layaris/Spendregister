@@ -5,11 +5,12 @@ import { getEurRate } from './fx';
 import { seedCategoryId } from './seed';
 import { cardFxAll } from './cards';
 import { feesView } from '../shared/cardfx';
+import { monthsView, statsSums } from '../shared/stats';
 import { bad, fxMissingSql, intBetween, placeholders, requestDay, uid, utcToday, type AppContext, type AppEnv } from './lib';
 import { computeIncome, defaultPlan, incomeRange, readPlan, resolvePlan, type AccRow, type CatRow, type IncomeRow, type TransferRow } from '../shared/income';
 import { countriesView, isCountryCode, placeView } from '../shared/countries';
 import { countryFilter, loadPlaces } from './places';
-import { civilToday, DEFAULT_TIMEZONE, isDay, periodForecast, previousPeriod, shiftDay } from '../shared/time';
+import { civilToday, DEFAULT_TIMEZONE, isDay, lastMonths, periodForecast, previousPeriod, shiftDay } from '../shared/time';
 
 export const statsApi = new Hono<AppEnv>();
 
@@ -62,39 +63,8 @@ statsApi.get('/', async (c) => {
     db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN amount < 0 THEN 1 ELSE 0 END), 0) AS e FROM transactions WHERE ${base} AND ${fxMissingSql()}`).bind(...args(from, to)).first<{ n: number; e: number }>(),
   ]);
   const parentOf = new Map(cats.results.map((c) => [c.id, c.parent_id ?? c.id]));
-  type Sum = { total: number; count: number };
-  const add = <K>(m: Map<K, Sum>, k: K, total: number, count: number) => {
-    const cur = m.get(k) ?? { total: 0, count: 0 };
-    cur.total += total;
-    cur.count += count;
-    m.set(k, cur);
-  };
-  const byDesc = (x: { total: number }, y: { total: number }) => y.total - x.total;
-  const totals = { spent: 0, income: 0, count: 0 };
-  const catSum = new Map<string | null, Sum>();
-  const subSum = new Map<string | null, Sum>();
-  const incomeSum = new Map<string | null, Sum>();
-  const natureSum = new Map<string | null, Sum>();
-  const cardSum = new Map<string | null, Sum>();
-  for (const g of groups.results) {
-    totals.count += g.count;
-    if (g.sign < 0) {
-      const spent = -g.total;
-      totals.spent += spent;
-      add(catSum, g.category_id ? parentOf.get(g.category_id) ?? null : null, spent, g.count);
-      add(subSum, g.category_id, spent, g.count);
-      add(natureSum, g.nature, spent, g.count);
-      add(cardSum, g.card, spent, g.count);
-    } else if (g.sign > 0) {
-      totals.income += g.total;
-      add(incomeSum, g.category_id, g.total, g.count);
-    }
-  }
-  const byCategory = [...catSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc);
-  const bySub = [...subSum].map(([category_id, v]) => ({ category_id, parent_id: category_id ? parentOf.get(category_id) ?? null : null, ...v })).sort(byDesc);
-  const incomeByCategory = [...incomeSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc);
-  const byNature = [...natureSum].map(([nature, v]) => ({ nature, total: v.total }));
-  const byCard = [...cardSum].map(([card, v]) => ({ card, ...v })).sort(byDesc);
+  // Le somme stanno in shared/stats.ts: la copia sul telefono le rifà con le stesse righe (shared/local.ts).
+  const { totals, by_category, by_subcategory, income_by_category, by_nature, by_card } = statsSums(groups.results, parentOf);
 
   // Previsione a fine periodo: media giornaliera finora, proiettata sui giorni rimanenti.
   const today = civilToday(c.req.query('today'));
@@ -105,8 +75,8 @@ statsApi.get('/', async (c) => {
     previous: { from: prevFrom, to: prevTo, spent: prev?.spent ?? 0, income: prev?.income ?? 0 },
     forecast, spent_to_date, planned, missing_fx: missing?.n ?? 0,
     missing_fx_by_type: { expense: missing?.e ?? 0, income: (missing?.n ?? 0) - (missing?.e ?? 0) }, days: { total: totalDays, elapsed },
-    by_category: byCategory, by_subcategory: bySub, income_by_category: incomeByCategory,
-    by_nature: byNature, by_merchant: byMerchant.results, by_card: byCard, daily: daily.results,
+    by_category, by_subcategory, income_by_category,
+    by_nature, by_merchant: byMerchant.results, by_card, daily: daily.results,
   });
 });
 
@@ -202,8 +172,7 @@ statsApi.get('/place', async (c) => {
 statsApi.get('/months', async (c) => {
   const today = civilToday(c.req.query('today'));
   const n = intBetween(c.req.query('months'), 6, 2, 12);
-  const [y, m] = today.split('-').map(Number);
-  const months = Array.from({ length: n }, (_, i) => new Date(Date.UTC(y, m - 1 - (n - 1 - i), 1)).toISOString().slice(0, 7));
+  const months = lastMonths(today, n);
   const u = uid(c);
   const db = c.env.DB;
   const [rows, cats] = await Promise.all([
@@ -213,21 +182,8 @@ statsApi.get('/months', async (c) => {
     db.prepare('SELECT id, parent_id FROM categories WHERE user_id = ?').bind(u).all<{ id: string; parent_id: string | null }>(),
   ]);
   const parentOf = new Map(cats.results.map((x) => [x.id, x.parent_id ?? x.id]));
-  const by = new Map<string, number[]>();
-  for (const r of rows.results) {
-    const k = (r.category_id ? parentOf.get(r.category_id) : null) ?? '';
-    const i = months.indexOf(r.m);
-    if (i < 0) continue;
-    const arr = by.get(k) ?? new Array(n).fill(0);
-    arr[i] += r.total;
-    by.set(k, arr);
-  }
-  // A parità di totale in ordine di id (senza categoria prima): uguale alla copia sul telefono (shared/local.ts).
-  const id = (x: { category_id: string | null }) => x.category_id ?? '';
-  const categories = [...by].map(([category_id, values]) => ({ category_id: category_id || null, values, total: values.reduce((a, b) => a + b, 0) }))
-    .sort((a, b) => b.total - a.total || (id(a) < id(b) ? -1 : id(a) > id(b) ? 1 : 0));
-  const totals = months.map((_, i) => categories.reduce((a, x) => a + x.values[i], 0));
-  return c.json({ months, categories, totals, current_partial: true });
+  // La tabella sta in shared/stats.ts: stesse righe e stesso ordine nella copia sul telefono (shared/local.ts).
+  return c.json(monthsView(rows.results, months, parentOf));
 });
 
 /**
