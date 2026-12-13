@@ -55,7 +55,7 @@ const SUFFIX_RE = new RegExp(`(${NUMBER})[ \\t\\u00A0]?(${CURRENCY_ALT})(?![A-Za
 
 // Anche storni («Storno di 15,00 EUR») e «terima/menerima» (ricevere); «terima kasih» è solo «grazie» (U10).
 const INCOME_WORDS =
-  /\b(ricevut[oi]|in entrata|in arrivo|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary|storn|reversal|sent you|ti ha inviato|pengembalian|dikreditkan|gaji\b|menerima|terima(?!\s*kasih))/i;
+  /\b(ricevut[oi]|in entrata|in arrivo|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary|storn|reversal|sent you|ti ha inviato|pengembalian|dikembalikan|dikreditkan|gaji\b|menerima|terima(?!\s*kasih)|restituit[aoie]|returned to|we returned|abbiamo restituito)/i;
 // "Cashback" da solo è un'entrata; dentro una notifica di pagamento è solo un dettaglio ("Card payment | Cashback: +$0.04").
 const CASHBACK = /\bcashback\b/i;
 const PAYMENT_WORDS =
@@ -66,25 +66,37 @@ const INCOME_CJK = /(退款|到账|收款|已收|退回|入账|收入|收到了)
 
 const LOGIN_HINT = /\b(?:silakan\s+)?(?:masuk|login|log in|sign in|accedi)\s+(?:ke|di|to|into|all['’]|nell['’])\s*(?:dalam\s+)?(?:aplikasi|app|akun|account|applicazione)\b/gi;
 
+/** Chi incassa in un pagamento che parte da qui: una sua frase non dice che i soldi sono arrivati a me. */
+/**
+ * Frase che parla di cosa succederebbe, non di cosa è successo: «Jika transaksi gagal, dana akan dikembalikan» non è un
+ * rimborso avvenuto (regressione trovata scrivendo le prove di T5, audit del 12 dic di Codex).
+ */
+const IF_CLAUSE = /^\s*(jika|apabila|kalau|seandainya|if|qualora|in caso|nel caso|should)\b/i;
+const RECIPIENT = /\b(destinatari[oa]|beneficiari[oa]|recipient|payee|penerima)\b/i;
+
 /** Entrata o spesa dal testo della notifica. */
 export function directionOf(text: string): Direction {
   // In un pagamento la frase del cashback («Hai ricevuto 0,40 EUR di cashback») non fa diventare entrata l'acquisto (caso 216).
   const parts = text.split(/(?:[.!](?=\s|$)|[\n|。])+/);
   const body = PAYMENT_WORDS.test(text) && parts.some((p) => !CASHBACK.test(p)) ? parts.filter((p) => !CASHBACK.test(p)).join('. ') : text;
-  // «收款方» è il beneficiario di un pagamento, non un accredito (caso 218).
-  const cjk = body.replace(/收款(方|人|商户|商家|单位)/g, '');
+  // «收款方» è il beneficiario di un pagamento, non un accredito (caso 218); «收款账户» è il conto che incassa e
+  // «对方已收款» vuol dire che ha incassato l'altro (T4, audit del 12 dic di Codex).
+  const cjk = body.replace(/收款(方|人|商户|商家|单位|账户|帐户)/g, '').replace(/对方(已)?(收款|到账)/g, '');
   // Il nome del negozio non decide il verso: «Hai pagato 24,00 EUR presso Salary Man Ramen» è una spesa (caso 298).
   const shop = findMerchant(body)?.name;
   const named = shop && PAYMENT_WORDS.test(body) ? body.replace(shop, ' ') : body;
   // «Masuk ke aplikasi» è l'invito ad accedere all'app, non «dana masuk» (caso 311).
-  const words = named.replace(LOGIN_HINT, ' ');
+  // «Il destinatario ha ricevuto il pagamento», «Dana sudah diterima oleh penerima»: a incassare è l'altro, la frase
+  // non rende entrata il pagamento (T4, audit del 12 dic di Codex). Vale solo se resta un'altra frase.
+  const mine = named.split(/(?:[.!](?=\s|$)|[\n|。])+/).filter((x) => !RECIPIENT.test(x) && !IF_CLAUSE.test(x));
+  const words = (mine.length && mine.join('. ').trim() ? mine.join('. ') : named).replace(LOGIN_HINT, ' ');
   if (INCOME_WORDS.test(words) || INCOME_CJK.test(cjk)) return 'income';
   if (CASHBACK.test(text) && !PAYMENT_WORDS.test(text)) return 'income';
   return 'expense';
 }
 // Operazioni non avvenute (casi 110): anche le forme flesse italiane (rifiutato, respinta, non riuscito, negato).
 // Anche fondi insufficienti, pagamenti non riusciti o in lavorazione, scadenze e promemoria di rinnovo (audit Fable del 9 dic).
-const SKIP_WORDS = /\b(declined|rejected|rifiutat[aeio]?|respint[aeio]|non riuscit[aeio]|negat[aeio]|ditolak|gagal|failed|unsuccessful|insufficient|could not be|tidak berhasil|tidak cukup|sedang diproses|jatuh tempo|is due|renews?\s+(?:tomorrow|on|today|in)|will renew|fondi insufficienti|cashback up to)\b/i;
+const SKIP_WORDS = /\b(declined|rejected|rifiutat[aeio]?|respint[aeio]|non riuscit[aeio]|negat[aeio]|ditolak|gagal|failed|unsuccessful|insufficient|could not be|tidak berhasil|tidak cukup|sedang diproses|jatuh tempo|is due|renews?\s+(?:tomorrow|on|today|in)|will renew|fondi insufficienti|cashback up to|being processed|in lavorazione)\b/i;
 // Annullati, da approvare o in attesa: non sono ancora soldi usciti o entrati (caso 297).
 const NOT_YET = /\b(cancell?ed|annullat[aeio]|not (?:been )?charged|non (?:è stat[ao] )?addebitat[aeio]|requires? your approval|awaiting (?:your )?approval|no money (?:has been|was) taken|(?:is|are|still) pending|in attesa di (?:approvazione|conferma|autorizzazione)|dibatalkan|menunggu (?:persetujuan|konfirmasi))\b/i;
 // Codici di verifica: un messaggio a sé. Il promemoria in fondo a una ricevuta («Non condividere mai il tuo OTP») non
@@ -105,7 +117,7 @@ const PAID = /\b(hai pagato|you paid|paid|pagato|spent|charged|addebitat[aoie]|b
 const PAYMENT_SENTENCE = /\b(paid|pagat[oa]|pagament[oi]|payment|pembayaran|bayar|dibayar|transaksi|transaction|acquisto|purchase|addebit(?:o|i|at[aoie])|charged|spent|spes[oa]|berhasil|sukses|completed|riuscit[aoie]|eseguit[aoie]|effettuat[aoie]|prelievo|penarikan|withdraw(?:al|n)?)\b/i;
 // Rifiuti e addebiti non fatti in altre lingue e in cinese (caso 217); le parole accentate non hanno confini \b.
 const SKIP_INTL = /(?:^|[^\p{L}])(refus[ée]e?s?|rejet[ée]e?s?|[ée]chou[ée]e?|rechazad[ao]s?|denegad[ao]s?|fallid[ao]s?|abgelehnt|fehlgeschlagen|recusad[ao]s?|aucun d[ée]bit|ning[uú]n cargo)(?![\p{L}])/iu;
-const SKIP_CJK = /(支付失败|交易失败|扣款失败|付款失败|未扣款|已拒绝|被拒绝|交易关闭)/;
+const SKIP_CJK = /(支付失败|交易失败|扣款失败|付款失败|退款失败|申请已提交|等待商家处理|处理中|未扣款|已拒绝|被拒绝|交易关闭)/;
 // «password» da sola: un messaggio di sicurezza. In fondo a una ricevuta («Never share your password») non toglie il pagamento (caso 241).
 const PASSWORD_ONLY = (text: string) => /\bpassword\b/i.test(text) && !PAYMENT_WORDS.test(text) && !/\b(completed|riuscit|eseguit|completat|berhasil|sukses)/i.test(text);
 // Avvisi di prezzo e di mercato (app di crypto e borsa: «BTC drops below $56,000 📉 Check it out now», 3 dic 2026):

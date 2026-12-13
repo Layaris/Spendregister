@@ -934,3 +934,88 @@ describe('minori smaltiti (audit del 12 dic 2026, quinto giro)', () => {
     expect(saved.amount).toBe(null);
   });
 });
+
+// Audit del 12 dicembre 2026 di Codex (casi G, S, T): una prova per causa, sulle rotte vere e sul D1 in memoria.
+describe('audit del 12 dic di Codex', () => {
+  const device = async (g: Guest) => new URL((await g.post('/capture/devices', { name: 'T', platform: 'android' })).json.url).pathname.replace(/^\/api/, '');
+  const live = (g: Guest) => g.db.prepare('SELECT COUNT(*) AS n FROM transactions WHERE deleted_at IS NULL').first<{ n: number }>().then((r) => r!.n);
+
+  // T1: con lo stesso riferimento della banca la chiave della variante era solo «valuta|importo», quindi due acquisti
+  // diversi dello stesso importo (12 € in due negozi) avevano la stessa impronta e il terzo si perdeva in silenzio.
+  it('T1 stesso riferimento, due pagamenti uguali in negozi diversi: nessuno si perde', async () => {
+    const g = await guest();
+    const path = await device(g);
+    const send = (t: string) => g.post(path, { title: 'Banca', text: t });
+    await send('Pagamento EUR 80,00 presso BAR SPORT Rif. 778899');
+    await send('Pagamento EUR 12,00 presso BAR SPORT Rif. 778899');
+    await send('Pagamento EUR 12,00 presso FARMACIA MIRO Rif. 778899');
+    expect(await live(g)).toBe(3);
+  });
+
+  // G7: la variante si prenotava soltanto; dopo l'unione di un ospite, un ripristino o i 30 minuti della prenotazione il
+  // reinvio della stessa ricevuta diventava un secondo pagamento. Ora la notifica già registrata vale quanto la prenotazione.
+  it('G7 la variante reinviata dopo la scadenza della prenotazione resta un pagamento solo', async () => {
+    const g = await guest();
+    const path = await device(g);
+    const second = 'Pagamento EUR 45,00 presso BAR SPORT Rif. 112233';
+    await g.post(path, { title: 'Banca', text: 'Pagamento EUR 30,00 presso BAR SPORT Rif. 112233' });
+    await g.post(path, { title: 'Banca', text: second });
+    expect(await live(g)).toBe(2);
+    // Giorni dopo (prenotazione scaduta, o unione di un ospite, ripristino, pulizia dei 90 giorni).
+    await g.db.prepare('DELETE FROM capture_claims').run();
+    await g.db.prepare("UPDATE captures SET received_at = '2026-12-01T10:00:00Z'").run();
+    await g.db.prepare("UPDATE transactions SET occurred_at = '2026-12-01 10:00', occurred_utc = '2026-12-01T10:00:00Z'").run();
+    expect((await g.post(path, { title: 'Banca', text: second })).json.status).toBe('duplicate');
+    expect(await live(g)).toBe(2);
+  });
+
+  // S2: con un conto archiviato la rata «Automatico» cercava i pagamenti su quel conto, non sul principale dove la
+  // rata poi finisce: la spesa vera già registrata non la fermava e i 45 € si contavano due volte.
+  it('S2 rata automatica su un conto archiviato: il pagamento già registrato ferma la rata', async () => {
+    const g = await guest();
+    const acc = (await g.post('/accounts', { name: 'Riserva', currency: 'EUR' })).json.id;
+    expect((await g.put(`/accounts/${acc}`, { archived: true })).status).toBe(200);
+    expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true, account_id: acc })).status).toBe(200);
+    expect((await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-01 11:00', account_id: g.account })).status).toBe(201);
+    await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
+    expect(await live(g)).toBe(1);
+  });
+
+  // S6 e S7: la testa della rata divisa era la prima riga in ordine di ora, non quella col codice `rec:` (bastava
+  // spostare una quota di un'ora); e una rata divisa in più di dieci quote faceva rifiutare la spesa vera con un 400.
+  it.each([['S6 quota spostata prima della testa', 2], ['S7 rata divisa in undici quote', 11]])('%s: la spesa vera entra una volta sola', async (_n, parts) => {
+    const g = await guest();
+    expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true })).status).toBe(200);
+    await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
+    const rate = (await g.db.prepare("SELECT id, user_id FROM transactions WHERE source = 'recurring'").first<{ id: string; user_id: string }>())!;
+    // La rata divisa a mano: la quota col codice `rec:` resta, le altre arrivano prima in ordine di ora.
+    const share = Math.round(45_000 / parts);
+    await g.db.prepare('UPDATE transactions SET split_group = ?, amount = ?, amount_eur = ? WHERE id = ?')
+      .bind(rate.id, -(45_000 - share * (parts - 1)), -(45_000 - share * (parts - 1)), rate.id).run();
+    for (let i = 1; i < parts; i++) {
+      await g.db.prepare(`INSERT INTO transactions (id, user_id, type, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc, split_group, source, status, category_id, merchant, created_at, updated_at)
+        SELECT ?1, user_id, type, ?2, currency, ?2, fx_rate, fx_date, '2026-12-01 08:00', '2026-12-01T08:00:00Z', ?3, source, status, category_id, merchant, created_at, updated_at FROM transactions WHERE id = ?3`)
+        .bind(`q${i}`, -share, rate.id).run();
+    }
+    const real = await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-02 11:00' });
+    expect(real.status).toBe(201);
+    expect(await g.db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE deleted_at IS NULL AND source = 'recurring'").first<{ n: number }>().then((r) => r!.n)).toBe(0);
+    expect(await g.db.prepare("SELECT SUM(amount) AS s FROM transactions WHERE deleted_at IS NULL AND type = 'expense'").first<{ s: number }>().then((r) => r!.s)).toBe(-45_000);
+  });
+
+  // S3: correggendo l'importo del lato senza cambio di un giroconto, l'altro lato perdeva il suo cambio e il suo
+  // controvalore andava a zero: i soldi sparivano dal saldo.
+  it('S3 il lato opposto di un giroconto tiene il suo cambio quando questo non ce l’ha', async () => {
+    const g = await guest();
+    const u = (await g.get('/me')).json.id;
+    const row = (id: string, amount: number, eur: number, rate: number | null, status: string) => g.db
+      .prepare(`INSERT INTO transactions (id, user_id, type, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc, transfer_group, source, status, review_reason, created_at, updated_at)
+        VALUES (?1, ?2, 'transfer', ?3, 'SGD', ?4, ?5, '2026-12-01', '2026-12-01 10:00', '2026-12-01T10:00:00Z', 'tg1', 'manual', ?6, ?7, 'x', 'x')`)
+      .bind(id, u, amount, eur, rate, status, status === 'review' ? 'missing_fx' : null).run();
+    await row('o1', -80_000, 0, null, 'review');
+    await row('i1', 80_000, 56_000, 0.7, 'confirmed');
+    expect((await g.put('/transactions/o1', { amount: 84 })).status).toBe(200);
+    expect(await g.db.prepare('SELECT amount, amount_eur, fx_rate, status FROM transactions WHERE id = ?').bind('i1').first())
+      .toEqual({ amount: 84_000, amount_eur: 58_800, fx_rate: 0.7, status: 'confirmed' });
+  });
+});

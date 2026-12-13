@@ -68,7 +68,7 @@ function swap(id: string, from: string, to: string): string {
 }
 
 interface Cat { id: string; name: string; parent_id: string | null; kind: string }
-interface Named { id: string; name: string; currency?: string; archived?: number; initial_balance?: number }
+interface Named { id: string; name: string; currency?: string; archived?: number; initial_balance?: number; external_id?: string | null }
 interface RuleRow { id: string; definition: string }
 
 /**
@@ -99,8 +99,8 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   const [gCats, aCats, gAcc, aAcc, gLab, aLab, gRules, aRules, plans] = await Promise.all([
     all<Cat>('SELECT id, name, parent_id, kind FROM categories WHERE user_id = ? ORDER BY parent_id IS NOT NULL', g),
     all<Cat>('SELECT id, name, parent_id, kind FROM categories WHERE user_id = ?', a),
-    all<Named>('SELECT id, name, currency, archived, initial_balance FROM accounts WHERE user_id = ?', g),
-    all<Named>('SELECT id, name, currency, archived, initial_balance FROM accounts WHERE user_id = ?', a),
+    all<Named>('SELECT id, name, currency, archived, initial_balance, external_id FROM accounts WHERE user_id = ?', g),
+    all<Named>('SELECT id, name, currency, archived, initial_balance, external_id FROM accounts WHERE user_id = ?', a),
     all<Named>('SELECT id, name FROM labels WHERE user_id = ?', g),
     all<Named>('SELECT id, name FROM labels WHERE user_id = ?', a),
     all<RuleRow>('SELECT id, definition FROM rules WHERE user_id = ?', g),
@@ -127,6 +127,9 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   }
 
   // Conti ed etichette: stesso id iniziale o stesso nome.
+  // Codici esterni già usati dai conti dell'account (Wallet, `app:<codice>`): un codice sta su un conto solo.
+  const codesOf = (r: Named) => String(r.external_id ?? '').split(' ').filter(Boolean);
+  const usedCodes = new Set(aAcc.flatMap(codesOf));
   const byName = (gRows: Named[], aRows: Named[], table: string) => {
     const ids = new Set(aRows.map((r) => r.id));
     // Conti: stesso nome e stessa valuta (caso 89); etichette: stesso nome.
@@ -140,23 +143,46 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     // conto (caso 292: tre spese e un saldo iniziale solo). Le etichette invece si uniscono tutte per nome.
     const taken = new Set<string>();
     for (const r of gRows) {
-      const same = swap(r.id, g, a);
+      // Lo stesso conto di partenza si riconosce in due modi: un conto iniziale ha lo stesso id con il suffisso
+      // dell'ospite al posto di quello dell'account (`acc~ospite` → `acc~account`); un conto creato dall'utente e
+      // arrivato qui da un backup dell'account ha l'id dell'account con un suffisso in più (`acc` → `acc~ospite`).
+      const same = [swap(r.id, g, a), r.id.endsWith(`~${g}`) ? r.id.slice(0, -g.length - 1) : r.id]
+        .find((x) => x !== r.id && ids.has(x)) ?? swap(r.id, g, a);
       const twin = aRows.find((x) => x.id === same);
       const sameCur = !r.currency || twin?.currency === r.currency;
       // Il conto iniziale si unisce solo se ha ancora lo stesso nome: rinominati in «Cassa famiglia» e «Cassa personale»
       // sono due conti (caso 244: il saldo iniziale dell'ospite, €500, spariva).
       const sameName = !r.currency || (twin && nameKey(twin) === nameKey(r));
-      const found = (same !== r.id && ids.has(same) && sameCur && sameName && (!twin?.archived || !!r.archived) ? same : null)
+      // Stesso conto d'origine: l'ospite è nato da un backup dell'account (l'id è il suo con un suffisso in più).
+      const sameOrigin = same !== r.id && ids.has(same) && sameCur && sameName && (!twin?.archived || !!r.archived);
+      const found = (sameOrigin ? same : null)
         ?? (r.archived ? archivedNames.get(nameKey(r)) ?? names.get(nameKey(r)) : names.get(nameKey(r)));
       const target = found && !(table === 'accounts' && taken.has(found)) ? found : undefined;
       if (target) {
         map.set(r.id, target); taken.add(target);
         // Il conto dell'ospite sparisce dentro quello dell'account: il suo saldo iniziale va sommato, altrimenti quei
         // soldi non tornano più da nessuna parte (audit dell'11 dic 2026: 100 € persi unendo due «Banca»). La valuta è
-        // la stessa, perché i conti si abbinano solo a parità di valuta.
-        if (table === 'accounts' && r.initial_balance) {
+        // la stessa, perché i conti si abbinano solo a parità di valuta. Due conti nati dallo stesso (backup
+        // dell'account aperto come ospite) hanno però lo stesso identico saldo iniziale, che è un'apertura sola e non
+        // va sommata due volte (G5, audit del 12 dic di Codex: 83 € diventavano 183 €).
+        if (table === 'accounts' && r.initial_balance && !sameOrigin) {
           stmts.push(db.prepare('UPDATE accounts SET initial_balance = initial_balance + ? WHERE id = ? AND user_id = ?').bind(r.initial_balance, target, a));
         }
+        // Il conto assorbito porta con sé i suoi codici esterni, altrimenti l'account perde il collegamento a Wallet e
+        // la seconda importazione della stessa banca crea un conto nuovo accanto a quello già pieno (S1, audit del 12
+        // dic di Codex: 420 € diventavano 840 €). Un codice già tenuto da un altro conto dell'account resta dov'è.
+        if (table === 'accounts') {
+          const add = codesOf(r).filter((c) => !usedCodes.has(c));
+          for (const c of add) usedCodes.add(c);
+          if (add.length) stmts.push(db.prepare(`UPDATE accounts SET external_id = CASE WHEN external_id IS NULL OR external_id = '' THEN ?1 ELSE external_id || ' ' || ?1 END WHERE id = ?2 AND user_id = ?3`).bind(add.join(' '), target, a));
+        }
+      }
+      else if (table === 'accounts') {
+        // Conto che resta a sé: tiene solo i codici esterni che nessun conto dell'account ha già, così lo stesso conto
+        // Wallet non finisce su due conti (S1).
+        const keep = codesOf(r).filter((c) => !usedCodes.has(c));
+        for (const c of keep) usedCodes.add(c);
+        stmts.push(db.prepare('UPDATE accounts SET user_id = ?, external_id = ? WHERE id = ?').bind(a, keep.join(' ') || null, r.id));
       }
       else stmts.push(db.prepare(`UPDATE ${table} SET user_id = ? WHERE id = ?`).bind(a, r.id));
     }

@@ -314,6 +314,53 @@ describe('modifiche fatte senza rete', () => {
   });
 });
 
+describe('audit del 12 dic di Codex', () => {
+  // S8: «Elimina» toccato mentre la spesa è ancora in viaggio. Arrivata la risposta, la voce usciva dalla coda con il
+  // suo segno «da eliminare» e la DELETE non partiva più: la spesa restava sul server.
+  it('S8 la spesa segnata come eliminata mentre è in viaggio resta in coda per la DELETE', async () => {
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    let open!: () => void;
+    const gate = new Promise<void>((r) => { open = r; });
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+      const path = String(url).replace(/^\/api/, '');
+      if (path.startsWith('/sync')) return new Response('{}', { status: 503, headers: { 'content-type': 'application/json' } });
+      calls.push({ path, body: init.body ? JSON.parse(String(init.body)) : null });
+      if (path === '/transactions' && init.method === 'POST') await gate;
+      return new Response(JSON.stringify({ id: 'tx9' }), { status: 201, headers: { 'content-type': 'application/json' } });
+    });
+    expect(await ob.saveNow(item('c9', { type: 'expense', amount: 9, currency: 'EUR' }))).toBe(true);
+    expect(await ob.markDropped('c9')).toBe(true);
+    open();
+    await ob.whenSent('c9');
+    expect(ob.pending().map((p) => [p.client_id, p.drop])).toEqual([['c9', true]]);
+  });
+
+  // S9: l'elenco delle modifiche si leggeva una volta sola. Mentre la prima era in viaggio, il salvataggio online del
+  // valore giusto toglieva la sua dalla coda, ma quella già letta partiva lo stesso e riscriveva il valore vecchio.
+  it('S9 una modifica superata mentre la coda parte non riscrive il valore vecchio', async () => {
+    const ob = await import('../../src/outbox');
+    const { api } = await import('../../src/api');
+    ob.setOutboxOwner('usr_a');
+    await ob.queueEdit('tx_1', { note: 'A' });
+    await ob.queueEdit('tx_2', { merchant: 'Bar Vecchio' });
+    let once = true;
+    handler = () => ({ status: 200, body: { ok: true } });
+    const base = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+      const path = String(url).replace(/^\/api/, '');
+      if (path === '/transactions/tx_1' && once) {
+        once = false;
+        await api('/transactions/tx_2', { method: 'PUT', json: { merchant: 'Bar Nuovo' } });
+      }
+      return base(url, init);
+    });
+    expect(await ob.flushEdits()).toBe(1);
+    expect(calls.filter((c) => c.path === '/transactions/tx_2').map((c) => c.body)).toEqual([{ merchant: 'Bar Nuovo' }]);
+    expect(ob.pendingEdits()).toEqual([]);
+  });
+});
+
 describe('backup a pagine con modifiche in corso', () => {
   // Il server dice se l'account ha scritto qualcosa dopo il segno (`moved`); le tabelle fuori dal registro si rileggono.
   it.each([

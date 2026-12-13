@@ -809,12 +809,16 @@ transactionsApi.put('/:id', async (c) => {
       // L'altro lato tiene il suo cambio salvato se resta nella stessa valuta e nello stesso giorno (caso 338: −65/+70 €
       // diventava −65/+65 €); altrimenti prende quello di questo lato.
       const oRate = o.fx_rate ?? (o.amount && o.amount_eur && o.currency !== 'EUR' ? o.amount_eur / o.amount : null);
-      const keepOwn = fx && currency === o.currency && when.slice(0, 10) === o.occurred_at.slice(0, 10) && oRate;
+      // Il cambio dell'altro lato vale anche quando questo lato non ce l'ha: prima il suo controvalore veniva azzerato
+      // e i soldi sparivano dal saldo (S3, audit del 12 dic di Codex: un conto da 70 € andava a 0). In quel caso lo
+      // stato dell'altro lato resta il suo: ha un cambio, non è «senza cambio» come questo.
+      const keepOwn = currency === o.currency && when.slice(0, 10) === o.occurred_at.slice(0, 10) && oRate;
       const legFx = keepOwn
         ? { amount_eur: currency === 'EUR' ? -amount : roundMilli(-amount * oRate, 'EUR'), fx_rate: currency === 'EUR' ? 1 : oRate, fx_date: o.fx_date ?? o.occurred_at.slice(0, 10) }
         : { amount_eur: -(fx?.amount_eur ?? 0), fx_rate: fx?.fx_rate ?? null, fx_date: fx?.fx_date ?? null };
-      legUpdates.push(db.prepare(`UPDATE transactions SET amount = ?, currency = ?, amount_eur = ?, fx_rate = ?, fx_date = ?, occurred_at = ?, occurred_utc = ?, status = ?, review_reason = ?, updated_at = ?
-                  WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
+      const legState = keepOwn && !fx ? '' : ', status = ?8, review_reason = ?9';
+      legUpdates.push(db.prepare(`UPDATE transactions SET amount = ?1, currency = ?2, amount_eur = ?3, fx_rate = ?4, fx_date = ?5, occurred_at = ?6, occurred_utc = ?7${legState}, updated_at = ?10
+                  WHERE id = ?11 AND user_id = ?12 AND deleted_at IS NULL`)
         .bind(-amount, currency, legFx.amount_eur, legFx.fx_rate, legFx.fx_date, when, toUtc(when), status, reasons.join(' · ') || null, nowIso(), o.id, userId));
     } else if (when !== o.occurred_at) {
       // Cambiata solo l'ora (o un lato non opposto): l'altro lato si sposta e tiene importo, controvalore e cambio suoi
@@ -1175,12 +1179,20 @@ transactionsApi.post('/:id/confirm', async (c) => {
   return c.json({ ok: true, status, review_reason: reasons.join(' · ') || null });
 });
 
+/**
+ * «Unisci» e «Sono due» valgono per tutto il gruppo: i due lati di un prelievo (caso 51) e le quote di una spesa già
+ * divisa, che la stessa ricevuta registrata due volte marca per intero (G2, audit del 12 dic di Codex).
+ */
+const groupCol = (row: { transfer_group: string | null; split_group: string | null }) =>
+  row.transfer_group ? 'transfer_group = ?' : row.split_group ? 'split_group = ?' : 'id = ?';
+const groupKey = (row: { transfer_group: string | null; split_group: string | null }, id: string) => row.transfer_group ?? row.split_group ?? id;
+
 /** Doppione: elimina questo movimento e tiene l'originale (solo se l'originale c'è ancora, caso 105). */
 transactionsApi.post('/:id/merge', async (c) => {
   const id = c.req.param('id');
   const db = c.env.DB;
   const u = uid(c);
-  const row = await db.prepare('SELECT duplicate_of, transfer_group FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, u).first<{ duplicate_of: string | null; transfer_group: string | null }>();
+  const row = await db.prepare('SELECT duplicate_of, transfer_group, split_group FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, u).first<{ duplicate_of: string | null; transfer_group: string | null; split_group: string | null }>();
   if (!row?.duplicate_of) bad('Questo movimento non è segnato come doppione');
   const now = nowIso();
   // Copia di una copia già unita: l'originale è quello a cui era stata unita (caso 208: tre copie, la terza dava 409).
@@ -1193,9 +1205,9 @@ transactionsApi.post('/:id/merge', async (c) => {
   // L'originale deve esserci ancora nell'istante della cancellazione: si controlla nella stessa istruzione.
   const [done] = await db.batch([
     db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IS NOT NULL
-      AND ${row.transfer_group ? 'transfer_group = ?' : 'id = ?'}
+      AND ${groupCol(row)}
       AND EXISTS (SELECT 1 FROM transactions o WHERE o.id = ? AND o.user_id = ? AND o.deleted_at IS NULL) RETURNING 1`)
-      .bind(now, now, u, row.transfer_group ?? id, original, u),
+      .bind(now, now, u, groupKey(row, id), original, u),
     // Le altre copie che puntavano a questa passano all'originale.
     db.prepare(`UPDATE transactions SET duplicate_of = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of = ?
       AND EXISTS (SELECT 1 FROM transactions o WHERE o.id = ? AND o.user_id = ? AND o.deleted_at IS NULL)`).bind(original, now, u, id, original, u),
@@ -1219,9 +1231,9 @@ transactionsApi.post('/:id/not-duplicate', async (c) => {
   // Solo se è ancora un possibile doppione: «Sono due» e «Unisci» scelti insieme su due dispositivi non riescono entrambi
   // (caso 284: l'utente vedeva €80 mai contati).
   const kept = await db
-    .prepare(`UPDATE transactions SET duplicate_of = NULL, status = ?, review_reason = ?, updated_at = ? WHERE user_id = ? AND ${row.transfer_group ? 'transfer_group = ?' : 'id = ?'}
-              AND deleted_at IS NULL AND (duplicate_of IS NOT NULL OR ? = 0) RETURNING 1`)
-    .bind(ready ? 'confirmed' : 'review', reasons.join(' · ') || null, nowIso(), u, row.transfer_group ?? id, row.duplicate_of ? 1 : 0)
+    .prepare(`UPDATE transactions SET duplicate_of = NULL, status = ?, review_reason = ?, updated_at = ? WHERE user_id = ? AND ${groupCol(row)}
+              AND deleted_at IS NULL AND (duplicate_of IS NOT NULL OR id = ?) RETURNING 1`)
+    .bind(ready ? 'confirmed' : 'review', reasons.join(' · ') || null, nowIso(), u, groupKey(row, id), row.duplicate_of ? '' : id)
     .all();
   if (!kept.results.length) throw new HttpError(409, 'Questo movimento è già stato deciso su un altro dispositivo: ricarica Da rivedere');
   return c.json({ ok: true, status: ready ? 'confirmed' : 'review' });

@@ -227,7 +227,8 @@ const parseIds = stringList;
  * data, il ritardo e il prezzo cambiato confrontato nella valuta originale (casi 67, 77). Un abbonamento dichiarato
  * finito non si ripropone sulle stesse date (caso 82).
  */
-export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine: Occurrence[], today: string, replaced: ReplacedCopy[] = [], defaultAccount: string | null = null) {
+export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine: Occurrence[], today: string, replaced: ReplacedCopy[] = [], defaultAccount: string | null = null, archivedAccounts: string[] = []) {
+  const archived = new Set(archivedAccounts);
   // Chiavi dei nomi calcolate una volta per pagamento e pagamenti raggruppati per nome: prima ogni abbonamento rileggeva
   // tutti i pagamenti (con 20.000 movimenti e 50 abbonamenti mezzo secondo sul telefono, audit del 10 dic, P02).
   const keyOf = new Map<Occurrence, string>();
@@ -245,7 +246,9 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
     const every = r.every || 1;
     // Il conto della rata (anche «Conto principale», per quelle che registra Ledgy): un pagamento omonimo da un altro conto
     // non la paga, come nel cron (casi 319, 336). I pagamenti per cui hai detto «No» non contano.
-    const acc = r.account_id ?? (r.auto_add ? defaultAccount : null);
+    // Con il conto archiviato la rata che registra Ledgy va sul conto principale (worker/recurring.ts): i pagamenti si
+    // cercano lì, altrimenti la spesa vera non la paga e si conta due volte (S2, audit del 12 dic di Codex).
+    const acc = r.auto_add ? (r.account_id && !archived.has(r.account_id) ? r.account_id : defaultAccount) : r.account_id ?? null;
     const no = new Set(parseIds(r.rejected_tx));
     const own = (mineByName.get(lowerKey(r.merchant)) ?? []).filter((o) => similarAmount(o, r, paymentTolerance(r))
       && (!acc || !o.account_id || o.account_id === acc) && !no.has(o.id ?? ''));

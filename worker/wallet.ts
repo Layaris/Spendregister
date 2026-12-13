@@ -93,7 +93,10 @@ walletApi.post('/prepare', async (c) => {
     const [ours, cats, ledgy] = await Promise.all([
       db.prepare('SELECT id, name, currency, external_id FROM accounts WHERE user_id = ? AND archived = 0').bind(u).all<{ id: string; name: string; currency: string; external_id: string | null }>(),
       db.prepare('SELECT id, name, kind, archived, external_id FROM categories WHERE user_id = ?').bind(u).all<{ id: string; name: string; kind: string; archived: number; external_id: string | null }>(),
-      db.prepare('SELECT COUNT(*) AS n, MIN(substr(occurred_at, 1, 10)) AS first FROM transactions WHERE user_id = ? AND deleted_at IS NULL').bind(u).first<{ n: number; first: string | null }>(),
+      // `wallet`: quanti di quei movimenti vengono da un'importazione da Wallet. Se vengono tutti da lì, il filtro «fino
+      // al primo movimento» non va proposto: sarebbe la ripresa di un'importazione interrotta e lascerebbe fuori le
+      // pagine mancanti (S10, audit del 12 dic di Codex). Mai `LIKE` con un codice esterno: `instr` (regola del 7 dic).
+      db.prepare("SELECT COUNT(*) AS n, MIN(substr(occurred_at, 1, 10)) AS first, SUM(CASE WHEN instr(COALESCE(external_id, ''), 'wallet:') = 1 THEN 1 ELSE 0 END) AS wallet FROM transactions WHERE user_id = ? AND deleted_at IS NULL").bind(u).first<{ n: number; first: string | null; wallet: number | null }>(),
     ]);
     const lower = (s: string) => s.trim().toLowerCase();
     // Categoria iniziale attiva per nome di base: prima quella col suffisso dell'account, poi quella arrivata da un altro
@@ -104,7 +107,7 @@ walletApi.post('/prepare', async (c) => {
     return c.json({
       total: count.total ?? count.records?.length ?? 0,
       first: oldest.records?.[0]?.recordDate?.slice(0, 10) ?? null,
-      ledgy: { count: ledgy?.n ?? 0, first: ledgy?.first ?? null },
+      ledgy: { count: ledgy?.n ?? 0, first: ledgy?.first ?? null, wallet: ledgy?.wallet ?? 0 },
       accounts: accounts.map((a) => ({
         id: a.id, name: a.name, currency: (a.currencyCode ?? a.balance?.currencyCode ?? 'EUR').toUpperCase(), type: a.accountType ?? 'General',
         archived: !!a.archived, balance: a.balance?.currentBalance ?? null,
@@ -140,6 +143,7 @@ walletApi.post('/start', async (c) => {
   const pos = (await db.prepare('SELECT COALESCE(MAX(position), 0) AS p FROM accounts WHERE user_id = ?').bind(u).first<{ p: number }>())?.p ?? 0;
   let i = 0;
   const created: string[] = [];
+  const links: [string, string, string][] = [];
   // Tutti i conti scelti (caso 102: dal 201° le spese restavano senza conto).
   for (const a of (b.accounts ?? []).slice(0, 2000)) {
     if (!a?.id || a.target === 'skip') continue;
@@ -172,7 +176,13 @@ walletApi.post('/start', async (c) => {
       }
       if (linked?.archived) stmts.push(db.prepare("UPDATE accounts SET external_id = NULLIF(TRIM(REPLACE(' ' || external_id || ' ', ?, ' ')), '') WHERE id = ? AND user_id = ?").bind(` wallet:${a.id} `, linked.id, u));
       if (!linked || linked.archived) {
-        stmts.push(db.prepare("UPDATE accounts SET external_id = TRIM(COALESCE(external_id, '') || ' ' || ?) WHERE id = ? AND user_id = ?").bind(`wallet:${a.id}`, own.id, u));
+        // Il controllo qui sopra legge e questa riga scrive: due schede che importano insieme lo stesso conto di Wallet
+        // in due conti diversi passavano tutte e due e i soldi finivano doppi (S5, audit del 12 dic di Codex). Il
+        // collegamento si scrive solo se nessun altro conto attivo ce l'ha già, e dopo si controlla chi l'ha preso.
+        stmts.push(db.prepare(`UPDATE accounts SET external_id = TRIM(COALESCE(external_id, '') || ' ' || ?1) WHERE id = ?2 AND user_id = ?3
+            AND NOT EXISTS (SELECT 1 FROM accounts x WHERE x.user_id = ?3 AND x.id <> ?2 AND x.archived = 0 AND instr(' ' || COALESCE(x.external_id, '') || ' ', ?4) > 0)`)
+          .bind(`wallet:${a.id}`, own.id, u, ` wallet:${a.id} `));
+        links.push([a.id, own.id, a.name || 'Un conto di Wallet']);
       }
     }
   }
@@ -184,6 +194,13 @@ walletApi.post('/start', async (c) => {
     stmts.push(db.prepare('INSERT INTO labels (id, user_id, name) VALUES (?, ?, ?)').bind(newId('lab'), u, name));
   }
   if (stmts.length) await db.batch(stmts);
+  for (const [wid, accId, name] of links) {
+    const holder = await db.prepare("SELECT id, name FROM accounts WHERE user_id = ? AND archived = 0 AND instr(' ' || COALESCE(external_id, '') || ' ', ?) > 0 ORDER BY created_at LIMIT 1")
+      .bind(u, ` wallet:${wid} `).first<{ id: string; name: string }>();
+    if (holder && holder.id !== accId) {
+      throw new HttpError(409, `«${name}» è già importato in «${holder.name}». Scegli «${holder.name}» per aggiornarlo, oppure archivia «${holder.name}» prima di importarlo in un altro conto.`);
+    }
+  }
   for (const wid of created) {
     const row = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND instr(' ' || COALESCE(external_id, '') || ' ', ?) > 0 AND archived = 0 ORDER BY created_at LIMIT 1").bind(u, ` wallet:${wid} `).first<{ id: string }>();
     if (row) map[wid] = row.id;
@@ -225,11 +242,16 @@ walletApi.post('/page', async (c) => {
   // movimenti «che c'erano già» (caso 313: su un profilo vuoto ne dichiarava 90).
   const thisRun = new Set<string>();
   const since = typeof b.since === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(b.since) ? b.since : null;
+  // Righe già scritte da questa importazione: se Wallet le ha cambiate fra una pagina e l'altra si aggiornano (S11).
+  const mineRows = new Map<string, { id: string; amount: number; currency: string; occurred_at: string }>();
   for (const part of groupsOf(ext)) {
-    for (const r of (await db.prepare(`SELECT external_id, created_at FROM transactions WHERE user_id = ? AND external_id IN (${placeholders(part)})`).bind(u, ...part)
-      .all<{ external_id: string; created_at: string }>()).results) {
+    for (const r of (await db.prepare(`SELECT id, external_id, created_at, amount, currency, occurred_at, split_group FROM transactions WHERE user_id = ? AND external_id IN (${placeholders(part)})`).bind(u, ...part)
+      .all<{ id: string; external_id: string; created_at: string; amount: number; currency: string; occurred_at: string; split_group: string | null }>()).results) {
       seen.add(r.external_id);
-      if (since && r.created_at >= since) thisRun.add(r.external_id);
+      if (since && r.created_at >= since) {
+        thisRun.add(r.external_id);
+        if (!r.split_group) mineRows.set(r.external_id, { id: r.id, amount: r.amount, currency: r.currency, occurred_at: r.occurred_at });
+      }
     }
   }
   const now = nowIso();
@@ -253,7 +275,26 @@ walletApi.post('/page', async (c) => {
     const occurred = zonedIso(new Date(r.recordDate), tz);
     // "Fino al giorno X" nel fuso del bilancio: il giorno X è escluso per intero (caso 100).
     if (b.before && occurred.slice(0, 10) >= b.before) { skipped++; continue; }
-    if (seen.has(`wallet:${r.id}`)) { if (!reread && !thisRun.has(`wallet:${r.id}`)) alreadyKnown++; continue; }
+    if (seen.has(`wallet:${r.id}`)) {
+      if (!reread && !thisRun.has(`wallet:${r.id}`)) alreadyKnown++;
+      // Riga che questa importazione ha scritto e che in Wallet è cambiata nel frattempo (prezzo o data): si aggiorna,
+      // altrimenti lo storico teneva il vecchio prezzo per sempre (S11, audit del 12 dic di Codex). Solo le righe di
+      // questa importazione e non divise: le correzioni a mano e le importazioni di prima restano come sono.
+      const old = mineRows.get(`wallet:${r.id}`);
+      const a = old ? walletAmounts(r) : null;
+      const when = old ? zonedIso(new Date(r.recordDate), tz) : null;
+      if (old && a && when && (a.amount !== old.amount || a.currency !== old.currency || when !== old.occurred_at)) {
+        const nfx = a.amount_eur != null
+          ? { amount_eur: a.amount_eur, fx_rate: a.currency === 'EUR' ? 1 : a.fx_rate ?? (a.amount ? a.amount_eur / a.amount : null), fx_date: when.slice(0, 10) as string | null }
+          : await convertToEur(db, a.amount, a.currency, when);
+        stmts.push(db.prepare(`UPDATE transactions SET amount = ?, currency = ?, amount_eur = ?, fx_rate = ?, fx_date = ?, occurred_at = ?, occurred_utc = ?, updated_at = ?
+            WHERE id = ? AND user_id = ? AND source = 'wallet' AND deleted_at IS NULL AND split_group IS NULL`)
+          .bind(a.amount, a.currency, nfx?.amount_eur ?? 0, nfx?.fx_rate ?? null, nfx?.fx_date ?? null, when, new Date(r.recordDate).toISOString(), now, old.id, u));
+        isTx.push(false);
+        txWallet.push(null);
+      }
+      continue;
+    }
     // Il primo della pagina dovrebbe essere uno già letto (sovrapposizione): se è da importare, in Wallet sono spariti
     // più movimenti della sovrapposizione e qualcuno prima di lui può essere stato saltato (caso 293).
     if (i === 0 && offset > 0) firstNew = true;
@@ -306,7 +347,10 @@ walletApi.post('/page', async (c) => {
   const next = firstNew ? Math.max(0, offset - PAGE) : page.nextOffset == null ? null : Math.max(offset + 1, page.nextOffset - OVERLAP);
   // Totale di Wallet adesso e codici letti: se Wallet cambia durante l'importazione l'app rilegge da capo e toglie ciò che
   // questa importazione aveva preso e in Wallet non c'è più (caso 313).
-  return c.json({ imported, already: already + alreadyKnown, skipped, unmapped, next, total: page.total ?? null, ids: (page.records ?? []).map((r) => r.id), created });
+  // `ids` = le righe di Wallet che questa lettura considera valide: una riga annullata (`skipWalletRecord`) non ci sta,
+  // così la pulizia toglie la spesa che questa importazione aveva già scritto prima che Wallet la annullasse (S11).
+  const keptIds = (page.records ?? []).filter((r) => !skipWalletRecord(r)).map((r) => r.id);
+  return c.json({ imported, already: already + alreadyKnown, skipped, unmapped, next, total: page.total ?? null, ids: keptIds, created });
 });
 
 /**
@@ -327,12 +371,26 @@ walletApi.post('/prune', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
   let removed = 0;
+  const ids: string[] = [];
+  const groups = new Set<string>();
   for (const part of groupsOf(mine)) {
-    const own = `SELECT id FROM transactions WHERE user_id = ? AND source = 'wallet' AND external_id IN (${placeholders(part)})`;
+    for (const r of (await db.prepare(`SELECT id, split_group FROM transactions WHERE user_id = ? AND source = 'wallet' AND external_id IN (${placeholders(part)})`)
+      .bind(u, ...part).all<{ id: string; split_group: string | null }>()).results) {
+      ids.push(r.id);
+      if (r.split_group) groups.add(r.split_group);
+    }
+  }
+  // Una spesa divisa da un'altra schermata mentre l'importazione andava avanti: si tolgono tutte le sue quote. Prima
+  // spariva solo la riga di Wallet e la quota restava da sola, contata in più (S4, audit del 12 dic di Codex).
+  for (const part of groupsOf([...groups])) {
+    for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND split_group IN (${placeholders(part)})`)
+      .bind(u, ...part).all<{ id: string }>()).results) ids.push(r.id);
+  }
+  for (const part of groupsOf([...new Set(ids)])) {
     const res = await db.batch([
-      db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (${own})`).bind(u, ...part),
-      db.prepare(`DELETE FROM trip_items WHERE transaction_id IN (${own})`).bind(u, ...part),
-      db.prepare(`DELETE FROM transactions WHERE user_id = ? AND source = 'wallet' AND external_id IN (${placeholders(part)}) RETURNING 1`).bind(u, ...part),
+      db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (${placeholders(part)})`).bind(...part),
+      db.prepare(`DELETE FROM trip_items WHERE transaction_id IN (${placeholders(part)})`).bind(...part),
+      db.prepare(`DELETE FROM transactions WHERE user_id = ? AND id IN (${placeholders(part)}) RETURNING 1`).bind(u, ...part),
     ]);
     removed += res[2]?.results?.length ?? 0;
   }

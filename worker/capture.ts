@@ -10,7 +10,7 @@ import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
 import { cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
 import { hasZoneOffset, normalizePostedAt } from '../shared/time';
-import { bad, body, getTimeZone, HttpError, intBetween, isoInDays, placeholders, newId, notFound, nowIso, optText, randomToken, text, uid, type AppEnv, type Env } from './lib';
+import { bad, body, getTimeZone, groupsOf, HttpError, intBetween, isoInDays, placeholders, newId, notFound, nowIso, optText, randomToken, runBatchCount, text, uid, type AppEnv, type Env } from './lib';
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource, renameCardStatements } from './cards';
 import { accountInfo } from './auth';
@@ -103,8 +103,8 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
     const take = (h: string) => db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?) RETURNING 1').bind(userId, h, received).all();
     // Indice forzato sull'impronta (audit del 10 dic, secondo giro): senza, il pianificatore sceglieva quello che dà
     // l'ordine (`captures_user`) e scorreva tutte le notifiche dell'account a ogni notifica nuova.
-    const seenOf = (h: string) => db.prepare('SELECT id, transaction_id, status, text FROM captures INDEXED BY captures_hash WHERE user_id = ? AND hash = ? ORDER BY received_at LIMIT 1').bind(userId, h)
-      .first<{ id: string; transaction_id: string | null; status: string; text: string | null }>();
+    const seenOf = (h: string) => db.prepare('SELECT id, transaction_id, status, text, app, title FROM captures INDEXED BY captures_hash WHERE user_id = ? AND hash = ? ORDER BY received_at LIMIT 1').bind(userId, h)
+      .first<SeenCapture>();
     // La prenotazione e la notifica già ricevuta con la stessa impronta si leggono insieme: dopo l'unione di un ospite, un
     // ripristino o i 90 giorni della pulizia notturna la prenotazione non c'è più ma la ricevuta sì, e senza il codice del
     // telefono il controllo dopo guarda solo 30 minuti (audit del 10 dic, D18: 31 € addebitati due volte). Vale come
@@ -128,8 +128,12 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
         const variant = await bankVariant(db, userId, seen, { app: p.app, title: p.title, text, hint });
         if (variant) {
           hash = await sha256Hex(`rrn|${bankRef}|${variant}`);
-          got = await take(hash);
-          if (!got.results.length) seen = await seenOf(hash);
+          // Come per l'impronta principale: la notifica già registrata vale quanto la prenotazione. Dopo l'unione di un
+          // ospite, un ripristino o la pulizia dei 90 giorni la prenotazione della variante non c'è più ma la ricevuta
+          // sì, e senza questo controllo il reinvio diventava un secondo pagamento (G7, audit del 12 dic di Codex).
+          const twin = await seenOf(hash);
+          got = twin ? { results: [] } : await take(hash);
+          if (!got.results.length) seen = twin ?? await seenOf(hash);
         }
       }
       // Senza notifica salvata la prima consegna è ancora in corso (e può fallire): il comando v8 non toglie la spesa dal
@@ -153,7 +157,7 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
  * pagamento (in attesa, rifiutata: nessun movimento) o se l'importo letto è un altro. Restituisce la chiave del pagamento
  * («EUR|-80000») oppure null se è la stessa ricevuta.
  */
-async function bankVariant(db: D1Database, userId: string, seen: { transaction_id: string | null; status: string; text: string | null },
+async function bankVariant(db: D1Database, userId: string, seen: SeenCapture,
   n: { app: string | null; title: string | null; text: string; hint: AiHint | null }): Promise<string | null> {
   if (seen.status === 'duplicate') return null;
   const parsers = await loadParsers(db, userId);
@@ -162,22 +166,32 @@ async function bankVariant(db: D1Database, userId: string, seen: { transaction_i
   // Valuta e importo con segno: ciò che distingue due avvisi con lo stesso riferimento.
   const keyOf = (p: { currency: string; direction: string; amount: number }) => `${p.currency}|${p.direction === 'income' ? '' : '-'}${toMilli(p.amount)}`;
   const key = keyOf(now);
-  if (!seen.transaction_id && seen.status === 'unrecognized') return key;
+  // Senza i campi suggeriti dal telefono: il nome di Apple Intelligence non deve cambiare la chiave.
+  const plain = (n.hint && parseNotification({ ...n, hint: null }, parsers)) || now;
+  const shop = (m: string | null) => (m ? foldSearch(m).replace(/\s+/g, ' ').trim() : '');
+  const b = shop(plain.merchant);
+  // Il negozio sta sempre nella chiave, non solo quando l'importo coincide: con lo stesso riferimento, due acquisti
+  // diversi dello stesso importo (80 €, poi 12 € e 12 € in due negozi) avevano la stessa chiave e il terzo si perdeva
+  // (T1, audit del 12 dic di Codex). La stessa ricevuta reinviata non arriva mai qui: esce sotto con `null`.
+  const withShop = (k: string) => (b ? `${k}|${b}` : k);
+  if (!seen.transaction_id && seen.status === 'unrecognized') return withShop(key);
   // Il confronto con la notifica di prima si fa sul solo testo, per tutte e due (audit del 10 dic, secondo giro): la
   // lettura del telefono (`amount` nel corpo) poteva scegliere un altro importo dello stesso testo, e la stessa ricevuta
   // reinviata diventava un secondo pagamento. Stesso testo = stessa lettura = stessa ricevuta.
-  const plain = (n.hint && parseNotification({ ...n, hint: null }, parsers)) || now;
-  const before = seen.text ? parseNotification({ app: n.app, title: n.title, text: seen.text, hint: null }, parsers) : null;
+  // Con l'app e il titolo con cui è arrivata, non quelli di adesso: l'importo può stare nel titolo, e rileggere il
+  // vecchio testo sotto il titolo nuovo faceva sembrare la stessa ricevuta due pagamenti diversi (T3, 12 dic).
+  const before = seen.text ? parseNotification({ app: seen.app ?? null, title: seen.title ?? null, text: seen.text, hint: null }, parsers) : null;
   if (!before) return null;
-  if (keyOf(before) !== keyOf(plain)) return key;
+  if (keyOf(before) !== keyOf(plain)) return withShop(key);
   // Stesso importo ma un altro negozio: due banche che riusano lo stesso numero per due acquisti (audit del 10 dic, D04:
   // 35 € in cartoleria e 35 € in farmacia diventavano uno). La stessa ricevuta inoltrata da due telefoni ha lo stesso
   // testo e lo stesso negozio (casi 212, 223); senza negozio letto non si può dire, e resta una.
-  const shop = (m: string | null) => (m ? foldSearch(m).replace(/\s+/g, ' ').trim() : '');
   const a = shop(before.merchant);
-  const b = shop(plain.merchant);
   return a && b && a !== b ? `${key}|${b}` : null;
 }
+
+/** Notifica già ricevuta con la stessa impronta: testo, app e titolo com'erano quando è arrivata. */
+type SeenCapture = { id: string; transaction_id: string | null; status: string; text: string | null; app?: string | null; title?: string | null };
 
 /** Toglie una notifica già elaborata (movimenti, notifica ricevuta e prenotazione) per rifarla da capo al reinvio. */
 async function undoCapture(db: D1Database, userId: string, captureId: string) {
@@ -755,21 +769,71 @@ inboundApi.post('/:token/ping', async (c) => {
  * possibile doppione del primo, come alla cattura: non conta nei saldi e si decide in Da rivedere (caso 329: −80 € due volte).
  */
 export async function markReceiptTwins(db: D1Database, userId: string): Promise<number> {
-  // Indici forzati (audit dell'8 dic sera, A1): da solo il pianificatore scorreva tutte le notifiche dell'account per
-  // ogni movimento (captures_user per l'ORDER BY). Si parte dalla notifica del movimento (captures_tx) e si cerca la
-  // gemella per impronta (captures_hash); e si guardano solo i movimenti la cui impronta compare più di una volta.
-  const first = `SELECT k1.transaction_id FROM captures k2 INDEXED BY captures_tx JOIN captures k1 INDEXED BY captures_hash ON k1.user_id = k2.user_id AND k1.hash = k2.hash AND k1.transaction_id <> k2.transaction_id
-      AND (k1.received_at < k2.received_at OR (k1.received_at = k2.received_at AND k1.id < k2.id))
-    JOIN transactions t1 ON t1.id = k1.transaction_id AND t1.user_id = k1.user_id AND t1.deleted_at IS NULL AND t1.duplicate_of IS NULL
-    WHERE k2.user_id = ?1 AND k2.transaction_id = transactions.id ORDER BY k1.received_at, k1.id LIMIT 1`;
-  const r = await db.prepare(`UPDATE transactions SET duplicate_of = (${first}), status = 'review',
-      review_reason = CASE WHEN review_reason IS NULL OR review_reason = '' THEN ?2 WHEN instr(review_reason, ?2) > 0 THEN review_reason ELSE review_reason || ' · ' || ?2 END, updated_at = ?3
-    WHERE user_id = ?1 AND id IN (SELECT k.transaction_id FROM captures k WHERE k.user_id = ?1 AND k.transaction_id IS NOT NULL
-        AND k.hash IN (SELECT hash FROM captures WHERE user_id = ?1 GROUP BY hash HAVING COUNT(*) > 1))
-      AND deleted_at IS NULL AND duplicate_of IS NULL AND type <> 'transfer' AND split_group IS NULL AND (${first}) IS NOT NULL RETURNING 1`)
-    .bind(userId, DUPLICATE, nowIso()).all();
-  return r.results.length;
+  // Si parte dalle impronte ripetute (audit dell'8 dic sera, A1: senza questo filtro il pianificatore scorreva tutte le
+  // notifiche dell'account per ogni movimento), poi il confronto si fa sulle righe, non in SQL: servono la somma delle
+  // quote di una spesa divisa e i due lati di un prelievo, che una sola UPDATE non sa mettere insieme.
+  const { results: caps } = await db.prepare(`SELECT hash, id, transaction_id, received_at FROM captures
+      WHERE user_id = ?1 AND transaction_id IS NOT NULL
+        AND hash IN (SELECT hash FROM captures WHERE user_id = ?1 AND transaction_id IS NOT NULL GROUP BY hash HAVING COUNT(*) > 1)
+      ORDER BY hash, received_at, id`).bind(userId).all<{ hash: string; id: string; transaction_id: string; received_at: string }>();
+  if (!caps.length) return 0;
+  const COLS = 'id, amount, currency, merchant, type, split_group, transfer_group, deleted_at, duplicate_of';
+  const rows = new Map<string, TwinRow>();
+  const keep = (list: TwinRow[]) => { for (const t of list) rows.set(t.id, t); };
+  for (const part of groupsOf([...new Set(caps.map((k) => k.transaction_id))])) {
+    keep((await db.prepare(`SELECT ${COLS} FROM transactions WHERE user_id = ? AND id IN (${placeholders(part)})`)
+      .bind(userId, ...part).all<TwinRow>()).results);
+  }
+  // Le altre righe del gruppo: le quote di una spesa divisa e l'altro lato di un prelievo.
+  for (const col of ['split_group', 'transfer_group'] as const) {
+    const ids = [...new Set([...rows.values()].map((t) => t[col]).filter((g): g is string => !!g))];
+    for (const part of groupsOf(ids)) {
+      keep((await db.prepare(`SELECT ${COLS} FROM transactions WHERE user_id = ? AND ${col} IN (${placeholders(part)})`)
+        .bind(userId, ...part).all<TwinRow>()).results);
+    }
+  }
+  const live = (t: TwinRow) => t.deleted_at == null && t.duplicate_of == null;
+  const keyOf = (t: TwinRow) => t.split_group ?? t.transfer_group ?? t.id;
+  const members = new Map<string, TwinRow[]>();
+  for (const t of rows.values()) {
+    const k = keyOf(t);
+    members.set(k, [...(members.get(k) ?? []), t]);
+  }
+  /** Quanto è costato davvero: la somma delle quote di una spesa divisa, il lato che esce di un prelievo. */
+  const money = (t: TwinRow) => {
+    const group = members.get(keyOf(t)) ?? [t];
+    if (t.transfer_group) return (group.find((x) => live(x) && x.amount < 0) ?? t).amount;
+    if (t.split_group) return group.filter(live).reduce((n, x) => n + x.amount, 0);
+    return t.amount;
+  };
+  const sign = (t: TwinRow) => `${t.currency}|${money(t)}|${foldSearch(t.merchant ?? '').replace(/\s+/g, ' ').trim()}`;
+  const now = nowIso();
+  const stmts: D1PreparedStatement[] = [];
+  let hash = '';
+  let original: TwinRow | null = null;
+  let done = new Set<string>();
+  for (const k of caps) {
+    if (k.hash !== hash) { hash = k.hash; original = null; done = new Set(); }
+    const row = rows.get(k.transaction_id);
+    if (!row || !live(row) || done.has(keyOf(row))) continue;
+    done.add(keyOf(row));
+    if (!original) { original = row; continue;  }
+    // Stesso riferimento della banca ma soldi o negozio diversi: sono due pagamenti, non una ricevuta rimandata.
+    if (sign(row) !== sign(original)) continue;
+    for (const part of members.get(keyOf(row)) ?? [row]) {
+      if (!live(part)) continue;
+      stmts.push(db.prepare(`UPDATE transactions SET duplicate_of = ?1, status = 'review',
+          review_reason = CASE WHEN review_reason IS NULL OR review_reason = '' THEN ?2 WHEN instr(review_reason, ?2) > 0 THEN review_reason ELSE review_reason || ' · ' || ?2 END,
+          updated_at = ?3 WHERE id = ?4 AND user_id = ?5 AND deleted_at IS NULL AND duplicate_of IS NULL RETURNING 1`)
+        .bind(original.id, DUPLICATE, now, part.id, userId));
+    }
+  }
+  return stmts.length ? runBatchCount(db, stmts) : 0;
 }
+
+/** Movimento di una ricevuta ripetuta, con quanto serve a capire se è davvero lo stesso pagamento. */
+type TwinRow = { id: string; amount: number; currency: string; merchant: string | null; type: string;
+  split_group: string | null; transfer_group: string | null; deleted_at: string | null; duplicate_of: string | null };
 
 /** Gestione di telefoni, notifiche ricevute e lettori (richiede accesso). */
 export const captureAdminApi = new Hono<AppEnv>();

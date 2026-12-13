@@ -1,8 +1,8 @@
 // Corpo mandato da MacroDroid (Android): testo a righe, non JSON (il testo delle notifiche può contenere virgolette o
 // "&" che romperebbero JSON e moduli).
 
-import saveTemplate from './macrodroid-md2/salva-spese.json';
-import sendTemplate from './macrodroid-md2/invia-coda.json';
+import saveTemplate from './macrodroid-md2/salva-spese';
+import sendTemplate from './macrodroid-md2/invia-coda';
 
 /**
  * Formato delle due macro di buildMacros: pacchetto, titolo, codice unico della notifica (`ref`) e ora (`posted_at`),
@@ -46,8 +46,16 @@ export const MD2_BLOCK_NAME = 'Ledgy · Conserva una notifica MD2';
 const PLACEHOLDER = 'https://ledgy.example.invalid/api/in/INSERISCI_TOKEN';
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-const copy = (o: unknown): Json => JSON.parse(JSON.stringify(o));
-const exported = (macro: Json) => JSON.stringify({ macro, macroExportVersion: 1 }, null, 1);
+/**
+ * I GUID delle macro sono interi a 64 bit più grandi di quelli che JavaScript tiene esatti: leggendoli come numeri i
+ * dieci valori diversi diventavano tutti lo stesso (T2, audit del 12 dic di Codex). Si leggono e si riscrivono come
+ * testo, così i file scaricati hanno le stesse cifre dell'export di MacroDroid.
+ */
+const BIG = /(:\s*)(-?\d{16,})(\s*[,}\]\n])/g;
+const MARK = '@@guid:';
+const copy = (o: unknown): Json => (typeof o === 'string' ? JSON.parse(o.replace(BIG, `$1"${MARK}$2"$3`)) : JSON.parse(JSON.stringify(o)));
+const exported = (macro: Json) => JSON.stringify({ macro, macroExportVersion: 1 }, null, 1)
+  .replace(new RegExp(`"${MARK}(-?\\d+)"`, 'g'), '$1');
 
 /**
  * I file da importare in MacroDroid, nell'ordine: prima `send` (con l'indirizzo privato di questo telefono), poi `save`.

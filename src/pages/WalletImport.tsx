@@ -10,7 +10,7 @@ import { countOf, formatDayShort, formatMoney } from '../util';
 
 interface WAccount { id: string; name: string; currency: string; type: string; archived: boolean; balance: number | null; suggest: string }
 interface WCategory { id: string; name: string; parent: string | null; group: string | null; suggest: string | null }
-interface Prep { total: number; first: string | null; ledgy: { count: number; first: string | null }; accounts: WAccount[]; categories: WCategory[]; labels: string[] }
+interface Prep { total: number; first: string | null; ledgy: { count: number; first: string | null; wallet?: number }; accounts: WAccount[]; categories: WCategory[]; labels: string[] }
 
 const wait = (s: number) => new Promise((ok) => setTimeout(ok, s * 1000));
 
@@ -37,7 +37,10 @@ export function WalletImport() {
       setPrep(p);
       setAccounts(Object.fromEntries(p.accounts.map((a) => [a.id, a.archived && a.suggest === 'new' ? 'skip' : a.suggest])));
       setCategories(Object.fromEntries(p.categories.map((c) => [c.id, c.suggest])));
-      setOnlyBefore(p.ledgy.count > 0);
+      // Se in Ledgy c'è solo roba già importata da Wallet, questa è la ripresa di un'importazione interrotta: «Tutti»,
+      // altrimenti il filtro «fino al primo movimento» non riprenderebbe le pagine mancanti (S10). Con movimenti di
+      // altre origini il filtro resta acceso, come prima.
+      setOnlyBefore(p.ledgy.count > 0 && (p.ledgy.wallet ?? 0) < p.ledgy.count);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -62,6 +65,7 @@ export function WalletImport() {
       // tutto Wallet, le pagine solo fino al giorno scelto, e con «fino al giorno» sembrava sempre cambiato (audit del 10 dic, D01).
       let expected: number | null = null;
       let changed = false;
+      let changedAt0 = false;
       let stable = true;
       // Codici di Wallet scritti da questa importazione: la pulizia finale tocca solo questi, mai ciò che un'altra scheda
       // ha importato intanto (audit del 10 dic, D01).
@@ -89,15 +93,19 @@ export function WalletImport() {
           unmapped += pass === 0 ? r.unmapped ?? 0 : 0;
           imported += r.imported;
           already += pass === 0 ? r.already : 0;
-          setProgress({ done, imported, already, note: pass ? 'Wallet è cambiato durante la lettura: ricontrollo…' : '' });
+          setProgress({ done, imported, already, note: pass ? (changedAt0 ? 'Wallet è cambiato durante la lettura: ricontrollo…' : 'Ricontrollo che Wallet non sia cambiato…') : '' });
           offset = r.next;
         }
         if (pass === 1) {
           const pr = await api<{ removed: number }>('/import/wallet/prune', { method: 'POST', json: { keep, created } });
           imported -= pr.removed;
         }
-        if (!changed) break;
-        if (pass === 1) stable = false;
+        // La seconda passata si fa sempre, non solo quando il totale di Wallet è cambiato: una riga sostituita da
+        // un'altra (altro codice, stesso numero di righe) non cambia il totale, e senza rilettura restava quella
+        // vecchia e si perdeva la nuova (S12, audit del 12 dic di Codex: 80 € al posto di 40 €). Costa una seconda
+        // lettura di Wallet, nessuna scrittura in più: i movimenti già importati si riconoscono dal loro codice.
+        if (pass === 0) changedAt0 = changed;
+        if (pass === 1 && changed) stable = false;
       }
       let aligned = 0;
       let notes: string[] = [];
@@ -172,6 +180,9 @@ export function WalletImport() {
             {prep.ledgy.count > 0 && prep.ledgy.first && (
               <div className="stack" style={{ gap: 6 }}>
                 <span style={{ fontSize: 14 }}>In Ledgy hai già {countOf(prep.ledgy.count, 'movimento', 'movimenti')}, dal {formatDayShort(prep.ledgy.first)}.</span>
+                {(prep.ledgy.wallet ?? 0) >= prep.ledgy.count && (
+                  <span style={{ fontSize: 13 }}>Vengono tutti da Wallet: se l’importazione di prima si era interrotta, «Tutti» riprende le pagine che mancano (quelle già importate si saltano).</span>
+                )}
                 <div className="seg" role="group" aria-label="Quali movimenti importare">
                   <button aria-pressed={onlyBefore} onClick={() => setOnlyBefore(true)}>Fino al {formatDayShort(prep.ledgy.first)}</button>
                   <button aria-pressed={!onlyBefore} onClick={() => setOnlyBefore(false)}>Tutti</button>

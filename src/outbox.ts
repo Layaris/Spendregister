@@ -81,6 +81,12 @@ export function enqueue(item: Pending) {
 export function dropPending(clientId: string) {
   return dropMany([clientId]);
 }
+/**
+ * Voce arrivata al server: esce dalla coda, a meno che nel frattempo qualcuno l'abbia segnata da eliminare (un'altra
+ * scheda, o il dettaglio provvisorio di questa). Quel segno deve restare, altrimenti la DELETE non parte più e la spesa
+ * eliminata resta sul server (S8, audit del 12 dic di Codex: 42 € e nessun reinvio).
+ */
+const settleEntry = (clientId: string) => change((list) => list.filter((p) => p.client_id !== clientId || p.drop));
 /** Toglie più voci con una sola scrittura della coda (svuotamento: una per voce riscriveva tutta la coda ogni volta, P06). */
 export function dropMany(ids: Iterable<string>) {
   const gone = new Set(ids);
@@ -177,7 +183,7 @@ export async function saveNow(item: Pending, hooks: SaveHooks = {}): Promise<boo
       const result = await api<SaveResult>('/transactions', { method: 'POST', json: { ...item.json, client_id: id } });
       // Sincronizzazione più lenta di 4 secondi: si aspetta ancora, altrimenti la spesa sparirebbe per un momento.
       if (result.id && !result.discarded && !confirmedIdFor(id)) await sync().catch(() => {});
-      await dropPending(id);
+      await settleEntry(id);
       localChanged();
       hooks.saved?.(result);
       return result.id && !result.discarded ? result.id : null;
@@ -247,7 +253,7 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
         // (`settleSending`). Prima l'ordine era al contrario: col blocco fra schede la coda si riscrive un giro dopo, e la
         // correzione del saldo trovava la spesa fuori da `sending` ma ancora in coda: la contava come ancora sul telefono
         // e rifiutava, anche se il server l'aveva registrata (audit del 10 dic, secondo giro).
-        if (!await change((list) => list.filter((p) => p.client_id !== item.client_id))) break;
+        if (!await settleEntry(item.client_id)) break;
         sent++;
       } catch (e) {
         if (!refused(e)) break;
@@ -349,7 +355,13 @@ export async function flushEdits(onRejected?: (msg: string) => void): Promise<nu
   // Spesa segnata come eliminata: la sua modifica non serve più. Restava in coda per sempre e, tolta la spesa, partiva
   // un PUT su un movimento cancellato che il server rifiutava con un avviso inutile (audit del 12 dic 2026).
   const dropped = new Set(all.filter((p) => p.drop).map((p) => `attesa-${p.client_id}`));
-  for (const e of pendingEdits().filter((x) => !x.owner || x.owner === owner)) {
+  // La coda si rilegge a ogni voce, come in `flushOutbox`: mentre una modifica è in viaggio il proprietario può salvare
+  // online il valore giusto dello stesso campo, e `supersededEdits` toglie quello vecchio dalla coda. Con l'elenco letto
+  // una volta sola il vecchio partiva lo stesso e riscriveva il nome appena corretto (S9, audit del 12 dic di Codex:
+  // il cron aggiungeva poi una seconda rata da 45 €).
+  for (const ref of pendingEdits().filter((x) => !x.owner || x.owner === owner).map((x) => ({ id: x.id, at: x.at }))) {
+    const e = pendingEdits().find((x) => x.id === ref.id && x.at === ref.at);
+    if (!e || !Object.keys(e.patch).length) continue;
     if (dropped.has(e.id)) { await changeEdits((list) => list.filter((x) => x.id !== e.id || x.at !== e.at)); continue; }
     // La spesa non è ancora partita: la modifica aspetta lei (caso 235), poi il server la trova dal codice.
     if (waiting.has(e.id)) continue;

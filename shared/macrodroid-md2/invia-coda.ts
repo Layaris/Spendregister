@@ -1,3 +1,9 @@
+// File esportato da MacroDroid, parola per parola: è testo, non JSON importato, perché i GUID delle macro sono interi
+// a 64 bit (−710005610081070100…109) che JavaScript non sa tenere esatti. Importandolo come JSON i dieci valori
+// diventavano tutti −710005610081070100 e nei due file scaricati restava un solo GUID ripetuto
+// (T2, audit del 12 dic di Codex). Da aggiornare incollando qui il nuovo export, senza cambiare altro.
+/* eslint-disable */
+export default String.raw`
 {
  "macro": {
   "disabledTimestamp": 0,
@@ -81,3 +87,4 @@
  },
  "macroExportVersion": 1
 }
+`;

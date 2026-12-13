@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { TripRowForTx } from './Trips';
 import { RecurringRowForTx } from './Recurring';
 import { api, isUnreachable, type TxDetail as Detail } from '../api';
-import { dropEditField, editFor, flushOutbox, isSending, markDropped, pending, queueEdit, whenSent } from '../outbox';
+import { dropEditField, dropPending, editFor, flushOutbox, isSending, markDropped, pending, queueEdit, whenSent } from '../outbox';
 import { localChanged } from '../localcopy';
 import { confirmTx, deleteTx, editTx } from '../optimistic';
 import { back } from '../router';
@@ -129,18 +129,26 @@ export function TxDetail({ id }: { id: string }) {
     // registrata senza che la risposta arrivasse, parte anche una DELETE appena risponde (audit del 10 dic, D03).
     const held = t.id.startsWith('attesa-') ? t.id.slice('attesa-'.length) : null;
     const dropHeld = async (cid: string) => {
+      // Il segno «da eliminare» si scrive subito, prima di aspettare la risposta del server: chiudendo la scheda (o se
+      // un'altra la elimina nel frattempo) l'intenzione resta e la DELETE parte al prossimo invio della coda (S8, audit
+      // del 12 dic di Codex: la spesa da 42 € restava registrata).
       await markDropped(cid);
       localChanged();
+      const id = await whenSent(cid);
+      if (id) {
+        await api(`/transactions/${id}`, { method: 'DELETE', optimistic: deleteTx(id) });
+        await dropPending(cid);
+        store.toast('Movimento eliminato');
+        return;
+      }
       if (pending().some((p) => p.client_id === cid)) await flushOutbox().catch(() => 0);
       store.toast(pending().some((p) => p.client_id === cid) ? 'Eliminato sul telefono: lo tolgo anche dal server appena risponde' : 'Movimento eliminato');
     };
     // Sparisce subito dall'elenco e dai saldi e si torna indietro; se il server rifiuta, il movimento ricompare e
     // l'avviso «Non riuscito» lo dice (StoreProvider).
-    const done = held
-      ? whenSent(held).then((id) => (id ? api(`/transactions/${id}`, { method: 'DELETE', optimistic: deleteTx(id) }) : null))
-      : api(`/transactions/${t.id}`, { method: 'DELETE', optimistic: deleteTx(t.id) });
+    const done = held ? dropHeld(held) : api(`/transactions/${t.id}`, { method: 'DELETE', optimistic: deleteTx(t.id) }).then(() => store.toast('Movimento eliminato'));
     back('/movimenti');
-    return done.then((r) => (r === null && held ? dropHeld(held) : store.toast('Movimento eliminato')));
+    return done;
   };
 
   const hasNature = t.type === 'expense';

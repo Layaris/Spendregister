@@ -203,12 +203,41 @@ async function foreignIds(db: D1Database, table: Owned, ids: unknown[], userId: 
   return out;
 }
 
-/** Traduttore di id per una tabella: abbinamenti per nome (solo "aggiungi"), poi id di altri account. */
+/**
+ * Righe di questo account tornate a casa: il backup di A finisce in B («Aggiungi»: gli id diventano `X~B`), il backup
+ * di B torna in A e `X~B` sembrava una riga di un altro account, quindi diventava `X~B~A`, cioè una riga nuova con gli
+ * stessi soldi. Se togliendo i suffissi si trova un id di questo account, è la stessa riga e si usa quello
+ * (G6, audit del 12 dic di Codex: spese, rettifiche e rate raddoppiate a ogni giro).
+ */
+async function homeIds(db: D1Database, table: Owned, ids: unknown[], userId: string): Promise<Map<string, string>> {
+  const want = new Map<string, string[]>();
+  for (const x of ids) {
+    if (typeof x !== 'string' || !x.includes('~')) continue;
+    let p = x;
+    for (let i = 0; i < 3 && p.includes('~'); i++) {
+      p = p.slice(0, p.lastIndexOf('~'));
+      if (!p) break;
+      want.set(p, [...(want.get(p) ?? []), x]);
+    }
+  }
+  const out = new Map<string, string>();
+  for (const part of groupsOf([...want.keys()])) {
+    const { results } = await db.prepare(`SELECT id FROM ${table} WHERE user_id = ? AND id IN (${placeholders(part)})`).bind(userId, ...part).all<{ id: string }>();
+    // Il prefisso più lungo vince: `X~B~C` tornato in A dopo due giri si riconosce comunque.
+    for (const r of results) for (const x of want.get(r.id) ?? []) if ((out.get(x) ?? '').length < r.id.length) out.set(x, r.id);
+  }
+  return out;
+}
+
+/** Traduttore di id per una tabella: abbinamenti per nome (solo "aggiungi"), poi righe tornate a casa, poi id di altri account. */
 async function translator(db: D1Database, table: Owned, ids: unknown[], userId: string, map?: Record<string, string>) {
-  const foreign = await foreignIds(db, table, ids.map((x) => (typeof x === 'string' ? map?.[x] ?? x : x)), userId);
+  const raw = ids.map((x) => (typeof x === 'string' ? map?.[x] ?? x : x));
+  const home = await homeIds(db, table, raw, userId);
+  const foreign = await foreignIds(db, table, raw.map((x) => (typeof x === 'string' ? home.get(x) ?? x : x)), userId);
   return (x: unknown): string | null => {
     if (typeof x !== 'string' || !x) return null;
-    const v = map?.[x] ?? x;
+    const v0 = map?.[x] ?? x;
+    const v = home.get(v0) ?? v0;
     return foreign.has(v) ? `${v}~${userId}` : v;
   };
 }
@@ -491,8 +520,11 @@ async function importChunk(c: AppContext): Promise<Response> {
     // Abbinamento con ciò che l'account ha già: per id e, in "aggiungi", per nome (e categoria madre).
     // Categorie: anche il tipo fa parte del nome (caso 302: «Consulenza» di entrata e «Consulenza» di spesa restano due).
     const existing = (await db.prepare(table === 'categories' ? "SELECT id, name, COALESCE(parent_id, '') || '|' || kind AS parent_id FROM categories WHERE user_id = ?"
-      : table === 'accounts' ? 'SELECT id, name, currency AS parent_id, archived FROM accounts WHERE user_id = ?' : `SELECT id, name FROM ${table} WHERE user_id = ?`)
-      .bind(u).all<{ id: string; name: string; parent_id?: string | null; archived?: number }>()).results;
+      : table === 'accounts' ? 'SELECT id, name, currency AS parent_id, archived, external_id FROM accounts WHERE user_id = ?' : `SELECT id, name FROM ${table} WHERE user_id = ?`)
+      .bind(u).all<{ id: string; name: string; parent_id?: string | null; archived?: number; external_id?: string | null }>()).results;
+    // Conti del file già assorbiti da un conto omonimo in un «Aggiungi» di prima: il segno resta in `external_id`, così
+    // ricaricare lo stesso file non somma una seconda volta la loro apertura.
+    const absorbed = new Set(existing.flatMap((e) => String(e.external_id ?? '').split(' ').filter((x) => x.startsWith('bk:')).map((x) => `${e.id}|${x}`)));
     const byId = new Set(existing.map((e) => e.id));
     // Un conto si riconosce per nome solo con la stessa valuta (caso 89: "Viaggio" in SGD non è "Viaggio" in EUR).
     const key = (name: unknown, parent: unknown) => `${String(name).trim().toLocaleLowerCase()}|${parent ?? ''}`;
@@ -504,6 +536,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     // Anche quelli presi nei blocchi precedenti dello stesso file (caso 291: i due omonimi in blocchi diversi diventavano
     // un conto solo).
     const claimed = new Set<string>(Object.values(maps[table] ?? {}));
+    const opened: [string, number, string][] = [];
     for (const r of rows) {
       const original = String(r.id);
       const id = tr(original)!;
@@ -511,7 +544,16 @@ async function importChunk(c: AppContext): Promise<Response> {
       const nameParent = table === 'categories' ? `${parent ?? ''}|${r.kind ?? 'expense'}` : parent;
       const named = merge ? (table === 'accounts' && r.archived ? archivedByName.get(key(r.name, nameParent)) : undefined) ?? byName.get(key(r.name, nameParent)) : undefined;
       const found = byId.has(id) ? id : named && !(table === 'accounts' && claimed.has(named)) ? named : undefined;
-      if (found) { map[original] = found; claimed.add(found); skipped++; continue; }
+      if (found) {
+        // Il conto del file sparisce dentro un conto omonimo dell'account: il suo saldo iniziale va sommato, se no
+        // quei soldi non tornano più da nessuna parte (G4, audit del 12 dic di Codex: l'apertura da 100 € spariva e il
+        // saldo restava −10 €). Come nell'unione dell'ospite. Per id è lo stesso conto: l'apertura è una sola.
+        if (table === 'accounts' && !byId.has(id) && Number(r.initial_balance) && !absorbed.has(`${found}|bk:${original}`)) {
+          opened.push([found, Number(r.initial_balance), `bk:${original}`]);
+          absorbed.add(`${found}|bk:${original}`);
+        }
+        map[original] = found; claimed.add(found); skipped++; continue;
+      }
       toInsert.push({ ...r, id, ...(table === 'categories' ? { parent_id: parent } : {}) });
       map[original] = id;
       byId.add(id);
@@ -519,6 +561,11 @@ async function importChunk(c: AppContext): Promise<Response> {
       if (table !== 'accounts') byName.set(key(r.name, nameParent), id);
     }
     const inserted = await insertAll(db, table, cols, toInsert, u);
+    if (opened.length) {
+      await db.batch(opened.map(([acc, amount, mark]) => db.prepare(`UPDATE accounts SET initial_balance = initial_balance + ?1,
+          external_id = CASE WHEN external_id IS NULL OR external_id = '' THEN ?2 ELSE external_id || ' ' || ?2 END
+        WHERE id = ?3 AND user_id = ?4 AND instr(' ' || COALESCE(external_id, '') || ' ', ' ' || ?2 || ' ') = 0`).bind(amount, mark, acc, u)));
+    }
     return c.json({ inserted, skipped: skipped + toInsert.length - inserted, map });
   }
 
@@ -604,8 +651,11 @@ async function importChunk(c: AppContext): Promise<Response> {
       const heads = [...new Set(out.filter((r) => r.split_group != null && r.split_group !== r.id).map((r) => String(r.split_group)))];
       const have = new Set<string>();
       for (const part of groupsOf(heads)) {
-        // Intero nell'account (non diviso): un originale scritto da un blocco precedente di questo stesso file è già diviso.
-        for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND split_group IS NULL AND deleted_at IS NULL AND id IN (${placeholders(part)})`).bind(u, ...part).all<{ id: string }>()).results) have.add(r.id);
+        // Basta che la testa ci sia: i suoi soldi sono già contati, comunque sia divisa adesso. Chiedere «non divisa»
+        // lasciava passare le quote quando l'account aveva ridiviso quella spesa o quando la testa era a sua volta la
+        // quota di una divisione più grande, e ogni «Aggiungi» di un backup più vecchio gonfiava il saldo
+        // (G1, audit del 12 dic di Codex: 80 € diventavano 100 €).
+        for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND id IN (${placeholders(part)})`).bind(u, ...part).all<{ id: string }>()).results) have.add(r.id);
       }
       const ownIds = new Set(out.map((r) => String(r.id)));
       const existing = new Set<string>();

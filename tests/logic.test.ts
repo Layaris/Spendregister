@@ -497,6 +497,13 @@ describe('macro per MacroDroid', () => {
     expect(sep.m_actionList).toEqual(save.m_actionList);
     expect(save.m_triggerList[0].m_packageNameList).not.toContain('com.android.shell');
     expect(block.m_actionList[0].scriptText).toContain('"ledgy-md2\\n" + pkg');
+    // T2 (audit del 12 dic di Codex): i GUID delle macro sono interi a 64 bit. Importando i modelli come JSON
+    // JavaScript li arrotondava e i dieci valori diversi diventavano lo stesso: MacroDroid vedeva una macro sola.
+    const ids = (t: string) => [...t.matchAll(/-?\d{16,}/g)].map((m) => m[0]);
+    const built = ids(f.send + f.save + f.block + f.saveSeparate);
+    expect(built.length).toBeGreaterThan(5);
+    expect(new Set(built).size).toBeGreaterThan(5);
+    expect(built.every((n) => String(BigInt(n)) === n)).toBe(true);
     expect(() => buildMacros('https://ledgy.example/altro')).toThrow();
   });
 });
@@ -1072,6 +1079,22 @@ describe('lettura generica: audit Fable medio del 9 dic 2026', () => {
     ['12 dic minimo di spesa, stessa parola di pagamento', 'Minimal transaksi Rp 100.000 untuk promo. Pembayaran Rp 150.000 di GRAB berhasil.', '', ['expense', 150000, 'IDR', 'GRAB']],
     ['12 dic controllo: commissione e pagamento già giusti', 'Admin fee $0.50. Payment of $25.00 at SHOP', '', ['expense', 25, 'USD', 'SHOP']],
     ['12 dic controllo: sconto nella stessa frase del totale', 'Hai pagato 35,00 EUR presso LIDL (sconto 5,00 EUR)', '', ['expense', 35, 'EUR', 'LIDL']],
+    // Audit del 12 dic di Codex (T4): la frase che parla del beneficiario non decide il verso del pagamento. «Il
+    // destinatario ha ricevuto» portava il saldo da −28,50 € a +28,50 €.
+    ['T4 destinatario in italiano', 'Hai inviato 28,50 EUR a Marco. Il destinatario ha ricevuto il pagamento.', '', ['expense', 28.5, 'EUR', 'Marco']],
+    ['T4 recipient in inglese', 'You sent EUR 28.50 to Marco. The recipient has received the payment.', '', ['expense', 28.5, 'EUR', 'Marco']],
+    ['T4 penerima in indonesiano', 'Anda mengirim Rp 28.500 ke Marco. Penerima telah menerima dana.', '', ['expense', 28500, 'IDR', 'Marco']],
+    ['T4 收款账户 in cinese', '支付成功：28.50 CNY。收款账户：广州便利店。', '', ['expense', 28.5, 'CNY', '支付成功 收款账户：广州便利店']],
+    ['T4 controllo: un vero accredito resta un’entrata', 'Hai ricevuto 28,50 EUR da Marco', '', ['income', 28.5, 'EUR', 'Marco']],
+    // T5: «restituito» è un rimborso, cioè un'entrata, non una spesa.
+    ['T5 restituito in italiano', 'Ti abbiamo restituito 28,50 EUR per il pagamento presso Bar Cedro.', '', ['income', 28.5, 'EUR', 'Bar Cedro']],
+    ['T5 returned in inglese', 'We returned EUR 28.50 to your card.', '', ['income', 28.5, 'EUR', 'We returned']],
+    ['T5 dikembalikan in indonesiano', 'Dana sebesar Rp28.500 telah dikembalikan ke saldo Anda.', '', ['income', 28500, 'IDR', 'saldo Anda']],
+    // T6: un rimborso chiesto e ancora in lavorazione, o fallito, non è un accredito.
+    ['T6 rimborso in lavorazione', 'Your refund of EUR 28.50 is being processed.', '', null],
+    ['T6 richiesta in lavorazione in italiano', 'Hai richiesto un rimborso di 28,50 EUR. La richiesta è in lavorazione.', '', null],
+    ['T6 rimborso fallito in cinese', '退款失败：28.50 CNY。', '', null],
+    ['T6 controllo: rimborso completato', 'Your refund of EUR 28.50 is complete.', '', ['income', 28.5, 'EUR', 'refund is complete']],
   ] as Array<[string, string, string, unknown]>)('%s', (_n, text, title, want) => {
     expect(read(text, title)).toEqual(want);
   });

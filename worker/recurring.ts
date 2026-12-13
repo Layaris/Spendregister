@@ -48,7 +48,8 @@ recurringApi.get('/', async (c) => {
     db.prepare(`SELECT external_id, substr(occurred_at, 1, 10) AS day FROM transactions INDEXED BY tx_user_occurred
       WHERE user_id = ? AND occurred_at >= ? AND source = 'recurring' AND deleted_at IS NOT NULL AND note = ?`).bind(u, swapSince, REPLACED_NOTE).all<ReplacedCopy>(),
   ]);
-  return c.json(recurringView(saved.results, groupOccurrences(rows.results), groupOccurrences(mine.results), today, replaced.results, await defaultAccountId(db, u)));
+  const arch = await db.prepare('SELECT id FROM accounts WHERE user_id = ? AND archived = 1').bind(u).all<{ id: string }>();
+  return c.json(recurringView(saved.results, groupOccurrences(rows.results), groupOccurrences(mine.results), today, replaced.results, await defaultAccountId(db, u), arch.results.map((x) => x.id)));
 });
 
 const everyOf = (v: unknown) => { const n = Math.round(Number(v ?? 1)); return n >= 1 && n <= 24 ? n : null; };
@@ -182,7 +183,8 @@ export async function nextChargeOf(db: D1Database, u: string, r: SavedRecurring,
       WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
     .bind(u, r.merchant, today).all<Occurrence & { group: string }>()).results);
   const main = defaultAccount === undefined ? await defaultAccountId(db, u) : defaultAccount;
-  return recurringView([{ ...r, status: 'confirmed' }], [], occ, today, [], main).confirmed[0];
+  const arch = await db.prepare('SELECT id FROM accounts WHERE user_id = ? AND archived = 1').bind(u).all<{ id: string }>();
+  return recurringView([{ ...r, status: 'confirmed' }], [], occ, today, [], main, arch.results.map((x) => x.id)).confirmed[0];
 }
 
 /** Stato di un negozio (per il dettaglio di un movimento). */
@@ -297,7 +299,8 @@ export async function runRecurring(env: Env): Promise<number> {
       }
       const otherName = (m: string) => lowerKey(m) !== lowerKey(r.merchant) && !!names.get(r.user_id)?.has(lowerKey(m));
       // «Conto principale» è il conto principale di adesso: un pagamento da un altro conto non è la rata (caso 336).
-      const acc = r.account_id ?? await defaultAccountId(db, r.user_id);
+      // Conto archiviato: la rata finisce sul conto principale (sotto), quindi i pagamenti si cercano lì (S2).
+      const acc = (await activeAccount(db, r.user_id, r.account_id)) ?? await defaultAccountId(db, r.user_id);
       const sameAccount = (o: { account_id?: string | null }) => !acc || !o.account_id || o.account_id === acc;
       // Pagamenti per cui hai detto «No, non è il rinnovo»: non saltano la rata (caso 316).
       const no = new Set(rejectedIds(r.rejected_tx));
@@ -393,7 +396,10 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
   for (const key of new Set(results.map((x) => x.group))) {
     const parts = results.filter((x) => x.group === key);
     const whole = groupOccurrences(parts)[0];
-    const first = parts[0];
+    // La testa della rata è la riga che porta il suo codice (`rec:<id>:<data>`), non la prima in ordine di ora: dopo una
+    // divisione basta spostare una quota un'ora indietro perché la prima sia una quota senza codice, e la spesa vera non
+    // sostituiva più la rata (S6, audit del 12 dic di Codex: 45 € contati due volte).
+    const first = parts.find((x) => x.external_id?.startsWith('rec:')) ?? parts[0];
     if (opts.only) {
       // In ordine di data: resta la più recente di quell'abbonamento.
       const mine = first.external_id?.startsWith(`rec:${opts.only.recId}:`) ? recs.get(opts.only.recId) : undefined;
@@ -458,7 +464,9 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
       .bind(now, now, REPLACED_NOTE, userId, twin.split_group ?? twin.id),
   ];
   let splitDone = false;
-  if (split.length >= 2) {
+  // Oltre dieci quote la divisione non si può replicare (limite di `splitStatements`): la spesa vera resta intera invece
+  // di essere rifiutata con un 400 e persa (S7, audit del 12 dic di Codex).
+  if (split.length >= 2 && split.length <= 10) {
     const row = await liveTx(db, userId, t.id);
     const total = split.reduce((a, p) => a + Math.abs(p.amount), 0);
     if (row && total > 0) {

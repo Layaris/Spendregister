@@ -22,8 +22,12 @@ export function memoryD1(withMigrations = true): D1Database {
       return stmt(sql, a);
     },
     first: async <T>() => (db.prepare(sql).get(...(args as never[])) ?? null) as T | null,
-    all: async <T>() => ({ results: db.prepare(sql).all(...(args as never[])) as T[], success: true, meta: {} }),
+    all: async <T>() => {
+      const results = db.prepare(sql).all(...(args as never[])) as T[];
+      return { results, success: true, meta: { changes: Number((db.prepare('SELECT changes() AS c').get() as { c: number }).c) } };
+    },
     run: async () => ({ success: true, meta: { changes: Number(db.prepare(sql).run(...(args as never[])).changes) } }),
   });
-  return { prepare: (sql: string) => stmt(sql), batch: async (list: Array<{ run: () => Promise<unknown> }>) => Promise.all(list.map((s) => s.run())) } as unknown as D1Database;
+  return { prepare: (sql: string) => stmt(sql), // Come D1: ogni istruzione del batch restituisce anche le sue righe (`RETURNING`), non solo il conto dei cambi.
+    batch: async (list: Array<{ all: () => Promise<unknown> }>) => Promise.all(list.map((s) => s.all())) } as unknown as D1Database;
 }
