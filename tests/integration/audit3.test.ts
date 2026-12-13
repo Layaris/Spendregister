@@ -425,6 +425,25 @@ describe('verifica 1 dic · Wallet', () => {
       expect(await items(c, '&q=Cliente A')).toHaveLength(0);
     }
   });
+  it('13 dic/2 · in Wallet cambia solo il codice del giroconto: l\'altro lato segue', async () => {
+    const c = await guest();
+    const p = (await c.post('/api/import/wallet/prepare', { token: 'wallet-giri' })).json;
+    const accounts = p.accounts.map((a: any) => ({ id: a.id, name: a.name, currency: a.currency, type: a.type, target: 'new' }));
+    const map = (await c.post('/api/import/wallet/start', { accounts, labels: [] })).json.accounts as Record<string, string>;
+    const since = new Date().toISOString();
+    const page = (token: string) => c.post('/api/import/wallet/page', { token, offset: 0, accounts: map, categories: {}, before: null, since });
+    await page('wallet-giri');
+    // In Wallet i due accrediti si scambiano il giroconto: Alfa ora è legata a Delta, Gamma a Beta.
+    await page('wallet-giri2');
+    const all = await items(c);
+    const of = (name: string) => all.find((t: any) => t.merchant === name);
+    expect(of('Alfa').transfer_group).toBe(of('Delta').transfer_group);
+    expect(of('Gamma').transfer_group).toBe(of('Beta').transfer_group);
+    // Eliminando Alfa sparisce il suo accredito vero (Delta) e Beta resta.
+    expect((await c.del(`/api/transactions/${of('Alfa').id}`)).status).toBe(200);
+    const left = (await items(c)).map((t: any) => t.merchant).sort();
+    expect(left).toEqual(['Beta', 'Gamma']);
+  });
   it('13 dic · una riga che in Wallet cambia verso si aggiorna tutta: tipo, categoria e stato', async () => {
     const c = await guest();
     const p = (await c.post('/api/import/wallet/prepare', { token: 'wallet-v3-verso' })).json;

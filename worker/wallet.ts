@@ -246,14 +246,14 @@ walletApi.post('/page', async (c) => {
   const thisRun = new Set<string>();
   const since = typeof b.since === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(b.since) ? b.since : null;
   // Righe già scritte da questa importazione: se Wallet le ha cambiate fra una pagina e l'altra si aggiornano (S11).
-  const mineRows = new Map<string, { id: string; type: string; amount: number; currency: string; amount_eur: number; occurred_at: string; account_id: string | null; review_reason: string | null }>();
+  const mineRows = new Map<string, { id: string; type: string; amount: number; currency: string; amount_eur: number; occurred_at: string; account_id: string | null; transfer_group: string | null; review_reason: string | null }>();
   for (const part of groupsOf(ext)) {
-    for (const r of (await db.prepare(`SELECT id, external_id, created_at, type, amount, currency, amount_eur, occurred_at, account_id, review_reason, split_group FROM transactions WHERE user_id = ? AND external_id IN (${placeholders(part)})`).bind(u, ...part)
-      .all<{ id: string; external_id: string; created_at: string; type: string; amount: number; currency: string; amount_eur: number; occurred_at: string; account_id: string | null; review_reason: string | null; split_group: string | null }>()).results) {
+    for (const r of (await db.prepare(`SELECT id, external_id, created_at, type, amount, currency, amount_eur, occurred_at, account_id, transfer_group, review_reason, split_group FROM transactions WHERE user_id = ? AND external_id IN (${placeholders(part)})`).bind(u, ...part)
+      .all<{ id: string; external_id: string; created_at: string; type: string; amount: number; currency: string; amount_eur: number; occurred_at: string; account_id: string | null; transfer_group: string | null; review_reason: string | null; split_group: string | null }>()).results) {
       seen.add(r.external_id);
       if (since && r.created_at >= since) {
         thisRun.add(r.external_id);
-        if (!r.split_group) mineRows.set(r.external_id, { id: r.id, type: r.type, amount: r.amount, currency: r.currency, amount_eur: r.amount_eur, occurred_at: r.occurred_at, account_id: r.account_id, review_reason: r.review_reason });
+        if (!r.split_group) mineRows.set(r.external_id, { id: r.id, type: r.type, amount: r.amount, currency: r.currency, amount_eur: r.amount_eur, occurred_at: r.occurred_at, account_id: r.account_id, transfer_group: r.transfer_group, review_reason: r.review_reason });
       }
     }
   }
@@ -301,7 +301,11 @@ walletApi.post('/page', async (c) => {
       // prima la riga teneva per sempre il vecchio controvalore, e con lui euro, statistiche e budget (audit del 13 dic,
       // blocco 12). Si guarda solo il controvalore che Wallet dichiara: quello ricavato dai cambi di Ledgy è già il nostro.
       if (old && a && when && (a.type !== old.type || a.amount !== old.amount || a.currency !== old.currency || when !== old.occurred_at
-        || (a.amount_eur != null && a.amount_eur !== old.amount_eur) || (acc ?? null) !== old.account_id)) {
+        || (a.amount_eur != null && a.amount_eur !== old.amount_eur) || (acc ?? null) !== old.account_id
+        // Anche il codice del giroconto: in Wallet due accrediti possono scambiarsi la coppia senza che cambi nient'altro,
+        // e la riga restava legata al lato sbagliato — eliminandone uno spariva l'accredito di un altro giroconto
+        // (audit del 13 dic, blocco 13).
+        || (r.transfer?.transferId ?? null) !== old.transfer_group)) {
         const nfx = a.amount_eur != null
           ? { amount_eur: a.amount_eur, fx_rate: a.currency === 'EUR' ? 1 : a.fx_rate ?? (a.amount ? a.amount_eur / a.amount : null), fx_date: when.slice(0, 10) as string | null }
           : await convertToEur(db, a.amount, a.currency, when);

@@ -108,6 +108,20 @@ export const MOVED = {
     recordDate: new Date(Date.UTC(2026, 0, 5) + i * 86400_000).toISOString(), recordType: 'expense', counterParty: i === 119 ? 'Spesa grande' : `Spesa mossa ${i}`,
   })) as Array<Record<string, unknown>>,
 };
+/** «wallet-giri» e «wallet-giri2»: due giroconti da 80 €; nella seconda lettura è scambiato solo il codice del giroconto
+ *  dei due accrediti, tipo, importo, valuta e data restano identici (audit del 13 dic 2026, blocco 13). */
+export const PAIRS = {
+  accounts: [
+    { id: 'gp-out', name: 'Conto uscite', accountType: 'CurrentAccount', currencyCode: 'EUR', archived: false, balance: { currentBalance: 0, currencyCode: 'EUR' } },
+    { id: 'gp-in', name: 'Conto entrate', accountType: 'CurrentAccount', currencyCode: 'EUR', archived: false, balance: { currentBalance: 160, currencyCode: 'EUR' } },
+  ],
+  records: (swap: boolean) => [
+    { id: 'gp-alfa', accountId: 'gp-out', amount: { value: -80, currencyCode: 'EUR' }, recordDate: '2026-11-02T10:00:00Z', recordType: 'expense', counterParty: 'Alfa', transfer: { transferId: 'tg1', type: 'paired' } },
+    { id: 'gp-beta', accountId: 'gp-in', amount: { value: 80, currencyCode: 'EUR' }, recordDate: '2026-11-02T10:00:00Z', recordType: 'income', counterParty: 'Beta', transfer: { transferId: swap ? 'tg2' : 'tg1', type: 'paired' } },
+    { id: 'gp-gamma', accountId: 'gp-out', amount: { value: -80, currencyCode: 'EUR' }, recordDate: '2026-11-03T10:00:00Z', recordType: 'expense', counterParty: 'Gamma', transfer: { transferId: 'tg2', type: 'paired' } },
+    { id: 'gp-delta', accountId: 'gp-in', amount: { value: 80, currencyCode: 'EUR' }, recordDate: '2026-11-03T10:00:00Z', recordType: 'income', counterParty: 'Delta', transfer: { transferId: swap ? 'tg1' : 'tg2', type: 'paired' } },
+  ] as Array<Record<string, unknown>>,
+};
 let movedPages = 0;
 let pagesServed = 0;
 // I pagamenti tolti da Wallet restano tolti anche se si rilegge dall'inizio.
@@ -138,8 +152,9 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   const flipped = auth === 'Bearer wallet-v3-verso2';
   const resume = auth === 'Bearer wallet-ripresa';
   const moved = auth === 'Bearer wallet-mosso';
+  const pairs = auth === 'Bearer wallet-giri' || auth === 'Bearer wallet-giri2';
   const v3 = auth === 'Bearer wallet-v3' || v3pages || flip;
-  if (auth !== 'Bearer wallet-ok' && auth !== 'Bearer wallet-lento' && !audit && !v3 && !resume && !moved) return send(401, { error: 'unauthorized' });
+  if (auth !== 'Bearer wallet-ok' && auth !== 'Bearer wallet-lento' && !audit && !v3 && !resume && !moved && !pairs) return send(401, { error: 'unauthorized' });
   const url = new URL(req.url ?? '/', 'http://x');
   const path = url.pathname.replace(/^\/wallet\/v1\/api/, '');
   const limit = Math.min(Number(url.searchParams.get('limit') ?? 30), 200);
@@ -151,7 +166,7 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   };
   // "wallet-pausa": alla seconda lettura dei conti (i saldi finali) Wallet chiede una pausa, poi risponde.
   if (path === '/accounts' && auth === 'Bearer wallet-pausa' && pauseHits++ === 1) return send(429, { error: 'rate limit' }, { 'Retry-After': '1' });
-  if (path === '/accounts') return pageOf(moved ? MOVED.accounts : resume ? RESUME.accounts : v3 ? V3.accounts : auth === 'Bearer wallet-pausa' ? AUDIT.accounts.slice(0, 2) : audit ? AUDIT.accounts : WALLET.accounts, 'accounts');
+  if (path === '/accounts') return pageOf(pairs ? PAIRS.accounts : moved ? MOVED.accounts : resume ? RESUME.accounts : v3 ? V3.accounts : auth === 'Bearer wallet-pausa' ? AUDIT.accounts.slice(0, 2) : audit ? AUDIT.accounts : WALLET.accounts, 'accounts');
   if (path === '/categories') return pageOf(WALLET.categories, 'categories');
   if (path === '/labels') return pageOf(WALLET.labels, 'labels');
   if (path === '/records') {
@@ -163,7 +178,7 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
     if (v3pages && offset > 0) { pagesServed++; removedFor.add(auth); }
     // La lista si muove durante la rilettura: dalla quarta pagina intera la spesa da 80 € ha una data nuova.
     const movedNow = moved && limit > 1 && movedPages++ >= 3;
-    let items = (moveAcc ? V3.records.map((r) => (r.id === 'v3-incasso' ? { ...r, accountId: 'v3-sgd' } : r))
+    let items = (pairs ? PAIRS.records(auth === 'Bearer wallet-giri2') : moveAcc ? V3.records.map((r) => (r.id === 'v3-incasso' ? { ...r, accountId: 'v3-sgd' } : r))
       : fxed ? V3.records.map((r) => (r.id === 'v3-incasso' ? { ...r, convertedAmount: { value: 90, currencyCode: 'EUR' } } : r))
       : moved ? MOVED.records.map((r) => (r.id === 'mv-119' && movedNow ? { ...r, recordDate: new Date(Date.UTC(2026, 0, 6, 12)).toISOString() } : r))
       .sort((a, b) => String(a.recordDate).localeCompare(String(b.recordDate))) : resume ? RESUME.records : flip ? V3.records.map((r) => (r.id === 'v3-saldo'
