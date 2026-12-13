@@ -136,7 +136,11 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
     if (v3pages && offset > 0) { pagesServed++; removedFor.add(auth); }
     let items = (flip ? V3.records.map((r) => (r.id === 'v3-saldo'
       ? { ...r, recordType: flipped ? 'income' : 'expense', amount: { value: flipped ? 100 : -100, currencyCode: 'USD' },
-        convertedAmount: { value: flipped ? 90 : -90, currencyCode: 'EUR' }, category: { id: 'wc-rest', name: 'Ristoranti' } } : r)) : v3pages ? V3_PAGES.filter((r) => !(gone(r.id) && (offset > 0 || removedFor.has(auth)))) : v3 ? V3.records : audit ? AUDIT.records as Array<Record<string, unknown>> : WALLET.records).filter((r) => conds.every((f) => {
+        convertedAmount: { value: flipped ? 90 : -90, currencyCode: 'EUR' },
+        category: { id: flipped ? 'wc-rimborsi' : 'wc-rest', name: flipped ? 'Rimborsi' : 'Ristoranti' } }
+      // L'incasso, nella seconda chiave, in Wallet è stato legato a un giroconto: stesso importo, tipo diverso.
+      : r.id === 'v3-incasso' && flipped ? { ...r, transfer: { transferId: 'v3-tr', type: 'paired' } }
+      : r)) : v3pages ? V3_PAGES.filter((r) => !(gone(r.id) && (offset > 0 || removedFor.has(auth)))) : v3 ? V3.records : audit ? AUDIT.records as Array<Record<string, unknown>> : WALLET.records).filter((r) => conds.every((f) => {
       const [op, v] = [f.slice(0, f.indexOf('.')), f.slice(f.indexOf('.') + 1)];
       const d = String(r.recordDate);
       return op === 'gte' ? d >= v : op === 'lt' ? d < v : op === 'lte' ? d <= v : op === 'gt' ? d > v : true;

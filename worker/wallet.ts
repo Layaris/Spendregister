@@ -13,7 +13,7 @@ import { bad, body, getTimeZone, groupsOf, HttpError, newId, nowIso, placeholder
 import { seedId } from './seed';
 import { convertToEur, FX_MISSING, reasonList } from './transactions';
 import { accountBalance, incompleteBalance } from './catalog';
-import { addWrites, checkWrites, ROWS_PER_TX } from './quota';
+import { addWrites, checkWrites, ROWS_PER_TX, ROWS_PER_TX_UPDATE } from './quota';
 
 export const walletApi = new Hono<AppEnv>();
 
@@ -262,6 +262,8 @@ walletApi.post('/page', async (c) => {
   let unmapped = 0;
   let alreadyKnown = 0;
   let firstNew = false;
+  // Righe cambiate in Wallet e riscritte: costano come una modifica di movimento, non come una riga qualsiasi.
+  let updCount = 0;
   for (const [i, r] of (page.records ?? []).entries()) {
     // I primi della pagina sono il ripasso di quella prima (OVERLAP): se già importati non si contano di nuovo.
     const reread = offset > 0 && i < OVERLAP;
@@ -292,18 +294,31 @@ walletApi.post('/page', async (c) => {
         // ovunque. Quando il tipo cambia la categoria non vale più (come nell'INSERT, che la scrive solo se è del tipo
         // giusto): si toglie, insieme alla natura che ne viene.
         const kindChanged = a.type !== old.type;
+        // La categoria si rifà come nell'INSERT: l'abbinamento scelto dall'utente vale anche per il tipo nuovo, se è di
+        // quel tipo. Azzerarla e basta toglieva in silenzio una categoria che una riga importata da zero avrebbe avuto.
+        const upCat = a.type !== 'transfer' && r.category?.id ? categories[r.category.id] : undefined;
+        const upChosen = upCat && catKind.get(upCat) === a.type ? upCat : null;
+        const setCat = !kindChanged ? ''
+          : upChosen ? `, category_id = ?, nature = (SELECT COALESCE(c.nature, p.nature) FROM categories c
+              LEFT JOIN categories p ON p.id = c.parent_id AND p.user_id = c.user_id WHERE c.id = ? AND c.user_id = ?)`
+            : ', category_id = NULL, nature = NULL';
         // Stato e motivi come nell'INSERT, ma toccando solo «Cambio non disponibile»: una riga che perde il cambio deve
         // comparire in Da rivedere, una che lo riacquista deve uscirne, e gli altri motivi restano.
         const reasons = reasonList(old.review_reason).filter((x) => !x.startsWith(FX_MISSING));
         if (!nfx) reasons.push(FX_MISSING);
         const reason = reasons.join(' · ') || null;
+        // Anche il gruppo del giroconto viene dal record, come nell'INSERT: in Wallet un movimento si lega o si slega da
+        // un giroconto senza cambiare importo, e la riga restava con tipo e gruppo in disaccordo — una spesa con un
+        // `transfer_group`, che l'eliminazione segue per togliere «l'altro lato», o un giroconto senza nessun altro lato.
         stmts.push(db.prepare(`UPDATE transactions SET type = ?, amount = ?, currency = ?, amount_eur = ?, fx_rate = ?, fx_date = ?, occurred_at = ?, occurred_utc = ?,
-            status = ?, review_reason = ?${kindChanged ? ', category_id = NULL, nature = NULL' : ''}, updated_at = ?
+            transfer_group = ?, status = ?, review_reason = ?${setCat}, updated_at = ?
             WHERE id = ? AND user_id = ? AND source = 'wallet' AND deleted_at IS NULL AND split_group IS NULL`)
           .bind(a.type, a.amount, a.currency, nfx?.amount_eur ?? 0, nfx?.fx_rate ?? null, nfx?.fx_date ?? null, when, new Date(r.recordDate).toISOString(),
-            reason ? 'review' : 'confirmed', reason, now, old.id, u));
+            r.transfer?.transferId ?? null, reason ? 'review' : 'confirmed', reason,
+            ...(kindChanged && upChosen ? [upChosen, upChosen, u] : []), now, old.id, u));
         isTx.push(false);
         txWallet.push(null);
+        updCount++;
       }
       continue;
     }
@@ -341,7 +356,7 @@ walletApi.post('/page', async (c) => {
   // Limite di scritture di oggi (worker/quota.ts): se manca spazio ci si ferma qui; rifacendo l'import domani riparte da
   // dove si era fermato (le spese già importate hanno il loro codice e si saltano).
   const txCount = isTx.filter(Boolean).length;
-  await checkWrites(c.env, txCount * ROWS_PER_TX, 'Import da Wallet');
+  await checkWrites(c.env, txCount * ROWS_PER_TX + updCount * ROWS_PER_TX_UPDATE, 'Import da Wallet');
   const results = stmts.length ? await db.batch(stmts) : [];
   let imported = 0;
   let already = 0;
@@ -351,7 +366,7 @@ walletApi.post('/page', async (c) => {
     if (!isTx[i]) return;
     if (res.meta.changes) { imported++; created.push(txWallet[i]!); } else already++;
   });
-  await addWrites(c.env, imported * ROWS_PER_TX + (stmts.length - txCount) * 3);
+  await addWrites(c.env, imported * ROWS_PER_TX + updCount * ROWS_PER_TX_UPDATE + (stmts.length - txCount - updCount) * 3);
   // Le pagine si sovrappongono un po': se in Wallet sparisce un movimento già letto, quelli dopo scalano indietro e senza
   // sovrapposizione il primo della pagina dopo si saltava (caso 252). I già importati si riconoscono dal codice di Wallet.
   // Se la sovrapposizione non è bastata si torna indietro di una pagina: i già importati si saltano dal codice, e alla

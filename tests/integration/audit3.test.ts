@@ -339,17 +339,24 @@ describe('verifica 1 dic · Wallet', () => {
     const p = (await c.post('/api/import/wallet/prepare', { token: 'wallet-v3-verso' })).json;
     const accounts = p.accounts.map((a: any) => ({ id: a.id, name: a.name, currency: a.currency, type: a.type, target: a.id === 'v3-usd' ? 'new' : 'skip' }));
     const map = (await c.post('/api/import/wallet/start', { accounts, labels: [] })).json.accounts as Record<string, string>;
-    const cat = (await c.get('/api/bootstrap')).json.categories.find((x: any) => x.kind === 'expense' && x.parent_id).id as string;
+    const cats = (await c.get('/api/bootstrap')).json.categories;
+    const cat = cats.find((x: any) => x.kind === 'expense' && x.parent_id).id as string;
+    const inCat = cats.find((x: any) => x.kind === 'income' && x.parent_id).id as string;
     const since = new Date().toISOString();
-    const page = async (token: string) => (await c.post('/api/import/wallet/page', { token, offset: 0, accounts: map, categories: { 'wc-rest': cat }, before: null, since })).json;
+    const page = async (token: string) => (await c.post('/api/import/wallet/page',
+      { token, offset: 0, accounts: map, categories: { 'wc-rest': cat, 'wc-rimborsi': inCat }, before: null, since })).json;
     await page('wallet-v3-verso');
     const first = (await items(c)).find((t) => t.merchant === 'Fornitore B')!;
     expect([first.type, first.amount, first.category_id]).toEqual(['expense', -100_000, cat]);
-    // Alla lettura dopo, in Wallet la spesa è diventata un'entrata (un rimborso corretto a mano): la riga non può
-    // restare una spesa con l'importo positivo e la categoria di spesa, lo stato che `checkKind` vieta altrove.
+    // Alla lettura dopo, in Wallet la spesa è diventata un'entrata (un rimborso corretto a mano) e l'incasso è stato
+    // legato a un giroconto: le righe non possono restare col tipo di prima, con la categoria dell'altro verso o con un
+    // `transfer_group` che non ha più un altro lato. L'importo da solo non basta a far partire l'aggiornamento.
     await page('wallet-v3-verso2');
-    const now = (await items(c)).find((t) => t.merchant === 'Fornitore B')!;
-    expect([now.type, now.amount, now.category_id]).toEqual(['income', 100_000, null]);
+    const after = await items(c);
+    const now = after.find((t) => t.merchant === 'Fornitore B')!;
+    expect([now.type, now.amount, now.category_id]).toEqual(['income', 100_000, inCat]);
+    const tr = after.find((t) => t.merchant === 'Cliente A')!;
+    expect([tr.type, tr.transfer_group]).toEqual(['transfer', 'v3-tr']);
   });
   it('228 · «Conto nuovo» con il conto di prima archiviato crea un conto attivo con la spesa', async () => {
     const c = await guest();
