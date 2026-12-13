@@ -491,3 +491,24 @@ describe('modifica fallita che nessuna schermata gestisce', () => {
     expect(unhandledMessage(failure)).toBe(shown);
   });
 });
+
+describe('pagina aperta senza rete (audit del 13 dic 2026, blocco 15)', () => {
+  it('la lettura fallita si rifà da sola quando il server torna, una volta sola', async () => {
+    const { api, retryWhenOnline } = await import('../../src/api');
+    let broken = true;
+    let again = 0;
+    retryWhenOnline(() => broken, () => { again++; });
+    // Schermata mai aperta prima: niente copia da mostrare, la lettura fallisce.
+    handler = () => ({ status: 503, body: {} });
+    await expect(api('/merchants')).rejects.toThrow();
+    expect(again).toBe(0);
+    // Torna la rete: una richiesta riuscita riporta il server «raggiungibile» e la schermata rilegge.
+    handler = () => ({ status: 200, body: { ok: true } });
+    await api('/bootstrap');
+    expect(again).toBe(1);
+    // Niente cicli: altre letture riuscite non fanno ripartire nulla.
+    broken = false;
+    await api('/bootstrap');
+    expect(again).toBe(1);
+  });
+});
