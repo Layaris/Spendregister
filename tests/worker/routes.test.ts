@@ -1359,3 +1359,38 @@ describe('ricevute con lo stesso riferimento della banca fra due profili (audit 
     expect(await saldo(B)).toBe(-50_000);
   });
 });
+
+/**
+ * «Riprova» su una notifica rimasta non riconosciuta, e lettore spento dopo (audit del 13 dic 2026, blocco 7): la
+ * notifica che si riprova non prenota niente, e il testo di una ricevuta già registrata può non essere più leggibile.
+ */
+describe('riprova di una notifica non riconosciuta (audit del 13 dic 2026)', () => {
+  const POS = 'POS: 80 / Cartoleria Riva. RRN 123456789422';
+  const LETTORE = { name: 'POS', app: 'Banca', pattern: 'POS: (?<amount>\\d+) / (?<merchant>[^.]+)', direction: 'expense' as const, default_currency: 'EUR' };
+  const saldo = async (g: Guest) => (await g.get('/bootstrap')).json.accounts.reduce((s: number, a: any) => s + a.balance, 0);
+
+  it('il lettore aggiunto dopo non rifà il pagamento che la banca aveva già mandato', async () => {
+    const g = await guest();
+    const path = new URL((await g.post('/capture/devices', { name: 'T', platform: 'android' })).json.url).pathname.replace(/^\/api/, '');
+    const pos = await g.post(path, { title: 'Banca', text: POS, posted_at: '2026-12-04 12:00:00' });
+    expect(pos.json.status).toBe('unrecognized');
+    await g.post(path, { title: 'Banca', text: 'Hai pagato 80,00 EUR presso Cartoleria Riva. RRN 123456789422', posted_at: '2026-12-04 12:04:00' });
+    expect(await saldo(g)).toBe(-80_000);
+    // La riprova arriva oltre i 30 minuti del controllo delle notifiche uguali.
+    await g.db.prepare("UPDATE captures SET received_at = '2026-12-04T12:00:00.000Z'").run();
+    await g.post('/capture/parsers', LETTORE);
+    expect((await g.post(`/capture/captures/${pos.json.capture_id}/retry`, {})).json.status).toBe('duplicate');
+    expect(await saldo(g)).toBe(-80_000);
+  });
+
+  it('con il lettore spento una spesa di un’altra banca con lo stesso riferimento resta un pagamento', async () => {
+    const g = await guest();
+    const path = new URL((await g.post('/capture/devices', { name: 'T', platform: 'android' })).json.url).pathname.replace(/^\/api/, '');
+    const lettore = (await g.post('/capture/parsers', LETTORE)).json;
+    await g.post(path, { title: 'Banca', text: POS, posted_at: '2026-12-04 12:00:00' });
+    expect(await saldo(g)).toBe(-80_000);
+    expect((await g.put(`/capture/parsers/${lettore.id}`, { enabled: false })).status).toBe(200);
+    await g.post(path, { title: 'Altra banca', text: 'Pagamento di 12,00 EUR presso Farmacia Centro. RRN 123456789422', posted_at: '2026-12-08 09:00:00' });
+    expect(await saldo(g)).toBe(-92_000);
+  });
+});
