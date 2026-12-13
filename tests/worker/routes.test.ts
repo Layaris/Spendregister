@@ -14,11 +14,14 @@ type Guest = Awaited<ReturnType<typeof guest>>;
 /** Un ospite nuovo su un database in memoria, con le richieste già firmate dal suo cookie. */
 async function guest(db = memoryD1()) {
   const res = await worker.fetch(new Request('https://ledgy.test/api/guest', { method: 'POST' }), env(db), ctx as never);
-  const cookie = res.headers.get('set-cookie')!.split(';')[0];
+  // Il cookie si aggiorna da sé: dopo un accesso la sessione è un'altra (serve alle prove che uniscono due profili).
+  let cookie = res.headers.get('set-cookie')!.split(';')[0];
   const call = async (method: string, path: string, json?: unknown) => {
     const r = await worker.fetch(new Request(`https://ledgy.test/api${path}`, {
       method, headers: { cookie, 'content-type': 'application/json', origin: 'https://ledgy.test' }, body: json === undefined ? undefined : JSON.stringify(json),
     }), env(db), ctx as never);
+    const set = r.headers.get('set-cookie');
+    if (set) cookie = set.split(';')[0];
     return { status: r.status, json: await r.json().catch(() => null) as any };
   };
   const boot = (await call('GET', '/bootstrap')).json;
@@ -29,8 +32,15 @@ async function guest(db = memoryD1()) {
     expense: kids.map((x: any) => x.id) as string[],
     income: boot.categories.find((x: any) => x.kind === 'income' && x.parent_id)?.id ?? boot.categories.find((x: any) => x.kind === 'income').id as string,
     account: boot.accounts[0].id as string,
+    user: (await call('GET', '/me')).json.id as string,
+    saldo: async (name: string) => ((await call('GET', '/bootstrap')).json.accounts.find((x: any) => x.name === name)?.balance ?? null) as number | null,
   };
 }
+
+/** Le righe di una tabella di un profilo, come le scriverebbe il backup di quel profilo. */
+const tableRows = async (db: D1Database, table: string, user: string) =>
+  (await db.prepare(`SELECT * FROM ${table} WHERE user_id = ?`).bind(user).all<Record<string, unknown>>()).results
+    .map(({ user_id: _u, ...rest }) => rest);
 
 describe('valori del browser: 400 invece di dati sbagliati (confronto fra quattro audit)', () => {
   // U18: importo solo numero finito, positivo e sotto il tetto dei conti; U04: data illeggibile o impossibile.
@@ -1154,5 +1164,54 @@ describe('backup «Aggiungi»: una spesa divisa a cavallo dei blocchi (audit del
     }
     const tot = await g.db.prepare('SELECT COUNT(*) n, COALESCE(SUM(amount),0) s FROM transactions WHERE deleted_at IS NULL').first<{ n: number; s: number }>();
     expect([tot!.n, tot!.s]).toEqual([1, -80_000]);
+  });
+});
+
+describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
+  const aggiungi = async (g: { call: (m: string, p: string, j?: unknown) => Promise<{ json: any }> }, file: Record<string, unknown[]>) => {
+    await g.call('POST', '/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+    const maps: Record<string, Record<string, string>> = {};
+    for (const t of ['accounts', 'transactions']) {
+      const r = await g.call('POST', '/backup/import/chunk', { mode: 'merge', table: t, rows: file[t], maps });
+      if (r.json?.map) maps[t] = r.json.map;
+    }
+  };
+
+  // L'apertura che il conto di B ha preso dal conto di A tornava indietro a ogni giro: il file di B la riportava in A,
+  // dove quei soldi c'erano già, e il saldo cresceva di 100 € per volta.
+  it.each([
+    ['B parte da zero', 0, 83_000],
+    ['B ha una sua apertura di 200', 200, 283_000],
+  ])('%s: il backup che torna al profilo di partenza non raddoppia l’apertura', async (_nome, apertura, atteso) => {
+    const db = memoryD1();
+    const A = await guest(db);
+    const B = await guest(db);
+    const accA = (await A.post('/accounts', { name: 'Banca Alfa', currency: 'EUR', initial_balance: 100 })).json;
+    await A.post('/transactions', { amount: 10, currency: 'EUR', merchant: 'Spesa A', account_id: accA.id, occurred_at: '2026-12-01 10:00:00' });
+    const accB = (await B.post('/accounts', { name: 'Banca Alfa', currency: 'EUR', initial_balance: apertura })).json;
+
+    await aggiungi(B, { accounts: await tableRows(db, 'accounts', A.user), transactions: await tableRows(db, 'transactions', A.user) });
+    await B.post('/transactions', { amount: 7, currency: 'EUR', merchant: 'Spesa B', account_id: accB.id, occurred_at: '2026-12-02 10:00:00' });
+    expect(await B.saldo('Banca Alfa')).toBe(atteso);
+    await aggiungi(A, { accounts: await tableRows(db, 'accounts', B.user), transactions: await tableRows(db, 'transactions', B.user) });
+    expect(await A.saldo('Banca Alfa')).toBe(atteso);
+  });
+
+  // Unendo i profili, due conti che sono lo stesso conto reale (stesso codice Wallet) hanno una sola apertura.
+  it('lo stesso conto Wallet importato nei due profili resta un conto da 420 €', async () => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', { email: 'a@test.it', password: 'password123' });
+    const metti = async (g: Awaited<ReturnType<typeof guest>>) => {
+      const acc = (await g.post('/accounts', { name: 'Banca Cedro', currency: 'EUR', initial_balance: 500 })).json;
+      await db.prepare("UPDATE accounts SET external_id = 'wallet:cedro' WHERE id = ?").bind(acc.id).run();
+      const tx = (await g.post('/transactions', { amount: 80, currency: 'EUR', merchant: 'Spesa Wallet', account_id: acc.id, occurred_at: '2026-12-01 10:00:00' })).json;
+      await db.prepare("UPDATE transactions SET external_id = 'wallet:tx1' WHERE id = ?").bind(tx.id).run();
+    };
+    await metti(A);
+    const B = await guest(db);
+    await metti(B);
+    expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
+    expect(await B.saldo('Banca Cedro')).toBe(420_000);
   });
 });

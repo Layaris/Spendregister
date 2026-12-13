@@ -149,3 +149,34 @@ export function groupsOf<T>(list: T[], size = 90): T[][] {
  * Sempre intero e mai negativo: SQLite rifiuta «LIMIT 1.5» e per lui «LIMIT -1» vuol dire tutte le righe.
  */
 export { intBetween } from '../shared/money';
+
+/** Codici esterni di un conto: quelli veri (`wallet:…`, `app:…`) e i segni delle aperture assorbite (`bk:…`). */
+export const codesOf = (externalId: unknown) => String(externalId ?? '').split(' ').filter(Boolean);
+
+/** Segno «l'apertura di questo conto comprende quella del conto <id> di un altro profilo, che valeva <amount>». */
+export const openMark = (id: string, amount: number) => `bk:${id}:${amount}`;
+
+/** La parte di segno che individua il conto d'origine, senza l'importo: due importazioni dello stesso file si riconoscono. */
+export const markKey = (code: string) => code.split(':').slice(0, 2).join(':');
+
+/**
+ * Quanto dell'apertura di `row` va sommata al conto `target` che se lo prende. Normalmente tutta; niente se i due sono
+ * lo stesso conto reale (un codice esterno in comune, per esempio lo stesso conto Wallet importato nei due profili);
+ * solo la parte nuova se l'apertura di `row` comprende già quella di `target`, che è il caso del backup che torna al
+ * profilo da cui era partito (audit del 13 dic: 100 € di apertura diventavano 200 € a ogni giro).
+ * Un segno vecchio senza importo non dice quanto valesse: si considera tutta derivata, per non sommare due volte.
+ */
+export function openingToAdd(row: { initial_balance?: unknown; external_id?: unknown }, target: { id: string; external_id?: unknown }): number {
+  const total = Number(row.initial_balance) || 0;
+  if (!total) return 0;
+  const his = new Set(codesOf(target.external_id).filter((c) => !c.startsWith('bk:')));
+  if (codesOf(row.external_id).some((c) => !c.startsWith('bk:') && his.has(c))) return 0;
+  let derived: number | null = null;
+  for (const c of codesOf(row.external_id)) {
+    if (!c.startsWith('bk:') || markKey(c) !== `bk:${target.id}`) continue;
+    const rest = c.slice(3 + target.id.length);
+    const n = rest.startsWith(':') ? Number(rest.slice(1)) : NaN;
+    derived = Number.isFinite(n) ? (derived ?? 0) + n : total;
+  }
+  return derived == null ? total : total - derived;
+}

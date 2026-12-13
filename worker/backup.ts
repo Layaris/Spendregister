@@ -13,7 +13,7 @@ import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
 import { isCurrencyCode, MAX_MILLI } from '../shared/money';
 import { stringList } from '../shared/text';
-import { bad, body, groupsOf, intBetween, placeholders, nowIso, parseJson, runBatchCount, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { bad, body, codesOf, groupsOf, markKey, openMark, openingToAdd, intBetween, placeholders, nowIso, parseJson, runBatchCount, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc, WIPED_CLIENT } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
@@ -524,7 +524,8 @@ async function importChunk(c: AppContext): Promise<Response> {
       .bind(u).all<{ id: string; name: string; parent_id?: string | null; archived?: number; external_id?: string | null }>()).results;
     // Conti del file già assorbiti da un conto omonimo in un «Aggiungi» di prima: il segno resta in `external_id`, così
     // ricaricare lo stesso file non somma una seconda volta la loro apertura.
-    const absorbed = new Set(existing.flatMap((e) => String(e.external_id ?? '').split(' ').filter((x) => x.startsWith('bk:')).map((x) => `${e.id}|${x}`)));
+    const absorbed = new Set(existing.flatMap((e) => codesOf(e.external_id).filter((x) => x.startsWith('bk:')).map((x) => `${e.id}|${markKey(x)}`)));
+    const byIdRow = new Map(existing.map((e) => [e.id, e]));
     const byId = new Set(existing.map((e) => e.id));
     // Un conto si riconosce per nome solo con la stessa valuta (caso 89: "Viaggio" in SGD non è "Viaggio" in EUR).
     const key = (name: unknown, parent: unknown) => `${String(name).trim().toLocaleLowerCase()}|${parent ?? ''}`;
@@ -548,9 +549,14 @@ async function importChunk(c: AppContext): Promise<Response> {
         // Il conto del file sparisce dentro un conto omonimo dell'account: il suo saldo iniziale va sommato, se no
         // quei soldi non tornano più da nessuna parte (G4, audit del 12 dic di Codex: l'apertura da 100 € spariva e il
         // saldo restava −10 €). Come nell'unione dell'ospite. Per id è lo stesso conto: l'apertura è una sola.
-        if (table === 'accounts' && !byId.has(id) && Number(r.initial_balance) && !absorbed.has(`${found}|bk:${original}`)) {
-          opened.push([found, Number(r.initial_balance), `bk:${original}`]);
-          absorbed.add(`${found}|bk:${original}`);
+        // Non sempre tutta: l'apertura che il conto del file ha preso da questo stesso conto in un «Aggiungi» di prima
+        // è già qui, e sommarla di nuovo gonfiava il saldo a ogni giro fra due profili (audit del 13 dic).
+        if (table === 'accounts' && !byId.has(id) && !absorbed.has(`${found}|bk:${original}`)) {
+          const add = openingToAdd(r, byIdRow.get(found) ?? { id: found });
+          if (add) {
+            opened.push([found, add, openMark(original, Number(r.initial_balance) || 0)]);
+            absorbed.add(`${found}|bk:${original}`);
+          }
         }
         map[original] = found; claimed.add(found); skipped++; continue;
       }

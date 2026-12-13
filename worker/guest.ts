@@ -1,7 +1,7 @@
 // Uso senza account: chi apre l'app riceve un account "ospite" (senza email) e può usarla subito,
 // anche con la cattura dal telefono. Quando entra in un account esistente sceglie cosa fare dei dati.
 import { markReceiptTwins } from './capture';
-import { runBatch } from './lib';
+import { openingToAdd, runBatch } from './lib';
 
 export type LoginChoice = 'account' | 'merge' | 'replace';
 export type RegisterChoice = 'keep' | 'fresh';
@@ -130,6 +130,7 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   // Codici esterni già usati dai conti dell'account (Wallet, `app:<codice>`): un codice sta su un conto solo.
   const codesOf = (r: Named) => String(r.external_id ?? '').split(' ').filter(Boolean);
   const usedCodes = new Set(aAcc.flatMap(codesOf));
+  const aById = new Map(aAcc.map((r) => [r.id, r]));
   const byName = (gRows: Named[], aRows: Named[], table: string) => {
     const ids = new Set(aRows.map((r) => r.id));
     // Conti: stesso nome e stessa valuta (caso 89); etichette: stesso nome.
@@ -165,8 +166,12 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
         // la stessa, perché i conti si abbinano solo a parità di valuta. Due conti nati dallo stesso (backup
         // dell'account aperto come ospite) hanno però lo stesso identico saldo iniziale, che è un'apertura sola e non
         // va sommata due volte (G5, audit del 12 dic di Codex: 83 € diventavano 183 €).
-        if (table === 'accounts' && r.initial_balance && !sameOrigin) {
-          stmts.push(db.prepare('UPDATE accounts SET initial_balance = initial_balance + ? WHERE id = ? AND user_id = ?').bind(r.initial_balance, target, a));
+        // Nemmeno quando i due sono lo stesso conto arrivato per altra strada: lo stesso conto Wallet importato nei
+        // due profili ha il suo codice esterno in comune, e l'ospite nato da un backup dell'account porta il segno
+        // dell'apertura che ha già preso da lì (audit del 13 dic: 420 € diventavano 920 €).
+        if (table === 'accounts' && !sameOrigin) {
+          const add = openingToAdd(r, aById.get(target) ?? { id: target });
+          if (add) stmts.push(db.prepare('UPDATE accounts SET initial_balance = initial_balance + ? WHERE id = ? AND user_id = ?').bind(add, target, a));
         }
         // Il conto assorbito porta con sé i suoi codici esterni, altrimenti l'account perde il collegamento a Wallet e
         // la seconda importazione della stessa banca crea un conto nuovo accanto a quello già pieno (S1, audit del 12
