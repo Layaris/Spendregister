@@ -789,6 +789,25 @@ describe('svuotamento con spese ancora in viaggio (caso 314, audit del 10 dic: D
   });
 });
 
+/**
+ * Modifica scritta senza rete che arriva al server dopo una più recente (audit del 13 dic 2026, blocco 10): il PUT
+ * porta il valore da cui partiva e il campo già cambiato da qualcun altro non si riscrive.
+ */
+describe('modifica vecchia e modifica recente sullo stesso campo (audit del 13 dic 2026)', () => {
+  it.each([
+    ['il campo è ancora quello di partenza', 'Palestra Cedro', 'Seconda in attesa'],
+    ['il campo è già stato cambiato', 'Palestra Cedro 2026', 'Palestra Cedro 2026'],
+  ])('%s', async (_n, adesso, atteso) => {
+    const g = await guest();
+    const tx = (await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-01 09:00' })).json;
+    // La modifica online arrivata per prima.
+    expect((await g.put(`/transactions/${tx.id}`, { merchant: adesso })).status).toBe(200);
+    // Il PUT rimasto in volo, scritto quando il negozio era «Palestra Cedro».
+    expect((await g.put(`/transactions/${tx.id}`, { merchant: 'Seconda in attesa', if_unchanged: { merchant: 'Palestra Cedro' } })).status).toBe(200);
+    expect((await g.get(`/transactions/${tx.id}`)).json.merchant).toBe(atteso);
+  });
+});
+
 describe('spesa eliminata dalla riga provvisoria senza la risposta del server (audit del 10 dic: D03)', () => {
   // Il telefono non sa se il server l'aveva registrata: DELETE /transactions/attesa-<codice> vale in entrambi i casi.
   it.each([
@@ -802,6 +821,20 @@ describe('spesa eliminata dalla riga provvisoria senza la risposta del server (a
     if (!first) expect((await send()).json.discarded).toBe(true);
     expect((await g.get('/transactions?limit=5')).json.items).toHaveLength(0);
   });
+  // La spesa vera che sostituisce una rata «Automatico» divisa ne eredita la divisione: «Elimina» dalla riga
+  // provvisoria toglieva solo la prima quota e i soldi delle altre restavano nei saldi (audit del 13 dic 2026).
+  it.each([[[30, 15]], [[15, 30]]])('rata divisa %s ereditata: «Elimina» non lascia quote', async (parti) => {
+    const g = await guest();
+    expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true })).status).toBe(200);
+    await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
+    const rata = (await g.db.prepare("SELECT id FROM transactions WHERE source = 'recurring'").first<{ id: string }>())!;
+    expect((await g.post(`/transactions/${rata.id}/split`, { parts: parti.map((a, i) => ({ amount: a, category_id: g.expense[i] })) })).status).toBe(200);
+    expect((await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-02 11:00', client_id: 'rata-divisa' })).json.replaced_auto).toBe(true);
+    expect((await g.del('/transactions/attesa-rata-divisa')).status).toBe(200);
+    expect((await g.get('/transactions?limit=10')).json.items).toHaveLength(0);
+    expect((await g.get('/bootstrap')).json.accounts.reduce((s: number, a: any) => s + a.balance, 0)).toBe(0);
+  });
+
   // Secondo giro: le due richieste insieme. Una si ferma appena prima di una sua scrittura e l'altra passa tutta in mezzo:
   // in qualunque ordine la spesa eliminata non resta.
   it.each([

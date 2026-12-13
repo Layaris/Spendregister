@@ -292,6 +292,19 @@ describe('modifiche fatte senza rete', () => {
     expect(calls.filter((c) => c.path === '/transactions/tx_1').map((c) => c.body)).toEqual([{ note: 'AB' }, { merchant: 'Bar Roma Centro' }, { merchant: 'Bar Roma Centro Storico' }]);
     expect(ob.pendingEdits()).toEqual([]);
   });
+  // Audit del 13 dic 2026: il PUT di una modifica scritta senza rete può arrivare al server dopo una modifica più
+  // recente fatta online, e la riscriveva. Ora porta con sé il valore che il telefono aveva sotto gli occhi.
+  it('la modifica scritta senza rete dice al server da quale valore partiva', async () => {
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    await ob.queueEdit('tx_1', { merchant: 'Seconda in attesa' }, { merchant: 'Palestra' });
+    await ob.queueEdit('tx_1', { merchant: 'Seconda in attesa 2' }, { merchant: 'Seconda in attesa' });
+    handler = () => ({ status: 200, body: { ok: true } });
+    expect(await ob.flushEdits()).toBe(1);
+    // Il valore di partenza resta quello della prima modifica, non quello intermedio scritto sul telefono.
+    expect(calls.filter((c) => c.path === '/transactions/tx_1').map((c) => c.body))
+      .toEqual([{ merchant: 'Seconda in attesa 2', if_unchanged: { merchant: 'Palestra' } }]);
+  });
   it('D25 · due schede che salvano insieme senza rete tengono tutte e due le modifiche (audit del 10 dic)', async () => {
     const ob = await import('../../src/outbox');
     ob.setOutboxOwner('usr_a');
