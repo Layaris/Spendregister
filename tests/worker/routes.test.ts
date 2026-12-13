@@ -1088,3 +1088,71 @@ describe('coda delle notifiche: nessuna spesa persa (audit del 13 dic 2026)', ()
     expect([await g.coda(), await g.soldi()]).toEqual([0, -40_000]);
   });
 });
+
+describe('backup «Aggiungi»: una spesa divisa a cavallo dei blocchi (audit del 13 dic 2026)', () => {
+  const spesa = (id: string, amount: number, extra: Record<string, unknown> = {}) => ({
+    id, type: 'expense', amount, currency: 'EUR', amount_eur: amount, fx_rate: 1, occurred_at: '2026-12-02T10:00:00.000Z',
+    status: 'confirmed', merchant: id, source: 'manual', ...extra,
+  });
+
+  // Il client manda il backup a blocchi di 200 righe e il server salta le quote di una divisione che l'account ha
+  // già. Finché bastava che la testa fosse nel database, la testa inserita dal blocco prima faceva saltare la sua
+  // stessa quota: i 20 € sparivano e nemmeno ripetere «Aggiungi» li recuperava.
+  it.each([
+    ['le due righe a cavallo del confine', (t: Record<string, unknown>[], a: Record<string, unknown>, b: Record<string, unknown>) => t.splice(199, 0, a, b)],
+    ['la quota in fondo, lontana dalla testa', (t: Record<string, unknown>[], a: Record<string, unknown>, b: Record<string, unknown>) => { t.unshift(a); t.push(b); }],
+  ])('%s: la divisione entra tutta nell’account vuoto', async (_nome, metti) => {
+    const { chunksFor } = await import('../../shared/restore');
+    const g = await guest();
+    const righe: Record<string, unknown>[] = [];
+    for (let i = 0; i < 210; i++) righe.push(spesa(`tx_p${i}`, -1000, { account_id: g.account, category_id: g.expense[0] }));
+    metti(righe,
+      spesa('tx_testa', -60_000, { account_id: g.account, category_id: g.expense[0], split_group: 'tx_testa' }),
+      spesa('tx_quota', -20_000, { account_id: g.account, category_id: g.expense[0], split_group: 'tx_testa' }));
+
+    await g.post('/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+    const maps: Record<string, Record<string, string>> = {};
+    for (const part of chunksFor('transactions', righe)) {
+      const r = await g.post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: part, maps });
+      if (r.json?.map) maps.transactions = { ...(maps.transactions ?? {}), ...r.json.map };
+    }
+    const tot = await g.db.prepare('SELECT COUNT(*) n, COALESCE(SUM(amount),0) s FROM transactions WHERE deleted_at IS NULL').first<{ n: number; s: number }>();
+    expect([tot!.n, tot!.s]).toEqual([212, -290_000]);
+  });
+
+  // Quando la divisione nell'account vale meno di quella del file (una quota persa da un'importazione finita male),
+  // «Aggiungi» la rimette: prima bastava che la testa ci fosse e la quota non tornava più.
+  it('un «Aggiungi» ripetuto recupera la quota che manca', async () => {
+    const { chunksFor } = await import('../../shared/restore');
+    const g = await guest();
+    const righe = [
+      spesa('tx_testa', -60_000, { account_id: g.account, category_id: g.expense[0], split_group: 'tx_testa' }),
+      spesa('tx_quota', -20_000, { account_id: g.account, category_id: g.expense[0], split_group: 'tx_testa' }),
+    ];
+    await g.post('/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+    // Primo giro: arriva solo la testa (l'importazione di prima si era fermata lì).
+    await g.post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: [righe[0]], maps: {} });
+    for (const part of chunksFor('transactions', righe)) await g.post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: part, maps: {} });
+    const tot = await g.db.prepare('SELECT COUNT(*) n, COALESCE(SUM(amount),0) s FROM transactions WHERE deleted_at IS NULL').first<{ n: number; s: number }>();
+    expect([tot!.n, tot!.s]).toEqual([2, -80_000]);
+  });
+
+  // Il rovescio della stessa regola (caso 333/G1): la spesa che l'account ha già intera non si gonfia con le quote
+  // del file, e un secondo «Aggiungi» non aggiunge niente.
+  it('la spesa che l’account ha già intera resta di 80 €', async () => {
+    const { chunksFor } = await import('../../shared/restore');
+    const g = await guest();
+    const prima = await g.post('/transactions', { amount: 80, currency: 'EUR', merchant: 'Cena', occurred_at: '2026-12-02 10:00:00' });
+    const id = prima.json.id as string;
+    const righe = [
+      spesa(id, -60_000, { account_id: g.account, category_id: g.expense[0], split_group: id, merchant: 'Cena' }),
+      spesa('tx_quota', -20_000, { account_id: g.account, category_id: g.expense[0], split_group: id, merchant: 'Cena' }),
+    ];
+    await g.post('/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+    for (let giro = 0; giro < 2; giro++) {
+      for (const part of chunksFor('transactions', righe)) await g.post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: part, maps: {} });
+    }
+    const tot = await g.db.prepare('SELECT COUNT(*) n, COALESCE(SUM(amount),0) s FROM transactions WHERE deleted_at IS NULL').first<{ n: number; s: number }>();
+    expect([tot!.n, tot!.s]).toEqual([1, -80_000]);
+  });
+});

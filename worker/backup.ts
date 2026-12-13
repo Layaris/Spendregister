@@ -651,21 +651,37 @@ async function importChunk(c: AppContext): Promise<Response> {
       const skip = new Set(rows.filter(partOfKnown).map((r) => id(r.id)));
       // Quota di una spesa divisa il cui originale (stesso id) l'account ha già intero: il pagamento è già
       // contato, la quota non si aggiunge (caso 333: dopo un backup intero, quello diviso aggiungeva 40 € a 100 €).
-      const heads = [...new Set(out.filter((r) => r.split_group != null && r.split_group !== r.id).map((r) => String(r.split_group)))];
-      const have = new Set<string>();
-      for (const part of groupsOf(heads)) {
-        // Basta che la testa ci sia: i suoi soldi sono già contati, comunque sia divisa adesso. Chiedere «non divisa»
-        // lasciava passare le quote quando l'account aveva ridiviso quella spesa o quando la testa era a sua volta la
-        // quota di una divisione più grande, e ogni «Aggiungi» di un backup più vecchio gonfiava il saldo
-        // (G1, audit del 12 dic di Codex: 80 € diventavano 100 €).
-        for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND id IN (${placeholders(part)})`).bind(u, ...part).all<{ id: string }>()).results) have.add(r.id);
+      // Si confrontano i soldi del gruppo, non la sola presenza della testa: l'account ha già almeno quanto il
+      // backup per quella spesa? Allora le quote non si aggiungono. Chiedere «non divisa» lasciava passare le quote
+      // quando l'account aveva ridiviso quella spesa o quando la testa era a sua volta la quota di una divisione più
+      // grande (G1, audit del 12 dic di Codex: 80 € diventavano 100 €); chiedere solo che la testa ci fosse perdeva
+      // la quota di un gruppo a cavallo di due blocchi da 200, perché la testa l'aveva appena inserita il blocco
+      // prima, e nemmeno ripetere «Aggiungi» la recuperava (audit del 13 dic).
+      const partOfSplit = (r: Row) => r.split_group != null && String(r.split_group) !== String(r.id);
+      const heads = [...new Set(out.filter(partOfSplit).map((r) => String(r.split_group)))];
+      // Quanto vale il gruppo secondo il backup (il client manda ogni gruppo tutto in un blocco: src/backup.ts).
+      const wanted = new Map<string, number>();
+      for (const r of out) {
+        if (r.split_group == null) continue;
+        const g = String(r.split_group);
+        wanted.set(g, (wanted.get(g) ?? 0) + Math.abs(Number(r.amount) || 0));
+      }
+      // Quanto vale lo stesso gruppo nell'account: la testa intera, oppure le quote in cui l'ha divisa.
+      const mine = new Map<string, number>();
+      for (const part of groupsOf(heads, 45)) {
+        const sql = `SELECT COALESCE(split_group, id) AS g, SUM(ABS(amount)) AS s FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND (id IN (${placeholders(part)}) OR split_group IN (${placeholders(part)})) GROUP BY g`;
+        for (const r of (await db.prepare(sql).bind(u, ...part, ...part).all<{ g: string; s: number }>()).results) mine.set(String(r.g), Number(r.s) || 0);
       }
       const ownIds = new Set(out.map((r) => String(r.id)));
       const existing = new Set<string>();
       for (const part of groupsOf([...ownIds])) {
         for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND id IN (${placeholders(part)})`).bind(u, ...part).all<{ id: string }>()).results) existing.add(r.id);
       }
-      for (const r of out) if (r.split_group != null && r.split_group !== r.id && have.has(String(r.split_group)) && !existing.has(String(r.id))) skip.add(String(r.id));
+      for (const r of out) {
+        if (!partOfSplit(r) || existing.has(String(r.id))) continue;
+        const g = String(r.split_group);
+        if ((mine.get(g) ?? 0) >= (wanted.get(g) ?? 0)) skip.add(String(r.id));
+      }
       const inserted = await insertAll(db, table, cols, (await keepRefs(db, u, out)).filter((r) => !known.has(String(r.external_id ?? '')) && !skip.has(String(r.id))), u);
       return c.json({ inserted, skipped: out.length - inserted, map: txMap });
     }

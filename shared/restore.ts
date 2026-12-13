@@ -291,3 +291,34 @@ export async function runRestore(backup: BackupLike, current: BackupLike, post: 
   }
   return out;
 }
+
+/**
+ * Blocchi da 200 righe. I movimenti di una spesa divisa viaggiano tutti nello stesso blocco: il server decide se
+ * quella divisione l'account ce l'ha già confrontando la somma del gruppo (worker/backup.ts), e con il gruppo
+ * spezzato in due blocchi ne vedrebbe solo una parte (audit del 13 dic: la quota a cavallo spariva).
+ */
+export function chunksFor(table: string, rows: Row[]): Row[][] {
+  const out: Row[][] = [];
+  let cur: Row[] = [];
+  const push = (block: Row[]) => {
+    if (cur.length && cur.length + block.length > 200) { out.push(cur); cur = []; }
+    cur.push(...block);
+  };
+  if (table !== 'transactions') { for (const r of rows) push([r]); }
+  else {
+    // Le quote di una divisione possono stare lontanissime dalla loro testa (divisa dopo altre spese): si
+    // raccolgono per gruppo, tenendo l'ordine della prima riga di ciascuno.
+    const byGroup = new Map<string, Row[]>();
+    const order: (Row | string)[] = [];
+    for (const r of rows) {
+      const g = r.split_group == null ? '' : String(r.split_group);
+      if (!g) { order.push(r); continue; }
+      const list = byGroup.get(g);
+      if (list) list.push(r);
+      else { byGroup.set(g, [r]); order.push(g); }
+    }
+    for (const o of order) push(typeof o === 'string' ? byGroup.get(o)! : [o]);
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
