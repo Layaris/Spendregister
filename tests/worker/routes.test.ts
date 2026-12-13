@@ -1,6 +1,7 @@
 // Rotte del Worker sopra il D1 in memoria: controlli dei valori mandati dal browser (revisione dell'8 dic 2026, confronto
 // fra quattro audit). Più veloce dell'integrazione: niente wrangler, cambi fissi.
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import worker from '../../worker/index';
 import { drainInbound } from '../../worker/capture';
 import { memoryD1 } from './d1mem';
@@ -1276,5 +1277,40 @@ describe('unione dei profili: niente copie dei movimenti tornati a casa (audit d
     // Con quattro gambe la correzione del prelievo a 90 € ne toccava solo due: banca −170 e contanti +180.
     expect((await B.put('/transactions/tx_out', { amount: -90 })).status).toBe(200);
     expect([await B.saldo('Banca Alfa'), await B.saldo(contanti.name)]).toEqual([210_000, 90_000]);
+  });
+});
+
+describe('reinvio di una ricevuta registrata come variante (audit del 13 dic 2026)', () => {
+  const PEND = 'Your card payment of 80.00 EUR at Tech Store is pending. RRN 805300192745';
+  const DONE = 'Card payment of 80.00 EUR at Tech Store completed. RRN 805300192745';
+  const giorni = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+
+  /**
+   * La ricevuta arrivata dopo un avviso «in attesa» con lo stesso riferimento si registra sotto la chiave della sua
+   * variante. Al reinvio quella chiave non si ritrovava più in due casi, e il pagamento si contava due volte.
+   */
+  it.each([
+    ['la prenotazione è sparita con la pulizia dei 90 giorni', async (g: Guest) => {
+      const vecchia = await g.db.prepare("SELECT id, hash FROM captures WHERE status NOT IN ('created', 'review') ORDER BY received_at LIMIT 1").first<{ id: string; hash: string }>();
+      await g.db.prepare('UPDATE captures SET received_at = ? WHERE id = ?').bind(giorni(91), vecchia!.id).run();
+      await g.db.prepare('UPDATE capture_claims SET created_at = ? WHERE hash = ?').bind(giorni(91), vecchia!.hash).run();
+      await g.db.prepare('UPDATE captures SET received_at = ? WHERE id <> ?').bind(giorni(89), vecchia!.id).run();
+      await g.db.prepare('UPDATE capture_claims SET created_at = ? WHERE hash <> ?').bind(giorni(89), vecchia!.hash).run();
+      await (worker as unknown as { scheduled: (c: unknown, e: unknown, x: unknown) => Promise<void> }).scheduled({}, env(g.db), ctx);
+    }],
+    ['la ricevuta era stata salvata con la chiave di prima del 12 dic', async (g: Guest) => {
+      const vecchio = createHash('sha256').update('rrn|805300192745|EUR|-80000').digest('hex');
+      const ora = await g.db.prepare("SELECT hash FROM captures WHERE status IN ('created', 'review')").first<{ hash: string }>();
+      await g.db.prepare('UPDATE captures SET hash = ? WHERE hash = ?').bind(vecchio, ora!.hash).run();
+      await g.db.prepare('UPDATE capture_claims SET hash = ? WHERE hash = ?').bind(vecchio, ora!.hash).run();
+    }],
+  ])('%s: il reinvio resta un pagamento solo', async (_nome, prepara) => {
+    const g = await guest();
+    const path = new URL((await g.post('/capture/devices', { name: 'T', platform: 'android' })).json.url).pathname.replace(/^\/api/, '');
+    await g.post(path, { title: 'Banca', text: PEND, posted_at: '2026-12-04 10:00:00' });
+    await g.post(path, { title: 'Banca', text: DONE, posted_at: '2026-12-08 10:00:00' });
+    await prepara(g);
+    expect((await g.post(path, { title: 'Banca', text: DONE, posted_at: '2026-12-13 10:00:00' })).json.status).toBe('duplicate');
+    expect((await g.get('/transactions?limit=10')).json.items.reduce((s: number, t: any) => s + t.amount, 0)).toBe(-80_000);
   });
 });

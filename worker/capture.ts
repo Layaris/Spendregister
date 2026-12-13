@@ -111,6 +111,21 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
     // prenotata: stessa ricevuta = doppione, altrimenti la variante come sotto.
     const [took, known] = await Promise.all([take(hash), seenOf(hash)]);
     let got = known ? { results: [] } : took;
+    // Prenotazione riuscita, ma questa ricevuta può essere già registrata sotto la chiave della sua variante: la
+    // prenotazione primaria sparisce con la pulizia dei 90 giorni, un'unione o un ripristino, e allora il reinvio
+    // contava il pagamento una seconda volta (audit del 13 dic: −160 € invece di −80).
+    if (got.results.length && bankRef) {
+      const keys = await ownVariant(db, userId, { app: p.app ?? null, title: p.title ?? null, text, hint });
+      for (const [i, k] of keys.entries()) {
+        const twin = await seenOf(await sha256Hex(`rrn|${bankRef}|${k}`));
+        // La chiave senza negozio è quella di prima del 12 dic 2026: vale solo se è proprio la stessa ricevuta
+        // (stesso testo), se no due acquisti diversi con lo stesso riferimento tornerebbero a confondersi (T1).
+        if (twin && (i === 0 || twin.text === text)) {
+          await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, hash).run().catch(() => {});
+          return { status: 'duplicate', capture_id: twin.id, transaction_id: twin.transaction_id ?? undefined };
+        }
+      }
+    }
     if (!got.results.length) {
       let seen = known ?? await seenOf(hash);
       // Prenotazione rimasta senza la sua notifica (es. dopo «Sostituisci» col backup di prima): non è un doppione, la
@@ -131,7 +146,13 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
           // Come per l'impronta principale: la notifica già registrata vale quanto la prenotazione. Dopo l'unione di un
           // ospite, un ripristino o la pulizia dei 90 giorni la prenotazione della variante non c'è più ma la ricevuta
           // sì, e senza questo controllo il reinvio diventava un secondo pagamento (G7, audit del 12 dic di Codex).
-          const twin = await seenOf(hash);
+          let twin = await seenOf(hash);
+          // Ricevuta registrata prima del 12 dic 2026: la sua chiave non aveva il negozio. Vale solo con lo stesso
+          // testo, così due acquisti diversi con lo stesso riferimento restano due (T1).
+          if (!twin && variant.includes('|')) {
+            const old = await seenOf(await sha256Hex(`rrn|${bankRef}|${variant.slice(0, variant.lastIndexOf('|'))}`));
+            if (old && old.text === text) twin = old;
+          }
           got = twin ? { results: [] } : await take(hash);
           if (!got.results.length) seen = twin ?? await seenOf(hash);
         }
@@ -152,6 +173,26 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   }
 }
 
+/** Valuta e importo con segno: ciò che distingue due avvisi con lo stesso riferimento della banca. */
+const keyOf = (p: { currency: string; direction: string; amount: number }) => `${p.currency}|${p.direction === 'income' ? '' : '-'}${toMilli(p.amount)}`;
+const shop = (m: string | null) => (m ? foldSearch(m).replace(/\s+/g, ' ').trim() : '');
+
+/**
+ * Le chiavi della variante che questa ricevuta ha di per sé, senza confronto con la notifica di prima: la chiave di
+ * adesso (con il negozio) e quella senza, che è come si salvavano prima del 12 dic 2026. Servono a riconoscere il
+ * reinvio di una ricevuta registrata come variante quando la sua prenotazione primaria non c'è più (pulizia dei 90
+ * giorni, unione, ripristino) o è stata salvata con la chiave vecchia.
+ */
+async function ownVariant(db: D1Database, userId: string, n: { app: string | null; title: string | null; text: string; hint: AiHint | null }): Promise<string[]> {
+  const parsers = await loadParsers(db, userId);
+  const now = parseNotification(n, parsers);
+  if (!now) return [];
+  const plain = (n.hint && parseNotification({ ...n, hint: null }, parsers)) || now;
+  const key = keyOf(now);
+  const b = shop(plain.merchant);
+  return b ? [`${key}|${b}`, key] : [key];
+}
+
 /**
  * Una ricevuta con lo stesso riferimento della banca di una notifica già arrivata è un evento diverso se quella non era un
  * pagamento (in attesa, rifiutata: nessun movimento) o se l'importo letto è un altro. Restituisce la chiave del pagamento
@@ -163,12 +204,9 @@ async function bankVariant(db: D1Database, userId: string, seen: SeenCapture,
   const parsers = await loadParsers(db, userId);
   const now = parseNotification(n, parsers);
   if (!now) return null; // anche questa non è un pagamento: niente da registrare
-  // Valuta e importo con segno: ciò che distingue due avvisi con lo stesso riferimento.
-  const keyOf = (p: { currency: string; direction: string; amount: number }) => `${p.currency}|${p.direction === 'income' ? '' : '-'}${toMilli(p.amount)}`;
   const key = keyOf(now);
   // Senza i campi suggeriti dal telefono: il nome di Apple Intelligence non deve cambiare la chiave.
   const plain = (n.hint && parseNotification({ ...n, hint: null }, parsers)) || now;
-  const shop = (m: string | null) => (m ? foldSearch(m).replace(/\s+/g, ' ').trim() : '');
   const b = shop(plain.merchant);
   // Il negozio sta sempre nella chiave, non solo quando l'importo coincide: con lo stesso riferimento, due acquisti
   // diversi dello stesso importo (80 €, poi 12 € e 12 € in due negozi) avevano la stessa chiave e il terzo si perdeva
