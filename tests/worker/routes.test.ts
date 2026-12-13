@@ -1314,3 +1314,48 @@ describe('reinvio di una ricevuta registrata come variante (audit del 13 dic 202
     expect((await g.get('/transactions?limit=10')).json.items.reduce((s: number, t: any) => s + t.amount, 0)).toBe(-80_000);
   });
 });
+
+/**
+ * Stessa ricevuta registrata in due profili poi riuniti (audit del 13 dic 2026, blocco 6): il nome del negozio può
+ * essere stato cambiato a mano in uno dei due, e sotto la stessa impronta primaria possono esserci più ricevute,
+ * perché nel suo profilo ognuna aveva prenotato per prima.
+ */
+describe('ricevute con lo stesso riferimento della banca fra due profili (audit del 13 dic 2026)', () => {
+  const device = async (g: Guest) => new URL((await g.post('/capture/devices', { name: 'T', platform: 'android' })).json.url).pathname.replace(/^\/api/, '');
+  const saldo = async (g: Guest) => (await g.get('/bootstrap')).json.accounts.reduce((s: number, a: any) => s + a.balance, 0);
+  const CARTOLERIA = 'Hai pagato 80,00 EUR presso Cartoleria Riva 0004. RRN 900100200300';
+  const LIBRERIA = 'Hai pagato 31,00 EUR presso Libreria Monti. RRN 900100200300';
+  const BAR = 'Hai pagato 19,00 EUR presso Bar Sole. RRN 900100200300';
+
+  it('il negozio rinominato a mano non fa due pagamenti della stessa ricevuta', async () => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', { email: 'a@test.it', password: 'password123' });
+    await A.post(await device(A), { title: 'Banca', text: CARTOLERIA, posted_at: '2026-12-04 10:00:00' });
+
+    const B = await guest(db);
+    await B.post(await device(B), { title: 'Banca', text: CARTOLERIA, posted_at: '2026-12-04 10:00:00' });
+    const tx = (await B.get('/transactions?limit=5')).json.items[0];
+    expect((await B.put(`/transactions/${tx.id}`, { merchant: 'Cartoleria Riva' })).status).toBe(200);
+    expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
+    expect(await saldo(B)).toBe(-80_000);
+  });
+
+  it.each([
+    ['prima il pagamento grande', [LIBRERIA, BAR, BAR]],
+    ['prima il pagamento piccolo', [BAR, LIBRERIA, LIBRERIA]],
+  ])('%s: il reinvio dopo l’unione non è un terzo pagamento', async (_nome, testi) => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', { email: 'a@test.it', password: 'password123' });
+    await A.post(await device(A), { title: 'Alfa', text: testi[0], posted_at: '2026-12-04 10:00:00' });
+    const B = await guest(db);
+    const suo = await device(B);
+    await B.post(suo, { title: 'Beta', text: testi[1], posted_at: '2026-12-04 11:00:00' });
+    expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
+    expect(await saldo(B)).toBe(-50_000);
+    // Lo stesso avviso che arriva di nuovo, con l'ora della consegna aggiornata.
+    expect((await B.post(suo, { title: 'Beta', text: testi[2], posted_at: '2026-12-06 09:00:00' })).json.status).toBe('duplicate');
+    expect(await saldo(B)).toBe(-50_000);
+  });
+});

@@ -140,7 +140,17 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
       // ricevuta contabilizzata (caso 308), o due banche che usano lo stesso numero locale per acquisti diversi (caso
       // 309). Vale la seconda prenotazione per riferimento, valuta e importo: la stessa ricevuta reinviata resta una.
       if (!got.results.length && seen && bankRef) {
-        const variant = await bankVariant(db, userId, seen, { app: p.app, title: p.title, text, hint });
+        // Sotto la stessa impronta primaria l'account può avere più ricevute: due profili riuniti ne registrano ognuno
+        // una, perché nel suo profilo la prenotazione riusciva (audit del 13 dic: il reinvio della seconda diventava un
+        // terzo pagamento, −69 € invece di −50). Si guardano tutte e vale la prima di cui questa è la stessa ricevuta.
+        const others = (await db.prepare(`SELECT id, transaction_id, status, text, app, title FROM captures INDEXED BY captures_hash
+            WHERE user_id = ? AND hash = ? ORDER BY received_at LIMIT 5`).bind(userId, hash).all<SeenCapture>()).results;
+        let variant: string | null = null;
+        for (const cand of others.length ? others : [seen]) {
+          const v = await bankVariant(db, userId, cand, { app: p.app, title: p.title, text, hint });
+          if (!v) { seen = cand; variant = null; break; }
+          variant ??= v;
+        }
         if (variant) {
           hash = await sha256Hex(`rrn|${bankRef}|${variant}`);
           // Come per l'impronta principale: la notifica già registrata vale quanto la prenotazione. Dopo l'unione di un
@@ -832,7 +842,7 @@ export async function markReceiptTwins(db: D1Database, userId: string): Promise<
         AND hash IN (SELECT hash FROM captures WHERE user_id = ?1 AND transaction_id IS NOT NULL GROUP BY hash HAVING COUNT(*) > 1)
       ORDER BY hash, received_at, id`).bind(userId).all<{ hash: string; id: string; transaction_id: string; received_at: string }>();
   if (!caps.length) return 0;
-  const COLS = 'id, amount, currency, merchant, split_group, transfer_group, deleted_at, duplicate_of';
+  const COLS = 'id, amount, currency, merchant, merchant_raw, split_group, transfer_group, deleted_at, duplicate_of';
   const rows = new Map<string, TwinRow>();
   const keep = (list: TwinRow[]) => { for (const t of list) rows.set(t.id, t); };
   for (const part of groupsOf([...new Set(caps.map((k) => k.transaction_id))])) {
@@ -861,7 +871,9 @@ export async function markReceiptTwins(db: D1Database, userId: string): Promise<
     if (t.split_group) return group.filter(live).reduce((n, x) => n + x.amount, 0);
     return t.amount;
   };
-  const sign = (t: TwinRow) => `${t.currency}|${money(t)}|${foldSearch(t.merchant ?? '').replace(/\s+/g, ' ').trim()}`;
+  // Il negozio è quello letto dalla notifica (`merchant_raw`), non quello che si vede: rinominarlo in uno dei due
+  // profili faceva sembrare due pagamenti la stessa ricevuta (audit del 13 dic: −160 € invece di −80).
+  const sign = (t: TwinRow) => `${t.currency}|${money(t)}|${shop(t.merchant_raw ?? t.merchant)}`;
   const now = nowIso();
   const stmts: D1PreparedStatement[] = [];
   let hash = '';
@@ -887,7 +899,7 @@ export async function markReceiptTwins(db: D1Database, userId: string): Promise<
 }
 
 /** Movimento di una ricevuta ripetuta, con quanto serve a capire se è davvero lo stesso pagamento. */
-type TwinRow = { id: string; amount: number; currency: string; merchant: string | null;
+type TwinRow = { id: string; amount: number; currency: string; merchant: string | null; merchant_raw: string | null;
   split_group: string | null; transfer_group: string | null; deleted_at: string | null; duplicate_of: string | null };
 
 /** Gestione di telefoni, notifiche ricevute e lettori (richiede accesso). */
