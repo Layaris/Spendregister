@@ -122,6 +122,12 @@ export const PAIRS = {
     { id: 'gp-delta', accountId: 'gp-in', amount: { value: 80, currencyCode: 'EUR' }, recordDate: '2026-11-03T10:00:00Z', recordType: 'income', counterParty: 'Delta', transfer: { transferId: swap ? 'tg1' : 'tg2', type: 'paired' } },
   ] as Array<Record<string, unknown>>,
 };
+/** «wallet-milli»: una spesa da 10 $ con controvalore 6,515 € (tre decimali, come li dà Wallet col suo rapporto). */
+export const MILLI = {
+  accounts: [{ id: 'ml-usd', name: 'Conto millesimi', accountType: 'CurrentAccount', currencyCode: 'USD', archived: false, balance: { currentBalance: 0, currencyCode: 'USD' } }],
+  records: [{ id: 'ml-1', accountId: 'ml-usd', amount: { value: -10, currencyCode: 'USD' }, convertedAmount: { value: -6.515, currencyCode: 'EUR', ratio: 0.6515 },
+    recordDate: '2026-11-10T10:00:00Z', recordType: 'expense', counterParty: 'Spesa millesimi' }] as Array<Record<string, unknown>>,
+};
 let movedPages = 0;
 let pagesServed = 0;
 // I pagamenti tolti da Wallet restano tolti anche se si rilegge dall'inizio.
@@ -153,8 +159,9 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   const resume = auth === 'Bearer wallet-ripresa';
   const moved = auth === 'Bearer wallet-mosso';
   const pairs = auth === 'Bearer wallet-giri' || auth === 'Bearer wallet-giri2';
+  const milli = auth === 'Bearer wallet-milli';
   const v3 = auth === 'Bearer wallet-v3' || v3pages || flip;
-  if (auth !== 'Bearer wallet-ok' && auth !== 'Bearer wallet-lento' && !audit && !v3 && !resume && !moved && !pairs) return send(401, { error: 'unauthorized' });
+  if (auth !== 'Bearer wallet-ok' && auth !== 'Bearer wallet-lento' && !audit && !v3 && !resume && !moved && !pairs && !milli) return send(401, { error: 'unauthorized' });
   const url = new URL(req.url ?? '/', 'http://x');
   const path = url.pathname.replace(/^\/wallet\/v1\/api/, '');
   const limit = Math.min(Number(url.searchParams.get('limit') ?? 30), 200);
@@ -166,7 +173,7 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   };
   // "wallet-pausa": alla seconda lettura dei conti (i saldi finali) Wallet chiede una pausa, poi risponde.
   if (path === '/accounts' && auth === 'Bearer wallet-pausa' && pauseHits++ === 1) return send(429, { error: 'rate limit' }, { 'Retry-After': '1' });
-  if (path === '/accounts') return pageOf(pairs ? PAIRS.accounts : moved ? MOVED.accounts : resume ? RESUME.accounts : v3 ? V3.accounts : auth === 'Bearer wallet-pausa' ? AUDIT.accounts.slice(0, 2) : audit ? AUDIT.accounts : WALLET.accounts, 'accounts');
+  if (path === '/accounts') return pageOf(milli ? MILLI.accounts : pairs ? PAIRS.accounts : moved ? MOVED.accounts : resume ? RESUME.accounts : v3 ? V3.accounts : auth === 'Bearer wallet-pausa' ? AUDIT.accounts.slice(0, 2) : audit ? AUDIT.accounts : WALLET.accounts, 'accounts');
   if (path === '/categories') return pageOf(WALLET.categories, 'categories');
   if (path === '/labels') return pageOf(WALLET.labels, 'labels');
   if (path === '/records') {
@@ -178,7 +185,7 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
     if (v3pages && offset > 0) { pagesServed++; removedFor.add(auth); }
     // La lista si muove durante la rilettura: dalla quarta pagina intera la spesa da 80 € ha una data nuova.
     const movedNow = moved && limit > 1 && movedPages++ >= 3;
-    let items = (pairs ? PAIRS.records(auth === 'Bearer wallet-giri2') : moveAcc ? V3.records.map((r) => (r.id === 'v3-incasso' ? { ...r, accountId: 'v3-sgd' } : r))
+    let items = (milli ? MILLI.records : pairs ? PAIRS.records(auth === 'Bearer wallet-giri2') : moveAcc ? V3.records.map((r) => (r.id === 'v3-incasso' ? { ...r, accountId: 'v3-sgd' } : r))
       : fxed ? V3.records.map((r) => (r.id === 'v3-incasso' ? { ...r, convertedAmount: { value: 90, currencyCode: 'EUR' } } : r))
       : moved ? MOVED.records.map((r) => (r.id === 'mv-119' && movedNow ? { ...r, recordDate: new Date(Date.UTC(2026, 0, 6, 12)).toISOString() } : r))
       .sort((a, b) => String(a.recordDate).localeCompare(String(b.recordDate))) : resume ? RESUME.records : flip ? V3.records.map((r) => (r.id === 'v3-saldo'

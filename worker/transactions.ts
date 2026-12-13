@@ -100,14 +100,24 @@ const orphanReason = (col = 'review_reason') => {
 /** Parti di un importo in centesimi interi che sommano esattamente al totale (resti più grandi), mai di segno opposto. */
 export function shareCents(totalMilli: number, weights: number[]): number[] {
   const sign = totalMilli < 0 ? -1 : 1;
-  const cents = Math.round(Math.abs(totalMilli) / 10);
+  const abs = Math.abs(totalMilli);
+  const cents = Math.floor(abs / 10);
+  // I millesimi che avanzano restano attaccati alla parte più grande: un controvalore in euro può averli (Wallet lo dà
+  // con tre decimali) e arrotondandoli la divisione cambiava il totale — dividere e riunire 6,515 € dava 6,52 €, su molti
+  // movimenti una differenza vera nel saldo (audit del 13 dic, blocco 14). Con un importo tondo nulla cambia.
+  const extra = abs - cents * 10;
   const sum = weights.reduce((a, w) => a + w, 0) || 1;
   const ideal = weights.map((w) => (cents * w) / sum);
   const base = ideal.map((x) => Math.floor(x));
   let rest = cents - base.reduce((a, x) => a + x, 0);
   const order = ideal.map((x, i) => [x - Math.floor(x), i] as const).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
   for (const [, i] of order) { if (rest <= 0) break; base[i]++; rest--; }
-  return base.map((x) => (x ? x * 10 * sign : 0));
+  const out = base.map((x) => x * 10);
+  if (extra) {
+    const big = out.reduce((best, x, i) => (x > out[best] ? i : best), 0);
+    out[big] += extra;
+  }
+  return out.map((x) => (x ? x * sign : 0));
 }
 
 export function toUtc(iso: string): string {

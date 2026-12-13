@@ -444,6 +444,20 @@ describe('verifica 1 dic · Wallet', () => {
     const left = (await items(c)).map((t: any) => t.merchant).sort();
     expect(left).toEqual(['Beta', 'Gamma']);
   });
+  it('13 dic/2 · dividere e riunire una spesa col controvalore a millesimi non cambia il totale', async () => {
+    const c = await guest();
+    const p = (await c.post('/api/import/wallet/prepare', { token: 'wallet-milli' })).json;
+    const accounts = p.accounts.map((a: any) => ({ id: a.id, name: a.name, currency: a.currency, type: a.type, target: 'new' }));
+    const map = (await c.post('/api/import/wallet/start', { accounts, labels: [] })).json.accounts as Record<string, string>;
+    await c.post('/api/import/wallet/page', { token: 'wallet-milli', offset: 0, accounts: map, categories: {}, before: null, since: new Date().toISOString() });
+    const tx = (await items(c, '&q=Spesa millesimi'))[0];
+    expect(tx.amount_eur).toBe(-6515);
+    expect((await c.post(`/api/transactions/${tx.id}/split`, { parts: [{ amount: 6 }, { amount: 4 }] })).status).toBe(200);
+    const parts = await items(c, '&q=Spesa millesimi');
+    expect(parts.reduce((a: number, t: any) => a + t.amount_eur, 0)).toBe(-6515);
+    expect((await c.post(`/api/transactions/${tx.id}/unsplit`)).status).toBe(200);
+    expect((await items(c, '&q=Spesa millesimi'))[0].amount_eur).toBe(-6515);
+  });
   it('13 dic · una riga che in Wallet cambia verso si aggiorna tutta: tipo, categoria e stato', async () => {
     const c = await guest();
     const p = (await c.post('/api/import/wallet/prepare', { token: 'wallet-v3-verso' })).json;
