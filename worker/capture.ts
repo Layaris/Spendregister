@@ -633,22 +633,39 @@ export async function drainInbound(env: Env, ctx: Pick<ExecutionContext, 'waitUn
     .bind(max).all<{ id: number; token_hash: string; content_type: string | null; body: string; received_at: string; tries: number }>();
   let done = 0;
   for (const q of results) {
+    // Presa in carico: `/api/sync`, il bootstrap, il cron e ogni notifica in arrivo chiamano questa funzione, quindi
+    // più giri possono partire insieme e leggere le stesse righe. Chi riesce a portare avanti `tries` ha il lavoro;
+    // gli altri saltano la riga invece di rielaborarla (audit del 13 dic 2026 di Codex, blocco 1).
+    let mine: { results: unknown[] };
+    try {
+      mine = await env.DB.prepare('UPDATE inbound_queue SET tries = tries + 1 WHERE id = ? AND tries = ? RETURNING 1').bind(q.id, q.tries).all();
+    } catch {
+      break; // database ancora giù: si riprova più tardi
+    }
+    if (!mine.results.length) continue;
     try {
       await receive(env, ctx, q.token_hash, q.content_type ?? '', q.body, q.received_at);
     } catch (e) {
       if (!(e instanceof HttpError)) {
         const error = String((e as Error)?.message ?? e).slice(0, 300);
-        try {
-          await env.DB.prepare('UPDATE inbound_queue SET tries = tries + 1, last_error = ? WHERE id = ?').bind(error, q.id).run();
-        } catch {
-          break; // database ancora giù: si riprova più tardi
-        }
+        // Il tentativo è già contato dalla presa in carico: qui si annota solo perché è fallito.
+        await env.DB.prepare('UPDATE inbound_queue SET last_error = ? WHERE id = ?').bind(error, q.id).run().catch(() => {});
         if (q.tries + 1 < MAX_QUEUE_TRIES) continue; // errore di questa notifica: le altre vanno avanti
-        await giveUp(env.DB, q, error).catch(() => {});
+        // Ultimo tentativo: la notifica diventa «non registrata» fra le ricevute. Se nemmeno questo riesce (il
+        // database è ancora giù, ed è proprio il caso che riempie la coda) la voce resta: cancellarla la farebbe
+        // sparire senza movimento e senza traccia (audit del 13 dic 2026 di Codex, blocco 1).
+        try {
+          await giveUp(env.DB, q, error);
+        } catch {
+          continue;
+        }
       }
       // Errori veri (indirizzo revocato, testo vuoto) o troppi tentativi: si toglie dalla coda.
     }
-    await env.DB.prepare('DELETE FROM inbound_queue WHERE id = ?').bind(q.id).run();
+    // `id` è un INTEGER PRIMARY KEY, cioè il rowid: SQLite lo riusa dopo una cancellazione. Un giro lento che cancella
+    // per solo id può portarsi via la notifica che nel frattempo ha preso quel numero, quindi si cancella la riga solo
+    // se è ancora la stessa.
+    await env.DB.prepare('DELETE FROM inbound_queue WHERE id = ? AND token_hash = ? AND received_at = ?').bind(q.id, q.token_hash, q.received_at).run();
     done++;
   }
   return done;

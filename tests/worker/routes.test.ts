@@ -2,6 +2,7 @@
 // fra quattro audit). Più veloce dell'integrazione: niente wrangler, cambi fissi.
 import { describe, expect, it } from 'vitest';
 import worker from '../../worker/index';
+import { drainInbound } from '../../worker/capture';
 import { memoryD1 } from './d1mem';
 import { AMBIGUOUS, readyToConfirm } from '../../shared/review';
 
@@ -1017,5 +1018,73 @@ describe('audit del 12 dic di Codex', () => {
     expect((await g.put('/transactions/o1', { amount: 84 })).status).toBe(200);
     expect(await g.db.prepare('SELECT amount, amount_eur, fx_rate, status FROM transactions WHERE id = ?').bind('i1').first())
       .toEqual({ amount: 84_000, amount_eur: 58_800, fx_rate: 0.7, status: 'confirmed' });
+  });
+});
+
+// Audit del 13 dic 2026 di Codex, blocco 1: la coda delle notifiche arrivate mentre il database non rispondeva.
+// Il guasto si simula con un trigger che fa fallire l'inserimento in `captures` lasciando funzionante `inbound_queue`,
+// che è esattamente la condizione che riempie la coda.
+describe('coda delle notifiche: nessuna spesa persa (audit del 13 dic 2026)', () => {
+  const guasto = (db: D1Database) => db.prepare("CREATE TRIGGER guasto BEFORE INSERT ON captures BEGIN SELECT RAISE(ABORT, 'database giu'); END").run();
+  const fine = (db: D1Database) => db.prepare('DROP TRIGGER guasto').run();
+
+  /** Un ospite con un telefono collegato e la funzione per mandargli notifiche. */
+  async function conTelefono() {
+    const g = await guest();
+    const url: string = (await g.post('/capture/devices', { name: 'Telefono', platform: 'ios', method: 'shortcut' })).json.url;
+    const token = url.split('/api/in/')[1];
+    const send = async (text: string) => (await worker.fetch(new Request(`https://ledgy.test/api/in/${token}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, title: 'Banca' }),
+    }), env(g.db), ctx as never)).status;
+    const coda = async () => (await g.db.prepare('SELECT COUNT(*) n FROM inbound_queue').first<{ n: number }>())!.n;
+    const soldi = async () => (await g.db.prepare('SELECT COALESCE(SUM(amount), 0) s FROM transactions WHERE deleted_at IS NULL').first<{ s: number }>())!.s;
+    return { ...g, send, coda, soldi };
+  }
+
+  it('il guasto che dura più di cinque tentativi non cancella le notifiche in coda', async () => {
+    const g = await conTelefono();
+    await guasto(g.db);
+    for (const [n, rrn] of [[65, '111111111111'], [65, '222222222222'], [65, '333333333333']] as const) {
+      expect(await g.send(`Hai pagato ${n},00 EUR presso Negozio ${rrn.slice(0, 3)}. RRN ${rrn}`)).toBe(202);
+    }
+    expect(await g.coda()).toBe(3);
+    // Prima la voce spariva al quinto giro: `giveUp` falliva anche lui e il suo errore era ignorato.
+    for (let i = 0; i < 6; i++) await drainInbound(env(g.db), ctx as never);
+    expect(await g.coda()).toBe(3);
+    await fine(g.db);
+    for (let i = 0; i < 2; i++) await drainInbound(env(g.db), ctx as never);
+    expect([await g.coda(), await g.soldi()]).toEqual([0, -195_000]);
+  });
+
+  it('una notifica che fa sempre fallire il server esce dalla coda come «non registrata»', async () => {
+    const g = await conTelefono();
+    expect(await g.send('Hai pagato 10,00 EUR presso Negozio Buono. RRN 444444444444')).toBe(200);
+    // Il database funziona: dopo i tentativi la notifica resta visibile fra le ricevute e la coda va avanti.
+    await g.db.prepare("INSERT INTO inbound_queue (token_hash, content_type, body, received_at, tries) SELECT token_hash, 'application/json', '{\"text\":\"\"}', '2026-12-13T10:00:00.000Z', 4 FROM devices LIMIT 1").run();
+    for (let i = 0; i < 3; i++) await drainInbound(env(g.db), ctx as never);
+    expect(await g.coda()).toBe(0);
+  });
+
+  it('un giro lento non cancella la notifica che ha ereditato il suo numero', async () => {
+    const g = await conTelefono();
+    const row = await g.db.prepare('SELECT token_hash h FROM devices LIMIT 1').first<{ h: string }>();
+    const put = (body: string, when: string) => g.db.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) VALUES (?, ?, ?, ?)')
+      .bind(row!.h, 'application/json', body, when).run();
+    await put(JSON.stringify({ text: 'Hai pagato 10,00 EUR presso Negozio A. RRN 777777777777' }), '2026-12-13T10:00:00.000Z');
+    const a = await g.db.prepare('SELECT id FROM inbound_queue').first<{ id: number }>();
+    // Mentre il giro registra A, un secondo giro la toglie dalla coda e arriva B, che riprende lo stesso numero
+    // perché `id` è il rowid. Il trigger fa accadere le due cose proprio in mezzo all'elaborazione.
+    await g.db.prepare(`CREATE TRIGGER sorpasso AFTER INSERT ON captures BEGIN
+        DELETE FROM inbound_queue WHERE id = ${a!.id};
+        INSERT INTO inbound_queue (token_hash, content_type, body, received_at)
+          VALUES ('${row!.h}', 'application/json', '{"text":"Hai pagato 30,00 EUR presso Negozio B. RRN 888888888888"}', '2026-12-13T10:05:00.000Z');
+      END`).run();
+    await drainInbound(env(g.db), ctx as never);
+    await g.db.prepare('DROP TRIGGER sorpasso').run();
+    const b = await g.db.prepare('SELECT id, received_at FROM inbound_queue').first<{ id: number; received_at: string }>();
+    // Prima il giro lento cancellava per solo id e si portava via B, mai registrata.
+    expect([b?.id, b?.received_at]).toEqual([a!.id, '2026-12-13T10:05:00.000Z']);
+    await drainInbound(env(g.db), ctx as never);
+    expect([await g.coda(), await g.soldi()]).toEqual([0, -40_000]);
   });
 });
