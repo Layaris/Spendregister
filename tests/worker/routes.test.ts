@@ -983,19 +983,37 @@ describe('audit del 12 dic di Codex', () => {
 
   // S2: con un conto archiviato la rata «Automatico» cercava i pagamenti su quel conto, non sul principale dove la
   // rata poi finisce: la spesa vera già registrata non la fermava e i 45 € si contavano due volte.
-  it('S2 rata automatica su un conto archiviato: il pagamento già registrato ferma la rata', async () => {
+  // Il pagamento vero può stare sul conto principale (dove la rata finirebbe) o sul conto archiviato stesso, se è
+  // arrivato prima dell'archiviazione (audit del 13 dic 2026: 90 € invece di 45).
+  it.each([['sul conto principale', false], ['sul conto poi archiviato', true]])('S2 rata automatica su un conto archiviato, pagamento %s: la rata non si ripete', async (_n, suRiserva) => {
     const g = await guest();
     const acc = (await g.post('/accounts', { name: 'Riserva', currency: 'EUR' })).json.id;
-    expect((await g.put(`/accounts/${acc}`, { archived: true })).status).toBe(200);
     expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true, account_id: acc })).status).toBe(200);
-    expect((await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-01 11:00', account_id: g.account })).status).toBe(201);
+    expect((await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-01 11:00', account_id: suRiserva ? acc : g.account })).status).toBe(201);
+    expect((await g.put(`/accounts/${acc}`, { archived: true })).status).toBe(200);
     await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
     expect(await live(g)).toBe(1);
   });
 
+  // Il pagamento vero diviso in due quote, con la seconda rinominata e spostata un'ora prima della testa: il gruppo
+  // prendeva nome, giorno e conto dalla prima riga che arrivava dalla query, quindi il cron non lo riconosceva come
+  // pagamento della rata e ne registrava un'altra (audit del 13 dic 2026: 90 € invece di 45).
+  it('una quota rinominata e spostata prima della testa non fa registrare una seconda rata', async () => {
+    const g = await guest();
+    expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true })).status).toBe(200);
+    const tx = (await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-01 09:00' })).json;
+    expect((await g.post(`/transactions/${tx.id}/split`, { parts: [{ amount: 24 }, { amount: 21 }] })).status).toBe(200);
+    const quota = (await g.db.prepare('SELECT id FROM transactions WHERE split_group IS NOT NULL AND abs(amount) = 21000').first<{ id: string }>())!;
+    expect((await g.put(`/transactions/${quota.id}`, { merchant: 'Lezione privata' })).status).toBe(200);
+    await g.db.prepare("UPDATE transactions SET occurred_at = '2026-12-01T08:00:00+08:00', occurred_utc = '2026-12-01T00:00:00.000Z' WHERE id = ?").bind(quota.id).run();
+    await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
+    expect(await live(g)).toBe(2);
+  });
+
   // S6 e S7: la testa della rata divisa era la prima riga in ordine di ora, non quella col codice `rec:` (bastava
   // spostare una quota di un'ora); e una rata divisa in più di dieci quote faceva rifiutare la spesa vera con un 400.
-  it.each([['S6 quota spostata prima della testa', 2], ['S7 rata divisa in undici quote', 11]])('%s: la spesa vera entra una volta sola', async (_n, parts) => {
+  it.each([['S6 quota spostata prima della testa', 2, false], ['S7 rata divisa in undici quote', 11, false],
+    ['quota rinominata e spostata prima della testa', 2, true]])('%s: la spesa vera entra una volta sola', async (_n, parts, rinomina) => {
     const g = await guest();
     expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true })).status).toBe(200);
     await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
@@ -1006,8 +1024,8 @@ describe('audit del 12 dic di Codex', () => {
       .bind(rate.id, -(45_000 - share * (parts - 1)), -(45_000 - share * (parts - 1)), rate.id).run();
     for (let i = 1; i < parts; i++) {
       await g.db.prepare(`INSERT INTO transactions (id, user_id, type, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc, split_group, source, status, category_id, merchant, created_at, updated_at)
-        SELECT ?1, user_id, type, ?2, currency, ?2, fx_rate, fx_date, '2026-12-01 08:00', '2026-12-01T08:00:00Z', ?3, source, status, category_id, merchant, created_at, updated_at FROM transactions WHERE id = ?3`)
-        .bind(`q${i}`, -share, rate.id).run();
+        SELECT ?1, user_id, type, ?2, currency, ?2, fx_rate, fx_date, '2026-12-01 08:00', '2026-12-01T08:00:00Z', ?3, source, status, category_id, ?4, created_at, updated_at FROM transactions WHERE id = ?3`)
+        .bind(`q${i}`, -share, rate.id, rinomina ? 'Lezione privata' : 'Palestra Cedro').run();
     }
     const real = await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-02 11:00' });
     expect(real.status).toBe(201);
