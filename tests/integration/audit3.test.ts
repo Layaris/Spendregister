@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { BASE, balances, Client, guest, items, phone, same } from './helpers';
 import { addFile, exportFile } from './helpers';
+import { walletResume } from '../../shared/wallet';
 
 const acc = async (c: Client, name: string, currency: string, initial: number) => (await c.post('/api/accounts', { name, currency, initial_balance: initial })).json.id as string;
 let sessions = 0;
@@ -333,6 +334,30 @@ describe('verifica 1 dic · Wallet', () => {
     expect(await usd()).toEqual([-100_000]);
     expect((await page(null)).created).toEqual(['v3-incasso']);
     expect(await usd()).toEqual([-100_000, 100_000]);
+  });
+  it('13 dic/2 · ripresa di un\'importazione interrotta: il confine è la spesa scritta a mano, non le righe già importate', async () => {
+    const c = await guest();
+    const K = 'wallet-ripresa';
+    // In Ledgy una spesa scritta a mano, più recente di tutto quello che arriva da Wallet.
+    expect((await c.post('/api/transactions', { amount: 15, currency: 'EUR', merchant: 'Mercato', occurred_at: '2026-12-12T10:00:00+08:00' })).status).toBe(201);
+    const p0 = (await c.post('/api/import/wallet/prepare', { token: K })).json;
+    const accounts = p0.accounts.map((a: any) => ({ id: a.id, name: a.name, currency: a.currency, type: a.type, target: 'new' }));
+    const map = (await c.post('/api/import/wallet/start', { accounts, labels: [] })).json.accounts as Record<string, string>;
+    const page = (offset: number, before: string | null) => c.post('/api/import/wallet/page', { token: K, offset, accounts: map, categories: {}, before });
+    // Prima importazione interrotta dopo la prima pagina: 100 movimenti su 120.
+    const first = (await page(0, null)).json;
+    expect(first.imported).toBe(100);
+    expect(first.next).not.toBeNull();
+    // Ripresa: il filtro proposto parte dalla spesa scritta a mano, non dalla prima riga arrivata da Wallet.
+    const p = (await c.post('/api/import/wallet/prepare', { token: K })).json;
+    expect(p.ledgy.first).toBe('2026-01-05');
+    expect(walletResume(p.ledgy)).toEqual({ filter: true, day: '2026-12-12' });
+    for (let offset: number | null = first.next; offset != null;) offset = (await page(offset, walletResume(p.ledgy).day)).json.next;
+    expect((await items(c, '&q=Spesa ripresa'))).toHaveLength(120);
+    // Con 20 righe mancanti l'allineamento dei saldi scriveva un'apertura di 980 € invece di 1.000.
+    expect((await c.post('/api/import/wallet/finish', { token: K, align: map })).status).toBe(200);
+    const conto = (await c.get('/api/bootstrap')).json.accounts.find((a: any) => a.name === 'Conto ripresa');
+    expect(conto.initial_balance).toBe(1_000_000);
   });
   it('13 dic · una riga che in Wallet cambia verso si aggiorna tutta: tipo, categoria e stato', async () => {
     const c = await guest();

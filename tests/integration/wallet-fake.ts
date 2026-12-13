@@ -89,6 +89,15 @@ export const V3_PAGES = Array.from({ length: 102 }, (_, i) => ({
   id: `p-${String(i).padStart(3, '0')}`, accountId: 'v3-chf', amount: { value: i === 50 ? -10 : i === 100 ? -80 : -1, currencyCode: 'EUR' },
   recordDate: new Date(Date.now() - (60 - i * 0.5) * 86400_000).toISOString(), recordType: 'expense', counterParty: i === 100 ? 'Sanitaria' : `Spesa ${i}`,
 })) as Array<Record<string, unknown>>;
+/** «wallet-ripresa»: un conto separato con 120 spese da 1 € fra gennaio e aprile 2026, apertura 1.000 € (audit del 13 dic 2026,
+ *  blocco 11: ripresa di un'importazione interrotta con in Ledgy anche una spesa scritta a mano, più recente). */
+export const RESUME = {
+  accounts: [{ id: 'rp-conto', name: 'Conto ripresa', accountType: 'CurrentAccount', currencyCode: 'EUR', archived: false, balance: { currentBalance: 880, currencyCode: 'EUR' } }],
+  records: Array.from({ length: 120 }, (_, i) => ({
+    id: `rp-${String(i).padStart(3, '0')}`, accountId: 'rp-conto', amount: { value: -1, currencyCode: 'EUR' },
+    recordDate: new Date(Date.UTC(2026, 0, 5) + i * 86400_000).toISOString(), recordType: 'expense', counterParty: `Spesa ripresa ${i}`,
+  })) as Array<Record<string, unknown>>,
+};
 let pagesServed = 0;
 // I pagamenti tolti da Wallet restano tolti anche se si rilegge dall'inizio.
 const removedFor = new Set<string>();
@@ -111,8 +120,9 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   // anche «Prepara» legge i movimenti (13 dic 2026).
   const flip = auth === 'Bearer wallet-v3-verso' || auth === 'Bearer wallet-v3-verso2';
   const flipped = auth === 'Bearer wallet-v3-verso2';
+  const resume = auth === 'Bearer wallet-ripresa';
   const v3 = auth === 'Bearer wallet-v3' || v3pages || flip;
-  if (auth !== 'Bearer wallet-ok' && auth !== 'Bearer wallet-lento' && !audit && !v3) return send(401, { error: 'unauthorized' });
+  if (auth !== 'Bearer wallet-ok' && auth !== 'Bearer wallet-lento' && !audit && !v3 && !resume) return send(401, { error: 'unauthorized' });
   const url = new URL(req.url ?? '/', 'http://x');
   const path = url.pathname.replace(/^\/wallet\/v1\/api/, '');
   const limit = Math.min(Number(url.searchParams.get('limit') ?? 30), 200);
@@ -124,7 +134,7 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   };
   // "wallet-pausa": alla seconda lettura dei conti (i saldi finali) Wallet chiede una pausa, poi risponde.
   if (path === '/accounts' && auth === 'Bearer wallet-pausa' && pauseHits++ === 1) return send(429, { error: 'rate limit' }, { 'Retry-After': '1' });
-  if (path === '/accounts') return pageOf(v3 ? V3.accounts : auth === 'Bearer wallet-pausa' ? AUDIT.accounts.slice(0, 2) : audit ? AUDIT.accounts : WALLET.accounts, 'accounts');
+  if (path === '/accounts') return pageOf(resume ? RESUME.accounts : v3 ? V3.accounts : auth === 'Bearer wallet-pausa' ? AUDIT.accounts.slice(0, 2) : audit ? AUDIT.accounts : WALLET.accounts, 'accounts');
   if (path === '/categories') return pageOf(WALLET.categories, 'categories');
   if (path === '/labels') return pageOf(WALLET.labels, 'labels');
   if (path === '/records') {
@@ -134,7 +144,7 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
     // Come l'API vera: senza filtro sulla data solo gli ultimi 3 mesi.
     const conds = filters.length ? filters : [`gte.${new Date(Date.now() - 92 * 86400_000).toISOString()}`];
     if (v3pages && offset > 0) { pagesServed++; removedFor.add(auth); }
-    let items = (flip ? V3.records.map((r) => (r.id === 'v3-saldo'
+    let items = (resume ? RESUME.records : flip ? V3.records.map((r) => (r.id === 'v3-saldo'
       ? { ...r, recordType: flipped ? 'income' : 'expense', amount: { value: flipped ? 100 : -100, currencyCode: 'USD' },
         convertedAmount: { value: flipped ? 90 : -90, currencyCode: 'EUR' },
         category: { id: flipped ? 'wc-rimborsi' : 'wc-rest', name: flipped ? 'Rimborsi' : 'Ristoranti' } }

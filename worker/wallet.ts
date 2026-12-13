@@ -96,7 +96,7 @@ walletApi.post('/prepare', async (c) => {
       // `wallet`: quanti di quei movimenti vengono da un'importazione da Wallet. Se vengono tutti da lì, il filtro «fino
       // al primo movimento» non va proposto: sarebbe la ripresa di un'importazione interrotta e lascerebbe fuori le
       // pagine mancanti (S10, audit del 12 dic di Codex). Mai `LIKE` con un codice esterno: `instr` (regola del 7 dic).
-      db.prepare("SELECT COUNT(*) AS n, MIN(substr(occurred_at, 1, 10)) AS first, SUM(CASE WHEN instr(COALESCE(external_id, ''), 'wallet:') = 1 THEN 1 ELSE 0 END) AS wallet FROM transactions WHERE user_id = ? AND deleted_at IS NULL").bind(u).first<{ n: number; first: string | null; wallet: number | null }>(),
+      db.prepare("SELECT COUNT(*) AS n, MIN(substr(occurred_at, 1, 10)) AS first, SUM(CASE WHEN instr(COALESCE(external_id, ''), 'wallet:') = 1 THEN 1 ELSE 0 END) AS wallet, MIN(CASE WHEN instr(COALESCE(external_id, ''), 'wallet:') = 1 THEN NULL ELSE substr(occurred_at, 1, 10) END) AS first_own FROM transactions WHERE user_id = ? AND deleted_at IS NULL").bind(u).first<{ n: number; first: string | null; wallet: number | null; first_own: string | null }>(),
     ]);
     const lower = (s: string) => s.trim().toLowerCase();
     // Categoria iniziale attiva per nome di base: prima quella col suffisso dell'account, poi quella arrivata da un altro
@@ -107,7 +107,10 @@ walletApi.post('/prepare', async (c) => {
     return c.json({
       total: count.total ?? count.records?.length ?? 0,
       first: oldest.records?.[0]?.recordDate?.slice(0, 10) ?? null,
-      ledgy: { count: ledgy?.n ?? 0, first: ledgy?.first ?? null, wallet: ledgy?.wallet ?? 0 },
+      // `first_own`: il primo movimento che NON viene da Wallet. È lui il confine del filtro «fino al»: i movimenti già
+      // importati da Wallet non si sovrappongono (stesso `external_id`, il server li salta), quindi partire dal primo
+      // movimento in assoluto tagliava fuori le pagine mancanti di un'importazione interrotta (audit del 13 dic, blocco 11).
+      ledgy: { count: ledgy?.n ?? 0, first: ledgy?.first ?? null, wallet: ledgy?.wallet ?? 0, first_own: ledgy?.first_own ?? null },
       accounts: accounts.map((a) => ({
         id: a.id, name: a.name, currency: (a.currencyCode ?? a.balance?.currencyCode ?? 'EUR').toUpperCase(), type: a.accountType ?? 'General',
         archived: !!a.archived, balance: a.balance?.currentBalance ?? null,
