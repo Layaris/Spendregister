@@ -72,10 +72,12 @@ export function WalletImport() {
       const created: string[] = [];
       for (let pass = 0; pass < 2; pass++) {
         const keep: string[] = [];
+        // Righe annullate in Wallet: non entrano in `keep`, ma contano per sapere quante righe la rilettura ha visto.
+        const voided: string[] = [];
         changed = false;
         let offset: number | null = 0;
         while (offset != null) {
-          const r: { imported: number; already: number; skipped: number; unmapped?: number; next: number | null; retry_after?: number; total?: number | null; ids?: string[]; created?: string[] } = await api('/import/wallet/page', {
+          const r: { imported: number; already: number; skipped: number; unmapped?: number; next: number | null; retry_after?: number; total?: number | null; ids?: string[]; voided?: string[]; created?: string[] } = await api('/import/wallet/page', {
             method: 'POST', json: { token, offset, before, since: start.started_at, accounts: { ...start.accounts, ...Object.fromEntries(Object.entries(accounts).filter(([, v]) => v === 'skip')) }, categories },
           });
           if (r.retry_after) {
@@ -88,6 +90,7 @@ export function WalletImport() {
             expected = r.total;
           }
           keep.push(...(r.ids ?? []));
+          voided.push(...(r.voided ?? []));
           created.push(...(r.created ?? []));
           if (pass === 0) done += r.imported + r.already + r.skipped + (r.unmapped ?? 0);
           unmapped += pass === 0 ? r.unmapped ?? 0 : 0;
@@ -97,8 +100,12 @@ export function WalletImport() {
           offset = r.next;
         }
         if (pass === 1) {
-          const pr = await api<{ removed: number }>('/import/wallet/prune', { method: 'POST', json: { keep, created } });
+          // `total`: se la rilettura ha visto meno righe di quante Wallet ne dichiara, la lista si è mossa sotto i piedi
+          // (una data cambiata riordina le pagine) e il server non toglie niente: meglio una riga vecchia che una
+          // cancellata per sbaglio (audit del 13 dic, blocco 12).
+          const pr = await api<{ removed: number; unstable?: boolean }>('/import/wallet/prune', { method: 'POST', json: { keep, voided, created, total: expected } });
           imported -= pr.removed;
+          if (pr.unstable) changed = true;
         }
         // La seconda passata si fa sempre, non solo quando il totale di Wallet è cambiato: una riga sostituita da
         // un'altra (altro codice, stesso numero di righe) non cambia il totale, e senza rilettura restava quella

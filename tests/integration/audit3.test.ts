@@ -359,6 +359,72 @@ describe('verifica 1 dic · Wallet', () => {
     const conto = (await c.get('/api/bootstrap')).json.accounts.find((a: any) => a.name === 'Conto ripresa');
     expect(conto.initial_balance).toBe(1_000_000);
   });
+  it('13 dic/2 · una riga che cambia data durante la rilettura non si cancella come sparita', async () => {
+    const c = await guest();
+    const K = 'wallet-mosso';
+    const p = (await c.post('/api/import/wallet/prepare', { token: K })).json;
+    const accounts = p.accounts.map((a: any) => ({ id: a.id, name: a.name, currency: a.currency, type: a.type, target: 'new' }));
+    const map = (await c.post('/api/import/wallet/start', { accounts, labels: [] })).json.accounts as Record<string, string>;
+    const since = new Date().toISOString();
+    const created: string[] = [];
+    let expected: number | null = null;
+    let pruned: any = null;
+    // Le due passate dell'app: la seconda rilegge Wallet e la pulizia toglie ciò che non c'è più.
+    for (let pass = 0; pass < 2; pass++) {
+      const keep: string[] = [];
+      const voided: string[] = [];
+      for (let offset: number | null = 0; offset != null;) {
+        const r: any = (await c.post('/api/import/wallet/page', { token: K, offset, accounts: map, categories: {}, before: null, since })).json;
+        if (r.total != null) expected = r.total;
+        keep.push(...(r.ids ?? []));
+        voided.push(...(r.voided ?? []));
+        created.push(...(r.created ?? []));
+        offset = r.next;
+      }
+      if (pass === 1) pruned = (await c.post('/api/import/wallet/prune', { keep, voided, created, total: expected })).json;
+    }
+    // La spesa da 80 € esiste ancora in Wallet: si è solo spostata, e le pagine per posizione l'hanno saltata.
+    expect(pruned).toEqual({ removed: 0, unstable: true });
+    expect(await items(c, '&q=Spesa grande')).toHaveLength(1);
+    expect(await items(c)).toHaveLength(120);
+  });
+  it('13 dic/2 · in Wallet cambia solo il controvalore in euro: la riga si aggiorna', async () => {
+    const c = await guest();
+    const p = (await c.post('/api/import/wallet/prepare', { token: T })).json;
+    const accounts = p.accounts.map((a: any) => ({ id: a.id, name: a.name, currency: a.currency, type: a.type, target: a.id === 'v3-usd' ? 'new' : 'skip' }));
+    const map = (await c.post('/api/import/wallet/start', { accounts, labels: [] })).json.accounts as Record<string, string>;
+    const since = new Date().toISOString();
+    const page = (token: string) => c.post('/api/import/wallet/page', { token, offset: 0, accounts: map, categories: {}, before: null, since });
+    await page(T);
+    expect((await items(c, '&q=Cliente A'))[0].amount_eur).toBe(70_000);
+    // In Wallet il cambio dell'incasso è stato corretto a mano: stessi 100 $, 90 € invece di 70.
+    await page('wallet-v3-cambio');
+    expect((await items(c, '&q=Cliente A'))[0].amount_eur).toBe(90_000);
+  });
+  it.each([['sul conto nuovo', 'new'], ['tolta se il conto non si importa', 'skip']])('13 dic/2 · una riga spostata di conto in Wallet: %s', async (_t, sgd) => {
+    const c = await guest();
+    const p = (await c.post('/api/import/wallet/prepare', { token: T })).json;
+    const accounts = p.accounts.map((a: any) => ({ id: a.id, name: a.name, currency: a.currency, type: a.type, target: a.id === 'v3-usd' ? 'new' : a.id === 'v3-sgd' ? sgd : 'skip' }));
+    const map = (await c.post('/api/import/wallet/start', { accounts, labels: [] })).json.accounts as Record<string, string>;
+    const since = new Date().toISOString();
+    // Come fa la pagina: i conti esclusi si mandano con «skip», gli altri col conto di Ledgy.
+    const sent = sgd === 'skip' ? { ...map, 'v3-sgd': 'skip' } : map;
+    const page = (token: string) => c.post('/api/import/wallet/page', { token, offset: 0, accounts: sent, categories: {}, before: null, since });
+    const first = (await page(T)).json;
+    const usd = (await items(c, '&q=Cliente A'))[0];
+    expect(usd.account_id).toBe(map['v3-usd']);
+    // In Wallet l'incasso è stato spostato sul conto in dollari di Singapore.
+    const again = (await page('wallet-v3-conto')).json;
+    const after = await items(c, '&q=Cliente A');
+    if (sgd === 'new') {
+      expect(after[0].account_id).toBe(map['v3-sgd']);
+    } else {
+      // Conto che l'utente non importa: la riga scritta da questa importazione si toglie con la pulizia.
+      expect(after[0].account_id).toBe(map['v3-usd']);
+      expect((await c.post('/api/import/wallet/prune', { keep: again.ids, voided: again.voided, created: [...first.created, ...again.created], total: again.total })).json).toEqual({ removed: 1 });
+      expect(await items(c, '&q=Cliente A')).toHaveLength(0);
+    }
+  });
   it('13 dic · una riga che in Wallet cambia verso si aggiorna tutta: tipo, categoria e stato', async () => {
     const c = await guest();
     const p = (await c.post('/api/import/wallet/prepare', { token: 'wallet-v3-verso' })).json;
