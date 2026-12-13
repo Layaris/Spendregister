@@ -81,11 +81,18 @@ const parseJson = <T>(s: unknown, fallback: T): T => {
 const live = (t: Row) => t.deleted_at == null && t.duplicate_of == null;
 const sumBy = <T>(xs: T[], f: (x: T) => number) => xs.reduce((a, x) => a + f(x), 0);
 
+type TripChoices = Map<string, 'in' | 'out'>;
+
+function tripInfo(trip: Row) {
+  const { id, name, place, start_date, end_date } = trip;
+  return { id, name, place, start_date, end_date, country: trip.country ?? null };
+}
+
 export class LocalDb {
   cursor: number;
   extras: SyncExtras;
   tables: Record<string, Map<string, Row>>;
-  /** Movimenti ordinati per occurred_at (per i periodi): ricostruiti dopo ogni modifica. */
+  /** Movimenti ordinati per occurred_at (per i periodi): ricostruiti solo se cambiano i movimenti. */
   private byTime: Row[] | null = null;
 
   constructor(s: LocalSnapshot) {
@@ -115,11 +122,11 @@ export class LocalDb {
       for (const k of keys) if (m.delete(k)) changed = true;
     }
     const { cursor, reset, changes, removed, ...extras } = r;
-    void reset; void changes; void removed;
+    void reset;
     if (JSON.stringify(extras) !== JSON.stringify(this.extras)) changed = true;
     this.extras = extras;
     this.cursor = cursor;
-    if (changed) this.byTime = null;
+    if (changes?.transactions?.length || removed?.transactions?.length) this.byTime = null;
     return changed;
   }
 
@@ -283,13 +290,31 @@ export class LocalDb {
     return { ...rest, labels, review_choices: parseJson<string[]>(t.review_choices, []), rule_ids: parseJson<string[]>(t.rule_ids, []) };
   }
 
+  /** Scelte manuali per viaggio e movimento, con la stessa chiave doppia di trip_items. */
+  private tripChoices(only?: string) {
+    const choices = new Map<string, TripChoices>();
+    for (const item of this.tables.trip_items.values()) {
+      if (only != null && item.trip_id !== only) continue;
+      if (item.mode !== 'in' && item.mode !== 'out') continue;
+      let byTx = choices.get(item.trip_id);
+      if (!byTx) {
+        byTx = new Map();
+        choices.set(item.trip_id, byTx);
+      }
+      byTx.set(item.transaction_id, item.mode);
+    }
+    return choices;
+  }
+
   private inTrip(tripId: string): (t: Row) => boolean {
     const trip = this.tables.trips.get(tripId);
-    const items = this.rows('trip_items').filter((i) => i.trip_id === tripId);
-    const out = new Set(items.filter((i) => i.mode === 'out').map((i) => i.transaction_id));
-    const inn = new Set(items.filter((i) => i.mode === 'in').map((i) => i.transaction_id));
-    const end = trip ? plusDay(trip.end_date) : null;
-    return (t) => (!!trip && t.occurred_at >= trip.start_date && t.occurred_at < end! && !out.has(t.id)) || inn.has(t.id);
+    const choices = this.tripChoices(tripId).get(tripId);
+    if (!trip) return (t) => choices?.get(t.id) === 'in';
+    const end = plusDay(trip.end_date);
+    return (t) => {
+      const mode = choices?.get(t.id);
+      return mode === 'in' || (mode !== 'out' && t.occurred_at >= trip.start_date && t.occurred_at < end);
+    };
   }
 
   transactions(q: Record<string, string>) {
@@ -717,41 +742,94 @@ export class LocalDb {
     const trip = this.tables.trips.get(id);
     if (!trip) return undefined;
     const inTrip = this.inTrip(id);
-    // L'elenco dei movimenti si copia una volta per tutta la risposta, non a ogni conto.
-    const all = this.rows('transactions');
-    const rows = all.filter((t) => live(t) && inTrip(t));
-    const exp = rows.filter((t) => t.type === 'expense');
     const days = daysBetween(trip.start_date, trip.end_date) + 1;
     const before = shiftDay(trip.start_date, -90);
-    const normalDays = historyDays(all.filter(live).reduce<string | null>((a, t) => (a == null || t.occurred_at < a ? t.occurred_at : a), null), trip.start_date, 90);
-    const spent = -sumBy(exp, (t) => t.amount_eur) || 0;
-    const normal = -sumBy(all.filter((t) => live(t) && t.type === 'expense' && t.occurred_at >= before && t.occurred_at < trip.start_date && !inTrip(t)), (t) => t.amount_eur) || 0;
+    let first: string | null = null;
+    let normal = 0;
+    let count = 0;
+    let duplicates = 0;
+    let income = 0;
+    let spent = 0;
     const byCat = new Map<string | null, { category_id: string | null; total: number; count: number }>();
-    for (const t of exp) { const x = byCat.get(t.category_id) ?? { category_id: t.category_id, total: 0, count: 0 }; x.total -= t.amount_eur; x.count++; byCat.set(t.category_id, x); }
     const byCur = new Map<string, { currency: string; amount: number; eur: number; missing: number; pending: number }>();
-    for (const t of exp) { const x = byCur.get(t.currency) ?? { currency: t.currency, amount: 0, eur: 0, missing: 0, pending: 0 }; x.amount -= t.amount; x.eur -= t.amount_eur; if (fxMissingRow(t)) { x.missing++; x.pending -= t.amount; } byCur.set(t.currency, x); }
+
+    // Un solo giro dello storico dà anche il primo giorno del bilancio e le spese normali dei 90 giorni prima.
+    for (const t of this.tables.transactions.values()) {
+      if (t.deleted_at != null) continue;
+      if (t.duplicate_of != null) {
+        if (inTrip(t)) duplicates++;
+        continue;
+      }
+      if (first == null || t.occurred_at < first) first = t.occurred_at;
+      if (!inTrip(t)) {
+        if (t.type === 'expense' && t.occurred_at >= before && t.occurred_at < trip.start_date) normal -= t.amount_eur;
+        continue;
+      }
+      count++;
+      if (t.type === 'income') income += t.amount_eur;
+      if (t.type !== 'expense') continue;
+      spent -= t.amount_eur;
+      const cat = byCat.get(t.category_id) ?? { category_id: t.category_id, total: 0, count: 0 };
+      cat.total -= t.amount_eur;
+      cat.count++;
+      byCat.set(t.category_id, cat);
+      const cur = byCur.get(t.currency) ?? { currency: t.currency, amount: 0, eur: 0, missing: 0, pending: 0 };
+      cur.amount -= t.amount;
+      cur.eur -= t.amount_eur;
+      if (fxMissingRow(t)) {
+        cur.missing++;
+        cur.pending -= t.amount;
+      }
+      byCur.set(t.currency, cur);
+    }
+    const normalDays = historyDays(first, trip.start_date, 90);
     const by_currency = [...byCur.values()].sort((a, b) => b.eur - a.eur || cmp(a.currency, b.currency));
     return {
-      id: trip.id, name: trip.name, place: trip.place, start_date: trip.start_date, end_date: trip.end_date, country: trip.country ?? null, days, count: rows.length, spent,
-      income: sumBy(rows.filter((t) => t.type === 'income'), (t) => t.amount_eur) || 0, per_day: Math.round(spent / days), normal_per_day: normal && normalDays ? Math.round(normal / normalDays) : null,
+      ...tripInfo(trip), days, count, spent: spent || 0, income: income || 0,
+      per_day: Math.round((spent || 0) / days), normal_per_day: normal && normalDays ? Math.round(normal / normalDays) : null,
       by_category: [...byCat.values()].sort((a, b) => b.total - a.total || cmpNull(a.category_id, b.category_id)), by_currency,
-      duplicates: all.filter((t) => t.deleted_at == null && t.duplicate_of != null && inTrip(t)).length,
-      missing: by_currency.reduce((a, r) => a + r.missing, 0),
+      duplicates, missing: by_currency.reduce((a, r) => a + r.missing, 0),
     };
   }
 
   // ---- /trips (worker/trips.ts) ----
+  private tripTotals(trip: Row, manual: TripChoices | undefined, indexed: boolean) {
+    // Come sul server: le spese nelle date senza scelta esplicita, più quelle aggiunte a mano.
+    // Un volo comprato prima conta una sola volta anche se poi si allargano le date del viaggio.
+    const end = plusDay(trip.end_date);
+    const within = indexed ? this.period(trip.start_date, end)
+      : this.rows('transactions').filter((t) => t.occurred_at >= trip.start_date && t.occurred_at < end);
+    const expense = (t: Row) => live(t) && t.type === 'expense';
+    const expenses = within.filter((t) => expense(t) && !manual?.has(t.id));
+    for (const [id, mode] of manual ?? []) {
+      if (mode !== 'in') continue;
+      const t = this.tables.transactions.get(id);
+      if (t && expense(t)) expenses.push(t);
+    }
+
+    let spent = 0;
+    let missing = 0;
+    let magnitude = 0;
+    for (const t of expenses) {
+      spent -= t.amount_eur;
+      magnitude += Math.abs(t.amount_eur);
+      if (fxMissingRow(t)) missing++;
+    }
+    // Oltre la precisione intera di JavaScript conta l'ordine delle somme. Mantieni quello del dettaglio.
+    if (!Number.isSafeInteger(magnitude)) {
+      const selected = new Set(expenses);
+      spent = 0;
+      for (const t of this.tables.transactions.values()) if (selected.has(t)) spent -= t.amount_eur;
+    }
+    return { spent: spent || 0, missing };
+  }
+
   trips() {
-    // Una copia sola dell'elenco dei movimenti, non una per viaggio.
-    const all = this.rows('transactions');
-    return {
-      items: this.rows('trips').sort((a, b) => cmp(b.start_date, a.start_date)).map((tr) => {
-        const inTrip = this.inTrip(tr.id);
-        const exp = all.filter((t) => live(t) && t.type === 'expense' && inTrip(t));
-        const spent = -sumBy(exp, (t) => t.amount_eur) || 0;
-        return { id: tr.id, name: tr.name, place: tr.place, start_date: tr.start_date, end_date: tr.end_date, country: tr.country ?? null, spent, missing: exp.filter(fxMissingRow).length };
-      }),
-    };
+    const trips = this.rows('trips').sort((a, b) => cmp(b.start_date, a.start_date));
+    const choices = this.tripChoices();
+    // Per un viaggio solo, se /bootstrap non ha già preparato l'indice, evitiamo di ordinare tutto lo storico.
+    const indexed = this.byTime != null || trips.length > 1;
+    return { items: trips.map((tr) => ({ ...tripInfo(tr), ...this.tripTotals(tr, choices.get(tr.id), indexed) })) };
   }
 }
 
