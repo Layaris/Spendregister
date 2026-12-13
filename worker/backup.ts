@@ -565,6 +565,9 @@ async function importChunk(c: AppContext): Promise<Response> {
       await db.batch(opened.map(([acc, amount, mark]) => db.prepare(`UPDATE accounts SET initial_balance = initial_balance + ?1,
           external_id = CASE WHEN external_id IS NULL OR external_id = '' THEN ?2 ELSE external_id || ' ' || ?2 END
         WHERE id = ?3 AND user_id = ?4 AND instr(' ' || COALESCE(external_id, '') || ' ', ' ' || ?2 || ' ') = 0`).bind(amount, mark, acc, u)));
+      // Anche queste scritture entrano nel conto di oggi: il tetto è per tutto l'account Cloudflare e il chiamante
+      // conta solo gli inserimenti del blocco.
+      await addWrites(c.env, opened.length * updateCost('accounts'));
     }
     return c.json({ inserted, skipped: skipped + toInsert.length - inserted, map });
   }

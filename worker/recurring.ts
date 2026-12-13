@@ -178,13 +178,15 @@ export const SAVED_COLS = 'id, merchant, period, every, status, auto_add, accoun
  * conto della rata, niente «No». Il promemoria «Domani: …» prendeva l'ultima spesa qualsiasi con quel nome (una gift card,
  * un altro conto) e arrivava il giorno sbagliato (audit dell'8 dic sera, A8).
  */
-export async function nextChargeOf(db: D1Database, u: string, r: SavedRecurring, today: string, defaultAccount?: string | null) {
+export async function nextChargeOf(db: D1Database, u: string, r: SavedRecurring, today: string, defaultAccount?: string | null, archived?: string[]) {
   const occ = groupOccurrences((await db.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
       WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
     .bind(u, r.merchant, today).all<Occurrence & { group: string }>()).results);
   const main = defaultAccount === undefined ? await defaultAccountId(db, u) : defaultAccount;
-  const arch = await db.prepare('SELECT id FROM accounts WHERE user_id = ? AND archived = 1').bind(u).all<{ id: string }>();
-  return recurringView([{ ...r, status: 'confirmed' }], [], occ, today, [], main, arch.results.map((x) => x.id)).confirmed[0];
+  // I conti archiviati li può passare il chiamante: il cron del mattino chiama questa per ogni abbonamento e ripeteva
+  // la stessa lettura una volta per riga.
+  const arch = archived ?? (await db.prepare('SELECT id FROM accounts WHERE user_id = ? AND archived = 1').bind(u).all<{ id: string }>()).results.map((x) => x.id);
+  return recurringView([{ ...r, status: 'confirmed' }], [], occ, today, [], main, arch).confirmed[0];
 }
 
 /** Stato di un negozio (per il dettaglio di un movimento). */

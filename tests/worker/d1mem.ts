@@ -23,8 +23,13 @@ export function memoryD1(withMigrations = true): D1Database {
     },
     first: async <T>() => (db.prepare(sql).get(...(args as never[])) ?? null) as T | null,
     all: async <T>() => {
+      // `changes()` è il conto dell'ultima istruzione che ha scritto, non di questa: dopo una SELECT restituiva il
+      // numero di una scrittura di prima, dove D1 dà 0, e un codice che legge `meta.changes` da una lettura passava le
+      // prove e sbagliava in produzione. La differenza di `total_changes()` conta solo ciò che ha scritto questa.
+      const before = Number((db.prepare('SELECT total_changes() AS c').get() as { c: number }).c);
       const results = db.prepare(sql).all(...(args as never[])) as T[];
-      return { results, success: true, meta: { changes: Number((db.prepare('SELECT changes() AS c').get() as { c: number }).c) } };
+      const after = Number((db.prepare('SELECT total_changes() AS c').get() as { c: number }).c);
+      return { results, success: true, meta: { changes: after - before } };
     },
     run: async () => ({ success: true, meta: { changes: Number(db.prepare(sql).run(...(args as never[])).changes) } }),
   });

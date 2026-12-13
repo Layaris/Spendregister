@@ -777,7 +777,7 @@ export async function markReceiptTwins(db: D1Database, userId: string): Promise<
         AND hash IN (SELECT hash FROM captures WHERE user_id = ?1 AND transaction_id IS NOT NULL GROUP BY hash HAVING COUNT(*) > 1)
       ORDER BY hash, received_at, id`).bind(userId).all<{ hash: string; id: string; transaction_id: string; received_at: string }>();
   if (!caps.length) return 0;
-  const COLS = 'id, amount, currency, merchant, type, split_group, transfer_group, deleted_at, duplicate_of';
+  const COLS = 'id, amount, currency, merchant, split_group, transfer_group, deleted_at, duplicate_of';
   const rows = new Map<string, TwinRow>();
   const keep = (list: TwinRow[]) => { for (const t of list) rows.set(t.id, t); };
   for (const part of groupsOf([...new Set(caps.map((k) => k.transaction_id))])) {
@@ -832,7 +832,7 @@ export async function markReceiptTwins(db: D1Database, userId: string): Promise<
 }
 
 /** Movimento di una ricevuta ripetuta, con quanto serve a capire se è davvero lo stesso pagamento. */
-type TwinRow = { id: string; amount: number; currency: string; merchant: string | null; type: string;
+type TwinRow = { id: string; amount: number; currency: string; merchant: string | null;
   split_group: string | null; transfer_group: string | null; deleted_at: string | null; duplicate_of: string | null };
 
 /** Gestione di telefoni, notifiche ricevute e lettori (richiede accesso). */

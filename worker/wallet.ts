@@ -11,7 +11,7 @@ import {
 import { getEurRate } from './fx';
 import { bad, body, getTimeZone, groupsOf, HttpError, newId, nowIso, placeholders, uid, utcToday, type AppContext, type AppEnv, type Env } from './lib';
 import { seedId } from './seed';
-import { convertToEur, FX_MISSING } from './transactions';
+import { convertToEur, FX_MISSING, reasonList } from './transactions';
 import { accountBalance, incompleteBalance } from './catalog';
 import { addWrites, checkWrites, ROWS_PER_TX } from './quota';
 
@@ -243,14 +243,14 @@ walletApi.post('/page', async (c) => {
   const thisRun = new Set<string>();
   const since = typeof b.since === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(b.since) ? b.since : null;
   // Righe già scritte da questa importazione: se Wallet le ha cambiate fra una pagina e l'altra si aggiornano (S11).
-  const mineRows = new Map<string, { id: string; amount: number; currency: string; occurred_at: string }>();
+  const mineRows = new Map<string, { id: string; type: string; amount: number; currency: string; occurred_at: string; review_reason: string | null }>();
   for (const part of groupsOf(ext)) {
-    for (const r of (await db.prepare(`SELECT id, external_id, created_at, amount, currency, occurred_at, split_group FROM transactions WHERE user_id = ? AND external_id IN (${placeholders(part)})`).bind(u, ...part)
-      .all<{ id: string; external_id: string; created_at: string; amount: number; currency: string; occurred_at: string; split_group: string | null }>()).results) {
+    for (const r of (await db.prepare(`SELECT id, external_id, created_at, type, amount, currency, occurred_at, review_reason, split_group FROM transactions WHERE user_id = ? AND external_id IN (${placeholders(part)})`).bind(u, ...part)
+      .all<{ id: string; external_id: string; created_at: string; type: string; amount: number; currency: string; occurred_at: string; review_reason: string | null; split_group: string | null }>()).results) {
       seen.add(r.external_id);
       if (since && r.created_at >= since) {
         thisRun.add(r.external_id);
-        if (!r.split_group) mineRows.set(r.external_id, { id: r.id, amount: r.amount, currency: r.currency, occurred_at: r.occurred_at });
+        if (!r.split_group) mineRows.set(r.external_id, { id: r.id, type: r.type, amount: r.amount, currency: r.currency, occurred_at: r.occurred_at, review_reason: r.review_reason });
       }
     }
   }
@@ -283,13 +283,25 @@ walletApi.post('/page', async (c) => {
       const old = mineRows.get(`wallet:${r.id}`);
       const a = old ? walletAmounts(r) : null;
       const when = old ? zonedIso(new Date(r.recordDate), tz) : null;
-      if (old && a && when && (a.amount !== old.amount || a.currency !== old.currency || when !== old.occurred_at)) {
+      if (old && a && when && (a.type !== old.type || a.amount !== old.amount || a.currency !== old.currency || when !== old.occurred_at)) {
         const nfx = a.amount_eur != null
           ? { amount_eur: a.amount_eur, fx_rate: a.currency === 'EUR' ? 1 : a.fx_rate ?? (a.amount ? a.amount_eur / a.amount : null), fx_date: when.slice(0, 10) as string | null }
           : await convertToEur(db, a.amount, a.currency, when);
-        stmts.push(db.prepare(`UPDATE transactions SET amount = ?, currency = ?, amount_eur = ?, fx_rate = ?, fx_date = ?, occurred_at = ?, occurred_utc = ?, updated_at = ?
+        // Il tipo si riscrive come il resto: in Wallet una spesa può diventare un'entrata (un rimborso corretto a mano) e
+        // la riga restava `expense` con l'importo positivo e la categoria di spesa, cioè lo stato che `checkKind` vieta
+        // ovunque. Quando il tipo cambia la categoria non vale più (come nell'INSERT, che la scrive solo se è del tipo
+        // giusto): si toglie, insieme alla natura che ne viene.
+        const kindChanged = a.type !== old.type;
+        // Stato e motivi come nell'INSERT, ma toccando solo «Cambio non disponibile»: una riga che perde il cambio deve
+        // comparire in Da rivedere, una che lo riacquista deve uscirne, e gli altri motivi restano.
+        const reasons = reasonList(old.review_reason).filter((x) => !x.startsWith(FX_MISSING));
+        if (!nfx) reasons.push(FX_MISSING);
+        const reason = reasons.join(' · ') || null;
+        stmts.push(db.prepare(`UPDATE transactions SET type = ?, amount = ?, currency = ?, amount_eur = ?, fx_rate = ?, fx_date = ?, occurred_at = ?, occurred_utc = ?,
+            status = ?, review_reason = ?${kindChanged ? ', category_id = NULL, nature = NULL' : ''}, updated_at = ?
             WHERE id = ? AND user_id = ? AND source = 'wallet' AND deleted_at IS NULL AND split_group IS NULL`)
-          .bind(a.amount, a.currency, nfx?.amount_eur ?? 0, nfx?.fx_rate ?? null, nfx?.fx_date ?? null, when, new Date(r.recordDate).toISOString(), now, old.id, u));
+          .bind(a.type, a.amount, a.currency, nfx?.amount_eur ?? 0, nfx?.fx_rate ?? null, nfx?.fx_date ?? null, when, new Date(r.recordDate).toISOString(),
+            reason ? 'review' : 'confirmed', reason, now, old.id, u));
         isTx.push(false);
         txWallet.push(null);
       }

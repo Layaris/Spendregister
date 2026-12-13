@@ -154,9 +154,10 @@ export async function dailyPush(env: Env): Promise<void> {
         const tomorrow = shiftDay(today, 1);
         const { results: subs } = await db.prepare(`SELECT ${SAVED_COLS} FROM recurring WHERE user_id = ? AND status = 'confirmed'`).bind(u.id).all<SavedRecurring>();
         const main = subs.length ? await defaultAccountId(db, u.id) : null;
+        const arch = subs.length ? (await db.prepare('SELECT id FROM accounts WHERE user_id = ? AND archived = 1').bind(u.id).all<{ id: string }>()).results.map((x) => x.id) : [];
         for (const s of subs) {
           // Stessa data della pagina Abbonamenti (audit dell'8 dic sera, A8).
-          if ((await nextChargeOf(db, u.id, s, today, main)).next_date !== tomorrow) continue;
+          if ((await nextChargeOf(db, u.id, s, today, main, arch)).next_date !== tomorrow) continue;
           await notify(env, u.id, { kind: 'subscription', dedupe: `sub:${s.id}:${tomorrow}`, title: `Domani: ${s.merchant}`,
             body: `Circa ${await money(db, Math.abs(s.amount_eur), u.display_currency, today)}. Se non ti serve più, è il momento di disdire.`, url: '/#/ricorrenti' });
         }

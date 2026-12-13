@@ -106,7 +106,12 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   const v3pages = auth === 'Bearer wallet-v3-pagine' || auth === 'Bearer wallet-v3-pagine11';
   // «…pagine11»: fra le due pagine Wallet toglie 11 vecchi pagamenti già letti, più della sovrapposizione (caso 293).
   const gone = (id: unknown) => auth === 'Bearer wallet-v3-pagine11' ? Number(String(id).slice(2)) >= 40 && Number(String(id).slice(2)) <= 50 : id === 'p-050';
-  const v3 = auth === 'Bearer wallet-v3' || v3pages;
+  // «wallet-v3-verso» e «wallet-v3-verso2»: gli stessi dati di «wallet-v3», ma nel secondo la spesa «Fornitore B» è
+  // diventata un'entrata in Wallet (un rimborso corretto a mano). Due chiavi invece di un contatore di letture, perché
+  // anche «Prepara» legge i movimenti (13 dic 2026).
+  const flip = auth === 'Bearer wallet-v3-verso' || auth === 'Bearer wallet-v3-verso2';
+  const flipped = auth === 'Bearer wallet-v3-verso2';
+  const v3 = auth === 'Bearer wallet-v3' || v3pages || flip;
   if (auth !== 'Bearer wallet-ok' && auth !== 'Bearer wallet-lento' && !audit && !v3) return send(401, { error: 'unauthorized' });
   const url = new URL(req.url ?? '/', 'http://x');
   const path = url.pathname.replace(/^\/wallet\/v1\/api/, '');
@@ -129,7 +134,9 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
     // Come l'API vera: senza filtro sulla data solo gli ultimi 3 mesi.
     const conds = filters.length ? filters : [`gte.${new Date(Date.now() - 92 * 86400_000).toISOString()}`];
     if (v3pages && offset > 0) { pagesServed++; removedFor.add(auth); }
-    let items = (v3pages ? V3_PAGES.filter((r) => !(gone(r.id) && (offset > 0 || removedFor.has(auth)))) : v3 ? V3.records : audit ? AUDIT.records as Array<Record<string, unknown>> : WALLET.records).filter((r) => conds.every((f) => {
+    let items = (flip ? V3.records.map((r) => (r.id === 'v3-saldo'
+      ? { ...r, recordType: flipped ? 'income' : 'expense', amount: { value: flipped ? 100 : -100, currencyCode: 'USD' },
+        convertedAmount: { value: flipped ? 90 : -90, currencyCode: 'EUR' }, category: { id: 'wc-rest', name: 'Ristoranti' } } : r)) : v3pages ? V3_PAGES.filter((r) => !(gone(r.id) && (offset > 0 || removedFor.has(auth)))) : v3 ? V3.records : audit ? AUDIT.records as Array<Record<string, unknown>> : WALLET.records).filter((r) => conds.every((f) => {
       const [op, v] = [f.slice(0, f.indexOf('.')), f.slice(f.indexOf('.') + 1)];
       const d = String(r.recordDate);
       return op === 'gte' ? d >= v : op === 'lt' ? d < v : op === 'lte' ? d <= v : op === 'gt' ? d > v : true;

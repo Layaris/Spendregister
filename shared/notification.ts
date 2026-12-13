@@ -66,12 +66,12 @@ const INCOME_CJK = /(退款|到账|收款|已收|退回|入账|收入|收到了)
 
 const LOGIN_HINT = /\b(?:silakan\s+)?(?:masuk|login|log in|sign in|accedi)\s+(?:ke|di|to|into|all['’]|nell['’])\s*(?:dalam\s+)?(?:aplikasi|app|akun|account|applicazione)\b/gi;
 
-/** Chi incassa in un pagamento che parte da qui: una sua frase non dice che i soldi sono arrivati a me. */
 /**
  * Frase che parla di cosa succederebbe, non di cosa è successo: «Jika transaksi gagal, dana akan dikembalikan» non è un
  * rimborso avvenuto (regressione trovata scrivendo le prove di T5, audit del 12 dic di Codex).
  */
 const IF_CLAUSE = /^\s*(jika|apabila|kalau|seandainya|if|qualora|in caso|nel caso|should)\b/i;
+/** Chi incassa in un pagamento che parte da qui: una sua frase non dice che i soldi sono arrivati a me. */
 const RECIPIENT = /\b(destinatari[oa]|beneficiari[oa]|recipient|payee|penerima)\b/i;
 
 /** Entrata o spesa dal testo della notifica. */
