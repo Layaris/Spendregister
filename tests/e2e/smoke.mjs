@@ -335,6 +335,9 @@ await page.reload(); // i movimenti aggiunti sopra passano dall'API, non dall'ap
 await page.click('.periodpill-label'); // il periodo è quello scelto prima in Statistiche: si torna al mese
 await page.click('[aria-label="Seleziona periodo"] button:has-text("Questo mese")');
 await page.waitForSelector('.hero-card >> text=Al giorno');
+// «Al giorno» c'è già prima dei dati (mostra «…»), mentre l'invito al budget aspetta la lettura di `/budgets`,
+// che è separata da quella di `/stats`: senza questa attesa il controllo correva prima della risposta (CI del 13 dic).
+await page.waitForSelector('.hero-card >> text=Imposta un budget mensile', { timeout: 5000 }).catch(() => {});
 check(await page.isVisible('.hero-card >> text=Spesa del mese') && await page.isVisible('.hero-card >> text=Imposta un budget mensile'), 'senza budget il riquadro mostra spesa, media e invito al budget');
 const sumEur = (await api('/api/bootstrap')).accounts.reduce((t, a) => t + (a.balance_eur ?? 0), 0);
 const conti = (await page.textContent('h2:has-text("Conti") >> xpath=../..')).replace(/\s/g, '');
