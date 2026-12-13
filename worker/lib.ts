@@ -180,3 +180,21 @@ export function openingToAdd(row: { initial_balance?: unknown; external_id?: unk
   }
   return derived == null ? total : total - derived;
 }
+
+/**
+ * Pagine dei movimenti lungo l'indice per utente e data (`tx_user_occurred`), riprendendo da (data, rowid): la lettura
+ * tocca solo le righe della pagina, senza bisogno di un indice nuovo (quindi senza righe scritte in più per movimento).
+ * Il segno di pagina è «<rowid>.<data in esadecimale>» e l'app lo rimanda com'è; un numero semplice vale «da capo»
+ * (i segni delle altre tabelle), qualunque altra cosa è 400. Usato da `/api/sync/full` e dall'esportazione del backup.
+ */
+export const hexDay = (s: string): string => Array.from(new TextEncoder().encode(s), (b) => b.toString(16).padStart(2, '0')).join('');
+const unhexDay = (h: string) => new TextDecoder().decode(new Uint8Array((h.match(/../g) ?? []).map((x) => parseInt(x, 16))));
+
+export function txAfter(raw: string | undefined): { day: string; rowid: number } | null {
+  const at = /^(\d{1,15})\.((?:[0-9a-f]{2}){0,200})$/.exec(raw ?? '');
+  // Un segno che non è né un numero né il nostro: 400, non «da capo» (l'app richiederebbe la prima pagina all'infinito).
+  if (!at && raw && !/^\d+$/.test(raw)) bad('Segno di pagina non valido');
+  return at ? { day: unhexDay(at[2]), rowid: Number(at[1]) } : null;
+}
+
+export const txNext = (row: { _r: number; occurred_at: string }): string => `${row._r}.${hexDay(row.occurred_at)}`;

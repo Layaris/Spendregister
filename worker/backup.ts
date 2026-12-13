@@ -13,7 +13,7 @@ import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
 import { isCurrencyCode, MAX_MILLI } from '../shared/money';
 import { stringList } from '../shared/text';
-import { bad, body, codesOf, groupsOf, markKey, openMark, openingToAdd, intBetween, placeholders, nowIso, parseJson, runBatchCount, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { bad, body, codesOf, groupsOf, markKey, openMark, openingToAdd, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc, WIPED_CLIENT } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
@@ -108,8 +108,19 @@ backupApi.get('/export', async (c) => {
       { key: 'income_plan', value: s?.income_plan ?? null },
     ], next: null });
   }
-  const after = Number(c.req.query('after')) || 0;
   const limit = intBetween(c.req.query('limit'), 500, 1, 1000);
+  // Movimenti: lungo l'indice per utente e data, riprendendo da (data, rowid), come `/api/sync/full` (ottimizzazione 1
+  // dell'audit del 13 dic 2026). Con `WHERE user_id = ? AND rowid > ? ORDER BY rowid` SQLite rileggeva e riordinava
+  // tutti i movimenti dell'account a ogni pagina: su 32.000 movimenti l'esportazione leggeva più di un milione di righe.
+  if (table === 'transactions') {
+    const at = txAfter(c.req.query('after'));
+    const { results } = await c.env.DB.prepare(`SELECT t.rowid AS _r, ${cols.map((x) => `t.${x}`).join(', ')} FROM transactions t INDEXED BY tx_user_occurred
+      WHERE t.user_id = ?1${at ? ' AND (t.occurred_at, t.rowid) > (?3, ?4)' : ''} ORDER BY t.occurred_at, t.rowid LIMIT ?2`)
+      .bind(...(at ? [u, limit, at.day, at.rowid] : [u, limit])).all<Row & { _r: number; occurred_at: string }>();
+    const next = results.length === limit ? txNext(results[results.length - 1]) : null;
+    return c.json({ rows: results.map(({ _r, ...r }) => { void _r; return r; }), next });
+  }
+  const after = Number(c.req.query('after')) || 0;
   const owner = table === 'transaction_labels' ? 'transaction_id IN (SELECT id FROM transactions WHERE user_id = ?)' : 'user_id = ?';
   const { results } = await c.env.DB
     .prepare(`SELECT rowid AS _rowid, ${cols.join(', ')} FROM ${table} WHERE ${owner} AND rowid > ? ORDER BY rowid LIMIT ?`)

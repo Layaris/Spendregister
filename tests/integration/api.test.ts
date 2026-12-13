@@ -1794,6 +1794,22 @@ describe('righe lette dal database (limite gratuito: 5 milioni al giorno per tut
       for (const id of ids) await c.del(`/api/trips/${id}`);
     }
   });
+  it('l\'esportazione del backup legge una pagina alla volta, non tutto l\'archivio a ogni pagina (ottimizzazione 1 del 13 dic)', async () => {
+    // Prima `WHERE user_id = ? AND rowid > ? ORDER BY rowid` rileggeva e riordinava tutti i movimenti dell'account a
+    // ogni pagina: cinque pagine da 1.000 su 5.000 movimenti erano circa 25.000 righe lette (oltre un milione con 32.000).
+    let after: string | number = 0, letto = 0, righe = 0;
+    for (;;) {
+      const r = await c.get(`/api/backup/export?table=transactions&after=${after}&limit=1000`);
+      expect(r.status).toBe(200);
+      righe += r.rows;
+      letto += r.json.rows.length;
+      if (r.json.next == null) break;
+      after = r.json.next;
+    }
+    expect(letto).toBeGreaterThan(4000);
+    expect(righe, `righe lette per ${letto} movimenti`).toBeLessThan(letto * 1.5);
+  });
+
   it('la pagina Categorie conta i movimenti di ogni categoria senza scorrere tutto il database', async () => {
     // Prima ogni categoria scorreva tutti i movimenti (di tutti gli account): 541.000 righe a ogni apertura.
     expect(await rows('/api/categories')).toBeLessThan(12_000);

@@ -45,9 +45,11 @@ async function readAll(onProgress: Progress, only: readonly string[] = TABLE_ORD
   const tables: Record<string, Row[]> = {};
   for (const t of only) {
     const rows: Row[] = [];
-    let after = 0;
+    // Il segno di pagina dei movimenti non è un numero ma «<rowid>.<data>» (il server li scorre lungo l'indice per
+    // utente e data): si rimanda com'è, come fa la copia sul telefono con `/api/sync/full`.
+    let after: number | string = 0;
     for (;;) {
-      const r = await api<{ rows: Row[]; next: number | null }>(`/backup/export?table=${t}&after=${after}&limit=1000`, { fresh: true });
+      const r: { rows: Row[]; next: number | string | null } | null = await api<{ rows: Row[]; next: number | string | null }>(`/backup/export?table=${t}&after=${after}&limit=1000`, { fresh: true });
       if (!r || !Array.isArray(r.rows)) throw new Error(`Backup interrotto: lettura di ${TABLE_LABEL[t]} non valida. Nessun file scaricato.`);
       rows.push(...r.rows);
       onProgress(`Lettura ${TABLE_LABEL[t]}: ${rows.length}`);
