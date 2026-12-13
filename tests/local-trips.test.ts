@@ -66,6 +66,14 @@ describe('viaggi nella copia sul telefono', () => {
     expect(db.trips().items[0].spent).toBe(db.tripDetail('a')?.spent);
   });
 
+  it('mantiene l’ordine del dettaglio se i millesimi frazionari danno una somma intera', () => {
+    const transactions = [-0.1, -4.1, -0.8].map((amount_eur, i) =>
+      expense(String(i), '2026-12-01T0' + [2, 3, 1][i] + ':00:00+08:00', { amount_eur }));
+    const db = new LocalDb({ cursor: 1, extras, tables: { trips: [trip], transactions } });
+    db.bootstrap();
+    expect(db.trips().items[0].spent).toBe(db.tripDetail('a')?.spent);
+  });
+
   it('con indice pronto non rilegge tutto lo storico per viaggio, anche dopo un cambio di impostazioni', () => {
     let reads = 0;
     const transactions = Array.from({ length: 1000 }, (_, i) => ({

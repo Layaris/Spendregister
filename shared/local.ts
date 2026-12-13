@@ -810,13 +810,16 @@ export class LocalDb {
     let spent = 0;
     let missing = 0;
     let magnitude = 0;
+    let fractional = false;
     for (const t of expenses) {
       spent -= t.amount_eur;
       magnitude += Math.abs(t.amount_eur);
+      if (!Number.isInteger(t.amount_eur)) fractional = true;
       if (fxMissingRow(t)) missing++;
     }
-    // Oltre la precisione intera di JavaScript conta l'ordine delle somme. Mantieni quello del dettaglio.
-    if (!Number.isSafeInteger(magnitude)) {
+    // Anche un backup con millesimi frazionari può dare un totale intero. Come per le somme
+    // oltre la precisione di JavaScript, conserva l'ordine del dettaglio.
+    if (fractional || !Number.isSafeInteger(magnitude)) {
       const selected = new Set(expenses);
       spent = 0;
       for (const t of this.tables.transactions.values()) if (selected.has(t)) spent -= t.amount_eur;
