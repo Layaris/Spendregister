@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { amountAppearsInText, formatMoney, formatMovementAmount, missingExchangeRate, parseAmount, roundMilli, toMilli } from '../shared/money';
 import { cleanMerchantName, parseFromHint, parseGeneric, parseNotification, parseWithParser, suggestPattern } from '../shared/notification';
 import { evaluateRules, type Rule, type RuleInput } from '../shared/rules';
+import { foldSearch, foldsLikeSql } from '../shared/text';
 import { isLikelyDuplicate } from '../shared/dedupe';
 import { restorePlan, rowKey, sameValue } from '../shared/restore';
 
@@ -136,6 +137,13 @@ const grabRule: Rule = {
 };
 
 describe('regole', () => {
+  it('la ricerca converte solo le maiuscole previste dal filtro SQL anche nei nomi misti', () => {
+    expect(foldsLikeSql('CAFFÈ BALI 10%')).toBe(true);
+    expect(foldSearch('CAFFÈ BALI 10%')).toBe('caffè bali 10%');
+    const mixed = 'PHỞ CAFFÈ İ 广州';
+    expect(foldsLikeSql(mixed)).toBe(false);
+    expect(foldSearch(mixed)).toBe('phỞ caffè İ 广州');
+  });
   it('applica le fasce di importo della regola Grab', () => {
     expect(evaluateRules([grabRule], { ...baseInput, amount_eur: -1.5 }).category_id).toBe('taxi');
     expect(evaluateRules([grabRule], { ...baseInput, amount_eur: -2.94 }).ask).toEqual(['ristorante', 'taxi']);

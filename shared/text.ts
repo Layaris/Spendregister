@@ -3,12 +3,14 @@
 // accentate delle lingue latine, con la stessa regola nei due posti.
 const UPPER = 'ÀÁÂÃÄÅÈÉÊËÌÍÎÏÒÓÔÕÖÙÚÛÜÇÑÝ';
 const LOWER = 'àáâãäåèéêëìíîïòóôõöùúûüçñý';
-// Costruita una volta: la ricerca sulla copia del telefono piega cinque campi per ogni movimento a ogni lettera scritta.
-const UPPER_RE = new RegExp(`[${UPPER}]`, 'g');
+// La ricerca sulla copia del telefono legge fino a cinque campi per movimento a ogni lettera scritta.
+const OUTSIDE_SQL = new RegExp(`[^\\x00-\\x7f${UPPER}${LOWER}]`);
+const SQL_UPPER = new RegExp(`[A-Z${UPPER}]+`, 'g');
 
 /** Minuscole per la ricerca: ASCII e lettere accentate maiuscole. */
 export function foldSearch(s: string): string {
-  return s.replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(UPPER_RE, (c) => LOWER[UPPER.indexOf(c)]);
+  // Nei nomi misti (es. «PHỞ CAFFÈ») converti solo le sequenze che SQLite riconosce.
+  return foldsLikeSql(s) ? s.toLowerCase() : s.replace(SQL_UPPER, (letters) => letters.toLowerCase());
 }
 
 /**
@@ -16,7 +18,7 @@ export function foldSearch(s: string): string {
  * dell'elenco. «PHỞ» no: in SQL resta «phỞ» e un confronto nel database lo perderebbe (U08).
  */
 export function foldsLikeSql(s: string): boolean {
-  return [...s].every((c) => c.charCodeAt(0) < 128 || UPPER.includes(c) || LOWER.includes(c));
+  return !OUTSIDE_SQL.test(s);
 }
 
 /** La stessa trasformazione in SQL per una colonna. */
