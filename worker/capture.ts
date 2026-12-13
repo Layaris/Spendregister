@@ -81,7 +81,10 @@ export interface CaptureOptions { failAfterInsert?: boolean }
 export async function processCapture(db: D1Database, userId: string, deviceId: string | null, payload: CapturePayload, existingCaptureId?: string,
   opts: CaptureOptions = {}): Promise<CaptureResult> {
   const p = { ...payload, title: payload.title ? String(payload.title).slice(0, 300) : null, app: payload.app ? String(payload.app).slice(0, 200) : guessAppFromTitle(payload.title) };
-  const text = (p.text ?? '').toString().trim().slice(0, 4000);
+  let text = (p.text ?? '').toString().trim().slice(0, 4000);
+  // Banche Android con l'importo solo nel titolo e il corpo vuoto (verifica B del 13 dic 2026): il titolo è il
+  // testo della notifica. Non si ripete nel titolo, perché la lettura unisce i due campi.
+  if (!text && p.title) { text = p.title.trim().slice(0, 4000); p.title = null; }
   if (!text) bad('Testo della notifica mancante');
   const hint: AiHint | null = p.hint ?? (p.amount != null ? { amount: p.amount, currency: p.currency, merchant: p.merchant, category: p.category } : null);
   const ref = p.ref ? String(p.ref).slice(0, 80) : null;

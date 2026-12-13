@@ -1083,25 +1083,26 @@ describe('audit del 12 dic di Codex', () => {
   });
 });
 
+/** Un ospite con un telefono collegato e le funzioni per mandargli notifiche. */
+async function conTelefono() {
+  const g = await guest();
+  const url: string = (await g.post('/capture/devices', { name: 'Telefono', platform: 'ios', method: 'shortcut' })).json.url;
+  const token = url.split('/api/in/')[1];
+  const sendRaw = (body: unknown) => worker.fetch(new Request(`https://ledgy.test/api/in/${token}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), env(g.db), ctx as never);
+  const send = async (text: string) => (await sendRaw({ text, title: 'Banca' })).status;
+  const coda = async () => (await g.db.prepare('SELECT COUNT(*) n FROM inbound_queue').first<{ n: number }>())!.n;
+  const soldi = async () => (await g.db.prepare('SELECT COALESCE(SUM(amount), 0) s FROM transactions WHERE deleted_at IS NULL').first<{ s: number }>())!.s;
+  return { ...g, send, sendRaw, coda, soldi };
+}
+
 // Audit del 13 dic 2026 di Codex, blocco 1: la coda delle notifiche arrivate mentre il database non rispondeva.
 // Il guasto si simula con un trigger che fa fallire l'inserimento in `captures` lasciando funzionante `inbound_queue`,
 // che è esattamente la condizione che riempie la coda.
 describe('coda delle notifiche: nessuna spesa persa (audit del 13 dic 2026)', () => {
   const guasto = (db: D1Database) => db.prepare("CREATE TRIGGER guasto BEFORE INSERT ON captures BEGIN SELECT RAISE(ABORT, 'database giu'); END").run();
   const fine = (db: D1Database) => db.prepare('DROP TRIGGER guasto').run();
-
-  /** Un ospite con un telefono collegato e la funzione per mandargli notifiche. */
-  async function conTelefono() {
-    const g = await guest();
-    const url: string = (await g.post('/capture/devices', { name: 'Telefono', platform: 'ios', method: 'shortcut' })).json.url;
-    const token = url.split('/api/in/')[1];
-    const send = async (text: string) => (await worker.fetch(new Request(`https://ledgy.test/api/in/${token}`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, title: 'Banca' }),
-    }), env(g.db), ctx as never)).status;
-    const coda = async () => (await g.db.prepare('SELECT COUNT(*) n FROM inbound_queue').first<{ n: number }>())!.n;
-    const soldi = async () => (await g.db.prepare('SELECT COALESCE(SUM(amount), 0) s FROM transactions WHERE deleted_at IS NULL').first<{ s: number }>())!.s;
-    return { ...g, send, coda, soldi };
-  }
 
   it('il guasto che dura più di cinque tentativi non cancella le notifiche in coda', async () => {
     const g = await conTelefono();
@@ -1443,5 +1444,20 @@ describe('riprova di una notifica non riconosciuta (audit del 13 dic 2026)', () 
     expect((await g.put(`/capture/parsers/${lettore.id}`, { enabled: false })).status).toBe(200);
     await g.post(path, { title: 'Altra banca', text: 'Pagamento di 12,00 EUR presso Farmacia Centro. RRN 123456789422', posted_at: '2026-12-08 09:00:00' });
     expect(await saldo(g)).toBe(-92_000);
+  });
+});
+
+// Verifica B dell'audit del 13 dic 2026: notifiche bancarie Android con l'importo solo nel titolo e il corpo vuoto.
+// Il server le rifiutava con «Testo della notifica mancante» e la spesa spariva in silenzio.
+describe('notifica col solo titolo (verifica B del 13 dic 2026)', () => {
+  it.each([
+    ['titolo pieno, corpo vuoto', { title: 'Pagamento di 12,50 EUR presso BAR SPORT', text: '' }, 200, -12_500],
+    ['titolo pieno, corpo assente', { title: 'Pagamento di 12,50 EUR presso BAR SPORT' }, 200, -12_500],
+    ['niente titolo e niente testo', { title: '', text: '' }, 400, 0],
+  ])('%s', async (_nome, body, atteso, soldi) => {
+    const g = await conTelefono();
+    const r = await g.sendRaw(body);
+    expect(r.status).toBe(atteso);
+    expect(await g.soldi()).toBe(soldi);
   });
 });

@@ -505,6 +505,8 @@ describe('macro per MacroDroid', () => {
     expect(sep.m_actionList).toEqual(save.m_actionList);
     expect(save.m_triggerList[0].m_packageNameList).not.toContain('com.android.shell');
     expect(block.m_actionList[0].scriptText).toContain('"ledgy-md2\\n" + pkg');
+    // Verifica B dell'audit del 13 dic 2026: con l'importo solo nel titolo il blocco usciva prima di scrivere la voce.
+    expect(block.m_actionList[0].scriptText).toContain('if (title.length() == 0 && body.trim().length() == 0) return;');
     // T2 (audit del 12 dic di Codex): i GUID delle macro sono interi a 64 bit. Importando i modelli come JSON
     // JavaScript li arrotondava e i dieci valori diversi diventavano lo stesso: MacroDroid vedeva una macro sola.
     const ids = (t: string) => [...t.matchAll(/-?\d{16,}/g)].map((m) => m[0]);
