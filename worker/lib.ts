@@ -149,3 +149,52 @@ export function groupsOf<T>(list: T[], size = 90): T[][] {
  * Sempre intero e mai negativo: SQLite rifiuta «LIMIT 1.5» e per lui «LIMIT -1» vuol dire tutte le righe.
  */
 export { intBetween } from '../shared/money';
+
+/** Codici esterni di un conto: quelli veri (`wallet:…`, `app:…`) e i segni delle aperture assorbite (`bk:…`). */
+export const codesOf = (externalId: unknown) => String(externalId ?? '').split(' ').filter(Boolean);
+
+/** Segno «l'apertura di questo conto comprende quella del conto <id> di un altro profilo, che valeva <amount>». */
+export const openMark = (id: string, amount: number) => `bk:${id}:${amount}`;
+
+/** La parte di segno che individua il conto d'origine, senza l'importo: due importazioni dello stesso file si riconoscono. */
+export const markKey = (code: string) => code.split(':').slice(0, 2).join(':');
+
+/**
+ * Quanto dell'apertura di `row` va sommata al conto `target` che se lo prende. Normalmente tutta; niente se i due sono
+ * lo stesso conto reale (un codice esterno in comune, per esempio lo stesso conto Wallet importato nei due profili);
+ * solo la parte nuova se l'apertura di `row` comprende già quella di `target`, che è il caso del backup che torna al
+ * profilo da cui era partito (audit del 13 dic: 100 € di apertura diventavano 200 € a ogni giro).
+ * Un segno vecchio senza importo non dice quanto valesse: si considera tutta derivata, per non sommare due volte.
+ */
+export function openingToAdd(row: { initial_balance?: unknown; external_id?: unknown }, target: { id: string; external_id?: unknown }): number {
+  const total = Number(row.initial_balance) || 0;
+  if (!total) return 0;
+  const his = new Set(codesOf(target.external_id).filter((c) => !c.startsWith('bk:')));
+  if (codesOf(row.external_id).some((c) => !c.startsWith('bk:') && his.has(c))) return 0;
+  let derived: number | null = null;
+  for (const c of codesOf(row.external_id)) {
+    if (!c.startsWith('bk:') || markKey(c) !== `bk:${target.id}`) continue;
+    const rest = c.slice(3 + target.id.length);
+    const n = rest.startsWith(':') ? Number(rest.slice(1)) : NaN;
+    derived = Number.isFinite(n) ? (derived ?? 0) + n : total;
+  }
+  return derived == null ? total : total - derived;
+}
+
+/**
+ * Pagine dei movimenti lungo l'indice per utente e data (`tx_user_occurred`), riprendendo da (data, rowid): la lettura
+ * tocca solo le righe della pagina, senza bisogno di un indice nuovo (quindi senza righe scritte in più per movimento).
+ * Il segno di pagina è «<rowid>.<data in esadecimale>» e l'app lo rimanda com'è; un numero semplice vale «da capo»
+ * (i segni delle altre tabelle), qualunque altra cosa è 400. Usato da `/api/sync/full` e dall'esportazione del backup.
+ */
+export const hexDay = (s: string): string => Array.from(new TextEncoder().encode(s), (b) => b.toString(16).padStart(2, '0')).join('');
+const unhexDay = (h: string) => new TextDecoder().decode(new Uint8Array((h.match(/../g) ?? []).map((x) => parseInt(x, 16))));
+
+export function txAfter(raw: string | undefined): { day: string; rowid: number } | null {
+  const at = /^(\d{1,15})\.((?:[0-9a-f]{2}){0,200})$/.exec(raw ?? '');
+  // Un segno che non è né un numero né il nostro: 400, non «da capo» (l'app richiederebbe la prima pagina all'infinito).
+  if (!at && raw && !/^\d+$/.test(raw)) bad('Segno di pagina non valido');
+  return at ? { day: unhexDay(at[2]), rowid: Number(at[1]) } : null;
+}
+
+export const txNext = (row: { _r: number; occurred_at: string }): string => `${row._r}.${hexDay(row.occurred_at)}`;

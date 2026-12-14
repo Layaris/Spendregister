@@ -1,25 +1,31 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, clearCache, getOffline, onOffline, setUnauthorizedHandler } from './api';
 import { clearLocal, sync } from './localcopy';
 import { adoptPending, dropPending, flushEdits, flushOutbox, pendingEdits, onOutbox, outboxState, pending, setOutboxOwner, waitingLabel } from './outbox';
+import { Loading } from './ui';
 import { Icon } from './icons';
 import { BrandMark } from './Brand';
 import { Add } from './pages/Add';
-import { Capture } from './pages/Capture';
-import { Merchants } from './pages/Merchants';
-import { Cards } from './pages/Cards';
-import { Categories } from './pages/Categories';
+// Pagine caricate a parte (ottimizzazione 5 dell'audit del 13 dic 2026): l'avvio scarica e analizza 158 kB gzip
+// invece di 262. Appena l'app è in piedi i pezzi si scaricano lo stesso (`prefetchPages`), così chi apre Statistiche
+// o Altro li trova già pronti e l'uso senza rete resta come prima; il service worker li precarica comunque tutti
+// (`assets/` in vite.config.ts). Le pagine della barra in basso (Home, Movimenti, Aggiungi) restano nell'avvio.
+const Capture = lazy(() => import('./pages/Capture').then((m) => ({ default: m.Capture })));
+const Merchants = lazy(() => import('./pages/Merchants').then((m) => ({ default: m.Merchants })));
+const Cards = lazy(() => import('./pages/Cards').then((m) => ({ default: m.Cards })));
+const Categories = lazy(() => import('./pages/Categories').then((m) => ({ default: m.Categories })));
 import { Home } from './pages/Home';
 import { Login } from './pages/Login';
-import { More } from './pages/More';
+const More = lazy(() => import('./pages/More').then((m) => ({ default: m.More })));
 import { Movements } from './pages/Movements';
 import { Review } from './pages/Review';
-import { RuleEditor, RulesList } from './pages/Rules';
-import { Stats } from './pages/Stats';
+const RuleEditor = lazy(() => import('./pages/Rules').then((m) => ({ default: m.RuleEditor })));
+const RulesList = lazy(() => import('./pages/Rules').then((m) => ({ default: m.RulesList })));
+const Stats = lazy(() => import('./pages/Stats').then((m) => ({ default: m.Stats })));
 import { TxDetail } from './pages/TxDetail';
-import { WalletImport } from './pages/WalletImport';
+const WalletImport = lazy(() => import('./pages/WalletImport').then((m) => ({ default: m.WalletImport })));
 import { Budget } from './pages/Budget';
-import { Assistant } from './pages/Assistant';
+const Assistant = lazy(() => import('./pages/Assistant').then((m) => ({ default: m.Assistant })));
 import { Recurring } from './pages/Recurring';
 import { TripDetail, Trips } from './pages/Trips';
 import { go, useRoute } from './router';
@@ -140,10 +146,18 @@ function ConnectionBanner() {
   );
 }
 
+/** I pezzi delle pagine caricate a parte, scaricati appena l'app è in piedi: senza rete devono esserci già. */
+function prefetchPages() {
+  void import('./pages/Stats'); void import('./pages/More'); void import('./pages/Capture'); void import('./pages/Categories');
+  void import('./pages/Cards'); void import('./pages/Merchants'); void import('./pages/Rules'); void import('./pages/Assistant');
+  void import('./pages/WalletImport');
+}
+
 function Shell({ onAuthChange }: { onAuthChange: () => void }) {
   const [page, a] = useRoute();
   const { review_count } = useStore();
   const wide = useWide();
+  useEffect(() => { const t = setTimeout(prefetchPages, 1200); return () => clearTimeout(t); }, []);
 
   let content;
   switch (page ?? '') {
@@ -174,7 +188,7 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
   return (
     <>
       {wide && <SideNav page={page ?? ''} />}
-      <main className="app"><ConnectionBanner />{content}</main>
+      <main className="app"><ConnectionBanner /><Suspense fallback={<Loading />}>{content}</Suspense></main>
       {!hideTabs && (
         <nav className="tabbar" aria-label="Sezioni">
           <a href="#/" className="tab" aria-current={current('') ? 'page' : undefined}><Icon name="home" size={24} />Home</a>

@@ -171,3 +171,13 @@ export function walletAmounts(r: WalletRecord): { type: 'expense' | 'income' | '
 
 /** Movimenti da non portare: annullati o in attesa di assegnazione. */
 export const skipWalletRecord = (r: WalletRecord) => r.recordState === 'void' || r.recordState === 'waitForAssign';
+
+/**
+ * Ripresa di un'importazione da Wallet: fino a che giorno leggere, e se proporre il filtro.
+ * Il filtro serve a non sovrapporsi ai movimenti che Ledgy ha di suo; quelli già importati da Wallet si riconoscono
+ * dal codice esterno e si saltano da soli, quindi il confine è il primo movimento NON importato da Wallet. Partire dal
+ * primo movimento in assoluto lasciava fuori le pagine mancanti di un'importazione interrotta (audit del 13 dic 2026).
+ */
+export function walletResume(l: { count: number; first: string | null; wallet?: number; first_own?: string | null }): { filter: boolean; day: string | null } {
+  return { filter: (l.first_own ?? null) !== null, day: l.first_own ?? l.first ?? null };
+}

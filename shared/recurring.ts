@@ -248,10 +248,12 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
     // non la paga, come nel cron (casi 319, 336). I pagamenti per cui hai detto «No» non contano.
     // Con il conto archiviato la rata che registra Ledgy va sul conto principale (worker/recurring.ts): i pagamenti si
     // cercano lì, altrimenti la spesa vera non la paga e si conta due volte (S2, audit del 12 dic di Codex).
-    const acc = r.auto_add ? (r.account_id && !archived.has(r.account_id) ? r.account_id : defaultAccount) : r.account_id ?? null;
+    // Col conto archiviato valgono tutti e due: il principale, dove la rata finisce, e quello di prima, dove il
+    // pagamento può essere arrivato prima dell'archiviazione (audit del 13 dic: 90 € invece di 45).
+    const accs = new Set((r.auto_add ? [r.account_id && !archived.has(r.account_id) ? r.account_id : defaultAccount, r.account_id] : [r.account_id]).filter((x): x is string => !!x));
     const no = new Set(parseIds(r.rejected_tx));
     const own = (mineByName.get(lowerKey(r.merchant)) ?? []).filter((o) => similarAmount(o, r, paymentTolerance(r))
-      && (!acc || !o.account_id || o.account_id === acc) && !no.has(o.id ?? ''));
+      && (!accs.size || !o.account_id || accs.has(o.account_id)) && !no.has(o.id ?? ''));
     const l = own.length ? own.reduce((a, b) => (b.day >= a.day ? b : a)) : undefined;
     // Registrata da Ledgy e mai pagata: la prima data, anche se è già passata, è quella che il cron registrerà (caso 320).
     const due = r.auto_add && !l && r.last_date ? { next: firstDue(r.period, every, null, r.last_date, r.day), fromTx: false } : nextDue(r.period, every, l?.day ?? null, r.last_date, today, r.day);
@@ -306,10 +308,14 @@ export function groupOccurrences(list: Array<Occurrence & { group: string }>): O
   // Id del pagamento: la parte originale di una divisa (ha l'id del gruppo), altrimenti il più piccolo: uguale sul server
   // e sul telefono, che non leggono le righe nello stesso ordine.
   const pick = (a: string | undefined, b: string | undefined, group: string) => (a === group || b === group ? group : a == null ? b : b == null ? a : a < b ? a : b);
+  // Negozio, giorno, categoria e conto del pagamento sono quelli della parte originale (quella col l'id del gruppo),
+  // non della prima riga che arriva dalla query: una quota rinominata e spostata un'ora prima faceva sembrare il
+  // pagamento di un altro negozio, e il cron registrava la rata una seconda volta (audit del 13 dic: 90 € invece di 45).
+  const head = (o: Occurrence & { group: string }) => ({ merchant: o.merchant, day: o.day, category_id: o.category_id, currency: o.currency, account_id: o.account_id, source: o.source });
   for (const o of list) {
     const prev = by.get(o.group);
-    if (!prev) by.set(o.group, { merchant: o.merchant, day: o.day, amount_eur: o.amount_eur, category_id: o.category_id, amount: o.amount, currency: o.currency, fx_missing: o.fx_missing, account_id: o.account_id, id: o.id, source: o.source });
-    else by.set(o.group, { ...prev, amount_eur: prev.amount_eur + o.amount_eur, amount: (prev.amount ?? 0) + (o.amount ?? 0), fx_missing: Math.max(prev.fx_missing ?? 0, o.fx_missing ?? 0), id: pick(prev.id, o.id, o.group) });
+    if (!prev) by.set(o.group, { ...head(o), amount_eur: o.amount_eur, amount: o.amount, fx_missing: o.fx_missing, id: o.id });
+    else by.set(o.group, { ...prev, ...(o.id === o.group ? head(o) : {}), amount_eur: prev.amount_eur + o.amount_eur, amount: (prev.amount ?? 0) + (o.amount ?? 0), fx_missing: Math.max(prev.fx_missing ?? 0, o.fx_missing ?? 0), id: pick(prev.id, o.id, o.group) });
   }
   return [...by.values()].sort((a, b) => a.day.localeCompare(b.day) || ((a.id ?? '') < (b.id ?? '') ? -1 : (a.id ?? '') > (b.id ?? '') ? 1 : 0));
 }

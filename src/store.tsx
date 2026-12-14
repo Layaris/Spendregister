@@ -1,6 +1,6 @@
 import { localSession, onLocalChange, rememberHomeAppearance } from './localcopy';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, localDetail, unhandledMessage, type Bootstrap, type Category, type HomeAppearance, type Theme } from './api';
+import { api, isUnreachable, localDetail, retryWhenOnline, unhandledMessage, type Bootstrap, type Category, type HomeAppearance, type Theme } from './api';
 import { setDisplayCurrency, setHiddenAmounts } from './util';
 import { DEFAULT_TIMEZONE } from '../shared/time';
 
@@ -136,8 +136,11 @@ export function useApi<T>(path: string | null, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  // Lettura fallita perché il server non rispondeva: si rifà da sola quando torna (audit del 13 dic, blocco 15).
+  const failed = useRef(false);
   // Dati cambiati nella copia sul telefono (sincronizzazione): si rilegge.
   useEffect(() => onLocalChange(() => setTick((t) => t + 1)), []);
+  useEffect(() => retryWhenOnline(() => failed.current, () => { failed.current = false; setTick((t) => t + 1); }), []);
   useEffect(() => {
     if (!path) return;
     let alive = true;
@@ -145,7 +148,8 @@ export function useApi<T>(path: string | null, deps: unknown[] = []) {
     // Il dettaglio di un movimento si apre subito dalla copia sul telefono; quello del server arriva dopo e lo sostituisce.
     const quick = localDetail(path);
     if (quick !== undefined) setData(quick as T);
-    api<T>(path).then((d) => alive && setData(d)).catch((e: Error) => alive && setError(e.message));
+    api<T>(path).then((d) => { if (alive) { failed.current = false; setData(d); } })
+      .catch((e: Error) => { if (alive) { failed.current = isUnreachable(e); setError(e.message); } });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, tick, ...deps]);

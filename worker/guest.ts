@@ -1,7 +1,7 @@
 // Uso senza account: chi apre l'app riceve un account "ospite" (senza email) e può usarla subito,
 // anche con la cattura dal telefono. Quando entra in un account esistente sceglie cosa fare dei dati.
 import { markReceiptTwins } from './capture';
-import { runBatch } from './lib';
+import { openingToAdd, runBatch } from './lib';
 
 export type LoginChoice = 'account' | 'merge' | 'replace';
 export type RegisterChoice = 'keep' | 'fresh';
@@ -130,6 +130,7 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   // Codici esterni già usati dai conti dell'account (Wallet, `app:<codice>`): un codice sta su un conto solo.
   const codesOf = (r: Named) => String(r.external_id ?? '').split(' ').filter(Boolean);
   const usedCodes = new Set(aAcc.flatMap(codesOf));
+  const aById = new Map(aAcc.map((r) => [r.id, r]));
   const byName = (gRows: Named[], aRows: Named[], table: string) => {
     const ids = new Set(aRows.map((r) => r.id));
     // Conti: stesso nome e stessa valuta (caso 89); etichette: stesso nome.
@@ -165,8 +166,12 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
         // la stessa, perché i conti si abbinano solo a parità di valuta. Due conti nati dallo stesso (backup
         // dell'account aperto come ospite) hanno però lo stesso identico saldo iniziale, che è un'apertura sola e non
         // va sommata due volte (G5, audit del 12 dic di Codex: 83 € diventavano 183 €).
-        if (table === 'accounts' && r.initial_balance && !sameOrigin) {
-          stmts.push(db.prepare('UPDATE accounts SET initial_balance = initial_balance + ? WHERE id = ? AND user_id = ?').bind(r.initial_balance, target, a));
+        // Nemmeno quando i due sono lo stesso conto arrivato per altra strada: lo stesso conto Wallet importato nei
+        // due profili ha il suo codice esterno in comune, e l'ospite nato da un backup dell'account porta il segno
+        // dell'apertura che ha già preso da lì (audit del 13 dic: 420 € diventavano 920 €).
+        if (table === 'accounts' && !sameOrigin) {
+          const add = openingToAdd(r, aById.get(target) ?? { id: target });
+          if (add) stmts.push(db.prepare('UPDATE accounts SET initial_balance = initial_balance + ? WHERE id = ? AND user_id = ?').bind(add, target, a));
         }
         // Il conto assorbito porta con sé i suoi codici esterni, altrimenti l'account perde il collegamento a Wallet e
         // la seconda importazione della stessa banca crea un conto nuovo accanto a quello già pieno (S1, audit del 12
@@ -224,13 +229,21 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   // Un movimento con lo stesso id esterno (es. importato due volte da Wallet) resta all'ospite e si cancella.
   // Movimento che l'account ha già (stesso id esterno): etichette e viaggi dell'ospite passano al movimento dell'account
   // (caso 201: l'etichetta spariva e il viaggio passava da 70 € a zero).
-  const twinOf = (col: string) => `(SELECT x.id FROM transactions x JOIN transactions h ON h.external_id = x.external_id WHERE h.id = ${col} AND h.user_id = ?2 AND x.user_id = ?1)`;
-  const dupes = `(SELECT h.id FROM transactions h WHERE h.user_id = ?2 AND h.external_id IS NOT NULL AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.external_id = h.external_id))`;
+  // Lo stesso movimento si riconosce anche dall'id: quello dell'ospite nato da un backup dell'account ha l'id
+  // dell'account con il suffisso dell'ospite in più, come già i conti e le regole. Senza questo una rettifica, una
+  // rata registrata da Ledgy (il suo `rec:` è tradotto, quindi l'id esterno non coincide più) o le due gambe di un
+  // prelievo si aggiungevano una seconda volta (audit del 13 dic: 500 € di contanti diventavano 1.000).
+  const origin = (col: string) => `substr(${col}, 1, length(${col}) - length(?2) - 1)`;
+  const fromAccount = (col: string) => `(substr(${col}, -length(?2) - 1) = '~' || ?2 AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.id = ${origin(col)}))`;
+  const twinOf = (col: string) => `(CASE WHEN ${fromAccount(col)} THEN ${origin(col)} ELSE
+      (SELECT x.id FROM transactions x JOIN transactions h ON h.external_id = x.external_id WHERE h.id = ${col} AND h.user_id = ?2 AND x.user_id = ?1) END)`;
+  const dupes = `(SELECT h.id FROM transactions h WHERE h.user_id = ?2 AND (${fromAccount('h.id')}
+    OR (h.external_id IS NOT NULL AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.external_id = h.external_id))))`;
   stmts.push(db.prepare(`INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ${twinOf('tl.transaction_id')}, tl.label_id FROM transaction_labels tl WHERE tl.transaction_id IN ${dupes}`).bind(a, g));
   stmts.push(db.prepare(`UPDATE OR IGNORE trip_items SET transaction_id = ${twinOf('trip_items.transaction_id')} WHERE user_id = ?2 AND transaction_id IN ${dupes}`).bind(a, g));
   // Le altre quote di una spesa divisa il cui originale l'account ha già (stesso id esterno) restano con lui: l'account
   // conta già il pagamento intero (caso 164: 100 CHF più altri 40).
-  stmts.push(db.prepare(`UPDATE OR IGNORE transactions SET user_id = ?1 WHERE user_id = ?2 AND NOT (split_group IS NOT NULL AND split_group IN (
+  stmts.push(db.prepare(`UPDATE OR IGNORE transactions SET user_id = ?1 WHERE user_id = ?2 AND NOT ${fromAccount('transactions.id')} AND NOT (split_group IS NOT NULL AND split_group IN (
       SELECT h.id FROM transactions h WHERE h.user_id = ?2 AND h.external_id IS NOT NULL
         AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.external_id = h.external_id)))`).bind(a, g));
   for (const t of ['devices', 'parsers', 'captures']) stmts.push(move(t));

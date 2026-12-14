@@ -1,6 +1,7 @@
 // Altro › Importa da Wallet: chiave dell'API di Wallet (solo in memoria, mai salvata), controllo di conti e
 // categorie, poi l'import a pagine con la barra di avanzamento.
 import { useState } from 'react';
+import { walletResume } from '../../shared/wallet';
 import { api } from '../api';
 import { Icon } from '../icons';
 import { go } from '../router';
@@ -10,7 +11,7 @@ import { countOf, formatDayShort, formatMoney } from '../util';
 
 interface WAccount { id: string; name: string; currency: string; type: string; archived: boolean; balance: number | null; suggest: string }
 interface WCategory { id: string; name: string; parent: string | null; group: string | null; suggest: string | null }
-interface Prep { total: number; first: string | null; ledgy: { count: number; first: string | null; wallet?: number }; accounts: WAccount[]; categories: WCategory[]; labels: string[] }
+interface Prep { total: number; first: string | null; ledgy: { count: number; first: string | null; wallet?: number; first_own?: string | null }; accounts: WAccount[]; categories: WCategory[]; labels: string[] }
 
 const wait = (s: number) => new Promise((ok) => setTimeout(ok, s * 1000));
 
@@ -38,9 +39,8 @@ export function WalletImport() {
       setAccounts(Object.fromEntries(p.accounts.map((a) => [a.id, a.archived && a.suggest === 'new' ? 'skip' : a.suggest])));
       setCategories(Object.fromEntries(p.categories.map((c) => [c.id, c.suggest])));
       // Se in Ledgy c'è solo roba già importata da Wallet, questa è la ripresa di un'importazione interrotta: «Tutti»,
-      // altrimenti il filtro «fino al primo movimento» non riprenderebbe le pagine mancanti (S10). Con movimenti di
-      // altre origini il filtro resta acceso, come prima.
-      setOnlyBefore(p.ledgy.count > 0 && (p.ledgy.wallet ?? 0) < p.ledgy.count);
+      // altrimenti il filtro «fino al primo movimento proprio» non riprenderebbe le pagine mancanti (S10).
+      setOnlyBefore(walletResume(p.ledgy).filter);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -56,7 +56,7 @@ export function WalletImport() {
       const start = await api<{ accounts: Record<string, string>; started_at?: string }>('/import/wallet/start', {
         method: 'POST', json: { accounts: prep.accounts.map((a) => ({ id: a.id, name: a.name, currency: a.currency, type: a.type, target: accounts[a.id] ?? 'new' })), labels: prep.labels },
       });
-      const before = onlyBefore && prep.ledgy.first ? prep.ledgy.first : null;
+      const before = onlyBefore ? walletResume(prep.ledgy).day : null;
       let done = 0, imported = 0, already = 0, unmapped = 0;
       setProgress({ done, imported, already, note: '' });
       // Wallet può cambiare mentre si legge (una spesa arretrata aggiunta, una tolta): il totale di ogni pagina si confronta
@@ -72,10 +72,12 @@ export function WalletImport() {
       const created: string[] = [];
       for (let pass = 0; pass < 2; pass++) {
         const keep: string[] = [];
+        // Righe annullate in Wallet: non entrano in `keep`, ma contano per sapere quante righe la rilettura ha visto.
+        const voided: string[] = [];
         changed = false;
         let offset: number | null = 0;
         while (offset != null) {
-          const r: { imported: number; already: number; skipped: number; unmapped?: number; next: number | null; retry_after?: number; total?: number | null; ids?: string[]; created?: string[] } = await api('/import/wallet/page', {
+          const r: { imported: number; already: number; skipped: number; unmapped?: number; next: number | null; retry_after?: number; total?: number | null; ids?: string[]; voided?: string[]; created?: string[] } = await api('/import/wallet/page', {
             method: 'POST', json: { token, offset, before, since: start.started_at, accounts: { ...start.accounts, ...Object.fromEntries(Object.entries(accounts).filter(([, v]) => v === 'skip')) }, categories },
           });
           if (r.retry_after) {
@@ -88,6 +90,7 @@ export function WalletImport() {
             expected = r.total;
           }
           keep.push(...(r.ids ?? []));
+          voided.push(...(r.voided ?? []));
           created.push(...(r.created ?? []));
           if (pass === 0) done += r.imported + r.already + r.skipped + (r.unmapped ?? 0);
           unmapped += pass === 0 ? r.unmapped ?? 0 : 0;
@@ -97,8 +100,12 @@ export function WalletImport() {
           offset = r.next;
         }
         if (pass === 1) {
-          const pr = await api<{ removed: number }>('/import/wallet/prune', { method: 'POST', json: { keep, created } });
+          // `total`: se la rilettura ha visto meno righe di quante Wallet ne dichiara, la lista si è mossa sotto i piedi
+          // (una data cambiata riordina le pagine) e il server non toglie niente: meglio una riga vecchia che una
+          // cancellata per sbaglio (audit del 13 dic, blocco 12).
+          const pr = await api<{ removed: number; unstable?: boolean }>('/import/wallet/prune', { method: 'POST', json: { keep, voided, created, total: expected } });
           imported -= pr.removed;
+          if (pr.unstable) changed = true;
         }
         // La seconda passata si fa sempre, non solo quando il totale di Wallet è cambiato: una riga sostituita da
         // un'altra (altro codice, stesso numero di righe) non cambia il totale, e senza rilettura restava quella
@@ -184,7 +191,7 @@ export function WalletImport() {
                   <span style={{ fontSize: 13 }}>Vengono tutti da Wallet: se l’importazione di prima si era interrotta, «Tutti» riprende le pagine che mancano (quelle già importate si saltano).</span>
                 )}
                 <div className="seg" role="group" aria-label="Quali movimenti importare">
-                  <button aria-pressed={onlyBefore} onClick={() => setOnlyBefore(true)}>Fino al {formatDayShort(prep.ledgy.first)}</button>
+                  <button aria-pressed={onlyBefore} onClick={() => setOnlyBefore(true)}>Fino al {formatDayShort(walletResume(prep.ledgy).day ?? prep.ledgy.first)}</button>
                   <button aria-pressed={!onlyBefore} onClick={() => setOnlyBefore(false)}>Tutti</button>
                 </div>
                 <span className="muted" style={{ fontSize: 13 }}>{onlyBefore ? 'Così non si sovrappone a quello che Ledgy ha già registrato.' : 'Attenzione: le spese registrate in tutte e due le app compariranno due volte. Per ripartire pulito usa Altro › Svuota il bilancio.'}</span>

@@ -505,6 +505,8 @@ describe('macro per MacroDroid', () => {
     expect(sep.m_actionList).toEqual(save.m_actionList);
     expect(save.m_triggerList[0].m_packageNameList).not.toContain('com.android.shell');
     expect(block.m_actionList[0].scriptText).toContain('"ledgy-md2\\n" + pkg');
+    // Verifica B dell'audit del 13 dic 2026: con l'importo solo nel titolo il blocco usciva prima di scrivere la voce.
+    expect(block.m_actionList[0].scriptText).toContain('if (title.length() == 0 && body.trim().length() == 0) return;');
     // T2 (audit del 12 dic di Codex): i GUID delle macro sono interi a 64 bit. Importando i modelli come JSON
     // JavaScript li arrotondava e i dieci valori diversi diventavano lo stesso: MacroDroid vedeva una macro sola.
     const ids = (t: string) => [...t.matchAll(/-?\d{16,}/g)].map((m) => m[0]);
@@ -1518,5 +1520,40 @@ describe('ripartizione del reddito (9 dic 2026)', async () => {
     const v = run('2026-10-01', '2026-12-01', '2026-12-09', rows);
     const sum = (k: 'income' | 'consumption') => v.months.reduce((a, m) => a + m[k], 0);
     expect([sum('income'), sum('consumption')]).toEqual([v.total.income, v.total.consumption]);
+  });
+});
+
+// Audit del 13 dic 2026 di Codex, blocco 8: direzione e stato di un pagamento. Quattro cause diverse, una riga per
+// causa. Il testo passa sempre dal titolo, come fa `readNotification`, perché il titolo è parte del problema.
+describe('direzione e stato dei pagamenti (audit del 13 dic 2026)', () => {
+  const read = (title: string, text: string) => parseNotification({ title, text, app: 'com.demo' }, []);
+  it.each([
+    // Il titolo è una riga a sé: non deve tenere in vita il filtro del beneficiario quando l'unica frase che parla
+    // del verso è stata scartata. Prima: spesa.
+    ['beneficiario con il titolo davanti', 'Banca Demo', 'Hai ricevuto un bonifico di 95,00 EUR da Marco, beneficiario Luca.', 'income', 95],
+    ['beneficiario, importo col punto', 'Banca Demo', 'Hai ricevuto un bonifico di 95.00 EUR da Marco, beneficiario Luca.', 'income', 95],
+    // «Se …» è una frase ipotetica come «If …»: il rimborso non è avvenuto. Prima: entrata.
+    ['rimborso solo ipotetico', 'Carta', 'Hai pagato 95,00 EUR presso Alfi. Se annulli l’ordine il rimborso sarà automatico.', 'expense', 95],
+    ['rimborso ipotetico, apostrofo dritto', 'Carta', "Hai pagato 95,00 EUR presso Alfi. Se annulli l'ordine il rimborso sarà automatico.", 'expense', 95],
+    // «向 X 转账»: i soldi partono da qui, «已到账» dice che sono arrivati a lui. Prima: entrata.
+    ['trasferimento cinese in uscita', 'WeChat', '您向小李转账28.50元，款项已到账。', 'expense', 28.5],
+    // Non si tocca quello che già funzionava.
+    ['pagamento normale', 'Carta', 'Hai pagato 95,00 EUR presso Cartoleria Riva.', 'expense', 95],
+    ['rimborso davvero accreditato', 'Carta', 'Il rimborso di 95,00 EUR è stato accreditato oggi.', 'income', 95],
+  ])('%s', (_nome, title, text, direction, amount) => {
+    const r = read(title, text);
+    expect([r?.direction, r?.amount]).toEqual([direction, amount]);
+  });
+
+  it.each([
+    ['accredito annunciato al futuro', 'Il rimborso di 95,00 EUR verrà accreditato entro 5 giorni lavorativi.'],
+    ['accredito futuro in inglese', 'Your refund of EUR 95.00 will be credited within 5 business days.'],
+  ])('%s non è un movimento', (_nome, text) => {
+    expect(read('Carta', text)).toBeNull();
+  });
+
+  it('ma il pagamento resta se l’annuncio è in un’altra frase', () => {
+    const r = read('Carta', 'Hai pagato 95,00 EUR presso Alfi. Il rimborso verrà accreditato entro 5 giorni lavorativi.');
+    expect([r?.direction, r?.amount]).toEqual(['expense', 95]);
   });
 });

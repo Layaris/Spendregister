@@ -70,9 +70,17 @@ const LOGIN_HINT = /\b(?:silakan\s+)?(?:masuk|login|log in|sign in|accedi)\s+(?:
  * Frase che parla di cosa succederebbe, non di cosa è successo: «Jika transaksi gagal, dana akan dikembalikan» non è un
  * rimborso avvenuto (regressione trovata scrivendo le prove di T5, audit del 12 dic di Codex).
  */
-const IF_CLAUSE = /^\s*(jika|apabila|kalau|seandainya|if|qualora|in caso|nel caso|should)\b/i;
+const IF_CLAUSE = /^\s*(jika|apabila|kalau|seandainya|if|qualora|se|in caso|nel caso|should)\b/i;
+// «Il rimborso di 95,00 EUR verrà accreditato entro 5 giorni»: è un annuncio, non un accredito. I soldi arrivano dopo
+// con la loro notifica («è stato accreditato»), e contarlo qui è contarlo due volte (audit del 13 dic 2026 di Codex).
+const FUTURE_CREDIT = /\b(?:verr[àa]|sar[àa]|saranno|verranno)\s+(?:\w+\s+){0,2}(?:accreditat|rimborsat|restituit|riaccreditat|stornat)|\bwill be (?:credited|refunded|returned|reimbursed)\b|\bakan (?:dikembalikan|dikreditkan)\b/i;
 /** Chi incassa in un pagamento che parte da qui: una sua frase non dice che i soldi sono arrivati a me. */
 const RECIPIENT = /\b(destinatari[oa]|beneficiari[oa]|recipient|payee|penerima)\b/i;
+/**
+ * Soldi che partono da qui, in cinese: «您向小李转账28.50元» (a Xiao Li), «转账给…». Il «款项已到账» che segue dice che
+ * sono arrivati a lui, come «对方已收款», e non deve rendere entrata il pagamento (audit del 13 dic 2026 di Codex).
+ */
+const OUT_CJK = /(?:向|给)[^，。；！\n]{0,12}(?:转账|付款|支付|汇款)|转账给/;
 
 /** Entrata o spesa dal testo della notifica. */
 export function directionOf(text: string): Direction {
@@ -81,14 +89,22 @@ export function directionOf(text: string): Direction {
   const body = PAYMENT_WORDS.test(text) && parts.some((p) => !CASHBACK.test(p)) ? parts.filter((p) => !CASHBACK.test(p)).join('. ') : text;
   // «收款方» è il beneficiario di un pagamento, non un accredito (caso 218); «收款账户» è il conto che incassa e
   // «对方已收款» vuol dire che ha incassato l'altro (T4, audit del 12 dic di Codex).
-  const cjk = body.replace(/收款(方|人|商户|商家|单位|账户|帐户)/g, '').replace(/对方(已)?(收款|到账)/g, '');
+  const cjk0 = body.replace(/收款(方|人|商户|商家|单位|账户|帐户)/g, '').replace(/对方(已)?(收款|到账)/g, '');
+  // In un trasferimento che parte da qui l'arrivo dei soldi è dalla parte dell'altro: resta entrata solo se il testo
+  // lo dice con una parola sua («退款», «收入»).
+  const cjk = OUT_CJK.test(body) ? cjk0.replace(/(到账|已收|收到了|入账)/g, '') : cjk0;
   // Il nome del negozio non decide il verso: «Hai pagato 24,00 EUR presso Salary Man Ramen» è una spesa (caso 298).
   const shop = findMerchant(body)?.name;
   const named = shop && PAYMENT_WORDS.test(body) ? body.replace(shop, ' ') : body;
   // «Masuk ke aplikasi» è l'invito ad accedere all'app, non «dana masuk» (caso 311).
   // «Il destinatario ha ricevuto il pagamento», «Dana sudah diterima oleh penerima»: a incassare è l'altro, la frase
   // non rende entrata il pagamento (T4, audit del 12 dic di Codex). Vale solo se resta un'altra frase.
-  const mine = named.split(/(?:[.!](?=\s|$)|[\n|。])+/).filter((x) => !RECIPIENT.test(x) && !IF_CLAUSE.test(x));
+  const kept = named.split(/(?:[.!](?=\s|$)|[\n|。])+/).filter((x) => !RECIPIENT.test(x) && !IF_CLAUSE.test(x) && !FUTURE_CREDIT.test(x));
+  // «Resta un'altra frase» vuol dire che resta una frase che dice qualcosa sul verso: il titolo della notifica («Banca
+  // Demo») è una riga a sé e teneva in vita il filtro anche quando l'unica frase informativa era stata scartata, così
+  // «Hai ricevuto un bonifico di 95,00 EUR da Marco, beneficiario Luca» diventava una spesa (audit del 13 dic 2026).
+  const says = (x: string) => /\d/.test(x) || INCOME_WORDS.test(x) || PAYMENT_WORDS.test(x);
+  const mine = kept.some(says) ? kept : [];
   const words = (mine.length && mine.join('. ').trim() ? mine.join('. ') : named).replace(LOGIN_HINT, ' ');
   if (INCOME_WORDS.test(words) || INCOME_CJK.test(cjk)) return 'income';
   if (CASHBACK.test(text) && !PAYMENT_WORDS.test(text)) return 'income';
@@ -139,7 +155,7 @@ const DUE_REMINDER = /\b(jatuh tempo|payment due|due (?:on|date|by|in)|in scaden
 const PROMO = /\b(promo|diskon|discount|sconto|voucher|kupon|coupon)\b[^\n]*\b(hingga|up to|fino a)\b/i;
 const isReminderOrPromo = (text: string) => !PAID.test(text) && (DUE_REMINDER.test(text) || (PROMO.test(text) && !PAYMENT_WORDS.test(text)));
 export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text) || HOLD.test(text) || PASSWORD_ONLY(text)
-  || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text)) || isPriceAlert(text) || isReminderOrPromo(text);
+  || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text)) || isPriceAlert(text) || isReminderOrPromo(text) || FUTURE_CREDIT.test(text);
 // «kepada» (a) e «a.n.»/«atas nama» (intestato a) in indonesiano. Il nome finisce prima del mezzo di pagamento («pakai
 // GoPay», «menggunakan Kartu Debit», «sul conto *9012»), di «for», «in data», «was/is», «Ref», di un'ora o una data
 // («tgl 09/12»), di «·», « - », «(» e di «: »; un punto chiude il nome solo a fine frase («Netflix.com», «APPLE.COM/BILL»

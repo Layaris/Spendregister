@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import { accountInfo } from './auth';
 import { drainInbound, pendingHints } from './capture';
 import { getEurRate } from './fx';
-import { bad, getSetting, groupsOf, intBetween, isoInDays, parseJson, placeholders, uid, utcToday, type AppEnv, type Env } from './lib';
+import { bad, getSetting, txAfter, txNext, groupsOf, intBetween, isoInDays, parseJson, placeholders, uid, utcToday, type AppEnv, type Env } from './lib';
 import { upgradeCatalog } from './seed';
 
 /** Tabelle copiate sul telefono: come si legge una riga dalla sua chiave del registro. */
@@ -118,8 +118,6 @@ const FULL_INDEX: Record<string, string> = { accounts: 'accounts_user', categori
 // Segno di pagina dei movimenti: «<rowid>.<occurred_at in esadecimale>», solo lettere e cifre, così l'app lo rimanda
 // nell'indirizzo com'è. Un numero semplice (un'app a metà scaricamento durante un aggiornamento) vale «da capo»: le
 // righe già prese si ritrovano uguali e la copia esce completa.
-const hex = (s: string) => Array.from(new TextEncoder().encode(s), (b) => b.toString(16).padStart(2, '0')).join('');
-const unhex = (h: string) => new TextDecoder().decode(new Uint8Array((h.match(/../g) ?? []).map((x) => parseInt(x, 16))));
 
 /**
  * Scaricamento completo a pagine, per tabella. Si leggono solo le righe dell'account (audit del 10 dic, P01: con
@@ -140,15 +138,11 @@ syncApi.get('/full', async (c) => {
   const limit = intBetween(c.req.query('limit'), 1000, 1, 2000);
   const u = uid(c);
   if (table === 'transactions') {
-    const raw = c.req.query('after') ?? '';
-    const at = /^(\d{1,15})\.((?:[0-9a-f]{2}){0,200})$/.exec(raw);
-    // Un segno che non è né un numero né il nostro: 400, non «da capo» (l'app richiederebbe la prima pagina all'infinito).
-    if (!at && raw && !/^\d+$/.test(raw)) bad('Segno di pagina non valido');
+    const at = txAfter(c.req.query('after'));
     const { results } = await c.env.DB.prepare(`SELECT t.rowid AS _r, ${t.select} FROM transactions t INDEXED BY tx_user_occurred
       WHERE t.user_id = ?1${at ? ' AND (t.occurred_at, t.rowid) > (?3, ?4)' : ''} ORDER BY t.occurred_at, t.rowid LIMIT ?2`)
-      .bind(...(at ? [u, limit, unhex(at[2]), Number(at[1])] : [u, limit])).all<Record<string, unknown> & { _r: number; occurred_at: string }>();
-    const last = results[results.length - 1];
-    return c.json({ rows: results, next: results.length === limit ? `${last._r}.${hex(last.occurred_at)}` : null });
+      .bind(...(at ? [u, limit, at.day, at.rowid] : [u, limit])).all<Record<string, unknown> & { _r: number; occurred_at: string }>();
+    return c.json({ rows: results, next: results.length === limit ? txNext(results[results.length - 1]) : null });
   }
   // «1e999» diventava Infinity e D1 rifiutava il confronto con un 500 (audit del 12 dic, quinto giro).
   const after = intBetween(c.req.query('after'), 0, 0, Number.MAX_SAFE_INTEGER);

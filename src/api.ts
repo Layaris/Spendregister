@@ -86,6 +86,16 @@ function setOffline(next: Offline) {
 }
 export function getOffline() { return offline; }
 export function onOffline(fn: (o: Offline) => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
+/**
+ * Chiama `again` quando il server torna raggiungibile, se `failed()` dice che l'ultima lettura era fallita. Serve alle
+ * schermate aperte senza rete e mai viste prima (Negozi, Regole, Cattura: nessuna copia da mostrare): restavano in
+ * «Caricamento…» o con «server non raggiungibile» finché non si ricaricava la pagina a mano, anche dopo che la
+ * sincronizzazione era tornata a rispondere (audit del 13 dic 2026, blocco 15). Una lettura sola per ritorno: il segnale
+ * arriva solo al passaggio da «non raggiungibile» a «raggiungibile».
+ */
+export function retryWhenOnline(failed: () => boolean, again: () => void) {
+  return onOffline((o) => { if (!o.offline && failed()) again(); });
+}
 
 /** Il server non ha risposto (rete assente o errore suo): la richiesta si può riprovare più tardi. */
 export const isUnreachable = (e: unknown) => e instanceof ApiError && e.status >= 500;

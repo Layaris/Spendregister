@@ -81,7 +81,10 @@ export interface CaptureOptions { failAfterInsert?: boolean }
 export async function processCapture(db: D1Database, userId: string, deviceId: string | null, payload: CapturePayload, existingCaptureId?: string,
   opts: CaptureOptions = {}): Promise<CaptureResult> {
   const p = { ...payload, title: payload.title ? String(payload.title).slice(0, 300) : null, app: payload.app ? String(payload.app).slice(0, 200) : guessAppFromTitle(payload.title) };
-  const text = (p.text ?? '').toString().trim().slice(0, 4000);
+  let text = (p.text ?? '').toString().trim().slice(0, 4000);
+  // Banche Android con l'importo solo nel titolo e il corpo vuoto (verifica B del 13 dic 2026): il titolo è il
+  // testo della notifica. Non si ripete nel titolo, perché la lettura unisce i due campi.
+  if (!text && p.title) { text = p.title.trim().slice(0, 4000); p.title = null; }
   if (!text) bad('Testo della notifica mancante');
   const hint: AiHint | null = p.hint ?? (p.amount != null ? { amount: p.amount, currency: p.currency, merchant: p.merchant, category: p.category } : null);
   const ref = p.ref ? String(p.ref).slice(0, 80) : null;
@@ -103,7 +106,7 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
     const take = (h: string) => db.prepare('INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?) RETURNING 1').bind(userId, h, received).all();
     // Indice forzato sull'impronta (audit del 10 dic, secondo giro): senza, il pianificatore sceglieva quello che dà
     // l'ordine (`captures_user`) e scorreva tutte le notifiche dell'account a ogni notifica nuova.
-    const seenOf = (h: string) => db.prepare('SELECT id, transaction_id, status, text, app, title FROM captures INDEXED BY captures_hash WHERE user_id = ? AND hash = ? ORDER BY received_at LIMIT 1').bind(userId, h)
+    const seenOf = (h: string) => db.prepare('SELECT id, transaction_id, status, text, app, title FROM captures INDEXED BY captures_hash WHERE user_id = ? AND hash = ? AND id <> ? ORDER BY received_at LIMIT 1').bind(userId, h, captureId)
       .first<SeenCapture>();
     // La prenotazione e la notifica già ricevuta con la stessa impronta si leggono insieme: dopo l'unione di un ospite, un
     // ripristino o i 90 giorni della pulizia notturna la prenotazione non c'è più ma la ricevuta sì, e senza il codice del
@@ -111,6 +114,21 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
     // prenotata: stessa ricevuta = doppione, altrimenti la variante come sotto.
     const [took, known] = await Promise.all([take(hash), seenOf(hash)]);
     let got = known ? { results: [] } : took;
+    // Prenotazione riuscita, ma questa ricevuta può essere già registrata sotto la chiave della sua variante: la
+    // prenotazione primaria sparisce con la pulizia dei 90 giorni, un'unione o un ripristino, e allora il reinvio
+    // contava il pagamento una seconda volta (audit del 13 dic: −160 € invece di −80).
+    if (got.results.length && bankRef) {
+      const keys = await ownVariant(db, userId, { app: p.app ?? null, title: p.title ?? null, text, hint });
+      for (const [i, k] of keys.entries()) {
+        const twin = await seenOf(await sha256Hex(`rrn|${bankRef}|${k}`));
+        // La chiave senza negozio è quella di prima del 12 dic 2026: vale solo se è proprio la stessa ricevuta
+        // (stesso testo), se no due acquisti diversi con lo stesso riferimento tornerebbero a confondersi (T1).
+        if (twin && (i === 0 || twin.text === text)) {
+          await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, hash).run().catch(() => {});
+          return { status: 'duplicate', capture_id: twin.id, transaction_id: twin.transaction_id ?? undefined };
+        }
+      }
+    }
     if (!got.results.length) {
       let seen = known ?? await seenOf(hash);
       // Prenotazione rimasta senza la sua notifica (es. dopo «Sostituisci» col backup di prima): non è un doppione, la
@@ -125,13 +143,29 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
       // ricevuta contabilizzata (caso 308), o due banche che usano lo stesso numero locale per acquisti diversi (caso
       // 309). Vale la seconda prenotazione per riferimento, valuta e importo: la stessa ricevuta reinviata resta una.
       if (!got.results.length && seen && bankRef) {
-        const variant = await bankVariant(db, userId, seen, { app: p.app, title: p.title, text, hint });
+        // Sotto la stessa impronta primaria l'account può avere più ricevute: due profili riuniti ne registrano ognuno
+        // una, perché nel suo profilo la prenotazione riusciva (audit del 13 dic: il reinvio della seconda diventava un
+        // terzo pagamento, −69 € invece di −50). Si guardano tutte e vale la prima di cui questa è la stessa ricevuta.
+        const others = (await db.prepare(`SELECT id, transaction_id, status, text, app, title FROM captures INDEXED BY captures_hash
+            WHERE user_id = ? AND hash = ? AND id <> ? ORDER BY received_at LIMIT 5`).bind(userId, hash, captureId).all<SeenCapture>()).results;
+        let variant: string | null = null;
+        for (const cand of others.length ? others : [seen]) {
+          const v = await bankVariant(db, userId, cand, { app: p.app, title: p.title, text, hint });
+          if (!v) { seen = cand; variant = null; break; }
+          variant ??= v;
+        }
         if (variant) {
           hash = await sha256Hex(`rrn|${bankRef}|${variant}`);
           // Come per l'impronta principale: la notifica già registrata vale quanto la prenotazione. Dopo l'unione di un
           // ospite, un ripristino o la pulizia dei 90 giorni la prenotazione della variante non c'è più ma la ricevuta
           // sì, e senza questo controllo il reinvio diventava un secondo pagamento (G7, audit del 12 dic di Codex).
-          const twin = await seenOf(hash);
+          let twin = await seenOf(hash);
+          // Ricevuta registrata prima del 12 dic 2026: la sua chiave non aveva il negozio. Vale solo con lo stesso
+          // testo, così due acquisti diversi con lo stesso riferimento restano due (T1).
+          if (!twin && variant.includes('|')) {
+            const old = await seenOf(await sha256Hex(`rrn|${bankRef}|${variant.slice(0, variant.lastIndexOf('|'))}`));
+            if (old && old.text === text) twin = old;
+          }
           got = twin ? { results: [] } : await take(hash);
           if (!got.results.length) seen = twin ?? await seenOf(hash);
         }
@@ -139,6 +173,21 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
       // Senza notifica salvata la prima consegna è ancora in corso (e può fallire): il comando v8 non toglie la spesa dal
       // suo file finché non è davvero registrata (in_flight).
       if (!got.results.length) return { status: 'duplicate', capture_id: seen?.id ?? captureId, transaction_id: seen?.transaction_id ?? undefined, ...(seen ? {} : { in_flight: true }) };
+    }
+  } else if (existingCaptureId && bankRef) {
+    // «Riprova» su una notifica rimasta non riconosciuta (di solito dopo aver aggiunto un lettore): non prenota niente,
+    // perché la sua riga c'è già, ma la stessa ricevuta può essere già diventata un movimento arrivando da un'altra
+    // notifica dello stesso riferimento della banca (audit del 13 dic: −160 € invece di −80). Si guardano l'impronta
+    // primaria e le chiavi di variante che questa ricevuta produce, e vale solo se è davvero la stessa ricevuta.
+    const paid = (h: string) => db.prepare(`SELECT id, transaction_id, status, text, app, title FROM captures INDEXED BY captures_hash
+        WHERE user_id = ? AND hash = ? AND id <> ? AND transaction_id IS NOT NULL ORDER BY received_at LIMIT 1`).bind(userId, h, captureId).first<SeenCapture>();
+    const n = { app: p.app ?? null, title: p.title ?? null, text, hint };
+    for (const k of ['', ...(await ownVariant(db, userId, n)).map((v) => `|${v}`)]) {
+      const cand = await paid(await sha256Hex(`rrn|${bankRef}${k}`));
+      if (!cand || await bankVariant(db, userId, cand, n)) continue;
+      await db.prepare('UPDATE captures SET status = ?, detail = ?, transaction_id = ? WHERE id = ? AND user_id = ?')
+        .bind('duplicate', 'Stessa ricevuta già registrata', cand.transaction_id, captureId, userId).run();
+      return { status: 'duplicate', capture_id: captureId, transaction_id: cand.transaction_id ?? undefined };
     }
   }
   try {
@@ -152,6 +201,26 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   }
 }
 
+/** Valuta e importo con segno: ciò che distingue due avvisi con lo stesso riferimento della banca. */
+const keyOf = (p: { currency: string; direction: string; amount: number }) => `${p.currency}|${p.direction === 'income' ? '' : '-'}${toMilli(p.amount)}`;
+const shop = (m: string | null) => (m ? foldSearch(m).replace(/\s+/g, ' ').trim() : '');
+
+/**
+ * Le chiavi della variante che questa ricevuta ha di per sé, senza confronto con la notifica di prima: la chiave di
+ * adesso (con il negozio) e quella senza, che è come si salvavano prima del 12 dic 2026. Servono a riconoscere il
+ * reinvio di una ricevuta registrata come variante quando la sua prenotazione primaria non c'è più (pulizia dei 90
+ * giorni, unione, ripristino) o è stata salvata con la chiave vecchia.
+ */
+async function ownVariant(db: D1Database, userId: string, n: { app: string | null; title: string | null; text: string; hint: AiHint | null }): Promise<string[]> {
+  const parsers = await loadParsers(db, userId);
+  const now = parseNotification(n, parsers);
+  if (!now) return [];
+  const plain = (n.hint && parseNotification({ ...n, hint: null }, parsers)) || now;
+  const key = keyOf(now);
+  const b = shop(plain.merchant);
+  return b ? [`${key}|${b}`, key] : [key];
+}
+
 /**
  * Una ricevuta con lo stesso riferimento della banca di una notifica già arrivata è un evento diverso se quella non era un
  * pagamento (in attesa, rifiutata: nessun movimento) o se l'importo letto è un altro. Restituisce la chiave del pagamento
@@ -163,12 +232,9 @@ async function bankVariant(db: D1Database, userId: string, seen: SeenCapture,
   const parsers = await loadParsers(db, userId);
   const now = parseNotification(n, parsers);
   if (!now) return null; // anche questa non è un pagamento: niente da registrare
-  // Valuta e importo con segno: ciò che distingue due avvisi con lo stesso riferimento.
-  const keyOf = (p: { currency: string; direction: string; amount: number }) => `${p.currency}|${p.direction === 'income' ? '' : '-'}${toMilli(p.amount)}`;
   const key = keyOf(now);
   // Senza i campi suggeriti dal telefono: il nome di Apple Intelligence non deve cambiare la chiave.
   const plain = (n.hint && parseNotification({ ...n, hint: null }, parsers)) || now;
-  const shop = (m: string | null) => (m ? foldSearch(m).replace(/\s+/g, ' ').trim() : '');
   const b = shop(plain.merchant);
   // Il negozio sta sempre nella chiave, non solo quando l'importo coincide: con lo stesso riferimento, due acquisti
   // diversi dello stesso importo (80 €, poi 12 € e 12 € in due negozi) avevano la stessa chiave e il terzo si perdeva
@@ -181,7 +247,20 @@ async function bankVariant(db: D1Database, userId: string, seen: SeenCapture,
   // Con l'app e il titolo con cui è arrivata, non quelli di adesso: l'importo può stare nel titolo, e rileggere il
   // vecchio testo sotto il titolo nuovo faceva sembrare la stessa ricevuta due pagamenti diversi (T3, 12 dic).
   const before = seen.text ? parseNotification({ app: seen.app ?? null, title: seen.title ?? null, text: seen.text, hint: null }, parsers) : null;
-  if (!before) return null;
+  if (!before) {
+    // Il testo di prima non si legge più: il lettore che l'aveva letto è stato spento o cambiato. La ricevuta registrata
+    // resta il riferimento, quindi si confronta con il movimento che aveva creato (audit del 13 dic: una spesa di
+    // un'altra banca con lo stesso riferimento spariva, −80 € invece di −92). Senza movimento non era un pagamento.
+    const tx = seen.transaction_id
+      ? await db.prepare('SELECT currency, amount, merchant_raw, merchant FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL')
+        .bind(seen.transaction_id, userId).first<{ currency: string; amount: number; merchant_raw: string | null; merchant: string | null }>()
+      : null;
+    if (!tx) return null;
+    const milli = roundMilli(toMilli(now.amount), now.currency) * (now.direction === 'income' ? 1 : -1);
+    if (tx.currency !== now.currency || tx.amount !== milli) return withShop(key);
+    const was = shop(tx.merchant_raw ?? tx.merchant);
+    return was && b && was !== b ? `${key}|${b}` : null;
+  }
   if (keyOf(before) !== keyOf(plain)) return withShop(key);
   // Stesso importo ma un altro negozio: due banche che riusano lo stesso numero per due acquisti (audit del 10 dic, D04:
   // 35 € in cartoleria e 35 € in farmacia diventavano uno). La stessa ricevuta inoltrata da due telefoni ha lo stesso
@@ -633,22 +712,39 @@ export async function drainInbound(env: Env, ctx: Pick<ExecutionContext, 'waitUn
     .bind(max).all<{ id: number; token_hash: string; content_type: string | null; body: string; received_at: string; tries: number }>();
   let done = 0;
   for (const q of results) {
+    // Presa in carico: `/api/sync`, il bootstrap, il cron e ogni notifica in arrivo chiamano questa funzione, quindi
+    // più giri possono partire insieme e leggere le stesse righe. Chi riesce a portare avanti `tries` ha il lavoro;
+    // gli altri saltano la riga invece di rielaborarla (audit del 13 dic 2026 di Codex, blocco 1).
+    let mine: { results: unknown[] };
+    try {
+      mine = await env.DB.prepare('UPDATE inbound_queue SET tries = tries + 1 WHERE id = ? AND tries = ? RETURNING 1').bind(q.id, q.tries).all();
+    } catch {
+      break; // database ancora giù: si riprova più tardi
+    }
+    if (!mine.results.length) continue;
     try {
       await receive(env, ctx, q.token_hash, q.content_type ?? '', q.body, q.received_at);
     } catch (e) {
       if (!(e instanceof HttpError)) {
         const error = String((e as Error)?.message ?? e).slice(0, 300);
-        try {
-          await env.DB.prepare('UPDATE inbound_queue SET tries = tries + 1, last_error = ? WHERE id = ?').bind(error, q.id).run();
-        } catch {
-          break; // database ancora giù: si riprova più tardi
-        }
+        // Il tentativo è già contato dalla presa in carico: qui si annota solo perché è fallito.
+        await env.DB.prepare('UPDATE inbound_queue SET last_error = ? WHERE id = ?').bind(error, q.id).run().catch(() => {});
         if (q.tries + 1 < MAX_QUEUE_TRIES) continue; // errore di questa notifica: le altre vanno avanti
-        await giveUp(env.DB, q, error).catch(() => {});
+        // Ultimo tentativo: la notifica diventa «non registrata» fra le ricevute. Se nemmeno questo riesce (il
+        // database è ancora giù, ed è proprio il caso che riempie la coda) la voce resta: cancellarla la farebbe
+        // sparire senza movimento e senza traccia (audit del 13 dic 2026 di Codex, blocco 1).
+        try {
+          await giveUp(env.DB, q, error);
+        } catch {
+          continue;
+        }
       }
       // Errori veri (indirizzo revocato, testo vuoto) o troppi tentativi: si toglie dalla coda.
     }
-    await env.DB.prepare('DELETE FROM inbound_queue WHERE id = ?').bind(q.id).run();
+    // `id` è un INTEGER PRIMARY KEY, cioè il rowid: SQLite lo riusa dopo una cancellazione. Un giro lento che cancella
+    // per solo id può portarsi via la notifica che nel frattempo ha preso quel numero, quindi si cancella la riga solo
+    // se è ancora la stessa.
+    await env.DB.prepare('DELETE FROM inbound_queue WHERE id = ? AND token_hash = ? AND received_at = ?').bind(q.id, q.token_hash, q.received_at).run();
     done++;
   }
   return done;
@@ -777,7 +873,7 @@ export async function markReceiptTwins(db: D1Database, userId: string): Promise<
         AND hash IN (SELECT hash FROM captures WHERE user_id = ?1 AND transaction_id IS NOT NULL GROUP BY hash HAVING COUNT(*) > 1)
       ORDER BY hash, received_at, id`).bind(userId).all<{ hash: string; id: string; transaction_id: string; received_at: string }>();
   if (!caps.length) return 0;
-  const COLS = 'id, amount, currency, merchant, split_group, transfer_group, deleted_at, duplicate_of';
+  const COLS = 'id, amount, currency, merchant, merchant_raw, split_group, transfer_group, deleted_at, duplicate_of';
   const rows = new Map<string, TwinRow>();
   const keep = (list: TwinRow[]) => { for (const t of list) rows.set(t.id, t); };
   for (const part of groupsOf([...new Set(caps.map((k) => k.transaction_id))])) {
@@ -806,7 +902,9 @@ export async function markReceiptTwins(db: D1Database, userId: string): Promise<
     if (t.split_group) return group.filter(live).reduce((n, x) => n + x.amount, 0);
     return t.amount;
   };
-  const sign = (t: TwinRow) => `${t.currency}|${money(t)}|${foldSearch(t.merchant ?? '').replace(/\s+/g, ' ').trim()}`;
+  // Il negozio è quello letto dalla notifica (`merchant_raw`), non quello che si vede: rinominarlo in uno dei due
+  // profili faceva sembrare due pagamenti la stessa ricevuta (audit del 13 dic: −160 € invece di −80).
+  const sign = (t: TwinRow) => `${t.currency}|${money(t)}|${shop(t.merchant_raw ?? t.merchant)}`;
   const now = nowIso();
   const stmts: D1PreparedStatement[] = [];
   let hash = '';
@@ -832,7 +930,7 @@ export async function markReceiptTwins(db: D1Database, userId: string): Promise<
 }
 
 /** Movimento di una ricevuta ripetuta, con quanto serve a capire se è davvero lo stesso pagamento. */
-type TwinRow = { id: string; amount: number; currency: string; merchant: string | null;
+type TwinRow = { id: string; amount: number; currency: string; merchant: string | null; merchant_raw: string | null;
   split_group: string | null; transfer_group: string | null; deleted_at: string | null; duplicate_of: string | null };
 
 /** Gestione di telefoni, notifiche ricevute e lettori (richiede accesso). */

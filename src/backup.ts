@@ -1,5 +1,5 @@
 // Backup locali: il file si compone e si legge qui nel browser, il server lavora a pagine.
-import { backupProblem, missingRefs, rollbackTarget, runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
+import { backupProblem, chunksFor, missingRefs, rollbackTarget, runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
 import { api, ApiError } from './api';
 import { localDay } from './util';
 import { outboxOwner, pending, pendingEdits } from './outbox';
@@ -45,9 +45,11 @@ async function readAll(onProgress: Progress, only: readonly string[] = TABLE_ORD
   const tables: Record<string, Row[]> = {};
   for (const t of only) {
     const rows: Row[] = [];
-    let after = 0;
+    // Il segno di pagina dei movimenti non è un numero ma «<rowid>.<data>» (il server li scorre lungo l'indice per
+    // utente e data): si rimanda com'è, come fa la copia sul telefono con `/api/sync/full`.
+    let after: number | string = 0;
     for (;;) {
-      const r = await api<{ rows: Row[]; next: number | null }>(`/backup/export?table=${t}&after=${after}&limit=1000`, { fresh: true });
+      const r: { rows: Row[]; next: number | string | null } | null = await api<{ rows: Row[]; next: number | string | null }>(`/backup/export?table=${t}&after=${after}&limit=1000`, { fresh: true });
       if (!r || !Array.isArray(r.rows)) throw new Error(`Backup interrotto: lettura di ${TABLE_LABEL[t]} non valida. Nessun file scaricato.`);
       rows.push(...r.rows);
       onProgress(`Lettura ${TABLE_LABEL[t]}: ${rows.length}`);
@@ -143,18 +145,21 @@ async function sendAll(b: Backup, onProgress: Progress): Promise<ImportResult> {
   for (const table of TABLE_ORDER) {
     let rows = b.tables[table] ?? [];
     if (table === 'categories') rows = [...rows].sort((x, y) => (x.parent_id ? 1 : 0) - (y.parent_id ? 1 : 0));
-    for (let i = 0; i < rows.length; i += 200) {
+    let done = 0;
+    for (const part of chunksFor(table, rows)) {
       const r = await api<ImportResult & { map?: Record<string, string> }>('/backup/import/chunk', {
-        method: 'POST', json: { mode: 'merge', table, rows: rows.slice(i, i + 200), maps },
+        method: 'POST', json: { mode: 'merge', table, rows: part, maps },
       });
       if (r.map) maps[table] = { ...(maps[table] ?? {}), ...r.map };
       total.inserted += r.inserted;
       total.skipped += r.skipped;
-      onProgress(`Scrittura ${TABLE_LABEL[table]}: ${Math.min(i + 200, rows.length)} di ${rows.length}`);
+      done += part.length;
+      onProgress(`Scrittura ${TABLE_LABEL[table]}: ${done} di ${rows.length}`);
     }
   }
   return total;
 }
+
 
 const post: Post = (path, json) => api(path, { method: 'POST', json });
 

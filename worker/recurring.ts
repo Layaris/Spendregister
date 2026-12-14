@@ -302,8 +302,10 @@ export async function runRecurring(env: Env): Promise<number> {
       const otherName = (m: string) => lowerKey(m) !== lowerKey(r.merchant) && !!names.get(r.user_id)?.has(lowerKey(m));
       // «Conto principale» è il conto principale di adesso: un pagamento da un altro conto non è la rata (caso 336).
       // Conto archiviato: la rata finisce sul conto principale (sotto), quindi i pagamenti si cercano lì (S2).
-      const acc = (await activeAccount(db, r.user_id, r.account_id)) ?? await defaultAccountId(db, r.user_id);
-      const sameAccount = (o: { account_id?: string | null }) => !acc || !o.account_id || o.account_id === acc;
+      // Valgono tutti e due: il conto dove la rata finisce e quello della ricorrente, dove il pagamento può essere
+      // arrivato prima che venisse archiviato (audit del 13 dic: 90 € di spese invece di 45).
+      const accs = new Set([(await activeAccount(db, r.user_id, r.account_id)) ?? await defaultAccountId(db, r.user_id), r.account_id].filter((x): x is string => !!x));
+      const sameAccount = (o: { account_id?: string | null }) => !accs.size || !o.account_id || accs.has(o.account_id);
       // Pagamenti per cui hai detto «No, non è il rinnovo»: non saltano la rata (caso 316).
       const no = new Set(rejectedIds(r.rejected_tx));
       const notRejected = (o: { id?: string; group?: string }) => !no.has(o.id ?? '') && !no.has((o as { group?: string }).group ?? '');

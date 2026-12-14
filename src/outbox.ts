@@ -275,7 +275,9 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
 // ---- Modifiche fatte senza rete nel dettaglio di un movimento (caso 96) ----
 // Restano sul telefono, si vedono riaprendo il movimento e partono una volta sola appena il server risponde.
 const EDITS = 'ledgy-edits';
-export interface PendingEdit { id: string; patch: Record<string, unknown>; owner?: string; at: string }
+export interface PendingEdit { id: string; patch: Record<string, unknown>; owner?: string; at: string;
+  /** Valore che il campo aveva quando la modifica è stata scritta: il server non la applica se nel frattempo è cambiato. */
+  base?: Record<string, unknown> }
 
 export function pendingEdits(): PendingEdit[] {
   try { return JSON.parse(localStorage.getItem(EDITS) ?? '[]') as PendingEdit[]; } catch { return []; }
@@ -298,10 +300,12 @@ async function changeEdits(update: (list: PendingEdit[]) => PendingEdit[] | null
   } catch { return false; }
 }
 /** Unisce la modifica a quelle già in attesa per lo stesso movimento (l'ultima vince campo per campo). */
-export function queueEdit(id: string, patch: Record<string, unknown>) {
+export function queueEdit(id: string, patch: Record<string, unknown>, base?: Record<string, unknown>) {
   return changeEdits((list) => {
     const old = list.find((e) => e.id === id);
-    const next = { id, patch: { ...(old?.patch ?? {}), ...patch }, owner: old?.owner ?? owner ?? undefined, at: new Date().toISOString() };
+    // Il valore di partenza resta quello della prima modifica: due correzioni di fila senza rete partono dallo stesso
+    // testo che c'era sul server.
+    const next = { id, patch: { ...(old?.patch ?? {}), ...patch }, base: { ...(base ?? {}), ...(old?.base ?? {}) }, owner: old?.owner ?? owner ?? undefined, at: new Date().toISOString() };
     return [...list.filter((e) => e.id !== id), next];
   });
 }
@@ -366,7 +370,7 @@ export async function flushEdits(onRejected?: (msg: string) => void): Promise<nu
     // La spesa non è ancora partita: la modifica aspetta lei (caso 235), poi il server la trova dal codice.
     if (waiting.has(e.id)) continue;
     try {
-      await api(`/transactions/${encodeURIComponent(e.id)}`, { method: 'PUT', json: e.patch });
+      await api(`/transactions/${encodeURIComponent(e.id)}`, { method: 'PUT', json: { ...e.patch, ...(e.base && Object.keys(e.base).length ? { if_unchanged: e.base } : {}) } });
     } catch (err) {
       if (!refused(err)) break;
       onRejected?.(`Una modifica fatta senza rete non è stata accettata: ${err.message}`);

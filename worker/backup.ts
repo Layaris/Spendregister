@@ -13,7 +13,7 @@ import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
 import { isCurrencyCode, MAX_MILLI } from '../shared/money';
 import { stringList } from '../shared/text';
-import { bad, body, groupsOf, intBetween, placeholders, nowIso, parseJson, runBatchCount, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { bad, body, codesOf, groupsOf, markKey, openMark, openingToAdd, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc, WIPED_CLIENT } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
@@ -108,8 +108,19 @@ backupApi.get('/export', async (c) => {
       { key: 'income_plan', value: s?.income_plan ?? null },
     ], next: null });
   }
-  const after = Number(c.req.query('after')) || 0;
   const limit = intBetween(c.req.query('limit'), 500, 1, 1000);
+  // Movimenti: lungo l'indice per utente e data, riprendendo da (data, rowid), come `/api/sync/full` (ottimizzazione 1
+  // dell'audit del 13 dic 2026). Con `WHERE user_id = ? AND rowid > ? ORDER BY rowid` SQLite rileggeva e riordinava
+  // tutti i movimenti dell'account a ogni pagina: su 32.000 movimenti l'esportazione leggeva più di un milione di righe.
+  if (table === 'transactions') {
+    const at = txAfter(c.req.query('after'));
+    const { results } = await c.env.DB.prepare(`SELECT t.rowid AS _r, ${cols.map((x) => `t.${x}`).join(', ')} FROM transactions t INDEXED BY tx_user_occurred
+      WHERE t.user_id = ?1${at ? ' AND (t.occurred_at, t.rowid) > (?3, ?4)' : ''} ORDER BY t.occurred_at, t.rowid LIMIT ?2`)
+      .bind(...(at ? [u, limit, at.day, at.rowid] : [u, limit])).all<Row & { _r: number; occurred_at: string }>();
+    const next = results.length === limit ? txNext(results[results.length - 1]) : null;
+    return c.json({ rows: results.map(({ _r, ...r }) => { void _r; return r; }), next });
+  }
+  const after = Number(c.req.query('after')) || 0;
   const owner = table === 'transaction_labels' ? 'transaction_id IN (SELECT id FROM transactions WHERE user_id = ?)' : 'user_id = ?';
   const { results } = await c.env.DB
     .prepare(`SELECT rowid AS _rowid, ${cols.join(', ')} FROM ${table} WHERE ${owner} AND rowid > ? ORDER BY rowid LIMIT ?`)
@@ -524,7 +535,8 @@ async function importChunk(c: AppContext): Promise<Response> {
       .bind(u).all<{ id: string; name: string; parent_id?: string | null; archived?: number; external_id?: string | null }>()).results;
     // Conti del file già assorbiti da un conto omonimo in un «Aggiungi» di prima: il segno resta in `external_id`, così
     // ricaricare lo stesso file non somma una seconda volta la loro apertura.
-    const absorbed = new Set(existing.flatMap((e) => String(e.external_id ?? '').split(' ').filter((x) => x.startsWith('bk:')).map((x) => `${e.id}|${x}`)));
+    const absorbed = new Set(existing.flatMap((e) => codesOf(e.external_id).filter((x) => x.startsWith('bk:')).map((x) => `${e.id}|${markKey(x)}`)));
+    const byIdRow = new Map(existing.map((e) => [e.id, e]));
     const byId = new Set(existing.map((e) => e.id));
     // Un conto si riconosce per nome solo con la stessa valuta (caso 89: "Viaggio" in SGD non è "Viaggio" in EUR).
     const key = (name: unknown, parent: unknown) => `${String(name).trim().toLocaleLowerCase()}|${parent ?? ''}`;
@@ -548,9 +560,14 @@ async function importChunk(c: AppContext): Promise<Response> {
         // Il conto del file sparisce dentro un conto omonimo dell'account: il suo saldo iniziale va sommato, se no
         // quei soldi non tornano più da nessuna parte (G4, audit del 12 dic di Codex: l'apertura da 100 € spariva e il
         // saldo restava −10 €). Come nell'unione dell'ospite. Per id è lo stesso conto: l'apertura è una sola.
-        if (table === 'accounts' && !byId.has(id) && Number(r.initial_balance) && !absorbed.has(`${found}|bk:${original}`)) {
-          opened.push([found, Number(r.initial_balance), `bk:${original}`]);
-          absorbed.add(`${found}|bk:${original}`);
+        // Non sempre tutta: l'apertura che il conto del file ha preso da questo stesso conto in un «Aggiungi» di prima
+        // è già qui, e sommarla di nuovo gonfiava il saldo a ogni giro fra due profili (audit del 13 dic).
+        if (table === 'accounts' && !byId.has(id) && !absorbed.has(`${found}|bk:${original}`)) {
+          const add = openingToAdd(r, byIdRow.get(found) ?? { id: found });
+          if (add) {
+            opened.push([found, add, openMark(original, Number(r.initial_balance) || 0)]);
+            absorbed.add(`${found}|bk:${original}`);
+          }
         }
         map[original] = found; claimed.add(found); skipped++; continue;
       }
@@ -651,21 +668,37 @@ async function importChunk(c: AppContext): Promise<Response> {
       const skip = new Set(rows.filter(partOfKnown).map((r) => id(r.id)));
       // Quota di una spesa divisa il cui originale (stesso id) l'account ha già intero: il pagamento è già
       // contato, la quota non si aggiunge (caso 333: dopo un backup intero, quello diviso aggiungeva 40 € a 100 €).
-      const heads = [...new Set(out.filter((r) => r.split_group != null && r.split_group !== r.id).map((r) => String(r.split_group)))];
-      const have = new Set<string>();
-      for (const part of groupsOf(heads)) {
-        // Basta che la testa ci sia: i suoi soldi sono già contati, comunque sia divisa adesso. Chiedere «non divisa»
-        // lasciava passare le quote quando l'account aveva ridiviso quella spesa o quando la testa era a sua volta la
-        // quota di una divisione più grande, e ogni «Aggiungi» di un backup più vecchio gonfiava il saldo
-        // (G1, audit del 12 dic di Codex: 80 € diventavano 100 €).
-        for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND id IN (${placeholders(part)})`).bind(u, ...part).all<{ id: string }>()).results) have.add(r.id);
+      // Si confrontano i soldi del gruppo, non la sola presenza della testa: l'account ha già almeno quanto il
+      // backup per quella spesa? Allora le quote non si aggiungono. Chiedere «non divisa» lasciava passare le quote
+      // quando l'account aveva ridiviso quella spesa o quando la testa era a sua volta la quota di una divisione più
+      // grande (G1, audit del 12 dic di Codex: 80 € diventavano 100 €); chiedere solo che la testa ci fosse perdeva
+      // la quota di un gruppo a cavallo di due blocchi da 200, perché la testa l'aveva appena inserita il blocco
+      // prima, e nemmeno ripetere «Aggiungi» la recuperava (audit del 13 dic).
+      const partOfSplit = (r: Row) => r.split_group != null && String(r.split_group) !== String(r.id);
+      const heads = [...new Set(out.filter(partOfSplit).map((r) => String(r.split_group)))];
+      // Quanto vale il gruppo secondo il backup (il client manda ogni gruppo tutto in un blocco: src/backup.ts).
+      const wanted = new Map<string, number>();
+      for (const r of out) {
+        if (r.split_group == null) continue;
+        const g = String(r.split_group);
+        wanted.set(g, (wanted.get(g) ?? 0) + Math.abs(Number(r.amount) || 0));
+      }
+      // Quanto vale lo stesso gruppo nell'account: la testa intera, oppure le quote in cui l'ha divisa.
+      const mine = new Map<string, number>();
+      for (const part of groupsOf(heads, 45)) {
+        const sql = `SELECT COALESCE(split_group, id) AS g, SUM(ABS(amount)) AS s FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND (id IN (${placeholders(part)}) OR split_group IN (${placeholders(part)})) GROUP BY g`;
+        for (const r of (await db.prepare(sql).bind(u, ...part, ...part).all<{ g: string; s: number }>()).results) mine.set(String(r.g), Number(r.s) || 0);
       }
       const ownIds = new Set(out.map((r) => String(r.id)));
       const existing = new Set<string>();
       for (const part of groupsOf([...ownIds])) {
         for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND id IN (${placeholders(part)})`).bind(u, ...part).all<{ id: string }>()).results) existing.add(r.id);
       }
-      for (const r of out) if (r.split_group != null && r.split_group !== r.id && have.has(String(r.split_group)) && !existing.has(String(r.id))) skip.add(String(r.id));
+      for (const r of out) {
+        if (!partOfSplit(r) || existing.has(String(r.id))) continue;
+        const g = String(r.split_group);
+        if ((mine.get(g) ?? 0) >= (wanted.get(g) ?? 0)) skip.add(String(r.id));
+      }
       const inserted = await insertAll(db, table, cols, (await keepRefs(db, u, out)).filter((r) => !known.has(String(r.external_id ?? '')) && !skip.has(String(r.id))), u);
       return c.json({ inserted, skipped: out.length - inserted, map: txMap });
     }

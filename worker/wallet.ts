@@ -96,7 +96,7 @@ walletApi.post('/prepare', async (c) => {
       // `wallet`: quanti di quei movimenti vengono da un'importazione da Wallet. Se vengono tutti da lì, il filtro «fino
       // al primo movimento» non va proposto: sarebbe la ripresa di un'importazione interrotta e lascerebbe fuori le
       // pagine mancanti (S10, audit del 12 dic di Codex). Mai `LIKE` con un codice esterno: `instr` (regola del 7 dic).
-      db.prepare("SELECT COUNT(*) AS n, MIN(substr(occurred_at, 1, 10)) AS first, SUM(CASE WHEN instr(COALESCE(external_id, ''), 'wallet:') = 1 THEN 1 ELSE 0 END) AS wallet FROM transactions WHERE user_id = ? AND deleted_at IS NULL").bind(u).first<{ n: number; first: string | null; wallet: number | null }>(),
+      db.prepare("SELECT COUNT(*) AS n, MIN(substr(occurred_at, 1, 10)) AS first, SUM(CASE WHEN instr(COALESCE(external_id, ''), 'wallet:') = 1 THEN 1 ELSE 0 END) AS wallet, MIN(CASE WHEN instr(COALESCE(external_id, ''), 'wallet:') = 1 THEN NULL ELSE substr(occurred_at, 1, 10) END) AS first_own FROM transactions WHERE user_id = ? AND deleted_at IS NULL").bind(u).first<{ n: number; first: string | null; wallet: number | null; first_own: string | null }>(),
     ]);
     const lower = (s: string) => s.trim().toLowerCase();
     // Categoria iniziale attiva per nome di base: prima quella col suffisso dell'account, poi quella arrivata da un altro
@@ -107,7 +107,10 @@ walletApi.post('/prepare', async (c) => {
     return c.json({
       total: count.total ?? count.records?.length ?? 0,
       first: oldest.records?.[0]?.recordDate?.slice(0, 10) ?? null,
-      ledgy: { count: ledgy?.n ?? 0, first: ledgy?.first ?? null, wallet: ledgy?.wallet ?? 0 },
+      // `first_own`: il primo movimento che NON viene da Wallet. È lui il confine del filtro «fino al»: i movimenti già
+      // importati da Wallet non si sovrappongono (stesso `external_id`, il server li salta), quindi partire dal primo
+      // movimento in assoluto tagliava fuori le pagine mancanti di un'importazione interrotta (audit del 13 dic, blocco 11).
+      ledgy: { count: ledgy?.n ?? 0, first: ledgy?.first ?? null, wallet: ledgy?.wallet ?? 0, first_own: ledgy?.first_own ?? null },
       accounts: accounts.map((a) => ({
         id: a.id, name: a.name, currency: (a.currencyCode ?? a.balance?.currencyCode ?? 'EUR').toUpperCase(), type: a.accountType ?? 'General',
         archived: !!a.archived, balance: a.balance?.currentBalance ?? null,
@@ -243,18 +246,21 @@ walletApi.post('/page', async (c) => {
   const thisRun = new Set<string>();
   const since = typeof b.since === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(b.since) ? b.since : null;
   // Righe già scritte da questa importazione: se Wallet le ha cambiate fra una pagina e l'altra si aggiornano (S11).
-  const mineRows = new Map<string, { id: string; type: string; amount: number; currency: string; occurred_at: string; review_reason: string | null }>();
+  const mineRows = new Map<string, { id: string; type: string; amount: number; currency: string; amount_eur: number; occurred_at: string; account_id: string | null; transfer_group: string | null; review_reason: string | null }>();
   for (const part of groupsOf(ext)) {
-    for (const r of (await db.prepare(`SELECT id, external_id, created_at, type, amount, currency, occurred_at, review_reason, split_group FROM transactions WHERE user_id = ? AND external_id IN (${placeholders(part)})`).bind(u, ...part)
-      .all<{ id: string; external_id: string; created_at: string; type: string; amount: number; currency: string; occurred_at: string; review_reason: string | null; split_group: string | null }>()).results) {
+    for (const r of (await db.prepare(`SELECT id, external_id, created_at, type, amount, currency, amount_eur, occurred_at, account_id, transfer_group, review_reason, split_group FROM transactions WHERE user_id = ? AND external_id IN (${placeholders(part)})`).bind(u, ...part)
+      .all<{ id: string; external_id: string; created_at: string; type: string; amount: number; currency: string; amount_eur: number; occurred_at: string; account_id: string | null; transfer_group: string | null; review_reason: string | null; split_group: string | null }>()).results) {
       seen.add(r.external_id);
       if (since && r.created_at >= since) {
         thisRun.add(r.external_id);
-        if (!r.split_group) mineRows.set(r.external_id, { id: r.id, type: r.type, amount: r.amount, currency: r.currency, occurred_at: r.occurred_at, review_reason: r.review_reason });
+        if (!r.split_group) mineRows.set(r.external_id, { id: r.id, type: r.type, amount: r.amount, currency: r.currency, amount_eur: r.amount_eur, occurred_at: r.occurred_at, account_id: r.account_id, transfer_group: r.transfer_group, review_reason: r.review_reason });
       }
     }
   }
   const now = nowIso();
+  // Righe di questa importazione che la lettura di adesso non considera più sue (conto non più importato): la pulizia
+  // finale le toglie, ma contano fra le righe viste.
+  const dropped = new Set<string>();
   const stmts: D1PreparedStatement[] = [];
   const isTx: boolean[] = [];
   const txWallet: Array<string | null> = [];
@@ -271,7 +277,13 @@ walletApi.post('/page', async (c) => {
 
     // Una data che non si legge salta la riga, non l'intera pagina (prima `toISOString` falliva: errore del server). Anche
     // un giorno che non esiste («31 febbraio»): `Date.parse` lo accettava e la spesa finiva al 3 marzo.
-    if (skipWalletRecord(r) || acc === 'skip' || !r.amount || !isInstant(r.recordDate)) { skipped++; continue; }
+    if (skipWalletRecord(r) || acc === 'skip' || !r.amount || !isInstant(r.recordDate)) {
+      // Spostata in Wallet su un conto che l'utente non importa: la riga che questa importazione aveva scritto nel conto
+      // di prima non si tiene, altrimenti restava lì per sempre (audit del 13 dic, blocco 12).
+      if (acc === 'skip' && mineRows.has(`wallet:${r.id}`)) dropped.add(r.id);
+      skipped++;
+      continue;
+    }
     // Un conto di Wallet senza corrispondenza: la spesa non diventa "senza conto" in silenzio, si salta e si dice.
     if (r.accountId && !acc) { unmapped++; continue; }
     const occurred = zonedIso(new Date(r.recordDate), tz);
@@ -285,7 +297,15 @@ walletApi.post('/page', async (c) => {
       const old = mineRows.get(`wallet:${r.id}`);
       const a = old ? walletAmounts(r) : null;
       const when = old ? zonedIso(new Date(r.recordDate), tz) : null;
-      if (old && a && when && (a.type !== old.type || a.amount !== old.amount || a.currency !== old.currency || when !== old.occurred_at)) {
+      // Anche il solo controvalore in euro corretto in Wallet (stesso importo in valuta, cambio diverso) è un cambiamento:
+      // prima la riga teneva per sempre il vecchio controvalore, e con lui euro, statistiche e budget (audit del 13 dic,
+      // blocco 12). Si guarda solo il controvalore che Wallet dichiara: quello ricavato dai cambi di Ledgy è già il nostro.
+      if (old && a && when && (a.type !== old.type || a.amount !== old.amount || a.currency !== old.currency || when !== old.occurred_at
+        || (a.amount_eur != null && a.amount_eur !== old.amount_eur) || (acc ?? null) !== old.account_id
+        // Anche il codice del giroconto: in Wallet due accrediti possono scambiarsi la coppia senza che cambi nient'altro,
+        // e la riga restava legata al lato sbagliato — eliminandone uno spariva l'accredito di un altro giroconto
+        // (audit del 13 dic, blocco 13).
+        || (r.transfer?.transferId ?? null) !== old.transfer_group)) {
         const nfx = a.amount_eur != null
           ? { amount_eur: a.amount_eur, fx_rate: a.currency === 'EUR' ? 1 : a.fx_rate ?? (a.amount ? a.amount_eur / a.amount : null), fx_date: when.slice(0, 10) as string | null }
           : await convertToEur(db, a.amount, a.currency, when);
@@ -310,11 +330,13 @@ walletApi.post('/page', async (c) => {
         // Anche il gruppo del giroconto viene dal record, come nell'INSERT: in Wallet un movimento si lega o si slega da
         // un giroconto senza cambiare importo, e la riga restava con tipo e gruppo in disaccordo — una spesa con un
         // `transfer_group`, che l'eliminazione segue per togliere «l'altro lato», o un giroconto senza nessun altro lato.
+        // Anche il conto viene dal record: in Wallet un movimento si sposta da un conto all'altro e la riga restava nel
+        // conto di prima, con i due saldi sbagliati (audit del 13 dic, blocco 12).
         stmts.push(db.prepare(`UPDATE transactions SET type = ?, amount = ?, currency = ?, amount_eur = ?, fx_rate = ?, fx_date = ?, occurred_at = ?, occurred_utc = ?,
-            transfer_group = ?, status = ?, review_reason = ?${setCat}, updated_at = ?
+            account_id = ?, transfer_group = ?, status = ?, review_reason = ?${setCat}, updated_at = ?
             WHERE id = ? AND user_id = ? AND source = 'wallet' AND deleted_at IS NULL AND split_group IS NULL`)
           .bind(a.type, a.amount, a.currency, nfx?.amount_eur ?? 0, nfx?.fx_rate ?? null, nfx?.fx_date ?? null, when, new Date(r.recordDate).toISOString(),
-            r.transfer?.transferId ?? null, reason ? 'review' : 'confirmed', reason,
+            acc ?? null, r.transfer?.transferId ?? null, reason ? 'review' : 'confirmed', reason,
             ...(kindChanged && upChosen ? [upChosen, upChosen, u] : []), now, old.id, u));
         isTx.push(false);
         txWallet.push(null);
@@ -376,8 +398,11 @@ walletApi.post('/page', async (c) => {
   // questa importazione aveva preso e in Wallet non c'è più (caso 313).
   // `ids` = le righe di Wallet che questa lettura considera valide: una riga annullata (`skipWalletRecord`) non ci sta,
   // così la pulizia toglie la spesa che questa importazione aveva già scritto prima che Wallet la annullasse (S11).
-  const keptIds = (page.records ?? []).filter((r) => !skipWalletRecord(r)).map((r) => r.id);
-  return c.json({ imported, already: already + alreadyKnown, skipped, unmapped, next, total: page.total ?? null, ids: keptIds, created });
+  const keptIds = (page.records ?? []).filter((r) => !skipWalletRecord(r) && !dropped.has(r.id)).map((r) => r.id);
+  // `voided`: le righe annullate, che `ids` non contiene. Servono alla pulizia per contare quante righe di Wallet la
+  // rilettura ha davvero visto e confrontarle con il totale dichiarato (audit del 13 dic, blocco 12).
+  const voided = (page.records ?? []).filter((r) => skipWalletRecord(r) || dropped.has(r.id)).map((r) => r.id);
+  return c.json({ imported, already: already + alreadyKnown, skipped, unmapped, next, total: page.total ?? null, ids: keptIds, voided, created });
 });
 
 /**
@@ -389,10 +414,16 @@ walletApi.post('/page', async (c) => {
  * riprende (con l'eliminazione logica il codice restava «già importato» per sempre).
  */
 walletApi.post('/prune', async (c) => {
-  const b = await body<{ keep?: unknown; created?: unknown }>(c);
+  const b = await body<{ keep?: unknown; created?: unknown; voided?: unknown; total?: unknown }>(c);
   if (!Array.isArray(b.keep)) bad('Dati mancanti');
   // Un'app di prima manda solo l'ora d'inizio: non sa quali movimenti ha scritto lei, quindi non si toglie niente.
   if (!Array.isArray(b.created)) return c.json({ removed: 0 });
+  // Le pagine si leggono per posizione: se una riga di Wallet cambia data mentre la rilettura è a metà, la lista si
+  // riordina sotto i piedi e quella riga non compare in nessuna pagina, pur esistendo ancora. Senza questo controllo la
+  // pulizia la cancellava come «tolta da Wallet» (audit del 13 dic, blocco 12: una spesa da 80 € e l'apertura del conto
+  // sbagliata). Si toglie qualcosa solo se la rilettura ha visto tante righe quante Wallet ne dichiara.
+  const seen = new Set([...(b.keep as unknown[]), ...(Array.isArray(b.voided) ? b.voided : [])].slice(0, 400_000).map((id) => String(id)));
+  if (typeof b.total === 'number' && Number.isFinite(b.total) && seen.size !== b.total) return c.json({ removed: 0, unstable: true });
   const keep = new Set((b.keep as unknown[]).slice(0, 200_000).map((id) => `wallet:${String(id)}`));
   const mine = [...new Set((b.created as unknown[]).slice(0, 200_000).map((id) => `wallet:${String(id)}`))].filter((e) => !keep.has(e));
   const db = c.env.DB;

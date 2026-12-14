@@ -100,14 +100,24 @@ const orphanReason = (col = 'review_reason') => {
 /** Parti di un importo in centesimi interi che sommano esattamente al totale (resti più grandi), mai di segno opposto. */
 export function shareCents(totalMilli: number, weights: number[]): number[] {
   const sign = totalMilli < 0 ? -1 : 1;
-  const cents = Math.round(Math.abs(totalMilli) / 10);
+  const abs = Math.abs(totalMilli);
+  const cents = Math.floor(abs / 10);
+  // I millesimi che avanzano restano attaccati alla parte più grande: un controvalore in euro può averli (Wallet lo dà
+  // con tre decimali) e arrotondandoli la divisione cambiava il totale — dividere e riunire 6,515 € dava 6,52 €, su molti
+  // movimenti una differenza vera nel saldo (audit del 13 dic, blocco 14). Con un importo tondo nulla cambia.
+  const extra = abs - cents * 10;
   const sum = weights.reduce((a, w) => a + w, 0) || 1;
   const ideal = weights.map((w) => (cents * w) / sum);
   const base = ideal.map((x) => Math.floor(x));
   let rest = cents - base.reduce((a, x) => a + x, 0);
   const order = ideal.map((x, i) => [x - Math.floor(x), i] as const).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
   for (const [, i] of order) { if (rest <= 0) break; base[i]++; rest--; }
-  return base.map((x) => (x ? x * 10 * sign : 0));
+  const out = base.map((x) => x * 10);
+  if (extra) {
+    const big = out.reduce((best, x, i) => (x > out[best] ? i : best), 0);
+    out[big] += extra;
+  }
+  return out.map((x) => (x ? x * sign : 0));
 }
 
 export function toUtc(iso: string): string {
@@ -684,7 +694,18 @@ transactionsApi.put('/:id', async (c) => {
   const id = held ? (await db.prepare('SELECT id FROM transactions WHERE user_id = ? AND external_id = ? AND deleted_at IS NULL').bind(userId, `app:${held[1]}`).first<{ id: string }>())?.id ?? asked : asked;
   const row = await liveTx(db, userId, id);
   if (!row) notFound();
-  const b = await body<TxInput>(c);
+  const b = await body<TxInput & { if_unchanged?: unknown }>(c);
+  // Modifica scritta senza rete e partita dopo: vale solo se nessuno ha cambiato quel campo nel frattempo. Il telefono
+  // manda il valore che aveva sotto gli occhi quando l'ha scritta, e un campo già cambiato da un'altra scheda (o da un
+  // PUT più recente arrivato prima) non si riscrive (audit del 13 dic 2026: la modifica vecchia vinceva sulla nuova).
+  if (b.if_unchanged && typeof b.if_unchanged === 'object' && !Array.isArray(b.if_unchanged)) {
+    for (const [k, was] of Object.entries(b.if_unchanged as Record<string, unknown>)) {
+      if (!['merchant', 'note', 'card'].includes(k) || !(k in b)) continue;
+      const now = (row as unknown as Record<string, unknown>)[k] ?? null;
+      if ((was ?? null) !== now) delete (b as Record<string, unknown>)[k];
+    }
+  }
+  delete (b as Record<string, unknown>).if_unchanged;
   checkInput(b);
   await checkOwned(db, 'categories', b.category_id, userId);
   await checkOwned(db, 'accounts', b.account_id, userId);
@@ -950,7 +971,11 @@ transactionsApi.delete('/:id', async (c) => {
   // a puntare a una quota rimasta (caso 206: la copia da 100 € tornava attiva accanto ai 40 €). La quota rimasta si
   // sceglie dentro la stessa scrittura, non prima: due eliminazioni insieme delle ultime quote si vedono a vicenda e
   // la copia torna una spesa a sé (caso 339: puntava a una quota appena tolta e spariva dai saldi).
-  if (row?.split_group && !row.transfer_group) {
+  // Eliminata dalla riga provvisoria: l'utente toglie la spesa che aveva appena scritto, non una delle sue quote. La
+  // divisione gliel'ha data il server (la rata che la spesa vera sostituisce era divisa), quindi vanno via tutte le
+  // quote: prima ne restava una, con i suoi soldi nei saldi (audit del 13 dic: −15 € dopo «Elimina»). Una quota vera
+  // si elimina sempre dal suo id, non da `attesa-…`.
+  if (row?.split_group && !row.transfer_group && !held) {
     const alive = 'SELECT s.id FROM transactions s WHERE s.user_id = ? AND s.split_group = ? AND s.deleted_at IS NULL ORDER BY s.created_at, s.id LIMIT 1';
     await db.batch([
       db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(now, now, id, u),
@@ -967,12 +992,15 @@ transactionsApi.delete('/:id', async (c) => {
     // Un prelievo è una coppia: se ne togli un lato sparisce anche l'altro, il patrimonio non cambia (caso 42).
     row?.transfer_group
       ? db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND transfer_group = ? AND deleted_at IS NULL').bind(now, now, u, row.transfer_group)
-      : db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(now, now, id, u),
+      : row?.split_group
+        ? db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND split_group = ? AND deleted_at IS NULL').bind(now, now, u, row.split_group)
+        : db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(now, now, id, u),
     // Chi era segnato come suo doppione non può più essere "unito" a lui: resta da rivedere come spesa a sé (caso 105).
     // Per un prelievo vale per entrambi i lati: la copia punta all'addebito anche se si elimina l'accredito (caso 195).
-    row?.transfer_group
+    row?.transfer_group || row?.split_group
       ? db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = ${orphanReason()}, updated_at = ?
-                WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IN (SELECT id FROM transactions WHERE user_id = ? AND transfer_group = ?)`).bind(now, u, u, row.transfer_group)
+                WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IN (SELECT id FROM transactions WHERE user_id = ? AND ${row.transfer_group ? 'transfer_group' : 'split_group'} = ?)`)
+        .bind(now, u, u, row.transfer_group ?? row.split_group)
       : db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = ${orphanReason()}, updated_at = ?
                 WHERE user_id = ? AND duplicate_of = ? AND deleted_at IS NULL`).bind(now, u, id),
     db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(u, id),

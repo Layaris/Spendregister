@@ -1,7 +1,9 @@
 // Rotte del Worker sopra il D1 in memoria: controlli dei valori mandati dal browser (revisione dell'8 dic 2026, confronto
 // fra quattro audit). Più veloce dell'integrazione: niente wrangler, cambi fissi.
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import worker from '../../worker/index';
+import { drainInbound } from '../../worker/capture';
 import { memoryD1 } from './d1mem';
 import { AMBIGUOUS, readyToConfirm } from '../../shared/review';
 
@@ -13,11 +15,14 @@ type Guest = Awaited<ReturnType<typeof guest>>;
 /** Un ospite nuovo su un database in memoria, con le richieste già firmate dal suo cookie. */
 async function guest(db = memoryD1()) {
   const res = await worker.fetch(new Request('https://ledgy.test/api/guest', { method: 'POST' }), env(db), ctx as never);
-  const cookie = res.headers.get('set-cookie')!.split(';')[0];
+  // Il cookie si aggiorna da sé: dopo un accesso la sessione è un'altra (serve alle prove che uniscono due profili).
+  let cookie = res.headers.get('set-cookie')!.split(';')[0];
   const call = async (method: string, path: string, json?: unknown) => {
     const r = await worker.fetch(new Request(`https://ledgy.test/api${path}`, {
       method, headers: { cookie, 'content-type': 'application/json', origin: 'https://ledgy.test' }, body: json === undefined ? undefined : JSON.stringify(json),
     }), env(db), ctx as never);
+    const set = r.headers.get('set-cookie');
+    if (set) cookie = set.split(';')[0];
     return { status: r.status, json: await r.json().catch(() => null) as any };
   };
   const boot = (await call('GET', '/bootstrap')).json;
@@ -28,8 +33,15 @@ async function guest(db = memoryD1()) {
     expense: kids.map((x: any) => x.id) as string[],
     income: boot.categories.find((x: any) => x.kind === 'income' && x.parent_id)?.id ?? boot.categories.find((x: any) => x.kind === 'income').id as string,
     account: boot.accounts[0].id as string,
+    user: (await call('GET', '/me')).json.id as string,
+    saldo: async (name: string) => ((await call('GET', '/bootstrap')).json.accounts.find((x: any) => x.name === name)?.balance ?? null) as number | null,
   };
 }
+
+/** Le righe di una tabella di un profilo, come le scriverebbe il backup di quel profilo. */
+const tableRows = async (db: D1Database, table: string, user: string) =>
+  (await db.prepare(`SELECT * FROM ${table} WHERE user_id = ?`).bind(user).all<Record<string, unknown>>()).results
+    .map(({ user_id: _u, ...rest }) => rest);
 
 describe('valori del browser: 400 invece di dati sbagliati (confronto fra quattro audit)', () => {
   // U18: importo solo numero finito, positivo e sotto il tetto dei conti; U04: data illeggibile o impossibile.
@@ -777,6 +789,25 @@ describe('svuotamento con spese ancora in viaggio (caso 314, audit del 10 dic: D
   });
 });
 
+/**
+ * Modifica scritta senza rete che arriva al server dopo una più recente (audit del 13 dic 2026, blocco 10): il PUT
+ * porta il valore da cui partiva e il campo già cambiato da qualcun altro non si riscrive.
+ */
+describe('modifica vecchia e modifica recente sullo stesso campo (audit del 13 dic 2026)', () => {
+  it.each([
+    ['il campo è ancora quello di partenza', 'Palestra Cedro', 'Seconda in attesa'],
+    ['il campo è già stato cambiato', 'Palestra Cedro 2026', 'Palestra Cedro 2026'],
+  ])('%s', async (_n, adesso, atteso) => {
+    const g = await guest();
+    const tx = (await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-01 09:00' })).json;
+    // La modifica online arrivata per prima.
+    expect((await g.put(`/transactions/${tx.id}`, { merchant: adesso })).status).toBe(200);
+    // Il PUT rimasto in volo, scritto quando il negozio era «Palestra Cedro».
+    expect((await g.put(`/transactions/${tx.id}`, { merchant: 'Seconda in attesa', if_unchanged: { merchant: 'Palestra Cedro' } })).status).toBe(200);
+    expect((await g.get(`/transactions/${tx.id}`)).json.merchant).toBe(atteso);
+  });
+});
+
 describe('spesa eliminata dalla riga provvisoria senza la risposta del server (audit del 10 dic: D03)', () => {
   // Il telefono non sa se il server l'aveva registrata: DELETE /transactions/attesa-<codice> vale in entrambi i casi.
   it.each([
@@ -790,6 +821,20 @@ describe('spesa eliminata dalla riga provvisoria senza la risposta del server (a
     if (!first) expect((await send()).json.discarded).toBe(true);
     expect((await g.get('/transactions?limit=5')).json.items).toHaveLength(0);
   });
+  // La spesa vera che sostituisce una rata «Automatico» divisa ne eredita la divisione: «Elimina» dalla riga
+  // provvisoria toglieva solo la prima quota e i soldi delle altre restavano nei saldi (audit del 13 dic 2026).
+  it.each([[[30, 15]], [[15, 30]]])('rata divisa %s ereditata: «Elimina» non lascia quote', async (parti) => {
+    const g = await guest();
+    expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true })).status).toBe(200);
+    await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
+    const rata = (await g.db.prepare("SELECT id FROM transactions WHERE source = 'recurring'").first<{ id: string }>())!;
+    expect((await g.post(`/transactions/${rata.id}/split`, { parts: parti.map((a, i) => ({ amount: a, category_id: g.expense[i] })) })).status).toBe(200);
+    expect((await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-02 11:00', client_id: 'rata-divisa' })).json.replaced_auto).toBe(true);
+    expect((await g.del('/transactions/attesa-rata-divisa')).status).toBe(200);
+    expect((await g.get('/transactions?limit=10')).json.items).toHaveLength(0);
+    expect((await g.get('/bootstrap')).json.accounts.reduce((s: number, a: any) => s + a.balance, 0)).toBe(0);
+  });
+
   // Secondo giro: le due richieste insieme. Una si ferma appena prima di una sua scrittura e l'altra passa tutta in mezzo:
   // in qualunque ordine la spesa eliminata non resta.
   it.each([
@@ -971,19 +1016,37 @@ describe('audit del 12 dic di Codex', () => {
 
   // S2: con un conto archiviato la rata «Automatico» cercava i pagamenti su quel conto, non sul principale dove la
   // rata poi finisce: la spesa vera già registrata non la fermava e i 45 € si contavano due volte.
-  it('S2 rata automatica su un conto archiviato: il pagamento già registrato ferma la rata', async () => {
+  // Il pagamento vero può stare sul conto principale (dove la rata finirebbe) o sul conto archiviato stesso, se è
+  // arrivato prima dell'archiviazione (audit del 13 dic 2026: 90 € invece di 45).
+  it.each([['sul conto principale', false], ['sul conto poi archiviato', true]])('S2 rata automatica su un conto archiviato, pagamento %s: la rata non si ripete', async (_n, suRiserva) => {
     const g = await guest();
     const acc = (await g.post('/accounts', { name: 'Riserva', currency: 'EUR' })).json.id;
-    expect((await g.put(`/accounts/${acc}`, { archived: true })).status).toBe(200);
     expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true, account_id: acc })).status).toBe(200);
-    expect((await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-01 11:00', account_id: g.account })).status).toBe(201);
+    expect((await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-01 11:00', account_id: suRiserva ? acc : g.account })).status).toBe(201);
+    expect((await g.put(`/accounts/${acc}`, { archived: true })).status).toBe(200);
     await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
     expect(await live(g)).toBe(1);
   });
 
+  // Il pagamento vero diviso in due quote, con la seconda rinominata e spostata un'ora prima della testa: il gruppo
+  // prendeva nome, giorno e conto dalla prima riga che arrivava dalla query, quindi il cron non lo riconosceva come
+  // pagamento della rata e ne registrava un'altra (audit del 13 dic 2026: 90 € invece di 45).
+  it('una quota rinominata e spostata prima della testa non fa registrare una seconda rata', async () => {
+    const g = await guest();
+    expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true })).status).toBe(200);
+    const tx = (await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-01 09:00' })).json;
+    expect((await g.post(`/transactions/${tx.id}/split`, { parts: [{ amount: 24 }, { amount: 21 }] })).status).toBe(200);
+    const quota = (await g.db.prepare('SELECT id FROM transactions WHERE split_group IS NOT NULL AND abs(amount) = 21000').first<{ id: string }>())!;
+    expect((await g.put(`/transactions/${quota.id}`, { merchant: 'Lezione privata' })).status).toBe(200);
+    await g.db.prepare("UPDATE transactions SET occurred_at = '2026-12-01T08:00:00+08:00', occurred_utc = '2026-12-01T00:00:00.000Z' WHERE id = ?").bind(quota.id).run();
+    await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
+    expect(await live(g)).toBe(2);
+  });
+
   // S6 e S7: la testa della rata divisa era la prima riga in ordine di ora, non quella col codice `rec:` (bastava
   // spostare una quota di un'ora); e una rata divisa in più di dieci quote faceva rifiutare la spesa vera con un 400.
-  it.each([['S6 quota spostata prima della testa', 2], ['S7 rata divisa in undici quote', 11]])('%s: la spesa vera entra una volta sola', async (_n, parts) => {
+  it.each([['S6 quota spostata prima della testa', 2, false], ['S7 rata divisa in undici quote', 11, false],
+    ['quota rinominata e spostata prima della testa', 2, true]])('%s: la spesa vera entra una volta sola', async (_n, parts, rinomina) => {
     const g = await guest();
     expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true })).status).toBe(200);
     await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
@@ -994,8 +1057,8 @@ describe('audit del 12 dic di Codex', () => {
       .bind(rate.id, -(45_000 - share * (parts - 1)), -(45_000 - share * (parts - 1)), rate.id).run();
     for (let i = 1; i < parts; i++) {
       await g.db.prepare(`INSERT INTO transactions (id, user_id, type, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc, split_group, source, status, category_id, merchant, created_at, updated_at)
-        SELECT ?1, user_id, type, ?2, currency, ?2, fx_rate, fx_date, '2026-12-01 08:00', '2026-12-01T08:00:00Z', ?3, source, status, category_id, merchant, created_at, updated_at FROM transactions WHERE id = ?3`)
-        .bind(`q${i}`, -share, rate.id).run();
+        SELECT ?1, user_id, type, ?2, currency, ?2, fx_rate, fx_date, '2026-12-01 08:00', '2026-12-01T08:00:00Z', ?3, source, status, category_id, ?4, created_at, updated_at FROM transactions WHERE id = ?3`)
+        .bind(`q${i}`, -share, rate.id, rinomina ? 'Lezione privata' : 'Palestra Cedro').run();
     }
     const real = await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-02 11:00' });
     expect(real.status).toBe(201);
@@ -1017,5 +1080,384 @@ describe('audit del 12 dic di Codex', () => {
     expect((await g.put('/transactions/o1', { amount: 84 })).status).toBe(200);
     expect(await g.db.prepare('SELECT amount, amount_eur, fx_rate, status FROM transactions WHERE id = ?').bind('i1').first())
       .toEqual({ amount: 84_000, amount_eur: 58_800, fx_rate: 0.7, status: 'confirmed' });
+  });
+});
+
+/** Un ospite con un telefono collegato e le funzioni per mandargli notifiche. */
+async function conTelefono() {
+  const g = await guest();
+  const url: string = (await g.post('/capture/devices', { name: 'Telefono', platform: 'ios', method: 'shortcut' })).json.url;
+  const token = url.split('/api/in/')[1];
+  const sendRaw = (body: unknown) => worker.fetch(new Request(`https://ledgy.test/api/in/${token}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), env(g.db), ctx as never);
+  const send = async (text: string) => (await sendRaw({ text, title: 'Banca' })).status;
+  const coda = async () => (await g.db.prepare('SELECT COUNT(*) n FROM inbound_queue').first<{ n: number }>())!.n;
+  const soldi = async () => (await g.db.prepare('SELECT COALESCE(SUM(amount), 0) s FROM transactions WHERE deleted_at IS NULL').first<{ s: number }>())!.s;
+  return { ...g, send, sendRaw, coda, soldi };
+}
+
+// Audit del 13 dic 2026 di Codex, blocco 1: la coda delle notifiche arrivate mentre il database non rispondeva.
+// Il guasto si simula con un trigger che fa fallire l'inserimento in `captures` lasciando funzionante `inbound_queue`,
+// che è esattamente la condizione che riempie la coda.
+describe('coda delle notifiche: nessuna spesa persa (audit del 13 dic 2026)', () => {
+  const guasto = (db: D1Database) => db.prepare("CREATE TRIGGER guasto BEFORE INSERT ON captures BEGIN SELECT RAISE(ABORT, 'database giu'); END").run();
+  const fine = (db: D1Database) => db.prepare('DROP TRIGGER guasto').run();
+
+  it('il guasto che dura più di cinque tentativi non cancella le notifiche in coda', async () => {
+    const g = await conTelefono();
+    await guasto(g.db);
+    for (const [n, rrn] of [[65, '111111111111'], [65, '222222222222'], [65, '333333333333']] as const) {
+      expect(await g.send(`Hai pagato ${n},00 EUR presso Negozio ${rrn.slice(0, 3)}. RRN ${rrn}`)).toBe(202);
+    }
+    expect(await g.coda()).toBe(3);
+    // Prima la voce spariva al quinto giro: `giveUp` falliva anche lui e il suo errore era ignorato.
+    for (let i = 0; i < 6; i++) await drainInbound(env(g.db), ctx as never);
+    expect(await g.coda()).toBe(3);
+    await fine(g.db);
+    for (let i = 0; i < 2; i++) await drainInbound(env(g.db), ctx as never);
+    expect([await g.coda(), await g.soldi()]).toEqual([0, -195_000]);
+  });
+
+  it('una notifica che fa sempre fallire il server esce dalla coda come «non registrata»', async () => {
+    const g = await conTelefono();
+    expect(await g.send('Hai pagato 10,00 EUR presso Negozio Buono. RRN 444444444444')).toBe(200);
+    // Il database funziona: dopo i tentativi la notifica resta visibile fra le ricevute e la coda va avanti.
+    await g.db.prepare("INSERT INTO inbound_queue (token_hash, content_type, body, received_at, tries) SELECT token_hash, 'application/json', '{\"text\":\"\"}', '2026-12-13T10:00:00.000Z', 4 FROM devices LIMIT 1").run();
+    for (let i = 0; i < 3; i++) await drainInbound(env(g.db), ctx as never);
+    expect(await g.coda()).toBe(0);
+  });
+
+  it('un giro lento non cancella la notifica che ha ereditato il suo numero', async () => {
+    const g = await conTelefono();
+    const row = await g.db.prepare('SELECT token_hash h FROM devices LIMIT 1').first<{ h: string }>();
+    const put = (body: string, when: string) => g.db.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) VALUES (?, ?, ?, ?)')
+      .bind(row!.h, 'application/json', body, when).run();
+    await put(JSON.stringify({ text: 'Hai pagato 10,00 EUR presso Negozio A. RRN 777777777777' }), '2026-12-13T10:00:00.000Z');
+    const a = await g.db.prepare('SELECT id FROM inbound_queue').first<{ id: number }>();
+    // Mentre il giro registra A, un secondo giro la toglie dalla coda e arriva B, che riprende lo stesso numero
+    // perché `id` è il rowid. Il trigger fa accadere le due cose proprio in mezzo all'elaborazione.
+    await g.db.prepare(`CREATE TRIGGER sorpasso AFTER INSERT ON captures BEGIN
+        DELETE FROM inbound_queue WHERE id = ${a!.id};
+        INSERT INTO inbound_queue (token_hash, content_type, body, received_at)
+          VALUES ('${row!.h}', 'application/json', '{"text":"Hai pagato 30,00 EUR presso Negozio B. RRN 888888888888"}', '2026-12-13T10:05:00.000Z');
+      END`).run();
+    await drainInbound(env(g.db), ctx as never);
+    await g.db.prepare('DROP TRIGGER sorpasso').run();
+    const b = await g.db.prepare('SELECT id, received_at FROM inbound_queue').first<{ id: number; received_at: string }>();
+    // Prima il giro lento cancellava per solo id e si portava via B, mai registrata.
+    expect([b?.id, b?.received_at]).toEqual([a!.id, '2026-12-13T10:05:00.000Z']);
+    await drainInbound(env(g.db), ctx as never);
+    expect([await g.coda(), await g.soldi()]).toEqual([0, -40_000]);
+  });
+});
+
+describe('backup «Aggiungi»: una spesa divisa a cavallo dei blocchi (audit del 13 dic 2026)', () => {
+  const spesa = (id: string, amount: number, extra: Record<string, unknown> = {}) => ({
+    id, type: 'expense', amount, currency: 'EUR', amount_eur: amount, fx_rate: 1, occurred_at: '2026-12-02T10:00:00.000Z',
+    status: 'confirmed', merchant: id, source: 'manual', ...extra,
+  });
+
+  // Il client manda il backup a blocchi di 200 righe e il server salta le quote di una divisione che l'account ha
+  // già. Finché bastava che la testa fosse nel database, la testa inserita dal blocco prima faceva saltare la sua
+  // stessa quota: i 20 € sparivano e nemmeno ripetere «Aggiungi» li recuperava.
+  it.each([
+    ['le due righe a cavallo del confine', (t: Record<string, unknown>[], a: Record<string, unknown>, b: Record<string, unknown>) => t.splice(199, 0, a, b)],
+    ['la quota in fondo, lontana dalla testa', (t: Record<string, unknown>[], a: Record<string, unknown>, b: Record<string, unknown>) => { t.unshift(a); t.push(b); }],
+  ])('%s: la divisione entra tutta nell’account vuoto', async (_nome, metti) => {
+    const { chunksFor } = await import('../../shared/restore');
+    const g = await guest();
+    const righe: Record<string, unknown>[] = [];
+    for (let i = 0; i < 210; i++) righe.push(spesa(`tx_p${i}`, -1000, { account_id: g.account, category_id: g.expense[0] }));
+    metti(righe,
+      spesa('tx_testa', -60_000, { account_id: g.account, category_id: g.expense[0], split_group: 'tx_testa' }),
+      spesa('tx_quota', -20_000, { account_id: g.account, category_id: g.expense[0], split_group: 'tx_testa' }));
+
+    await g.post('/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+    const maps: Record<string, Record<string, string>> = {};
+    for (const part of chunksFor('transactions', righe)) {
+      const r = await g.post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: part, maps });
+      if (r.json?.map) maps.transactions = { ...(maps.transactions ?? {}), ...r.json.map };
+    }
+    const tot = await g.db.prepare('SELECT COUNT(*) n, COALESCE(SUM(amount),0) s FROM transactions WHERE deleted_at IS NULL').first<{ n: number; s: number }>();
+    expect([tot!.n, tot!.s]).toEqual([212, -290_000]);
+  });
+
+  // Quando la divisione nell'account vale meno di quella del file (una quota persa da un'importazione finita male),
+  // «Aggiungi» la rimette: prima bastava che la testa ci fosse e la quota non tornava più.
+  it('un «Aggiungi» ripetuto recupera la quota che manca', async () => {
+    const { chunksFor } = await import('../../shared/restore');
+    const g = await guest();
+    const righe = [
+      spesa('tx_testa', -60_000, { account_id: g.account, category_id: g.expense[0], split_group: 'tx_testa' }),
+      spesa('tx_quota', -20_000, { account_id: g.account, category_id: g.expense[0], split_group: 'tx_testa' }),
+    ];
+    await g.post('/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+    // Primo giro: arriva solo la testa (l'importazione di prima si era fermata lì).
+    await g.post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: [righe[0]], maps: {} });
+    for (const part of chunksFor('transactions', righe)) await g.post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: part, maps: {} });
+    const tot = await g.db.prepare('SELECT COUNT(*) n, COALESCE(SUM(amount),0) s FROM transactions WHERE deleted_at IS NULL').first<{ n: number; s: number }>();
+    expect([tot!.n, tot!.s]).toEqual([2, -80_000]);
+  });
+
+  // Il rovescio della stessa regola (caso 333/G1): la spesa che l'account ha già intera non si gonfia con le quote
+  // del file, e un secondo «Aggiungi» non aggiunge niente.
+  it('la spesa che l’account ha già intera resta di 80 €', async () => {
+    const { chunksFor } = await import('../../shared/restore');
+    const g = await guest();
+    const prima = await g.post('/transactions', { amount: 80, currency: 'EUR', merchant: 'Cena', occurred_at: '2026-12-02 10:00:00' });
+    const id = prima.json.id as string;
+    const righe = [
+      spesa(id, -60_000, { account_id: g.account, category_id: g.expense[0], split_group: id, merchant: 'Cena' }),
+      spesa('tx_quota', -20_000, { account_id: g.account, category_id: g.expense[0], split_group: id, merchant: 'Cena' }),
+    ];
+    await g.post('/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+    for (let giro = 0; giro < 2; giro++) {
+      for (const part of chunksFor('transactions', righe)) await g.post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: part, maps: {} });
+    }
+    const tot = await g.db.prepare('SELECT COUNT(*) n, COALESCE(SUM(amount),0) s FROM transactions WHERE deleted_at IS NULL').first<{ n: number; s: number }>();
+    expect([tot!.n, tot!.s]).toEqual([1, -80_000]);
+  });
+});
+
+describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
+  const aggiungi = async (g: { call: (m: string, p: string, j?: unknown) => Promise<{ json: any }> }, file: Record<string, unknown[]>) => {
+    await g.call('POST', '/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+    const maps: Record<string, Record<string, string>> = {};
+    for (const t of ['accounts', 'transactions']) {
+      const r = await g.call('POST', '/backup/import/chunk', { mode: 'merge', table: t, rows: file[t], maps });
+      if (r.json?.map) maps[t] = r.json.map;
+    }
+  };
+
+  // L'apertura che il conto di B ha preso dal conto di A tornava indietro a ogni giro: il file di B la riportava in A,
+  // dove quei soldi c'erano già, e il saldo cresceva di 100 € per volta.
+  it.each([
+    ['B parte da zero', 0, 83_000],
+    ['B ha una sua apertura di 200', 200, 283_000],
+  ])('%s: il backup che torna al profilo di partenza non raddoppia l’apertura', async (_nome, apertura, atteso) => {
+    const db = memoryD1();
+    const A = await guest(db);
+    const B = await guest(db);
+    const accA = (await A.post('/accounts', { name: 'Banca Alfa', currency: 'EUR', initial_balance: 100 })).json;
+    await A.post('/transactions', { amount: 10, currency: 'EUR', merchant: 'Spesa A', account_id: accA.id, occurred_at: '2026-12-01 10:00:00' });
+    const accB = (await B.post('/accounts', { name: 'Banca Alfa', currency: 'EUR', initial_balance: apertura })).json;
+
+    await aggiungi(B, { accounts: await tableRows(db, 'accounts', A.user), transactions: await tableRows(db, 'transactions', A.user) });
+    await B.post('/transactions', { amount: 7, currency: 'EUR', merchant: 'Spesa B', account_id: accB.id, occurred_at: '2026-12-02 10:00:00' });
+    expect(await B.saldo('Banca Alfa')).toBe(atteso);
+    await aggiungi(A, { accounts: await tableRows(db, 'accounts', B.user), transactions: await tableRows(db, 'transactions', B.user) });
+    expect(await A.saldo('Banca Alfa')).toBe(atteso);
+  });
+
+  // Unendo i profili, due conti che sono lo stesso conto reale (stesso codice Wallet) hanno una sola apertura.
+  it('lo stesso conto Wallet importato nei due profili resta un conto da 420 €', async () => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', { email: 'a@test.it', password: 'password123' });
+    const metti = async (g: Awaited<ReturnType<typeof guest>>) => {
+      const acc = (await g.post('/accounts', { name: 'Banca Cedro', currency: 'EUR', initial_balance: 500 })).json;
+      await db.prepare("UPDATE accounts SET external_id = 'wallet:cedro' WHERE id = ?").bind(acc.id).run();
+      const tx = (await g.post('/transactions', { amount: 80, currency: 'EUR', merchant: 'Spesa Wallet', account_id: acc.id, occurred_at: '2026-12-01 10:00:00' })).json;
+      await db.prepare("UPDATE transactions SET external_id = 'wallet:tx1' WHERE id = ?").bind(tx.id).run();
+    };
+    await metti(A);
+    const B = await guest(db);
+    await metti(B);
+    expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
+    expect(await B.saldo('Banca Cedro')).toBe(420_000);
+  });
+});
+
+describe('unione dei profili: niente copie dei movimenti tornati a casa (audit del 13 dic 2026)', () => {
+  // L'ospite nato da un backup dell'account ha gli stessi movimenti con l'id più il suo suffisso. Senza id esterno
+  // (una rettifica del saldo, le gambe di un prelievo) o con un id esterno tradotto (la rata registrata da Ledgy,
+  // `rec:<ricorrente>:<data>`) l'unione non li riconosceva e li aggiungeva una seconda volta.
+  it.each([
+    ['una rettifica del saldo', 'adjustment', false],
+    ['una rata registrata da Ledgy', 'recurring', true],
+  ])('%s non si somma due volte', async (_nome, source, conRata) => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', { email: 'a@test.it', password: 'password123' });
+    const conto = (await A.get('/bootstrap')).json.accounts[0];
+    // La rata registrata dal cron porta l'id della ricorrente nel suo id esterno: il backup lo traduce, quindi nel
+    // profilo dell'ospite quell'id esterno non è più quello dell'account.
+    const rec = conRata ? (await A.post('/recurring', { new: true, merchant: 'Palestra', period: 'month', every: 1, amount_eur: 45, auto_add: true, next_date: '2027-01-01' })).json.id as string : null;
+    const external = rec ? `rec:${rec}:2026-12-01` : null;
+    await db.prepare(`INSERT INTO transactions (id, user_id, type, amount, currency, amount_eur, fx_rate, occurred_at, occurred_utc, account_id, source, status, merchant, external_id, created_at, updated_at)
+      VALUES ('tx_uno', ?, 'transfer', 500000, 'EUR', 500000, 1, '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z', ?, ?, 'confirmed', 'Rettifica', ?, '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z')`)
+      .bind(A.user, conto.id, source, external).run();
+    expect(await A.saldo(conto.name)).toBe(500_000);
+
+    const B = await guest(db);
+    await B.post('/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+    const maps: Record<string, Record<string, string>> = {};
+    for (const t of ['accounts', 'recurring', 'transactions']) {
+      const r = await B.post('/backup/import/chunk', { mode: 'merge', table: t, rows: await tableRows(db, t, A.user), maps });
+      if (r.json?.map) maps[t] = r.json.map;
+    }
+    const suo = (await B.get('/bootstrap')).json.accounts.find((x: any) => x.name === conto.name);
+    await B.post('/transactions', { amount: 7, currency: 'EUR', merchant: 'Spesa B', account_id: suo.id, occurred_at: '2026-12-02 10:00:00' });
+    expect(await B.saldo(conto.name)).toBe(493_000);
+    expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
+    expect(await B.saldo(conto.name)).toBe(493_000);
+  });
+
+  it('il prelievo resta un giroconto con due sole gambe', async () => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', { email: 'a@test.it', password: 'password123' });
+    const banca = (await A.post('/accounts', { name: 'Banca Alfa', currency: 'EUR', initial_balance: 300 })).json;
+    const contanti = (await A.get('/bootstrap')).json.accounts[0];
+    const gamba = (id: string, acc: string, amount: number) => db.prepare(`INSERT INTO transactions (id, user_id, type, amount, currency, amount_eur, fx_rate, occurred_at, occurred_utc, account_id, source, status, merchant, transfer_group, created_at, updated_at)
+      VALUES (?, ?, 'transfer', ?, 'EUR', ?, 1, '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z', ?, 'capture', 'confirmed', 'ATM CENTRO', 'grp_atm', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z')`)
+      .bind(id, A.user, amount, amount, acc).run();
+    await gamba('tx_out', banca.id, -80_000);
+    await gamba('tx_in', contanti.id, 80_000);
+
+    const B = await guest(db);
+    await B.post('/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+    const maps: Record<string, Record<string, string>> = {};
+    for (const t of ['accounts', 'transactions']) {
+      const r = await B.post('/backup/import/chunk', { mode: 'merge', table: t, rows: await tableRows(db, t, A.user), maps });
+      if (r.json?.map) maps[t] = r.json.map;
+    }
+    expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
+    const gambe = await db.prepare("SELECT COUNT(*) n FROM transactions WHERE transfer_group = 'grp_atm' AND deleted_at IS NULL").first<{ n: number }>();
+    expect([gambe!.n, await B.saldo('Banca Alfa'), await B.saldo(contanti.name)]).toEqual([2, 220_000, 80_000]);
+    // Con quattro gambe la correzione del prelievo a 90 € ne toccava solo due: banca −170 e contanti +180.
+    expect((await B.put('/transactions/tx_out', { amount: -90 })).status).toBe(200);
+    expect([await B.saldo('Banca Alfa'), await B.saldo(contanti.name)]).toEqual([210_000, 90_000]);
+  });
+});
+
+describe('reinvio di una ricevuta registrata come variante (audit del 13 dic 2026)', () => {
+  const PEND = 'Your card payment of 80.00 EUR at Tech Store is pending. RRN 805300192745';
+  const DONE = 'Card payment of 80.00 EUR at Tech Store completed. RRN 805300192745';
+  const giorni = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+
+  /**
+   * La ricevuta arrivata dopo un avviso «in attesa» con lo stesso riferimento si registra sotto la chiave della sua
+   * variante. Al reinvio quella chiave non si ritrovava più in due casi, e il pagamento si contava due volte.
+   */
+  it.each([
+    ['la prenotazione è sparita con la pulizia dei 90 giorni', async (g: Guest) => {
+      const vecchia = await g.db.prepare("SELECT id, hash FROM captures WHERE status NOT IN ('created', 'review') ORDER BY received_at LIMIT 1").first<{ id: string; hash: string }>();
+      await g.db.prepare('UPDATE captures SET received_at = ? WHERE id = ?').bind(giorni(91), vecchia!.id).run();
+      await g.db.prepare('UPDATE capture_claims SET created_at = ? WHERE hash = ?').bind(giorni(91), vecchia!.hash).run();
+      await g.db.prepare('UPDATE captures SET received_at = ? WHERE id <> ?').bind(giorni(89), vecchia!.id).run();
+      await g.db.prepare('UPDATE capture_claims SET created_at = ? WHERE hash <> ?').bind(giorni(89), vecchia!.hash).run();
+      await (worker as unknown as { scheduled: (c: unknown, e: unknown, x: unknown) => Promise<void> }).scheduled({}, env(g.db), ctx);
+    }],
+    ['la ricevuta era stata salvata con la chiave di prima del 12 dic', async (g: Guest) => {
+      const vecchio = createHash('sha256').update('rrn|805300192745|EUR|-80000').digest('hex');
+      const ora = await g.db.prepare("SELECT hash FROM captures WHERE status IN ('created', 'review')").first<{ hash: string }>();
+      await g.db.prepare('UPDATE captures SET hash = ? WHERE hash = ?').bind(vecchio, ora!.hash).run();
+      await g.db.prepare('UPDATE capture_claims SET hash = ? WHERE hash = ?').bind(vecchio, ora!.hash).run();
+    }],
+  ])('%s: il reinvio resta un pagamento solo', async (_nome, prepara) => {
+    const g = await guest();
+    const path = new URL((await g.post('/capture/devices', { name: 'T', platform: 'android' })).json.url).pathname.replace(/^\/api/, '');
+    await g.post(path, { title: 'Banca', text: PEND, posted_at: '2026-12-04 10:00:00' });
+    await g.post(path, { title: 'Banca', text: DONE, posted_at: '2026-12-08 10:00:00' });
+    await prepara(g);
+    expect((await g.post(path, { title: 'Banca', text: DONE, posted_at: '2026-12-13 10:00:00' })).json.status).toBe('duplicate');
+    expect((await g.get('/transactions?limit=10')).json.items.reduce((s: number, t: any) => s + t.amount, 0)).toBe(-80_000);
+  });
+});
+
+/**
+ * Stessa ricevuta registrata in due profili poi riuniti (audit del 13 dic 2026, blocco 6): il nome del negozio può
+ * essere stato cambiato a mano in uno dei due, e sotto la stessa impronta primaria possono esserci più ricevute,
+ * perché nel suo profilo ognuna aveva prenotato per prima.
+ */
+describe('ricevute con lo stesso riferimento della banca fra due profili (audit del 13 dic 2026)', () => {
+  const device = async (g: Guest) => new URL((await g.post('/capture/devices', { name: 'T', platform: 'android' })).json.url).pathname.replace(/^\/api/, '');
+  const saldo = async (g: Guest) => (await g.get('/bootstrap')).json.accounts.reduce((s: number, a: any) => s + a.balance, 0);
+  const CARTOLERIA = 'Hai pagato 80,00 EUR presso Cartoleria Riva 0004. RRN 900100200300';
+  const LIBRERIA = 'Hai pagato 31,00 EUR presso Libreria Monti. RRN 900100200300';
+  const BAR = 'Hai pagato 19,00 EUR presso Bar Sole. RRN 900100200300';
+
+  it('il negozio rinominato a mano non fa due pagamenti della stessa ricevuta', async () => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', { email: 'a@test.it', password: 'password123' });
+    await A.post(await device(A), { title: 'Banca', text: CARTOLERIA, posted_at: '2026-12-04 10:00:00' });
+
+    const B = await guest(db);
+    await B.post(await device(B), { title: 'Banca', text: CARTOLERIA, posted_at: '2026-12-04 10:00:00' });
+    const tx = (await B.get('/transactions?limit=5')).json.items[0];
+    expect((await B.put(`/transactions/${tx.id}`, { merchant: 'Cartoleria Riva' })).status).toBe(200);
+    expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
+    expect(await saldo(B)).toBe(-80_000);
+  });
+
+  it.each([
+    ['prima il pagamento grande', [LIBRERIA, BAR, BAR]],
+    ['prima il pagamento piccolo', [BAR, LIBRERIA, LIBRERIA]],
+  ])('%s: il reinvio dopo l’unione non è un terzo pagamento', async (_nome, testi) => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', { email: 'a@test.it', password: 'password123' });
+    await A.post(await device(A), { title: 'Alfa', text: testi[0], posted_at: '2026-12-04 10:00:00' });
+    const B = await guest(db);
+    const suo = await device(B);
+    await B.post(suo, { title: 'Beta', text: testi[1], posted_at: '2026-12-04 11:00:00' });
+    expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
+    expect(await saldo(B)).toBe(-50_000);
+    // Lo stesso avviso che arriva di nuovo, con l'ora della consegna aggiornata.
+    expect((await B.post(suo, { title: 'Beta', text: testi[2], posted_at: '2026-12-06 09:00:00' })).json.status).toBe('duplicate');
+    expect(await saldo(B)).toBe(-50_000);
+  });
+});
+
+/**
+ * «Riprova» su una notifica rimasta non riconosciuta, e lettore spento dopo (audit del 13 dic 2026, blocco 7): la
+ * notifica che si riprova non prenota niente, e il testo di una ricevuta già registrata può non essere più leggibile.
+ */
+describe('riprova di una notifica non riconosciuta (audit del 13 dic 2026)', () => {
+  const POS = 'POS: 80 / Cartoleria Riva. RRN 123456789422';
+  const LETTORE = { name: 'POS', app: 'Banca', pattern: 'POS: (?<amount>\\d+) / (?<merchant>[^.]+)', direction: 'expense' as const, default_currency: 'EUR' };
+  const saldo = async (g: Guest) => (await g.get('/bootstrap')).json.accounts.reduce((s: number, a: any) => s + a.balance, 0);
+
+  it('il lettore aggiunto dopo non rifà il pagamento che la banca aveva già mandato', async () => {
+    const g = await guest();
+    const path = new URL((await g.post('/capture/devices', { name: 'T', platform: 'android' })).json.url).pathname.replace(/^\/api/, '');
+    const pos = await g.post(path, { title: 'Banca', text: POS, posted_at: '2026-12-04 12:00:00' });
+    expect(pos.json.status).toBe('unrecognized');
+    await g.post(path, { title: 'Banca', text: 'Hai pagato 80,00 EUR presso Cartoleria Riva. RRN 123456789422', posted_at: '2026-12-04 12:04:00' });
+    expect(await saldo(g)).toBe(-80_000);
+    // La riprova arriva oltre i 30 minuti del controllo delle notifiche uguali.
+    await g.db.prepare("UPDATE captures SET received_at = '2026-12-04T12:00:00.000Z'").run();
+    await g.post('/capture/parsers', LETTORE);
+    expect((await g.post(`/capture/captures/${pos.json.capture_id}/retry`, {})).json.status).toBe('duplicate');
+    expect(await saldo(g)).toBe(-80_000);
+  });
+
+  it('con il lettore spento una spesa di un’altra banca con lo stesso riferimento resta un pagamento', async () => {
+    const g = await guest();
+    const path = new URL((await g.post('/capture/devices', { name: 'T', platform: 'android' })).json.url).pathname.replace(/^\/api/, '');
+    const lettore = (await g.post('/capture/parsers', LETTORE)).json;
+    await g.post(path, { title: 'Banca', text: POS, posted_at: '2026-12-04 12:00:00' });
+    expect(await saldo(g)).toBe(-80_000);
+    expect((await g.put(`/capture/parsers/${lettore.id}`, { enabled: false })).status).toBe(200);
+    await g.post(path, { title: 'Altra banca', text: 'Pagamento di 12,00 EUR presso Farmacia Centro. RRN 123456789422', posted_at: '2026-12-08 09:00:00' });
+    expect(await saldo(g)).toBe(-92_000);
+  });
+});
+
+// Verifica B dell'audit del 13 dic 2026: notifiche bancarie Android con l'importo solo nel titolo e il corpo vuoto.
+// Il server le rifiutava con «Testo della notifica mancante» e la spesa spariva in silenzio.
+describe('notifica col solo titolo (verifica B del 13 dic 2026)', () => {
+  it.each([
+    ['titolo pieno, corpo vuoto', { title: 'Pagamento di 12,50 EUR presso BAR SPORT', text: '' }, 200, -12_500],
+    ['titolo pieno, corpo assente', { title: 'Pagamento di 12,50 EUR presso BAR SPORT' }, 200, -12_500],
+    ['niente titolo e niente testo', { title: '', text: '' }, 400, 0],
+  ])('%s', async (_nome, body, atteso, soldi) => {
+    const g = await conTelefono();
+    const r = await g.sendRaw(body);
+    expect(r.status).toBe(atteso);
+    expect(await g.soldi()).toBe(soldi);
   });
 });
