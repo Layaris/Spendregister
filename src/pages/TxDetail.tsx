@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { TripRowForTx } from './Trips';
 import { RecurringRowForTx } from './Recurring';
 import { api, isUnreachable, type TxDetail as Detail } from '../api';
@@ -8,12 +8,13 @@ import { confirmTx, deleteTx, editTx } from '../optimistic';
 import { back } from '../router';
 import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
-import { CategoryIcon, CategorySelect, CategorySheet, ErrorBox, Loading, RowIcon, TopBar, type CardInfo, AccountOptions } from '../ui';
+import { CategoryIcon, CategorySheet, ErrorBox, Loading, RowIcon, TopBar, type CardInfo, AccountOptions } from '../ui';
 import { parseTypedAmount } from '../../shared/money';
+import { percentageShares } from '../shares';
 import { detailForm } from '../txForm';
 import { movedOccurredAt } from '../../shared/time';
 import { COUNTRY_CHOICES, countryInfo, type PlaceHow } from '../../shared/countries';
-import { eur, fitSize, formatMoney, formatPercent, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL } from '../util';
+import { countOf, displayCurrency, eur, fitSize, formatMoney, formatPercent, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL } from '../util';
 
 export function TxDetail({ id }: { id: string }) {
   const store = useStore();
@@ -162,7 +163,7 @@ export function TxDetail({ id }: { id: string }) {
   const cat = store.cat(t.category_id);
 
   return (
-    <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
+    <div className={`stack tx-detail ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
       <TopBar backTo="/movimenti" />
 
       <section className="card" style={{ alignItems: 'center', textAlign: 'center', gap: 6, padding: '18px 16px' }}>
@@ -212,7 +213,7 @@ export function TxDetail({ id }: { id: string }) {
       )}
 
       {t.card && t.amount < 0 && <FxCard t={t} onSaved={reload} />}
-      {t.type !== 'transfer' && <SplitCard t={t} onSaved={reload} />}
+      {t.type !== 'transfer' && <SplitCard key={t.id} t={t} onSaved={reload} />}
 
       <span className="section-title">Essenziale</span>
       <div className="list">
@@ -481,8 +482,28 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<Array<{ amount: string; category_id: string | null }>>([]);
   const [err, setErr] = useState<string | null>(null);
+  const [pick, setPick] = useState<number | null>(null);
+  const [manual, setManual] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const scroll = useRef<number | null>(null);
   const parts = t.split ?? [];
+  // Il dettaglio resta montato per conservare i campi in corso di modifica.
+  useLayoutEffect(() => {
+    if (open) {
+      heading.current?.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    } else if (scroll.current !== null) {
+      trigger.current?.focus({ preventScroll: true });
+      window.scrollTo(0, scroll.current);
+      scroll.current = null;
+    }
+  }, [open]);
   const start = () => {
+    scroll.current = window.scrollY;
+    setManual(false);
+    setPick(null);
     setRows([{ amount: fmt(t.amount), category_id: t.category_id }, { amount: '', category_id: null }]);
     setErr(null);
     setOpen(true);
@@ -495,25 +516,29 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   // Scrivendo una parte nuova, la prima si riduce da sola finché la somma torna.
   const setAmount = (i: number, v: string) => {
     const next = rows.map((r, j) => (j === i ? { ...r, amount: v } : r));
-    if (i > 0) {
-      const others = next.slice(1).reduce((a, r) => a + (parseTypedAmount(r.amount, t.currency) ?? 0), 0);
-      const first = Math.round((total - others) * 1000) / 1000;
-      if (first > 0) next[0] = { ...next[0], amount: new Intl.NumberFormat('it-IT', { maximumFractionDigits: 3 }).format(first) };
-    }
-    setRows(next);
+    if (i === 0) setManual(true);
+    if (i > 0 && !manual) recalculate(next);
+    else setRows(next);
+  };
+  const recalculate = (next: typeof rows) => {
+    const others = next.slice(1).reduce((a, r) => a + (parseTypedAmount(r.amount, t.currency) ?? 0), 0);
+    const first = Math.round((total - others) * 1000);
+    setRows(first > 0 ? [{ ...next[0], amount: fmt(first) }, ...next.slice(1)] : next);
   };
   const save = async () => {
     setErr(null);
     const filled = rows.map((r, i) => ({ amount: values[i], category_id: r.category_id })).filter((r) => r.amount > 0);
     if (filled.length < 2) { setErr('Servono almeno due parti con un importo'); return; }
     if (Math.abs(rest) > 0.0005) { setErr(`Le parti devono fare ${formatMoney(Math.abs(t.amount), t.currency)}`); return; }
+    setSaving(true);
     try {
       await api(`/transactions/${t.id}/split`, { method: 'POST', json: { parts: filled } });
-      store.toast(`Spesa divisa in ${filled.length} parti`);
+      store.toast(`${kind === 'expense' ? 'Spesa' : 'Entrata'} divisa in ${filled.length} parti`);
       setOpen(false);
       onSaved();
       await store.refresh();
     } catch (e) { setErr((e as Error).message); }
+    finally { setSaving(false); }
   };
   const unsplit = async () => {
     try {
@@ -550,7 +575,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   if (!open) {
     return (
       <div className="list">
-        <button className="lrow" onClick={start}>
+        <button ref={trigger} className="lrow" onClick={start}>
           <RowIcon name="inout" />
           <span className="grow stack" style={{ gap: 0, textAlign: 'left', minWidth: 0 }}>
             <span style={{ fontWeight: 600 }}>Dividi in più categorie</span>
@@ -561,29 +586,79 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
       </div>
     );
   }
+  const filledCount = values.filter((value) => value > 0).length;
+  const invalid = rows.some((r, i) => !!r.amount.trim() && values[i] <= 0);
+  const balanced = !invalid && rest === 0 && filledCount >= 2;
+  const shares = percentageShares(values.map((v) => Math.round(v * 1000)), Math.abs(t.amount));
+  const account = store.accounts.find((a) => a.id === t.account_id)?.name ?? store.archived_accounts?.find((a) => a.id === t.account_id)?.name;
+  const title = kind === 'expense' ? 'Dividi la spesa' : 'Dividi l’entrata';
+  const status = invalid ? 'Controlla gli importi' : rest !== 0
+    ? `${rest > 0 ? 'Mancano' : 'In eccesso'} ${formatMoney(Math.round(Math.abs(rest) * 1000), t.currency)}`
+    : filledCount < 2 ? 'Inserisci la seconda parte' : 'Somma corretta';
+  const cancel = () => setOpen(false);
   return (
-    <section className="card" style={{ gap: 10 }}>
-      <b>Dividi {formatMoney(Math.abs(t.amount), t.currency)}</b>
-      {rows.map((r, i) => (
-        <div key={i} className="stack" style={{ gap: 6 }}>
-          <div className="row" style={{ gap: 8 }}>
-            <input className="input num" style={{ width: 130 }} inputMode="decimal" aria-label={`Importo della parte ${i + 1}`} placeholder="0" value={r.amount} onChange={(e) => setAmount(i, e.target.value)} />
-            <div className="grow"><CategorySelect value={r.category_id} onChange={(v) => setRow(i, { category_id: v })} kind={kind} id={`split-cat-${i}`} /></div>
-            {i > 1 && <button className="btn ghost" aria-label={`Togli la parte ${i + 1}`} onClick={() => setRows(rows.filter((_, j) => j !== i))}><Icon name="close" size={16} /></button>}
+    <div className="workbench stack finance-page ux-divisione">
+      <div className="finance-heading">
+        <button className="iconbtn" aria-label="Indietro" onClick={cancel} disabled={saving}><Icon name="back" /></button>
+        <h1 ref={heading} tabIndex={-1}>{title}</h1>
+      </div>
+      <div className="ux-grid ux-divide">
+        <section className="card finance-card ux-receipt">
+          <div className="ux-shop">
+            <span className="ux-cat"><Icon name="store" /></span>
+            <div><h2>{t.merchant || (kind === 'expense' ? 'Spesa' : 'Entrata')}</h2>
+              <small>{[formatWhen(t.occurred_at, false), account, t.card !== account && t.card].filter(Boolean).join(' · ')}</small>
+            </div>
           </div>
-        </div>
-      ))}
-      <div className="row between">
-        <button className="btn ghost" disabled={rows.length >= 10} onClick={() => setRows([...rows, { amount: '', category_id: null }])}>+ Aggiungi una parte</button>
-        <span className="muted" style={{ fontSize: 13, color: Math.abs(rest) > 0.0005 ? 'var(--neg)' : undefined }}>
-          {Math.abs(rest) > 0.0005 ? `${rest > 0 ? 'Mancano' : 'Troppo di'} ${formatMoney(Math.round(Math.abs(rest) * 1000), t.currency)}` : 'Somma giusta'}
-        </span>
+          <div className="ux-origin">
+            <div><span>Importo originale</span>
+              {t.currency !== displayCurrency() && <small className="money">{missingExchangeRate(t) ? 'Cambio non disponibile' : eur(Math.abs(t.amount_eur))}</small>}
+            </div>
+            <strong className="money">{formatMoney(Math.abs(t.amount), t.currency)}</strong>
+          </div>
+          {!store.discreet && used > 0 && <div className="ux-splitbar" aria-hidden="true">
+            {rows.map((r, i) => values[i] > 0 && <span key={i} style={{ flex: values[i], background: store.cat(r.category_id)?.color ?? 'var(--muted)' }} />)}
+            {rest > 0 && <span style={{ flex: rest, background: 'var(--sunken)' }} />}
+          </div>}
+          <div className="ux-proof" role="status">
+            <span className={`ux-tile ${balanced ? 'ux-matched' : ''}`}>{balanced && <Icon name="check" size={15} />}{status}</span>
+            <span>{countOf(filledCount, 'parte', 'parti')}</span>
+          </div>
+        </section>
+        <section className="card finance-card ux-form">
+          <div className="ux-subhead"><h2>{kind === 'expense' ? 'Parti della spesa' : 'Parti dell’entrata'}</h2>
+            <small>Importi in {t.currency === 'IDR' ? 'rupie' : t.currency}</small>
+          </div>
+          <div>{rows.map((r, i) => (
+            <div key={i} className="ux-part">
+              <button className="ux-pick" id={`split-cat-${i}`} aria-haspopup="dialog" aria-label={`Categoria della parte ${i + 1}, ${store.catName(r.category_id)}`} onClick={() => setPick(i)}>
+                <CategoryIcon id={r.category_id} size={36} />
+                <span><b>{r.category_id ? store.catName(r.category_id) : 'Scegli categoria'}</b>
+                  {!store.discreet && values[i] > 0 && shares.length > 0 && <small>{formatPercent(shares[i])}%</small>}
+                </span>
+                <Icon name="down" size={16} />
+              </button>
+              <label className="ux-field">
+                <input type={store.discreet ? 'password' : 'text'} autoComplete="off" inputMode="decimal" aria-label={`Importo della parte ${i + 1}`}
+                  placeholder="0" value={r.amount} onChange={(e) => setAmount(i, e.target.value)} />
+                <span>{t.currency === 'IDR' ? 'Rp' : t.currency}</span>
+              </label>
+              {i > 1 && <button className="ux-remove" aria-label={`Togli la parte ${i + 1}`} onClick={() => setRows(rows.filter((_, j) => j !== i))}><Icon name="close" size={16} /></button>}
+            </div>
+          ))}</div>
+          {manual ? <button className="ux-btn ux-dashed" onClick={() => { setManual(false); recalculate(rows); }}>Ricalcola la prima parte</button>
+            : <small>La prima parte si ricalcola se cambi le altre.</small>}
+          {rows.length < 10 && <button className="ux-btn ux-dashed" onClick={() => setRows([...rows, { amount: '', category_id: null }])}><Icon name="plus" size={17} />Aggiungi una parte</button>}
+          {!balanced && (rest !== 0 || invalid) && <small className="finance-warning">{status}</small>}
+          <ErrorBox error={err} />
+          <div className="ux-foot">
+            <button className="ux-btn ux-cancel" disabled={saving} onClick={cancel}>Annulla</button>
+            <button className="ux-btn ux-strong" disabled={!balanced || saving} onClick={save}>{saving ? 'Divido…' : filledCount > 1 ? `Dividi in ${filledCount} parti` : 'Dividi'}</button>
+          </div>
+        </section>
       </div>
-      <ErrorBox error={err} />
-      <div className="row" style={{ gap: 8 }}>
-        <button className="btn primary grow" onClick={save}>Dividi</button>
-        <button className="btn" onClick={() => setOpen(false)}>Annulla</button>
-      </div>
-    </section>
+      {pick !== null && <CategorySheet value={rows[pick].category_id} kind={kind}
+        onPick={(id) => { setRow(pick, { category_id: id }); setPick(null); }} onClose={() => setPick(null)} />}
+    </div>
   );
 }

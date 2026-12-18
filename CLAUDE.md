@@ -13,6 +13,12 @@ Funzioni scelte, decisioni e note tecniche: [docs/funzioni.md](docs/funzioni.md)
 - APK e IPA, quando ci saranno, si pubblicano su **DMReleases**, come le altre app del proprietario (chiedere i dettagli prima della prima build).
 - Repository pulito: niente build, file generati, screenshot o file temporanei nel repo.
 
+## Interfaccia del 18 dicembre 2026
+
+- Sei schermate condividono `src/detail-layout.css` su desktop e mobile. In Da rivedere si confrontano i due movimenti e si distingue cosa conservare. La conferma in blocco riguarda solo quelli pronti. Carte separa lo storico dal mese e dalla gestione della carta.
+- Viaggi mostra durata, media e ripartizione per categoria. Paesi confronta i totali e le medie giornaliere, ciascuno sulla propria scala. Le percentuali visive in `src/shares.ts` distribuiscono i resti tra le quote senza modificare gli importi.
+- In Dividi la prima quota assorbe il residuo finché non viene modificata a mano. Si può tornare al calcolo automatico. Wallet mostra l'ultimo giorno incluso, il limite escluso e i conti di destinazione. Nessun cambiamento a schema, API o dati salvati.
+
 ## Comandi
 
 - `npm test`: tutti i test. `npm run test:unit` solo la logica condivisa; `npm run test:integration` avvia il vero Worker (wrangler dev, D1 locale nuovo, tassi fissi) sulla porta 8799 e prova l'API.

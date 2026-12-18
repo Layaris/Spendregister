@@ -1,108 +1,159 @@
 import { useState } from 'react';
-import { api, type Tx } from '../api';
+import { api, localDetail, type Tx } from '../api';
 import { confirmTx, deleteTx, keepTx, mergeTx } from '../optimistic';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
-import { CategoryIcon, CategorySelect, ErrorBox, Loading, Money, TopBar } from '../ui';
-import { formatMoney, formatWhen, missingExchangeRate } from '../util';
-import { DUPLICATE, readyToConfirm } from '../../shared/review';
+import { CategoryIcon, CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
+import { countOf, displayCurrency, eur, formatMoney, formatWhen, missingExchangeRate } from '../util';
+import { ASK_CATEGORY, DUPLICATE, NO_CATEGORY, readyToConfirm } from '../../shared/review';
 
 export function Review() {
   const store = useStore();
   const list = useApi<{ items: Tx[] }>('/transactions?status=review&limit=200', [store.review_count]);
   const [error, setError] = useState<string | null>(null);
+  const [showReady, setShowReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const items = list.data?.items ?? [];
+  const ready: Tx[] = [], decisions: Tx[] = [];
+  for (const t of items) (readyToConfirm(t) ? ready : decisions).push(t);
+  const active = !decisions.length || (showReady && ready.length > 0);
+  const total = Math.max(store.review_count, items.length);
+  const commonReason = ready.every((t) => t.review_reason === ready[0]?.review_reason) ? ready[0]?.review_reason : null;
 
-  const act = async (fn: () => Promise<unknown>, msg: string) => {
-    setError(null);
-    try {
-      // La scheda sparisce subito (src/optimistic.ts); elenco e contatore si rileggono da soli quando cambia la copia.
-      await fn();
-      store.toast(msg);
-      list.reload();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-
-  // Si confermano esattamente quelli mostrati come pronti (caso 38: oltre i 200 in elenco il server ne confermava di più).
-  const readyIds = list.data?.items.filter(readyToConfirm).map((t) => t.id) ?? [];
-  const ready = readyIds.length;
+  // Caso 38. Si inviano solo gli id mostrati al momento della conferma.
   const confirmReady = async () => {
-    const r = await api<{ confirmed: number }>('/transactions/confirm-ready', { method: 'POST', json: { ids: readyIds } });
-    return r.confirmed;
+    setError(null);
+    setBusy(true);
+    try {
+      const { confirmed } = await api<{ confirmed: number }>('/transactions/confirm-ready', {
+        method: 'POST', json: { ids: ready.map((t) => t.id) },
+      });
+      store.toast(confirmed === 1 ? 'Confermato 1 movimento' : `Confermati ${confirmed} movimenti`);
+      await store.refresh();
+      list.reload();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
   };
 
+  const count = (label: string, n: number) => <span className="ux-count">{label} <b>{n}</b></span>;
   return (
-    <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 16 }}>
-      <TopBar heading title="Da rivedere" backTo="/" right={ready > 0 ? (
-        <button className="btn" onClick={async () => {
-          setError(null);
-          try {
-            const n = await confirmReady();
-            store.toast(n === 1 ? 'Confermato 1 movimento' : `Confermati ${n} movimenti`);
-            await store.refresh();
-            list.reload();
-          } catch (e) { setError((e as Error).message); }
-        }}>Conferma i {ready} pronti</button>
-      ) : undefined} />
-      <div className="stack" style={{ gap: 4 }}>
-        <p className="lead">{list.data ? (list.data.items.length ? `${Math.max(store.review_count, list.data.items.length)} movimenti aspettano una tua scelta${store.review_count > list.data.items.length ? ` (qui i primi ${list.data.items.length})` : ''}.` : 'Niente da rivedere.') : ''}</p>
-      </div>
+    <div className="ux finance-page stack">
+      <TopBar heading title="Da rivedere" backTo="/" right={items.length > 0 &&
+        <span className="ux-tally">{countOf(total, 'movimento', 'movimenti')}</span>} />
       <ErrorBox error={error ?? list.error} />
-      {!list.data ? <Loading /> : list.data.items.map((t) => (
-        <ReviewCard key={t.id} t={t}
-          onConfirm={(category) => act(() => api(`/transactions/${t.id}/confirm`, { method: 'POST', json: { category_id: category }, optimistic: confirmTx(t.id, category) }), `${t.merchant ?? 'Spesa'}: ${store.catName(category)}`)}
-          onMerge={() => act(() => api(`/transactions/${t.id}/merge`, { method: 'POST', optimistic: mergeTx(t.id) }), 'Doppione unito')}
-          onKeep={() => act(() => api(`/transactions/${t.id}/not-duplicate`, { method: 'POST', optimistic: keepTx(t.id) }), 'Tenute come due spese')}
-          onDelete={() => act(() => api(`/transactions/${t.id}`, { method: 'DELETE', optimistic: deleteTx(t.id) }), 'Movimento scartato')} />
-      ))}
+      {!list.data ? <Loading /> : !items.length ? <p className="lead">Niente da rivedere.</p> : <>
+        {total > items.length && <p className="lead">Qui vedi i primi {items.length} movimenti su {total}.</p>}
+        <div className="ux-tabs">
+          <button aria-pressed={!active} disabled={!decisions.length} onClick={() => setShowReady(false)}>{count('Da decidere', decisions.length)}</button>
+          <button aria-pressed={active} disabled={!ready.length} onClick={() => setShowReady(true)}>{count('Pronti', ready.length)}</button>
+        </div>
+        <div className="ux-grid ux-review">
+          {decisions.length > 0 && <div className="ux-col" data-active={!active}>
+            <h2>{count('Da decidere', decisions.length)}</h2>
+            {decisions.map((t) => <Decision key={t.id} t={t} onError={setError} reload={list.reload} />)}
+          </div>}
+          {ready.length > 0 && <div className="ux-col" data-active={active}>
+            <h2>{count('Pronti da confermare', ready.length)}</h2>
+            <section className="card finance-card ux-ready">
+              {commonReason &&
+                <div className="ux-readyhead"><Icon name="rules" size={18} />{commonReason}</div>}
+              <div>{ready.map((t) => <ReviewRow key={t.id} t={t} ready
+                reason={commonReason ? null : t.review_reason} />)}</div>
+              <button className="btn finance-action" disabled={busy} onClick={confirmReady}>
+                <Icon name="check" size={18} />{ready.length === 1 ? 'Conferma il movimento' : `Conferma i ${ready.length} pronti`}
+              </button>
+              <p className="ux-explain">Apri un movimento per correggerlo o scartarlo.</p>
+            </section>
+          </div>}
+        </div>
+      </>}
     </div>
   );
 }
 
-function ReviewCard({ t, onConfirm, onMerge, onKeep, onDelete }: { t: Tx; onConfirm: (c: string | null) => void; onMerge: () => void; onKeep: () => void; onDelete: () => void }) {
-  const { catName } = useStore();
-  const [category, setCategory] = useState<string | null>(t.category_id);
-  const [picking, setPicking] = useState(false);
-  return (
-    <section className={`card ${t.duplicate_of ? 'warn' : ''}`}>
-      <div className="row muted" style={{ fontSize: 12, fontWeight: 600, gap: 6 }}>
-        <Icon name={t.duplicate_of ? 'copy' : 'bolt'} size={14} />
-        {t.duplicate_of ? DUPLICATE : `${t.source === 'capture' ? `Notifica${t.card ? ` ${t.card}` : ''}` : 'Inserito'} · ${formatWhen(t.occurred_at)}`}
-      </div>
-      <a href={`#/m/${t.id}`} className="row" style={{ textDecoration: 'none', color: 'inherit' }}>
-        <CategoryIcon id={t.category_id} />
-        <div className="grow stack" style={{ gap: 2 }}>
-          <span style={{ fontWeight: 600, fontSize: 17 }}>{t.merchant ?? 'Spesa'}</span>
-          <span className="muted" style={{ fontSize: 13 }}>{t.review_reason}</span>
-        </div>
-        <div className="stack" style={{ gap: 2, alignItems: 'flex-end' }}>
-          {/* Senza cambio si vede l'importo originale, non «0,00 €» (caso 155). */}
-          {missingExchangeRate(t) ? <span className="num money">{formatMoney(t.amount, t.currency)}</span> : <Money milli={t.amount_eur} className="" />}
-          {t.currency !== 'EUR' && <span className="muted num money" style={{ fontSize: 12 }}>{formatMoney(Math.abs(t.amount), t.currency)}</span>}
-        </div>
-      </a>
-      {t.merchant_raw && t.merchant_raw !== t.merchant && <div className="raw">{t.merchant_raw}</div>}
+const source = (t: Tx) => ({ manual: 'Manuale', capture: 'Notifica', wallet: 'Wallet', recurring: 'Ricorrente' }[t.source] ?? 'Movimento');
 
-      {t.duplicate_of ? (
-        <div className="row" style={{ gap: 8 }}>
-          <button className="btn dark grow" onClick={onMerge}>Unisci in uno</button>
-          <button className="btn" onClick={onKeep}>Sono due spese</button>
+function ReviewRow({ t, ready, pair, reason }: { t: Tx; ready?: boolean; pair?: string; reason?: string | null }) {
+  const store = useStore();
+  const missing = missingExchangeRate(t);
+  const original = missing || t.currency === displayCurrency();
+  const card = t.card ?? store.accounts.find((a) => a.id === t.account_id)?.name;
+  return (
+    <a href={`#/m/${t.id}`} className={`ux-sum${ready ? ' ux-readyrow' : ''}`}>
+      {pair ? <span className="ux-source"><Icon name={t.source === 'capture' ? 'bolt' : 'note'} size={18} /></span> : <CategoryIcon id={t.category_id} />}
+      <span>
+        <b>{pair ? [source(t), card].filter(Boolean).join(' · ') : t.merchant ?? 'Movimento'}</b>
+        {pair && t.merchant && t.merchant !== pair && <small>{t.merchant}</small>}
+        {ready && <small>{store.catName(t.category_id)}</small>}
+        <small>{!pair && card && `${card} · `}{formatWhen(t.occurred_at)}</small>
+        {reason && <small>{reason}</small>}
+        {!store.discreet && t.merchant_raw && t.merchant_raw !== t.merchant && <small>{t.merchant_raw}</small>}
+      </span>
+      <span className="ux-money">
+        <strong>{original ? formatMoney(t.amount, t.currency) : eur(t.amount_eur)}</strong>
+        {!original && <small>{formatMoney(Math.abs(t.amount), t.currency)}</small>}
+        {missing && <small>Senza cambio</small>}
+      </span>
+      {ready && <Icon name="next" size={17} />}
+    </a>
+  );
+}
+
+function Decision({ t, onError, reload }: { t: Tx; onError: (error: string | null) => void; reload: () => void }) {
+  const { cat, catName, toast } = useStore();
+  const [category, setCategory] = useState(t.category_id);
+  const [picking, setPicking] = useState(false);
+  const act = async (fn: () => Promise<unknown>, msg: string) => {
+    onError(null);
+    try { await fn(); toast(msg); reload(); }
+    catch (e) { onError((e as Error).message); }
+  };
+  const path = `/transactions/${t.id}`;
+  if (t.duplicate_of) {
+    // Solo lettura della copia sincronizzata, senza una richiesta di rete per ogni coppia.
+    const original = localDetail(`/transactions/${t.duplicate_of}`) as Tx | undefined;
+    const minutes = original ? Math.floor(Math.abs(Date.parse(t.occurred_at) - Date.parse(original.occurred_at)) / 60000) : NaN;
+    const merchant = t.merchant || 'Movimento';
+    return (
+      <section className="card finance-card ux-dup">
+        <div className="ux-alert"><Icon name="copy" size={16} />{DUPLICATE}</div>
+        <div className="ux-merchant"><CategoryIcon id={t.category_id} /><h2>{merchant}</h2>
+          {minutes < 60 && <small>{minutes ? `${minutes} min di distanza` : 'Meno di un minuto'}</small>}
         </div>
-      ) : t.review_choices.length > 0 && !picking ? (
-        <div className="row" style={{ gap: 8 }}>
-          {t.review_choices.map((c) => <button key={c} className="btn grow" onClick={() => onConfirm(c)}>{catName(c)}</button>)}
-          <button className="btn" onClick={() => setPicking(true)}>Altro</button>
+        <div className="ux-pair">
+          {original && <ReviewRow t={original} pair={merchant} />}
+          <ReviewRow t={t} pair={merchant} />
+        </div>
+        <p className="ux-explain">{original
+          ? `Se le unisci, resta la prima registrazione (${source(original).toLowerCase()} · ${formatWhen(original.occurred_at)}).`
+          : 'Originale non disponibile. Sincronizza i dati prima di unire.'}</p>
+        <div className="ux-options">
+          <button className="btn" disabled={!original} onClick={() => act(() => api(`${path}/merge`, { method: 'POST', optimistic: mergeTx(t.id) }), 'Doppione unito')}>
+            {t.type === 'expense' ? 'Unisci le spese' : 'Unisci le voci'}
+          </button>
+          <button className="btn" onClick={() => act(() => api(`${path}/not-duplicate`, { method: 'POST', optimistic: keepTx(t.id) }), 'Tenute entrambe')}>Tienile entrambe</button>
+        </div>
+      </section>
+    );
+  }
+
+  const confirm = (id: string) => act(() => api(`${path}/confirm`, { method: 'POST', json: { category_id: id }, optimistic: confirmTx(t.id, id) }), `${t.merchant ?? 'Movimento'} · ${catName(id)}`);
+  return (
+    <section className="card finance-card ux-ask">
+      <ReviewRow t={t} reason={t.review_reason === ASK_CATEGORY || t.review_reason === NO_CATEGORY ? null : t.review_reason} />
+      {t.review_choices.length > 0 && !picking ? (
+        <div className="ux-options">
+          {t.review_choices.map((id) => <button key={id} className="btn" onClick={() => confirm(id)}><Icon name={cat(id)?.icon ?? 'dots'} size={17} />{catName(id)}</button>)}
+          <button className="btn ux-other" onClick={() => setPicking(true)}>Altro</button>
         </div>
       ) : (
-        <div className="stack" style={{ gap: 8 }}>
-          {/* Categorie dal tipo del movimento, non dal controvalore (caso 107: un'entrata senza cambio valeva 0 €). */}
-          <CategorySelect value={category} onChange={setCategory} kind={t.type === 'income' ? 'income' : 'expense'} />
-          <div className="row" style={{ gap: 8 }}>
-            <button className="btn primary grow" disabled={!category} onClick={() => onConfirm(category)}>Conferma {category ? catName(category) : ''}</button>
-            <button className="btn" onClick={onDelete} aria-label="Scarta il movimento"><Icon name="trash" size={18} /></button>
+        <>
+          <div className="ux-options">
+            <CategorySelect placeholder="Scegli categoria" value={category} onChange={setCategory} kind={t.type === 'income' ? 'income' : 'expense'} />
+            <button className="btn ux-other" onClick={() => act(() => api(path, { method: 'DELETE', optimistic: deleteTx(t.id) }), 'Movimento scartato')} aria-label="Scarta il movimento"><Icon name="trash" size={18} /></button>
           </div>
-        </div>
+          {category && <button className="btn finance-action" onClick={() => confirm(category)}>Conferma {catName(category)}</button>}
+        </>
       )}
     </section>
   );

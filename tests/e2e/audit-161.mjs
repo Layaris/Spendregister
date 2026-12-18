@@ -40,7 +40,8 @@ export async function checkAudit161(browser, base, storageState) {
     await page.getByRole('button', { name: /Dividi in più categorie/ }).click();
     await page.getByLabel('Importo della parte 2').fill('12000');
     assert.equal(await page.getByLabel('Importo della parte 1').inputValue(), '12.000');
-    await page.getByRole('button', { name: 'Dividi', exact: true }).click();
+    await page.getByRole('status').filter({ hasText: 'Somma corretta' }).waitFor();
+    await page.getByRole('button', { name: 'Dividi in 2 parti', exact: true }).click();
     await page.waitForTimeout(1500);
     const parts = (await get(`/api/transactions/${kwd}`)).split ?? [];
     assert.deepEqual(parts.map((p) => p.amount).sort(), [-12_000_000, -12_000_000], '181: due quote da 12.000 KWD');

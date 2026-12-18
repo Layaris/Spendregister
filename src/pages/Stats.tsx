@@ -1,6 +1,6 @@
 // Statistiche come in Wallet: schede riassuntive (Saldo, Spesa, Flusso di cassa, Previsioni, Entrate),
 // ognuna con il suo dettaglio, e il periodo scelto in basso uguale per tutte.
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import type { Stats as StatsData, Tx } from '../api';
 import { Icon } from '../icons';
 import { setPeriod, usePeriodSpec } from '../period';
@@ -462,16 +462,18 @@ function PairBars({ buckets, max }: { buckets: Array<{ label: string; a: number;
  * Il periodo in alto a destra, accanto al titolo della pagina: frecce per scorrere, tocco sul nome per
  * scegliere. Sostituisce la barra sospesa in basso, che copriva i numeri (audit grafico del 12 dic 2026).
  */
-export function PeriodPicker() {
+export function PeriodPicker({ compact = false }: { compact?: boolean } = {}) {
   const spec = usePeriodSpec();
   const period = periodOf(spec);
   const [open, setOpen] = useState(false);
   const arrows = periodArrows(spec.kind);
   return (
-    <div className="row" style={{ gap: 2, marginLeft: 'auto' }}>
-      <button className="iconbtn" aria-label="Periodo precedente" disabled={!arrows} onClick={() => setPeriod({ ...spec, offset: spec.offset - 1 })}><Icon name="back" size={18} /></button>
-      <button className="periodbar-label" style={{ fontSize: 13.5, padding: '6px 8px' }} onClick={() => setOpen(true)} aria-haspopup="dialog">{period.label} <span aria-hidden="true">▾</span></button>
-      <button className="iconbtn" aria-label="Periodo successivo" disabled={!arrows || spec.offset >= 0} onClick={() => setPeriod({ ...spec, offset: spec.offset + 1 })}><Icon name="next" size={18} /></button>
+    <div className={compact && arrows ? 'row ux-period-arrows' : 'row'} style={{ gap: 2, marginLeft: 'auto' }}>
+      {(!compact || arrows) && <button className="iconbtn" aria-label="Periodo precedente" disabled={!arrows} onClick={() => setPeriod({ ...spec, offset: spec.offset - 1 })}><Icon name="back" size={18} /></button>}
+      {compact ? <button className="ux-btn ux-picker" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+        <Icon name="calendar" size={17} />{period.label}<Icon name="down" size={16} />
+      </button> : <button className="periodbar-label" style={{ fontSize: 13.5, padding: '6px 8px' }} onClick={() => setOpen(true)} aria-haspopup="dialog">{period.label} <span aria-hidden="true">▾</span></button>}
+      {(!compact || arrows) && <button className="iconbtn" aria-label="Periodo successivo" disabled={!arrows || spec.offset >= 0} onClick={() => setPeriod({ ...spec, offset: spec.offset + 1 })}><Icon name="next" size={18} /></button>}
       {open && <PeriodSheet onClose={() => setOpen(false)} />}
     </div>
   );
@@ -606,52 +608,73 @@ function Countries() {
     try { sessionStorage.setItem('ledgy-filters', JSON.stringify({ country, type: 'expense', ...(from ? { from, to } : { from: period.from, to: dayBefore(period.to) }) })); } catch { /* ignora */ }
     go('/movimenti');
   };
+  const countries = r.data?.countries ?? [];
+  const count = countries.reduce((sum, c) => sum + c.count, 0);
+  const total = countries.reduce((sum, c) => sum + c.spent, 0);
+  const partial = countries.some((c) => c.missing);
+  const maxSpent = Math.max(0, ...countries.map((c) => c.spent));
+  const maxDaily = Math.max(0, ...countries.map((c) => c.per_day));
+  const stays = countries.flatMap((c) => c.stays.map((stay) => ({ ...stay, c }))).sort((a, b) => b.from.localeCompare(a.from));
+  const wide = countries.some((c) => eur(c.spent).length > 10 || eur(c.per_day).length > 10);
+  const metric = (value: number, max: number, daily = false) => (
+    <span className={`ux-bar ${daily ? 'ux-day' : ''}`}>
+      <b className="money">{eur(value)}</b>
+      {!store.discreet && max > 0 && <span aria-hidden="true"><span style={{ width: `${value * 100 / max}%` }} /></span>}
+    </span>
+  );
   return (
-    <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
-      <TopBar heading title="Per paese" backTo="/statistiche" />
-      <PeriodPicker />
-      <HowItWorks>Ogni spesa conta nel paese dove eri quel giorno: lo dicono le spese del giorno, i viaggi con il paese e le tue correzioni. Un abbonamento in dollari non ti porta negli Stati Uniti. I giorni all’estero vicini diventano un soggiorno.</HowItWorks>
+    <div className={`workbench finance-page stack ux-paesi${wide ? ' ux-accom' : ''}`}>
+      <TopBar heading title="Per paese" backTo="/statistiche" right={<PeriodPicker compact />} />
       <ErrorBox error={r.error} />
-      {!r.data ? <Loading /> : !r.data.countries.length ? <p className="empty">Nessuna spesa in questo periodo.</p> : r.data.countries.map((c) => (
-        <section key={c.country} className="card" style={{ gap: 8 }}>
-          <button className="row between" style={{ background: 'none', border: 0, padding: 0, color: 'inherit', textAlign: 'left' }} onClick={() => setOpen(open === c.country ? null : c.country)} aria-expanded={open === c.country}>
-            <span className="stack" style={{ gap: 2 }}>
-              <b style={{ fontSize: 17 }}>{c.flag} {c.name}{c.home && <span className="muted" style={{ fontWeight: 400 }}> · casa</span>}</b>
-              <span className="muted" style={{ fontSize: 13 }}>{countOf(c.days, 'giorno', 'giorni')} con spese · {eur(c.per_day)} al giorno · {countOf(c.count, 'spesa', 'spese')}</span>
-              {(c.subscriptions > 0 || c.estimated_days > 0) && (
-                <span className="muted" style={{ fontSize: 13 }}>
-                  {c.subscriptions > 0 && <>di cui abbonamenti <span className="num money">{eur(c.subscriptions)}</span></>}
-                  {c.subscriptions > 0 && c.estimated_days > 0 && ' · '}
-                  {c.estimated_days > 0 && (c.estimated_days === 1 ? '1 giorno stimato' : `${c.estimated_days} giorni stimati`)}
-                </span>
-              )}
-            </span>
-            <span className="stack" style={{ gap: 2, alignItems: 'flex-end' }}>
-              <b className="num money" style={{ fontSize: 18 }}>{eur(c.spent)}</b>
-              {c.missing > 0 && (
-                <span className="muted num money" style={{ fontSize: 12 }}>
-                  + {c.missing_amounts.map((m) => formatMoney(m.amount, m.currency)).join(' + ')} · {c.missing === 1 ? '1 senza cambio' : `${c.missing} senza cambio`}
-                </span>
-              )}
-            </span>
-          </button>
-          {c.stays.length > 0 && (
-            <div className="stack" style={{ gap: 4 }}>
-              {c.stays.map((st) => (
-                <button key={st.from} className="row between chip-row" style={{ background: 'var(--sunken)', border: 0, borderRadius: 10, padding: '8px 10px', color: 'inherit' }} onClick={() => showMovements(c.country, st.from, st.to)}>
-                  <span style={{ fontSize: 14 }}>{formatDayShort(st.from)} – {formatDayShort(st.to)} · {st.days} giorni</span>
-                  <span className="num money" style={{ fontSize: 14 }}>{eur(st.spent)}</span>
-                </button>
+      <div className="ux-grid ux-countrygrid">
+        {!r.data ? <Loading /> : !countries.length ? <p className="empty">Nessuna spesa in questo periodo.</p> : (
+          <section className="card finance-card ux-table">
+            <div className="ux-world">
+              <div>
+                <span>{partial ? 'Totale parziale' : 'Spese'} in {countOf(countries.length, 'paese', 'paesi')}</span>
+                <strong className="money">{eur(total)}</strong>
+              </div>
+              <span className="ux-tile"><Icon name="list" size={15} />{countOf(count, 'spesa', 'spese')}</span>
+            </div>
+            <div>
+              <div className="ux-th"><b>Paese</b><b>Totale</b><b>Al giorno</b><span /></div>
+              {countries.map((c) => (
+                <Fragment key={c.country}>
+                  <button className="ux-countryrow" aria-expanded={open === c.country} onClick={() => setOpen(open === c.country ? null : c.country)}>
+                    <span className="ux-place">
+                      <span className="ux-flag" aria-hidden="true">{c.flag}</span>
+                      <span><b>{c.name}</b><small>{countOf(c.days, 'giorno', 'giorni')}{c.home && ' · casa'}</small></span>
+                    </span>
+                    {metric(c.spent, maxSpent)}{metric(c.per_day, maxDaily, true)}
+                    <Icon name={open === c.country ? 'down' : 'next'} size={17} />
+                  </button>
+                  {c.missing > 0 && <small className="finance-warning">{c.missing} senza cambio · {c.missing_amounts.map((m) => formatMoney(m.amount, m.currency)).join(' + ')}</small>}
+                  {c.subscriptions > 0 && <small>Di cui abbonamenti {eur(c.subscriptions)}</small>}
+                  {c.estimated_days > 0 && <small>{countOf(c.estimated_days, 'giorno stimato', 'giorni stimati')}</small>}
+                  {open === c.country && <div className="stack ux-countrydetail">
+                    <b>{countOf(c.count, 'spesa', 'spese')} · {c.name}</b>
+                    <CountryDetail country={c.country} from={period.from} to={period.to} />
+                    <button className="btn" onClick={() => showMovements(c.country)}>Vedi le spese</button>
+                  </div>}
+                </Fragment>
               ))}
             </div>
-          )}
-          {open === c.country && <CountryDetail country={c.country} from={period.from} to={period.to} />}
-          <button className="btn ghost" style={{ alignSelf: 'flex-start' }} onClick={() => showMovements(c.country)}>Vedi le spese</button>
-        </section>
-      ))}
-      {r.data && r.data.countries.length > 0 && (
-        <p className="muted" style={{ fontSize: 13, margin: 0, padding: '0 6px' }}>Un giorno è stimato quando non ci sono spese che dicono dove eri: vale il paese dove sei stato di più negli ultimi 6 mesi. Se è sbagliato, apri una spesa di quel giorno e scegli il paese.</p>
-      )}
+            <small className="ux-caption">La media conta solo i giorni con spese.{!store.discreet && ' La barra piena indica il valore più alto della colonna.'}</small>
+          </section>
+        )}
+        {stays.length > 0 && <section className="card finance-card ux-visits">
+          <h2>Soggiorni all’estero</h2>
+          <div>{stays.map((s) => (
+            <button className="ux-stay" key={s.c.country + s.from} onClick={() => showMovements(s.c.country, s.from, s.to)}>
+              <span className="ux-flag" aria-hidden="true">{s.c.flag}</span>
+              <span><b>{s.c.name}</b><small>{formatDayShort(s.from)} – {formatDayShort(s.to)} · {countOf(s.days, 'giorno', 'giorni')}</small></span>
+              <span><b className="money">{eur(s.spent)}</b><small>{countOf(s.count, 'spesa', 'spese')}</small></span>
+              <Icon name="next" size={16} />
+            </button>
+          ))}</div>
+        </section>}
+        <HowItWorks>Ogni spesa conta nel paese in cui eri quel giorno, in base alle spese, ai viaggi e alle tue correzioni. Un abbonamento in dollari non ti porta negli Stati Uniti. I giorni vicini all’estero formano un soggiorno. Quando mancano indizi, Ledgy stima il paese in base agli ultimi sei mesi. Per correggerlo, apri una spesa di quel giorno e scegli il paese.</HowItWorks>
+      </div>
     </div>
   );
 }
@@ -665,7 +688,7 @@ function CountryDetail({ country, from, to }: { country: string; from: string; t
       {r.data.by_category.filter((x) => x.total > 0).slice(0, 8).map((x) => (
         <span key={x.category_id ?? 'none'} className="row between" style={{ fontSize: 14 }}>
           <span>{store.catName(x.category_id)}</span>
-          <span className="num money">{eur(x.total)} <span className="muted">{Math.round((x.total / Math.max(1, r.data!.spent)) * 100)}%</span></span>
+          <span className="num money">{eur(x.total)} <span className="muted">{!store.discreet && `${Math.round((x.total / Math.max(1, r.data!.spent)) * 100)}%`}</span></span>
         </span>
       ))}
     </div>

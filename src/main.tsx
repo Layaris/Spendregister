@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import './styles.css';
 import './finance-layout.css';
+import './detail-layout.css';
 import { startLocal } from './localcopy';
 import { watchViewport } from './viewport';
 

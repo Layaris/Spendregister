@@ -1,17 +1,21 @@
 // Altro › Importa da Wallet: chiave dell'API di Wallet (solo in memoria, mai salvata), controllo di conti e
 // categorie, poi l'import a pagine con la barra di avanzamento.
 import { useState } from 'react';
+import { shiftDay } from '../../shared/time';
 import { walletResume } from '../../shared/wallet';
 import { api } from '../api';
 import { Icon } from '../icons';
 import { go } from '../router';
 import { useStore } from '../store';
 import { CategorySelect, ErrorBox, TopBar } from '../ui';
-import { countOf, formatDayShort, formatMoney } from '../util';
+import { countOf, formatDayShort, formatMoney, MONTH_NAMES } from '../util';
 
 interface WAccount { id: string; name: string; currency: string; type: string; archived: boolean; balance: number | null; suggest: string }
 interface WCategory { id: string; name: string; parent: string | null; group: string | null; suggest: string | null }
 interface Prep { total: number; first: string | null; ledgy: { count: number; first: string | null; wallet?: number; first_own?: string | null }; accounts: WAccount[]; categories: WCategory[]; labels: string[] }
+
+const shortDate = (day: string) => formatDayShort(day).replace(/^1 /, '1° ');
+const longDate = (day: string) => `${day.slice(8, 10) === '01' ? '1°' : Number(day.slice(8, 10))} ${MONTH_NAMES[Number(day.slice(5, 7)) - 1]} ${day.slice(0, 4)}`;
 
 const wait = (s: number) => new Promise((ok) => setTimeout(ok, s * 1000));
 
@@ -25,7 +29,7 @@ export function WalletImport() {
   const [align, setAlign] = useState(true);
   const [showCats, setShowCats] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<{ done: number; imported: number; already: number; note: string } | null>(null);
+  const [progress, setProgress] = useState<{ done: number; expected?: number | null; imported: number; already: number; note: string } | null>(null);
   const [result, setResult] = useState<{ imported: number; already: number; aligned: number; notes: string[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -81,7 +85,7 @@ export function WalletImport() {
             method: 'POST', json: { token, offset, before, since: start.started_at, accounts: { ...start.accounts, ...Object.fromEntries(Object.entries(accounts).filter(([, v]) => v === 'skip')) }, categories },
           });
           if (r.retry_after) {
-            setProgress({ done, imported, already, note: `Wallet chiede una pausa: riprendo tra ${r.retry_after} secondi…` });
+            setProgress({ done, expected, imported, already, note: `Wallet chiede una pausa: riprendo tra ${r.retry_after} secondi…` });
             await wait(r.retry_after);
             continue;
           }
@@ -96,7 +100,7 @@ export function WalletImport() {
           unmapped += pass === 0 ? r.unmapped ?? 0 : 0;
           imported += r.imported;
           already += pass === 0 ? r.already : 0;
-          setProgress({ done, imported, already, note: pass ? (changedAt0 ? 'Wallet è cambiato durante la lettura: ricontrollo…' : 'Ricontrollo che Wallet non sia cambiato…') : '' });
+          setProgress({ done, expected, imported, already, note: pass ? (changedAt0 ? 'Wallet è cambiato durante la lettura: ricontrollo…' : 'Ricontrollo che Wallet non sia cambiato…') : '' });
           offset = r.next;
         }
         if (pass === 1) {
@@ -122,7 +126,7 @@ export function WalletImport() {
         for (;;) {
           const f = await api<{ aligned?: number; retry_after?: number; pending?: Array<{ account_id: string; currencies: string[]; missing?: string[]; incomplete?: string }> }>('/import/wallet/finish', { method: 'POST', json: { token, align: start.accounts } });
           if (f.retry_after) {
-            setProgress({ done, imported, already, note: `Wallet chiede una pausa prima dei saldi: riprendo tra ${f.retry_after} secondi…` });
+            setProgress({ done, expected, imported, already, note: `Wallet chiede una pausa prima dei saldi: riprendo tra ${f.retry_after} secondi…` });
             await wait(f.retry_after);
             continue;
           }
@@ -147,11 +151,12 @@ export function WalletImport() {
     }
   };
 
+  const boundary = prep && walletResume(prep.ledgy).day;
   const fallback = prep?.categories.filter((c) => !categories[c.id]).length ?? 0;
-  const pct = prep && progress ? Math.min(100, Math.round((progress.done / Math.max(prep.total, 1)) * 100)) : 0;
+  const pct = progress?.expected ? Math.min(100, Math.round(progress.done * 100 / progress.expected)) : 0;
 
   return (
-    <div className="stack" style={{ gap: 14 }}>
+    <div className={prep && !result ? 'workbench stack finance-page ux-wallet-page' : 'stack'}>
       <TopBar heading title="Importa da Wallet" backTo="/altro" />
 
       {result ? (
@@ -180,78 +185,87 @@ export function WalletImport() {
           <button className="btn primary block" disabled={busy || token.trim().length < 8} onClick={read}>{busy ? 'Leggo da Wallet…' : 'Leggi da Wallet'}</button>
         </>
       ) : (
-        <>
-          <section className="card">
-            <h2 className="h2">{prep.total} movimenti in Wallet</h2>
-            <span className="muted" style={{ fontSize: 14, marginTop: -6 }}>{prep.first ? `Dal ${formatDayShort(prep.first)} ${prep.first.slice(0, 4)} a oggi` : 'Nessun movimento'} · {prep.accounts.length} conti · {prep.categories.length} categorie</span>
-            {prep.ledgy.count > 0 && prep.ledgy.first && (
-              <div className="stack" style={{ gap: 6 }}>
-                <span style={{ fontSize: 14 }}>In Ledgy hai già {countOf(prep.ledgy.count, 'movimento', 'movimenti')}, dal {formatDayShort(prep.ledgy.first)}.</span>
-                {(prep.ledgy.wallet ?? 0) >= prep.ledgy.count && (
-                  <span style={{ fontSize: 13 }}>Vengono tutti da Wallet: se l’importazione di prima si era interrotta, «Tutti» riprende le pagine che mancano (quelle già importate si saltano).</span>
-                )}
-                <div className="seg" role="group" aria-label="Quali movimenti importare">
-                  <button aria-pressed={onlyBefore} onClick={() => setOnlyBefore(true)}>Fino al {formatDayShort(walletResume(prep.ledgy).day ?? prep.ledgy.first)}</button>
-                  <button aria-pressed={!onlyBefore} onClick={() => setOnlyBefore(false)}>Tutti</button>
-                </div>
-                <span className="muted" style={{ fontSize: 13 }}>{onlyBefore ? 'Così non si sovrappone a quello che Ledgy ha già registrato.' : 'Attenzione: le spese registrate in tutte e due le app compariranno due volte. Per ripartire pulito usa Altro › Svuota il bilancio.'}</span>
+        <div className="ux-grid ux-import">
+          <section className="card finance-card ux-period">
+            <div className="ux-subhead">
+              <h2>Periodo</h2>
+              <small>{prep.total.toLocaleString('it-IT', { useGrouping: true })} {prep.total === 1 ? 'movimento' : 'movimenti'}
+                {prep.first && ` dal ${shortDate(prep.first)} ${prep.first.slice(0, 4)}`}
+              </small>
+            </div>
+            {prep.ledgy.count > 0 && boundary ? <>
+              <div className="ux-segment" role="group" aria-label="Quali movimenti importare">
+                <button aria-pressed={onlyBefore} disabled={busy} onClick={() => setOnlyBefore(true)}>Prima del {shortDate(boundary)}</button>
+                <button aria-pressed={!onlyBefore} disabled={busy} onClick={() => setOnlyBefore(false)}>Tutto lo storico</button>
               </div>
-            )}
+              {onlyBefore ? <>
+                <div className="ux-window">
+                  <div><span>Da Wallet</span><b>Fino al {shortDate(shiftDay(boundary, -1))}</b></div>
+                  <div><span>Già in Ledgy</span><b>Dal {shortDate(boundary)}</b></div>
+                </div>
+                <small>Il {longDate(boundary)} resta escluso. {boundary === prep.ledgy.first
+                  ? `Ledgy ha già ${countOf(prep.ledgy.count, 'movimento', 'movimenti')} da quel giorno.`
+                  : 'Quel giorno inizia lo storico registrato fuori da Wallet.'}</small>
+              </> : <small className="finance-warning">Le spese inserite separatamente nelle due app potrebbero comparire due volte.</small>}
+              {!!prep.ledgy.wallet && <small>Ci sono già {countOf(prep.ledgy.wallet, 'movimento importato', 'movimenti importati')} da Wallet. Per riprendere un’importazione interrotta usa «Tutto lo storico». Le voci già importate vengono riconosciute.</small>}
+            </> : <small>Importerai tutto lo storico dei conti selezionati.</small>}
           </section>
-
-          <span className="section-title">Conti</span>
-          <div className="list">
-            {prep.accounts.map((a) => (
-              <label key={a.id} className="lrow">
-                <span className="lrow-ic"><Icon name="wallet" size={18} /></span>
-                <span className="grow stack" style={{ gap: 0, minWidth: 0 }}>
-                  <span style={{ fontWeight: 600 }}>{a.name}</span>
-                  <span className="muted" style={{ fontSize: 13 }}>{a.balance != null ? formatMoney(Math.round(a.balance * 1000), a.currency) : a.currency}{a.archived ? ' · archiviato' : ''}</span>
-                </span>
-                {(() => { const o = store.accounts.find((x) => x.id === accounts[a.id]); return o && o.currency !== a.currency ? <span style={{ fontSize: 12, color: 'var(--warn)', maxWidth: 110 }}>{a.currency} in un conto {o.currency}: meglio un conto nuovo</span> : null; })()}
-                <select className="input" style={{ width: 150 }} aria-label={`Dove mettere ${a.name}`} value={accounts[a.id] ?? 'new'} onChange={(e) => setAccounts({ ...accounts, [a.id]: e.target.value })}>
-                  <option value="new">Conto nuovo</option>
-                  {store.accounts.map((o) => <option key={o.id} value={o.id}>In {o.name}</option>)}
-                  <option value="skip">Non importare</option>
-                </select>
-              </label>
-            ))}
-          </div>
-          <label className="row between" style={{ padding: '0 6px', fontSize: 14 }}>
-            <span>Saldi uguali a quelli di Wallet</span>
-            <input type="checkbox" checked={align} onChange={(e) => setAlign(e.target.checked)} style={{ width: 22, height: 22 }} />
-          </label>
-
-          <button className="card" style={{ border: 0, cursor: 'pointer', textAlign: 'left', font: 'inherit', color: 'inherit', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }} onClick={() => setShowCats(!showCats)} aria-expanded={showCats}>
-            <span className="stack" style={{ gap: 2 }}>
-              <span className="h2">Categorie</span>
-              <span className="muted" style={{ fontSize: 13 }}>Già abbinate alle categorie di Ledgy{fallback ? `; ${fallback} senza abbinamento` : ''}. Tocca per controllarle.</span>
-            </span>
-            <Icon name="next" size={18} />
-          </button>
-          {showCats && (
-            <div className="list">
+          <section className="card finance-card ux-dest">
+            <div className="ux-subhead"><h2>Conti di Wallet</h2><small>Destinazione in Ledgy</small></div>
+            <div>{prep.accounts.map((a) => {
+              const target = store.accounts.find((x) => x.id === accounts[a.id]);
+              return (
+                <div key={a.id}>
+                  <div className="ux-account">
+                    <span className="ux-cat"><Icon name={a.archived ? 'wallet' : a.type.toLowerCase() === 'cash' ? 'cash' : 'bank'} /></span>
+                    <div><b>{a.name}</b><small>{a.balance != null ? formatMoney(Math.round(a.balance * 1000), a.currency) : a.currency}{a.archived ? ' · archiviato' : ''}</small></div>
+                    <select className="ux-select" aria-label={`Dove mettere ${a.name}`} value={accounts[a.id] ?? 'new'} disabled={busy} onChange={(e) => setAccounts({ ...accounts, [a.id]: e.target.value })}>
+                      <option value="new">Conto nuovo</option>
+                      {store.accounts.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                      <option value="skip">Non importare</option>
+                    </select>
+                  </div>
+                  {target && target.currency !== a.currency && <small className="finance-warning">{a.currency} in un conto {target.currency}. Meglio un conto nuovo.</small>}
+                </div>
+              );
+            })}</div>
+            <label className="ux-align">
+              <input type="checkbox" checked={align} disabled={busy} onChange={(e) => setAlign(e.target.checked)} />
+              <span><b>Allinea i saldi a Wallet</b><small>Può cambiare il saldo dei conti scelti.</small></span>
+            </label>
+          </section>
+          <section className="card finance-card ux-catcard">
+            <button className="ux-categories" onClick={() => setShowCats(!showCats)} aria-expanded={showCats}>
+              <span className="ux-cat"><Icon name="tag" /></span>
+              <span><b>{countOf(prep.categories.length, 'categoria', 'categorie')}</b>
+                <small className={fallback ? 'finance-warning' : ''}>{fallback ? `${fallback} senza abbinamento` : 'Abbinamenti in Ledgy'}</small>
+              </span>
+              <Icon name={showCats ? 'down' : 'next'} size={18} />
+            </button>
+            {showCats && <fieldset className="stack ux-mappings" disabled={busy}>
               {prep.categories.map((c) => (
-                <div key={c.id} className="lrow" style={{ cursor: 'default', flexWrap: 'wrap', gap: 6 }}>
-                  <span className="grow" style={{ fontWeight: 600, minWidth: 120 }}>{c.parent ? <span className="muted">{c.parent} › </span> : null}{c.name}</span>
-                  <div style={{ width: '100%' }}><CategorySelect value={categories[c.id] ?? null} kind="all" onChange={(v) => setCategories({ ...categories, [c.id]: v })} /></div>
+                <div key={c.id} className="stack">
+                  <b>{c.parent && <span className="muted">{c.parent} › </span>}{c.name}</b>
+                  <CategorySelect value={categories[c.id] ?? null} kind="all" onChange={(v) => setCategories({ ...categories, [c.id]: v })} />
                 </div>
               ))}
+            </fieldset>}
+          </section>
+          <div className="ux-import-actions stack">
+            {progress && <section className="card finance-card" aria-live="polite">
+              <b>{progress.done} esaminati · {progress.imported} importati</b>
+              {!!progress.expected && <div className="bar"><div style={{ width: `${pct}%`, background: 'var(--accent)' }} /></div>}
+              {busy && <small>{progress.note || 'Lascia aperta questa pagina fino alla fine.'}</small>}
+            </section>}
+            <ErrorBox error={error} />
+            <div className="ux-foot">
+              <button className="ux-btn ux-cancel" disabled={busy} onClick={() => { setPrep(null); setProgress(null); setError(null); }}>Indietro</button>
+              <button className="ux-btn ux-strong" disabled={busy || !prep.accounts.some((a) => accounts[a.id] !== 'skip')} onClick={run}>
+                {busy ? 'Importo…' : 'Importa la selezione'}
+              </button>
             </div>
-          )}
-
-          {progress && (
-            <section className="card" aria-live="polite">
-              <div className="row between"><span style={{ fontWeight: 600 }}>Importo…</span><span className="num">{progress.done} di {prep.total}</span></div>
-              <div className="bar" style={{ height: 10 }}><div style={{ width: `${pct}%`, background: 'var(--accent)' }} /></div>
-              {progress.note && <span className="muted" style={{ fontSize: 13 }}>{progress.note}</span>}
-              <span className="muted" style={{ fontSize: 13 }}>Lascia aperta questa pagina finché non finisce.</span>
-            </section>
-          )}
-          <ErrorBox error={error} />
-          <button className="btn primary block" disabled={busy} onClick={run}>{busy ? 'Importo…' : `Importa ${prep.total} movimenti`}</button>
-          <button className="btn ghost" style={{ alignSelf: 'center' }} disabled={busy} onClick={() => { setPrep(null); setProgress(null); }}>Indietro</button>
-        </>
+          </div>
+        </div>
       )}
     </div>
   );
