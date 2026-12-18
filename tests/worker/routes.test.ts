@@ -1304,7 +1304,7 @@ describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
     await aggiungi(B, { accounts: await tableRows(db, 'accounts', A.user), transactions: await tableRows(db, 'transactions', A.user) });
     const suoi = ((await B.get('/bootstrap')).json.accounts as { id: string; name: string }[]);
     // Rinomina in due passi, per poter scambiare due nomi senza che l'account abbia due conti omonimi.
-    for (const [i, nome] of nuovi.entries()) await B.put(`/accounts/${suoi.find((x) => x.name === nomi[i])!.id}`, { name: `tmp${i}` });
+    for (const i of nuovi.keys()) await B.put(`/accounts/${suoi.find((x) => x.name === nomi[i])!.id}`, { name: `tmp${i}` });
     for (const [i, nome] of nuovi.entries()) await B.put(`/accounts/${suoi.find((x) => x.name === nomi[i])!.id}`, { name: nome });
     await B.put(`/accounts/${B.account}`, { name: 'Cassa personale', initial_balance: 500 });
     await B.post('/transactions', { amount: 7, currency: 'EUR', merchant: 'Spesa B', account_id: suoi.find((x) => x.name === nomi[0])!.id, occurred_at: '2026-12-02 10:00:00' });

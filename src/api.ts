@@ -269,7 +269,7 @@ export interface TxDetail extends Tx {
   fx_fee: number | null;
   split_group: string | null;
   /** Le parti, se la spesa è divisa in più categorie. */
-  split: Array<{ id: string; amount: number; currency: string; amount_eur: number; category_id: string | null }> | null;
+  split: Array<{ id: string; amount: number; currency: string; amount_eur: number; fx_rate: number | null; category_id: string | null }> | null;
 }
 
 export interface Stats {

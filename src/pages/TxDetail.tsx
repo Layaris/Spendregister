@@ -475,10 +475,44 @@ function FxCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
 }
 
 /** Spesa divisa in più categorie: elenco delle parti, oppure l'editor per dividerla. */
+/**
+ * Le parole della divisione: un movimento diviso puo' essere anche un'entrata, e il riquadro diceva «Spesa divisa» e
+ * «Riunisci in una spesa» sopra un rimborso o uno stipendio (audit del 18 dic 2026).
+ */
+export const splitWords = (kind: 'expense' | 'income') => (kind === 'expense'
+  ? { done: 'Spesa divisa', merge: 'Riunisci in una spesa', title: 'Dividi la spesa', parts: 'Parti della spesa', what: 'Spesa' }
+  : { done: 'Entrata divisa', merge: 'Riunisci in un\u2019entrata', title: 'Dividi l\u2019entrata', parts: 'Parti dell\u2019entrata', what: 'Entrata' });
+
+/** Importo scritto nel campo di una parte: dai millesimi a «432.000». */
+export const splitAmountText = (milli: number) => new Intl.NumberFormat('it-IT', { maximumFractionDigits: 3 }).format(Math.abs(milli) / 1000);
+
+/**
+ * Prima parte di una divisione: prende quel che resta del totale dopo le altre, finche' non la si scrive a mano.
+ * Vale quando si cambia l'importo di una parte e quando se ne toglie una (audit del 18 dic 2026: togliendo la terza
+ * parte la prima restava com'era e la somma non tornava piu').
+ */
+export function withFirstShare<T extends { amount: string }>(rows: T[], total: number, currency: string): T[] {
+  const others = rows.slice(1).reduce((a, r) => a + (parseTypedAmount(r.amount, currency) ?? 0), 0);
+  const first = Math.round((total - others) * 1000);
+  return first > 0 ? [{ ...rows[0], amount: splitAmountText(first) }, ...rows.slice(1)] : rows;
+}
+
+/**
+ * Totale di un movimento diviso: nella valuta delle quote se e' la stessa per tutte, altrimenti il controvalore in
+ * euro (24 € + 420.000 Rp sono 45 €, non «420.024»); null se una quota e' senza cambio e la somma non si puo' fare.
+ */
+export function splitTotal(parts: Array<{ amount: number; amount_eur: number; currency: string; fx_rate: number | null }>): { amount: number; currency: string } | null {
+  if (!parts.length) return null;
+  const cur = parts[0].currency;
+  if (parts.every((p) => p.currency === cur)) return { amount: parts.reduce((a, p) => a + Math.abs(p.amount), 0), currency: cur };
+  if (parts.some((p) => missingExchangeRate(p))) return null;
+  return { amount: parts.reduce((a, p) => a + Math.abs(p.amount_eur), 0), currency: 'EUR' };
+}
+
 function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   const store = useStore();
   const kind = t.amount < 0 ? 'expense' : 'income';
-  const fmt = (milli: number) => new Intl.NumberFormat('it-IT', { maximumFractionDigits: 3 }).format(Math.abs(milli) / 1000);
+  const words = splitWords(kind);
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<Array<{ amount: string; category_id: string | null }>>([]);
   const [err, setErr] = useState<string | null>(null);
@@ -504,7 +538,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
     scroll.current = window.scrollY;
     setManual(false);
     setPick(null);
-    setRows([{ amount: fmt(t.amount), category_id: t.category_id }, { amount: '', category_id: null }]);
+    setRows([{ amount: splitAmountText(t.amount), category_id: t.category_id }, { amount: '', category_id: null }]);
     setErr(null);
     setOpen(true);
   };
@@ -520,10 +554,13 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
     if (i > 0 && !manual) recalculate(next);
     else setRows(next);
   };
-  const recalculate = (next: typeof rows) => {
-    const others = next.slice(1).reduce((a, r) => a + (parseTypedAmount(r.amount, t.currency) ?? 0), 0);
-    const first = Math.round((total - others) * 1000);
-    setRows(first > 0 ? [{ ...next[0], amount: fmt(first) }, ...next.slice(1)] : next);
+  const recalculate = (next: typeof rows) => setRows(withFirstShare(next, total, t.currency));
+  // Togliendo una parte la prima si ricalcola come quando se ne cambia l'importo: senza, restava il valore di prima
+  // (720.000 divisi in 432.000 + 180.000 + 108.000, tolta la terza restavano 612.000) e «Dividi» era bloccato
+  // perche' la somma non tornava (audit del 18 dic 2026).
+  const removeRow = (i: number) => {
+    const next = rows.filter((_, j) => j !== i);
+    if (manual) setRows(next); else recalculate(next);
   };
   const save = async () => {
     setErr(null);
@@ -533,7 +570,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
     setSaving(true);
     try {
       await api(`/transactions/${t.id}/split`, { method: 'POST', json: { parts: filled } });
-      store.toast(`${kind === 'expense' ? 'Spesa' : 'Entrata'} divisa in ${filled.length} parti`);
+      store.toast(`${words.what} divisa in ${filled.length} parti`);
       setOpen(false);
       onSaved();
       await store.refresh();
@@ -551,24 +588,31 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   };
 
   if (parts.length > 1) {
-    const sum = parts.reduce((a, p) => a + Math.abs(p.amount), 0);
+    const tot = splitTotal(parts);
+    // Ogni quota con la sua valuta: prima valevano tutte quella del movimento aperto, quindi 24 € + 420.000 Rp si
+    // leggeva «420.024 EUR» o «420.024 Rp» secondo la quota aperta (audit del 18 dic 2026).
+    const mixed = parts.some((p) => p.currency !== parts[0].currency);
     return (
       <section className="card" style={{ gap: 8 }}>
         <div className="row between">
-          <b>Spesa divisa in {parts.length} parti</b>
-          <span className="num money muted">{formatMoney(sum, t.currency)}</span>
+          <b>{words.done} in {parts.length} parti</b>
+          <span className="num money muted">{tot ? formatMoney(tot.amount, tot.currency) : 'Cambio non disponibile'}</span>
         </div>
         <div className="stack" style={{ gap: 6 }}>
           {parts.map((p) => (
             <a key={p.id} href={`#/m/${p.id}`} className="row" style={{ gap: 10, textDecoration: 'none', color: 'inherit', fontWeight: p.id === t.id ? 700 : 400 }}>
               <CategoryIcon id={p.category_id} size={28} />
               <span className="grow">{store.catName(p.category_id)}</span>
-              <span className="num money">{formatMoney(Math.abs(p.amount), t.currency)}</span>
+              <span className="stack" style={{ gap: 0, alignItems: 'flex-end' }}>
+                <span className="num money">{formatMoney(Math.abs(p.amount), p.currency)}</span>
+                {mixed && p.currency !== displayCurrency()
+                  && <small className="muted money">{missingExchangeRate(p) ? 'Cambio non disponibile' : eur(Math.abs(p.amount_eur))}</small>}
+              </span>
             </a>
           ))}
         </div>
         <ErrorBox error={err} />
-        <button className="btn ghost" style={{ alignSelf: 'flex-start' }} onClick={unsplit}>Riunisci in una spesa</button>
+        <button className="btn ghost" style={{ alignSelf: 'flex-start' }} onClick={unsplit}>{words.merge}</button>
       </section>
     );
   }
@@ -591,7 +635,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   const balanced = !invalid && rest === 0 && filledCount >= 2;
   const shares = percentageShares(values.map((v) => Math.round(v * 1000)), Math.abs(t.amount));
   const account = store.accounts.find((a) => a.id === t.account_id)?.name ?? store.archived_accounts?.find((a) => a.id === t.account_id)?.name;
-  const title = kind === 'expense' ? 'Dividi la spesa' : 'Dividi l’entrata';
+  const title = words.title;
   const status = invalid ? 'Controlla gli importi' : rest !== 0
     ? `${rest > 0 ? 'Mancano' : 'In eccesso'} ${formatMoney(Math.round(Math.abs(rest) * 1000), t.currency)}`
     : filledCount < 2 ? 'Inserisci la seconda parte' : 'Somma corretta';
@@ -606,7 +650,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
         <section className="card finance-card ux-receipt">
           <div className="ux-shop">
             <span className="ux-cat"><Icon name="store" /></span>
-            <div><h2>{t.merchant || (kind === 'expense' ? 'Spesa' : 'Entrata')}</h2>
+            <div><h2>{t.merchant || words.what}</h2>
               <small>{[formatWhen(t.occurred_at, false), account, t.card !== account && t.card].filter(Boolean).join(' · ')}</small>
             </div>
           </div>
@@ -626,7 +670,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
           </div>
         </section>
         <section className="card finance-card ux-form">
-          <div className="ux-subhead"><h2>{kind === 'expense' ? 'Parti della spesa' : 'Parti dell’entrata'}</h2>
+          <div className="ux-subhead"><h2>{words.parts}</h2>
             <small>Importi in {t.currency === 'IDR' ? 'rupie' : t.currency}</small>
           </div>
           <div>{rows.map((r, i) => (
@@ -643,7 +687,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
                   placeholder="0" value={r.amount} onChange={(e) => setAmount(i, e.target.value)} />
                 <span>{t.currency === 'IDR' ? 'Rp' : t.currency}</span>
               </label>
-              {i > 1 && <button className="ux-remove" aria-label={`Togli la parte ${i + 1}`} onClick={() => setRows(rows.filter((_, j) => j !== i))}><Icon name="close" size={16} /></button>}
+              {i > 1 && <button className="ux-remove" aria-label={`Togli la parte ${i + 1}`} onClick={() => removeRow(i)}><Icon name="close" size={16} /></button>}
             </div>
           ))}</div>
           {manual ? <button className="ux-btn ux-dashed" onClick={() => { setManual(false); recalculate(rows); }}>Ricalcola la prima parte</button>

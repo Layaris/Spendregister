@@ -493,7 +493,7 @@ transactionsApi.get('/:id', async (c) => {
   const fx = row.card ? await c.env.DB.prepare('SELECT card, currency, markup_bp, sample_tx_id, sample_charged, updated_at FROM card_settings WHERE user_id = ? AND card = ?').bind(uid(c), row.card).first<CardFx>() : null;
   // Parti di una spesa divisa: le altre righe dello stesso gruppo.
   const split = row.split_group
-    ? (await c.env.DB.prepare('SELECT id, amount, currency, amount_eur, category_id FROM transactions WHERE user_id = ? AND split_group = ? AND deleted_at IS NULL ORDER BY created_at, id').bind(uid(c), row.split_group).all()).results
+    ? (await c.env.DB.prepare('SELECT id, amount, currency, amount_eur, fx_rate, category_id FROM transactions WHERE user_id = ? AND split_group = ? AND deleted_at IS NULL ORDER BY created_at, id').bind(uid(c), row.split_group).all()).results
     : null;
   return c.json({ ...tx, capture, rules: ruleNames, card_fx: fx, fx_fee: fxFeeEstimate(fx, row.currency, row.amount_eur, fxMissing(row)), split });
 });
