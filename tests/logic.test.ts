@@ -996,6 +996,11 @@ describe('lettura generica: confronto fra quattro audit (8 dic 2026)', () => {
     ['U01b successful', 'Payment of IDR 20.000 to GOJEK successful', ['expense', 20000, 'IDR', 'GOJEK']],
     ['U01b was successful', 'Payment of USD 12.50 at STARBUCKS was successful', ['expense', 12.5, 'USD', 'STARBUCKS']],
     ['U01b approved', 'Payment of €12,50 at Bar Roma approved', ['expense', 12.5, 'EUR', 'Bar Roma']],
+    ['U01b accepted', 'Card payment of 80.00 EUR at Tech Store accepted. RRN 805300192745', ['expense', 80, 'EUR', 'Tech Store']],
+    ['U01b confirmed', 'Card payment of 80.00 EUR at Tech Store confirmed', ['expense', 80, 'EUR', 'Tech Store']],
+    ['U01b disetujui', 'Pembayaran Rp 55.000 ke WARUNG MADE disetujui', ['expense', 55000, 'IDR', 'WARUNG MADE']],
+    ['U01b selesai', 'Transaksi Rp 55.000 di WARUNG MADE selesai', ['expense', 55000, 'IDR', 'WARUNG MADE']],
+    ['U01b accettato', 'Pagamento di 12,50 EUR presso BAR ROMA accettato', ['expense', 12.5, 'EUR', 'BAR ROMA']],
     // U02: suffissi indonesiani attaccati o subito dopo il numero.
     ['U02 rb', 'Bayar Rp50rb ke Warung Bu Sri', ['expense', 50000, 'IDR', 'Warung Bu Sri']],
     ['U02 jt', 'Transfer Rp 1,2jt ke Budi', ['expense', 1200000, 'IDR', 'Budi']],

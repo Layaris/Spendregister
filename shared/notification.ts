@@ -184,7 +184,10 @@ const AMOUNT_NAME = new RegExp(`^(?:(?:${CURRENCY_ALT})\\s?(?:${NUMBER})|(?:${NU
 // Parole di esito in fondo al nome («WARUNG MADE berhasil», «STARBUCKS was successful»): non sono il negozio (U01b).
 // Un nome con dentro un importo non è il negozio («You made a purchase of $20.00 at Target» dava «purchase of $20»).
 const AMOUNT_INSIDE = new RegExp(`(?:^|[^A-Za-z])(?:${CURRENCY_ALT})\\s?\\d|\\d\\s?(?:${CURRENCY_ALT})(?![A-Za-z])`);
-const STATUS_TAIL = /(?:\s+(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|processed|approved|credited|eseguit[oa]|riuscit[oa]|completat[oa]|effettuat[oa]))+$/i;
+// Una parola di esito che resta attaccata al nome non sporca solo il nome: con lo stesso riferimento della banca,
+// l'avviso «… accepted» e la ricevuta «… completed» sembravano due negozi diversi, quindi due acquisti, e la spesa
+// si contava due volte (audit del 18 dic 2026: −160 € invece di −80).
+const STATUS_TAIL = /(?:\s+(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|processed|approved|accepted|confirmed|credited|disetujui|selesai|eseguit[oa]|riuscit[oa]|completat[oa]|accettat[oa]|confermat[oa]|effettuat[oa]))+$/i;
 
 // Nemmeno il numero del conto («ke rekening 1234567890 a.n. KADEK»: il nome è dopo «a.n.») né l'inizio di una frase
 // inglese con l'articolo («A transaction of SGD 5.60 … at 7-ELEVEN»).
@@ -219,9 +222,9 @@ function findMerchant(text: string): { name: string; start: number } | null {
 const MERCHANT_CJK = /(?:(?:商户名称|商户|商家|收款方)(?:\s*[:：]\s*|[ \t]+)|[元\d]给)([^。\n，,;；]+)/;
 
 // Parole di servizio da togliere quando il nome del negozio si ricava da ciò che resta sulla riga dell'importo.
-const FILLER = new Set(('you paid spent payment purchase card debit credit transaction successful success completed approved charged ' +
-  'hai pagato speso pagamento acquisto carta addebito transazione completato riuscito eseguito ' +
-  'anda membayar pembayaran transaksi berhasil sukses kartu bayar ' +
+const FILLER = new Set(('you paid spent payment purchase card debit credit transaction successful success completed approved accepted confirmed charged ' +
+  'hai pagato speso pagamento acquisto carta addebito transazione completato riuscito eseguito accettato confermato ' +
+  'anda membayar pembayaran transaksi berhasil sukses disetujui selesai kartu bayar ' +
   'has pagado pago compra tarjeta vous avez payé paiement achat carte sie haben bezahlt zahlung kauf karte ' +
   'a at to for per di da ke ke: with con on via il la lo le the of de en sur bei an mit oleh untuk ok in at: from your tua il tuo ' +
   'amount importo jumlah total totale sebesar rp cashback visa mastercard maestro amex sent saldo balance bal trx accreditato accreditati').split(/\s+/));
