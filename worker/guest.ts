@@ -147,15 +147,20 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
       // Lo stesso conto di partenza si riconosce in due modi: un conto iniziale ha lo stesso id con il suffisso
       // dell'ospite al posto di quello dell'account (`acc~ospite` → `acc~account`); un conto creato dall'utente e
       // arrivato qui da un backup dell'account ha l'id dell'account con un suffisso in più (`acc` → `acc~ospite`).
-      const same = [swap(r.id, g, a), r.id.endsWith(`~${g}`) ? r.id.slice(0, -g.length - 1) : r.id]
-        .find((x) => x !== r.id && ids.has(x)) ?? swap(r.id, g, a);
+      const seedId = swap(r.id, g, a);
+      const backId = r.id.endsWith(`~${g}`) ? r.id.slice(0, -g.length - 1) : null;
+      const viaSeed = seedId !== r.id && ids.has(seedId) ? seedId : null;
+      const viaBackup = backId && ids.has(backId) ? backId : null;
+      const same = viaSeed ?? viaBackup ?? seedId;
       const twin = aRows.find((x) => x.id === same);
       const sameCur = !r.currency || twin?.currency === r.currency;
       // Il conto iniziale si unisce solo se ha ancora lo stesso nome: rinominati in «Cassa famiglia» e «Cassa personale»
-      // sono due conti (caso 244: il saldo iniziale dell'ospite, €500, spariva).
-      const sameName = !r.currency || (twin && nameKey(twin) === nameKey(r));
-      // Stesso conto d'origine: l'ospite è nato da un backup dell'account (l'id è il suo con un suffisso in più).
-      const sameOrigin = same !== r.id && ids.has(same) && sameCur && sameName && (!twin?.archived || !!r.archived);
+      // sono due conti (caso 244: il saldo iniziale dell'ospite, €500, spariva). La copia arrivata da un backup
+      // dell'account è invece quel conto anche quando qui è stata rinominata: la sua apertura è la stessa apertura e
+      // tenerla da parte la conta due volte (audit del 18 dic 2026: 83 € diventavano 183 €; con due conti rinominati
+      // a vicenda il nome portava per giunta ogni conto dentro l'altro, 563 € invece di 263 €).
+      const sameName = !r.currency || !viaSeed || (twin && nameKey(twin) === nameKey(r));
+      const sameOrigin = !!(viaSeed ?? viaBackup) && sameCur && sameName && (!twin?.archived || !!r.archived);
       const found = (sameOrigin ? same : null)
         ?? (r.archived ? archivedNames.get(nameKey(r)) ?? names.get(nameKey(r)) : names.get(nameKey(r)));
       const target = found && !(table === 'accounts' && taken.has(found)) ? found : undefined;

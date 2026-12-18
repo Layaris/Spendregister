@@ -1267,6 +1267,39 @@ describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
     expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
     expect(await B.saldo('Banca Cedro')).toBe(420_000);
   });
+
+  // Un conto arrivato nell'ospite da un backup dell'account resta quel conto anche se qui viene rinominato: la sua
+  // apertura è la stessa apertura e l'unione non deve contarla una seconda volta (83 € diventavano 183 €). Con due
+  // conti rinominati a vicenda il nome portava per giunta ogni conto dentro l'altro (563 € invece di 263 €). I conti
+  // **iniziali** dei due profili restano invece due quando hanno nomi diversi: lì il nome conta ancora (caso 244).
+  it.each([
+    ['un conto rinominato', [100], ['Banca Beta'], 83_000],
+    ['due conti con i nomi scambiati', [100, 200], ['Banca Beta', 'Banca Alfa'], 263_000],
+  ])('%s: l’apertura tornata a casa non si somma di nuovo', async (_nome, aperture, nuovi, atteso) => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', { email: 'a@test.it', password: 'password123' });
+    const nomi = ['Banca Alfa', 'Banca Beta'];
+    for (const [i, apertura] of aperture.entries()) {
+      const acc = (await A.post('/accounts', { name: nomi[i], currency: 'EUR', initial_balance: apertura })).json;
+      await A.post('/transactions', { amount: 10 * (i + 1), currency: 'EUR', merchant: `Spesa ${i}`, account_id: acc.id, occurred_at: '2026-12-01 10:00:00' });
+    }
+    await A.put(`/accounts/${A.account}`, { name: 'Cassa famiglia', initial_balance: 300 });
+
+    const B = await guest(db);
+    await aggiungi(B, { accounts: await tableRows(db, 'accounts', A.user), transactions: await tableRows(db, 'transactions', A.user) });
+    const suoi = ((await B.get('/bootstrap')).json.accounts as { id: string; name: string }[]);
+    // Rinomina in due passi, per poter scambiare due nomi senza che l'account abbia due conti omonimi.
+    for (const [i, nome] of nuovi.entries()) await B.put(`/accounts/${suoi.find((x) => x.name === nomi[i])!.id}`, { name: `tmp${i}` });
+    for (const [i, nome] of nuovi.entries()) await B.put(`/accounts/${suoi.find((x) => x.name === nomi[i])!.id}`, { name: nome });
+    await B.put(`/accounts/${B.account}`, { name: 'Cassa personale', initial_balance: 500 });
+    await B.post('/transactions', { amount: 7, currency: 'EUR', merchant: 'Spesa B', account_id: suoi.find((x) => x.name === nomi[0])!.id, occurred_at: '2026-12-02 10:00:00' });
+
+    expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
+    const dopo = (await B.get('/bootstrap')).json.accounts as { name: string; balance: number }[];
+    expect(dopo.filter((x) => x.name.startsWith('Banca')).reduce((s, x) => s + x.balance, 0)).toBe(atteso);
+    expect([await B.saldo('Cassa famiglia'), await B.saldo('Cassa personale')]).toEqual([300_000, 500_000]);
+  });
 });
 
 describe('unione dei profili: niente copie dei movimenti tornati a casa (audit del 13 dic 2026)', () => {
