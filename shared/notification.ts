@@ -73,7 +73,10 @@ const LOGIN_HINT = /\b(?:silakan\s+)?(?:masuk|login|log in|sign in|accedi)\s+(?:
 const IF_CLAUSE = /^\s*(jika|apabila|kalau|seandainya|if|qualora|se|in caso|nel caso|should)\b/i;
 // «Il rimborso di 95,00 EUR verrà accreditato entro 5 giorni»: è un annuncio, non un accredito. I soldi arrivano dopo
 // con la loro notifica («è stato accreditato»), e contarlo qui è contarlo due volte (audit del 13 dic 2026 di Codex).
-const FUTURE_CREDIT = /\b(?:verr[àa]|sar[àa]|saranno|verranno)\s+(?:\w+\s+){0,2}(?:accreditat|rimborsat|restituit|riaccreditat|stornat)|\bwill be (?:credited|refunded|returned|reimbursed)\b|\bakan (?:dikembalikan|dikreditkan)\b/i;
+// «Riceverai un rimborso di 95,00 EUR entro 5 giorni» è lo stesso annuncio detto dall'altra parte, e in cinese lo è
+// «预计 1-3 个工作日到账» (si prevede arrivi in 1-3 giorni lavorativi): audit del 18 dic 2026.
+const FUTURE_CREDIT = /\b(?:verr[àa]|sar[àa]|saranno|verranno)\s+(?:\w+\s+){0,2}(?:accreditat|rimborsat|restituit|riaccreditat|stornat)|\bwill be (?:credited|refunded|returned|reimbursed)\b|\bakan (?:dikembalikan|dikreditkan)\b|\bricever(?:ai|[àa]|ete|emo|anno)\s+(?:\w+\s+){0,2}(?:rimbors|accredit|storno|stornat|cashback|indietro)|\byou will receive\s+(?:\w+\s+){0,2}(?:refund|credit|reimbursement|cashback)|\bakan menerima\s+(?:\w+\s+){0,2}(?:pengembalian|dana|refund)/i;
+const FUTURE_CREDIT_CJK = /预计[^，。；！\n]{0,16}(?:到账|退回|返还)|将(?:于|在)[^，。；！\n]{0,16}(?:到账|退回|返还)|(?:到账|退回|返还)[^，。；！\n]{0,8}预计/;
 /** Chi incassa in un pagamento che parte da qui: una sua frase non dice che i soldi sono arrivati a me. */
 const RECIPIENT = /\b(destinatari[oa]|beneficiari[oa]|recipient|payee|penerima)\b/i;
 /**
@@ -81,6 +84,15 @@ const RECIPIENT = /\b(destinatari[oa]|beneficiari[oa]|recipient|payee|penerima)\
  * sono arrivati a lui, come «对方已收款», e non deve rendere entrata il pagamento (audit del 13 dic 2026 di Codex).
  */
 const OUT_CJK = /(?:向|给)[^，。；！\n]{0,12}(?:转账|付款|支付|汇款)|转账给/;
+/**
+ * Soldi che partono da qui, nelle altre lingue: «Hai inviato 95,00 EUR a Marco», «You sent», «Anda mengirim». Come per
+ * il cinese, la frase che dice che li ha ricevuti l'altro («Marco ha ricevuto il denaro») non rende entrata il
+ * pagamento: resta entrata solo se il testo lo dice con una parola sua, «rimborso», «storno», «accreditato»
+ * (audit del 18 dic 2026: quel bonifico in uscita diventava +95 €).
+ */
+const OUT_WORDS = /\b(?:hai|ho|abbiamo|avete)\s+(?:\w+\s+){0,2}(?:inviat[oi]|mandat[oi]|trasferit[oi]|girat[oi])\b|\byou (?:have )?sent\b|\banda (?:telah )?(?:mengirim|mentransfer)\b/i;
+/** Ricevere, senza dire chi: in un pagamento che parte da qui il soggetto è l'altro. */
+const GENERIC_IN = /\b(?:ricevut[oi]|received|diterima|menerima|incassat[oi])\b/gi;
 
 /** Entrata o spesa dal testo della notifica. */
 export function directionOf(text: string): Direction {
@@ -95,7 +107,8 @@ export function directionOf(text: string): Direction {
   const cjk = OUT_CJK.test(body) ? cjk0.replace(/(到账|已收|收到了|入账)/g, '') : cjk0;
   // Il nome del negozio non decide il verso: «Hai pagato 24,00 EUR presso Salary Man Ramen» è una spesa (caso 298).
   const shop = findMerchant(body)?.name;
-  const named = shop && PAYMENT_WORDS.test(body) ? body.replace(shop, ' ') : body;
+  const named0 = shop && PAYMENT_WORDS.test(body) ? body.replace(shop, ' ') : body;
+  const named = OUT_WORDS.test(named0) ? named0.replace(GENERIC_IN, ' ') : named0;
   // «Masuk ke aplikasi» è l'invito ad accedere all'app, non «dana masuk» (caso 311).
   // «Il destinatario ha ricevuto il pagamento», «Dana sudah diterima oleh penerima»: a incassare è l'altro, la frase
   // non rende entrata il pagamento (T4, audit del 12 dic di Codex). Vale solo se resta un'altra frase.
@@ -155,7 +168,7 @@ const DUE_REMINDER = /\b(jatuh tempo|payment due|due (?:on|date|by|in)|in scaden
 const PROMO = /\b(promo|diskon|discount|sconto|voucher|kupon|coupon)\b[^\n]*\b(hingga|up to|fino a)\b/i;
 const isReminderOrPromo = (text: string) => !PAID.test(text) && (DUE_REMINDER.test(text) || (PROMO.test(text) && !PAYMENT_WORDS.test(text)));
 export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text) || HOLD.test(text) || PASSWORD_ONLY(text)
-  || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text)) || isPriceAlert(text) || isReminderOrPromo(text) || FUTURE_CREDIT.test(text);
+  || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text)) || isPriceAlert(text) || isReminderOrPromo(text) || FUTURE_CREDIT.test(text) || FUTURE_CREDIT_CJK.test(text);
 // «kepada» (a) e «a.n.»/«atas nama» (intestato a) in indonesiano. Il nome finisce prima del mezzo di pagamento («pakai
 // GoPay», «menggunakan Kartu Debit», «sul conto *9012»), di «for», «in data», «was/is», «Ref», di un'ora o una data
 // («tgl 09/12»), di «·», « - », «(» e di «: »; un punto chiude il nome solo a fine frase («Netflix.com», «APPLE.COM/BILL»

@@ -1537,9 +1537,14 @@ describe('direzione e stato dei pagamenti (audit del 13 dic 2026)', () => {
     ['rimborso ipotetico, apostrofo dritto', 'Carta', "Hai pagato 95,00 EUR presso Alfi. Se annulli l'ordine il rimborso sarà automatico.", 'expense', 95],
     // «向 X 转账»: i soldi partono da qui, «已到账» dice che sono arrivati a lui. Prima: entrata.
     ['trasferimento cinese in uscita', 'WeChat', '您向小李转账28.50元，款项已到账。', 'expense', 28.5],
+    // Lo stesso in italiano: «hai inviato» dice che i soldi partono, e chi li ha ricevuti è l'altro (18 dic 2026).
+    ['bonifico inviato e incassato dall’altro', 'Banca Demo', 'Hai inviato 95,00 EUR a Marco. Marco ha ricevuto il denaro.', 'expense', 95],
     // Non si tocca quello che già funzionava.
     ['pagamento normale', 'Carta', 'Hai pagato 95,00 EUR presso Cartoleria Riva.', 'expense', 95],
     ['rimborso davvero accreditato', 'Carta', 'Il rimborso di 95,00 EUR è stato accreditato oggi.', 'income', 95],
+    ['soldi mandati da un’altra persona', 'Banca Demo', 'Marco ti ha inviato 95,00 EUR.', 'income', 95],
+    // Chi manda può anche essere la banca che restituisce i soldi: la parola «rimborso» tiene l'entrata.
+    ['rimborso mandato dalla banca', 'Banca Demo', 'Abbiamo inviato il rimborso di 95,00 EUR sul tuo conto.', 'income', 95],
   ])('%s', (_nome, title, text, direction, amount) => {
     const r = read(title, text);
     expect([r?.direction, r?.amount]).toEqual([direction, amount]);
@@ -1548,12 +1553,18 @@ describe('direzione e stato dei pagamenti (audit del 13 dic 2026)', () => {
   it.each([
     ['accredito annunciato al futuro', 'Il rimborso di 95,00 EUR verrà accreditato entro 5 giorni lavorativi.'],
     ['accredito futuro in inglese', 'Your refund of EUR 95.00 will be credited within 5 business days.'],
+    // Lo stesso annuncio detto dalla parte di chi riceve, e in cinese «预计 1-3 个工作日到账» (18 dic 2026).
+    ['accredito futuro visto da chi riceve', 'Riceverai un rimborso di 95,00 EUR entro 5 giorni.'],
+    ['accredito futuro cinese', '商家已同意退款，28.50 CNY 预计1-3个工作日到账。'],
   ])('%s non è un movimento', (_nome, text) => {
     expect(read('Carta', text)).toBeNull();
   });
 
-  it('ma il pagamento resta se l’annuncio è in un’altra frase', () => {
-    const r = read('Carta', 'Hai pagato 95,00 EUR presso Alfi. Il rimborso verrà accreditato entro 5 giorni lavorativi.');
+  it.each([
+    ['annuncio della banca', 'Hai pagato 95,00 EUR presso Alfi. Il rimborso verrà accreditato entro 5 giorni lavorativi.'],
+    ['annuncio visto da chi riceve', 'Hai pagato 95,00 EUR presso Alfi. Riceverai un rimborso di 10,00 EUR entro 5 giorni.'],
+  ])('ma il pagamento resta se l’annuncio è in un’altra frase · %s', (_nome, text) => {
+    const r = read('Carta', text);
     expect([r?.direction, r?.amount]).toEqual(['expense', 95]);
   });
 });
