@@ -312,10 +312,19 @@ export function groupOccurrences(list: Array<Occurrence & { group: string }>): O
   // non della prima riga che arriva dalla query: una quota rinominata e spostata un'ora prima faceva sembrare il
   // pagamento di un altro negozio, e il cron registrava la rata una seconda volta (audit del 13 dic: 90 € invece di 45).
   const head = (o: Occurrence & { group: string }) => ({ merchant: o.merchant, day: o.day, category_id: o.category_id, currency: o.currency, account_id: o.account_id, source: o.source });
+  // L'importo nella valuta originale esiste solo se tutte le quote sono nella stessa valuta: una quota pagata in rupie
+  // (24 € + 420.000 Rp) si sommava comunque, e il pagamento risultava di 420.024 «EUR», quindi non somigliava piu'
+  // all'abbonamento e il cron ne registrava la rata una seconda volta (audit del 18 dic 2026: 90 € invece di 45).
+  // Senza importo originale il confronto cade sugli euro, che sono giusti.
+  const mixed = new Set<string>();
+  const cur = new Map<string, string | undefined>();
   for (const o of list) {
     const prev = by.get(o.group);
-    if (!prev) by.set(o.group, { ...head(o), amount_eur: o.amount_eur, amount: o.amount, fx_missing: o.fx_missing, id: o.id });
-    else by.set(o.group, { ...prev, ...(o.id === o.group ? head(o) : {}), amount_eur: prev.amount_eur + o.amount_eur, amount: (prev.amount ?? 0) + (o.amount ?? 0), fx_missing: Math.max(prev.fx_missing ?? 0, o.fx_missing ?? 0), id: pick(prev.id, o.id, o.group) });
+    if (!prev) { by.set(o.group, { ...head(o), amount_eur: o.amount_eur, amount: o.amount, fx_missing: o.fx_missing, id: o.id }); cur.set(o.group, o.currency); } else {
+      if (cur.get(o.group) !== o.currency) mixed.add(o.group);
+      by.set(o.group, { ...prev, ...(o.id === o.group ? head(o) : {}), amount_eur: prev.amount_eur + o.amount_eur, amount: (prev.amount ?? 0) + (o.amount ?? 0), fx_missing: Math.max(prev.fx_missing ?? 0, o.fx_missing ?? 0), id: pick(prev.id, o.id, o.group) });
+    }
   }
-  return [...by.values()].sort((a, b) => a.day.localeCompare(b.day) || ((a.id ?? '') < (b.id ?? '') ? -1 : (a.id ?? '') > (b.id ?? '') ? 1 : 0));
+  return [...by.entries()].map(([g, o]) => (mixed.has(g) ? { ...o, amount: undefined } : o))
+    .sort((a, b) => a.day.localeCompare(b.day) || ((a.id ?? '') < (b.id ?? '') ? -1 : (a.id ?? '') > (b.id ?? '') ? 1 : 0));
 }

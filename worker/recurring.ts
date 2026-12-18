@@ -6,7 +6,7 @@ import { sameMerchant } from '../shared/merchants';
 import { stringList } from '../shared/text';
 import { mergeMerchants } from './merchants';
 import { civilToday, daysBetween, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
-import { bad, body, fxMissingSql, HttpError, newId, notFound, nowIso, optText, text, uid, type AppEnv, type Env } from './lib';
+import { bad, body, fxMissingSql, groupsOf, HttpError, newId, notFound, nowIso, optText, placeholders, text, uid, type AppEnv, type Env } from './lib';
 import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, liveTx, reasonList, SOLVED_BY_CATEGORY, splitStatements } from './transactions';
 import { isCurrencyCode, MAX_MILLI, roundMilli } from '../shared/money';
 
@@ -23,8 +23,29 @@ export const recurringApi = new Hono<AppEnv>();
 
 const PERIODS: Period[] = ['week', 'month', 'year'];
 
-const OCC = `id, source, merchant, substr(occurred_at, 1, 10) AS day, amount_eur, category_id, amount, currency, account_id, COALESCE(split_group, id) AS "group",
+const OCC = `id, source, merchant, substr(occurred_at, 1, 10) AS day, amount_eur, category_id, amount, currency, account_id, split_group, COALESCE(split_group, id) AS "group",
   CASE WHEN ${fxMissingSql()} THEN 1 ELSE 0 END AS fx_missing`;
+
+/**
+ * Quote di una spesa divisa che i filtri della query lasciano fuori: una quota spostata di qualche giorno esce dalla
+ * finestra delle date, una rinominata («Abbigliamento») esce dalla ricerca per negozio, e il pagamento risultava di 20 €
+ * invece di 45, quindi il cron registrava di nuovo una rata gia' pagata (audit del 18 dic 2026: 90 € invece di 45).
+ * Le quote sono un pagamento solo (caso 80), quindi si completa il gruppo: una query in piu', solo se fra i pagamenti
+ * c'e' una spesa divisa, lungo l'indice `tx_split`.
+ */
+async function withSplitParts<T extends Occurrence & { group: string; split_group?: string | null }>(db: D1Database, userId: string, rows: T[]): Promise<Array<Occurrence & { group: string }>> {
+  const groups = [...new Set(rows.filter((r) => r.split_group).map((r) => r.group))];
+  if (!groups.length) return rows;
+  const have = new Set(rows.map((r) => r.id));
+  const out: Array<Occurrence & { group: string }> = [...rows];
+  for (const part of groupsOf(groups)) {
+    const { results } = await db.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_split
+        WHERE split_group IN (${placeholders(part)}) AND user_id = ? AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL`)
+      .bind(...part, userId).all<Occurrence & { group: string }>();
+    out.push(...results.filter((r) => !have.has(r.id)));
+  }
+  return out;
+}
 
 recurringApi.get('/', async (c) => {
   const db = c.env.DB;
@@ -278,7 +299,7 @@ async function paymentsNear(db: D1Database, userId: string, from: string, to: st
         AND (external_id IS NULL OR instr(external_id, 'rec:') <> 1 OR instr(external_id, ?) = 1
           OR NOT EXISTS (SELECT 1 FROM recurring o WHERE o.user_id = ?1 AND o.id <> ?5 AND instr(external_id, 'rec:' || o.id || ':') = 1))`)
     .bind(userId, from, to, `rec:${recId}:`, recId).all<Occurrence & { group: string; external_id: string | null }>();
-  return groupOccurrences(results);
+  return groupOccurrences(await withSplitParts(db, userId, results));
 }
 
 /**
@@ -317,7 +338,7 @@ export async function runRecurring(env: Env): Promise<number> {
       const { results: mine } = await db.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
           WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
         .bind(r.user_id, r.merchant, today).all<Occurrence & { group: string }>();
-      const own = groupOccurrences(mine).filter((o) => similarAmount(o, r, SAME_PAYMENT) && sameAccount(o) && notRejected(o));
+      const own = groupOccurrences(await withSplitParts(db, r.user_id, mine)).filter((o) => similarAmount(o, r, SAME_PAYMENT) && sameAccount(o) && notRejected(o));
       const lastDay = own.length ? own[own.length - 1].day : null;
       let due = firstDue(r.period, every, lastDay, r.last_date, r.day);
       // Al massimo 3 giri arretrati (es. server fermo): non si riempie lo storico di colpo.

@@ -1031,17 +1031,31 @@ describe('audit del 12 dic di Codex', () => {
   // Il pagamento vero diviso in due quote, con la seconda rinominata e spostata un'ora prima della testa: il gruppo
   // prendeva nome, giorno e conto dalla prima riga che arrivava dalla query, quindi il cron non lo riconosceva come
   // pagamento della rata e ne registrava un'altra (audit del 13 dic 2026: 90 € invece di 45).
-  it('una quota rinominata e spostata prima della testa non fa registrare una seconda rata', async () => {
-    const g = await guest();
-    expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true })).status).toBe(200);
-    const tx = (await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-01 09:00' })).json;
-    expect((await g.post(`/transactions/${tx.id}/split`, { parts: [{ amount: 24 }, { amount: 21 }] })).status).toBe(200);
-    const quota = (await g.db.prepare('SELECT id FROM transactions WHERE split_group IS NOT NULL AND abs(amount) = 21000').first<{ id: string }>())!;
-    expect((await g.put(`/transactions/${quota.id}`, { merchant: 'Lezione privata' })).status).toBe(200);
-    await g.db.prepare("UPDATE transactions SET occurred_at = '2026-12-01T08:00:00+08:00', occurred_utc = '2026-12-01T00:00:00.000Z' WHERE id = ?").bind(quota.id).run();
-    await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
-    expect(await live(g)).toBe(2);
-  });
+  // Audit del 18 dic 2026: la stessa cosa succedeva pagando una quota in un'altra valuta (24 € + 420.000 Rp = 21 €):
+  // il gruppo sommava i due importi originali (420.024) tenendo la valuta della testa, quindi l'importo non somigliava
+  // piu' ai 45 € della rata.
+  // Audit del 18 dic 2026, stessa causa vista da altri due lati: il pagamento diviso non somigliava piu' alla rata
+  // perche' il gruppo era sbagliato. In valuta diversa (24 € + 420.000 Rp = 21 €) i due importi originali si sommavano
+  // comunque, e il pagamento risultava di «420.024 EUR»; con una quota rinominata e spostata di giorni il gruppo
+  // restava fuori dai filtri della query (negozio e date) e il pagamento risultava di 24 € invece di 45.
+  it.each([['rinominata e spostata prima della testa', 'ora'], ['pagata in un\u2019altra valuta', 'valuta'], ['rinominata e spostata di sei giorni', 'giorni']])(
+    'una quota %s non fa registrare una seconda rata', async (_n, come) => {
+      const g = await guest();
+      // Con l'importo originale (una rata creata dalla pagina Abbonamenti dopo qualche pagamento ce l'ha sempre) il
+      // confronto avviene nella valuta originale, ed e' li' che la somma di due valute diverse non somigliava piu'.
+      expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true, ...(come === 'valuta' ? { amount: 45, currency: 'EUR' } : {}) })).status).toBe(200);
+      const tx = (await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-01 09:00' })).json;
+      expect((await g.post(`/transactions/${tx.id}/split`, { parts: [{ amount: 24 }, { amount: 21 }] })).status).toBe(200);
+      const quota = (await g.db.prepare('SELECT id FROM transactions WHERE split_group IS NOT NULL AND abs(amount) = 21000').first<{ id: string }>())!;
+      if (come === 'valuta') expect((await g.put(`/transactions/${quota.id}`, { amount: 420_000, currency: 'IDR' })).status).toBe(200);
+      else if (come === 'giorni') expect((await g.put(`/transactions/${quota.id}`, { merchant: 'Abbigliamento', occurred_at: '2026-11-25 09:00' })).status).toBe(200);
+      else {
+        expect((await g.put(`/transactions/${quota.id}`, { merchant: 'Lezione privata' })).status).toBe(200);
+        await g.db.prepare("UPDATE transactions SET occurred_at = '2026-12-01T08:00:00+08:00', occurred_utc = '2026-12-01T00:00:00.000Z' WHERE id = ?").bind(quota.id).run();
+      }
+      await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
+      expect(await live(g)).toBe(2);
+    });
 
   // S6 e S7: la testa della rata divisa era la prima riga in ordine di ora, non quella col codice `rec:` (bastava
   // spostare una quota di un'ora); e una rata divisa in più di dieci quote faceva rifiutare la spesa vera con un 400.
