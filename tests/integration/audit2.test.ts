@@ -177,11 +177,17 @@ describe('verifica 30 nov · comando iPhone v4/v5 (file della coda)', () => {
     const r = await c.req('POST', `${url}/batch?v=5`, file, { 'content-type': 'text/plain' });
     expect(r.status).toBe(200);
     expect(r.json.count).toBe(115); // il telefono (v5) svuota il file solo con «count»: allora ci devono essere tutte
-    for (let i = 0; i < 40 && (await items(c)).length < 115; i++) { await c.get('/api/sync?since=0'); await new Promise((res) => setTimeout(res, 150)); }
+    // Il server registra 5 notifiche per giro (CPU): servono 23 giri. Si fanno partire i giri e si guarda l'elenco solo
+    // quando possono essere finiti, invece di rileggerlo a ogni giro: la prova scendeva a filo del tempo massimo.
+    for (let i = 0; i < 60; i++) {
+      await c.get('/api/sync?since=0');
+      await new Promise((res) => setTimeout(res, 50));
+      if (i >= 22 && (await items(c)).length >= 115) break;
+    }
     const all = await items(c);
     expect(all).toHaveLength(115);
     expect(all.reduce((s, t) => s - t.amount, 0)).toBe((115 * 116 / 2) * 1000);
-  });
+  }, 60_000);
   it('188 · un file oltre il limite è rifiutato senza «count»: il telefono lo tiene', async () => {
     const c = await guest();
     const url = await phone(c);
