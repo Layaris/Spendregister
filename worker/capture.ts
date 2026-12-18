@@ -724,7 +724,11 @@ const BATCH_NOW = 5;
  * (non si riesce nemmeno a segnare il tentativo) ci si ferma e si riprova dopo.
  */
 export async function drainInbound(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, max = 5): Promise<number> {
-  const { results } = await env.DB.prepare('SELECT id, token_hash, content_type, body, received_at, tries FROM inbound_queue ORDER BY id LIMIT ?')
+  // Prima le notifiche mai provate, poi le piu' vecchie: una che fallisce sempre passa in fondo e non tiene ferme
+  // quelle dietro di lei (audit del 18 dic 2026: tredici notifiche guaste di un telefono bloccavano per una quindicina
+  // di giri quelle buone di un altro, il tempo di esaurire i cinque tentativi di ognuna). La coda e' corta: si svuota
+  // appena il server torna, e un indice in piu' costerebbe una riga scritta per ogni notifica messa da parte.
+  const { results } = await env.DB.prepare('SELECT id, token_hash, content_type, body, received_at, tries FROM inbound_queue ORDER BY tries, id LIMIT ?')
     .bind(max).all<{ id: number; token_hash: string; content_type: string | null; body: string; received_at: string; tries: number }>();
   let done = 0;
   for (const q of results) {

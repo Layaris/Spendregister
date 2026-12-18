@@ -1142,6 +1142,23 @@ describe('coda delle notifiche: nessuna spesa persa (audit del 13 dic 2026)', ()
     expect(await g.coda()).toBe(0);
   });
 
+  // Audit del 18 dic 2026: la coda si leggeva sempre dalle prime righe per numero, quindi tredici notifiche di un
+  // telefono che davano sempre errore tenevano ferme quelle buone dietro di loro per una quindicina di giri (il tempo
+  // di esaurire i cinque tentativi di ognuna). Ora chi ha gia' fallito passa in fondo.
+  it('una notifica che fallisce sempre non tiene ferme quelle dietro di lei', async () => {
+    const g = await conTelefono();
+    await g.db.prepare("CREATE TRIGGER veleno BEFORE INSERT ON captures WHEN NEW.text LIKE '%VELENO%' BEGIN SELECT RAISE(ABORT, 'database giu'); END").run();
+    const h = (await g.db.prepare('SELECT token_hash h FROM devices LIMIT 1').first<{ h: string }>())!.h;
+    const metti = (testo: string, quando: string) => g.db.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) VALUES (?, ?, ?, ?)')
+      .bind(h, 'application/json', JSON.stringify({ text: testo }), quando).run();
+    for (let i = 0; i < 6; i++) await metti(`Hai pagato 1${i},00 EUR presso VELENO ${i}`, `2026-12-18T10:0${i}:00.000Z`);
+    await metti('Hai pagato 7,00 EUR presso Negozio Buono', '2026-12-18T10:10:00.000Z');
+    await metti('Hai pagato 8,00 EUR presso Altro Negozio', '2026-12-18T10:11:00.000Z');
+    for (let i = 0; i < 2; i++) await drainInbound(env(g.db), ctx as never);
+    expect(await g.soldi()).toBe(-15_000);
+    await g.db.prepare('DROP TRIGGER veleno').run();
+  });
+
   it('un giro lento non cancella la notifica che ha ereditato il suo numero', async () => {
     const g = await conTelefono();
     const row = await g.db.prepare('SELECT token_hash h FROM devices LIMIT 1').first<{ h: string }>();
