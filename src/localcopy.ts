@@ -384,6 +384,10 @@ export async function startLocal(): Promise<void> {
     emit();
   }
   void sync();
+  // Rete tornata: si sincronizza subito. Il passaggio a «raggiungibile» e' anche il segnale che fa rifare le letture
+  // fallite (retryWhenOnline in src/api.ts), e arrivava solo col giro del minuto: una schermata aperta senza rete e
+  // mai vista prima restava in errore fino a un minuto dopo il ritorno della rete (audit del 18 dic 2026).
+  if (typeof window !== 'undefined') window.addEventListener('online', () => { void sync(); });
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void sync(); else tidy(); });
     setInterval(() => { if (document.visibilityState === 'visible') void sync(); }, 60_000);

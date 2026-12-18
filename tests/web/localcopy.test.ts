@@ -98,7 +98,8 @@ beforeEach(() => {
   asked.length = 0;
   vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} });
   vi.stubGlobal('sessionStorage', { getItem: () => null, setItem() {}, removeItem() {} });
-  vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {} });
+  for (const k of Object.keys(winListeners)) delete winListeners[k];
+  vi.stubGlobal('window', { addEventListener: (k: string, fn: () => void) => { (winListeners[k] ??= []).push(fn); }, removeEventListener() {} });
   vi.stubGlobal('navigator', {});
   vi.stubGlobal('indexedDB', { open: () => idb.open() });
   vi.stubGlobal('IDBKeyRange', { bound: (lower: Key, upper: Key) => ({ lower, upper }) });
@@ -115,6 +116,9 @@ beforeEach(() => {
   });
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+/** Ascoltatori registrati sulla finestra dall'app (per esempio «online»). */
+const winListeners: Record<string, Array<() => void>> = {};
 
 /** L'app appena aperta: la copia salvata (se c'è) e una sincronizzazione. */
 async function start() {
@@ -282,5 +286,20 @@ describe('copia sul telefono salvata in IndexedDB (audit del 10 dic: P03)', () =
     const items = (lc.localGet('/transactions?limit=200') as { items: Array<{ id: string }> }).items;
     expect(ob.pending()).toHaveLength(1);
     expect(items.map((t) => t.id)).not.toContain('attesa-c-altro');
+  });
+});
+
+// Audit del 18 dic 2026: una schermata aperta senza rete e mai vista prima (nessuna copia da mostrare) resta in
+// errore finché la copia non dice che il server è tornato, e quel segnale arrivava solo col giro del minuto.
+describe('ritorno della rete', () => {
+  it('fa sincronizzare subito, senza aspettare il giro del minuto', async () => {
+    online = false;
+    const lc = await start();
+    const prima = asked.filter((p) => p.startsWith('/sync')).length;
+    online = true;
+    for (const fn of winListeners.online ?? []) fn();
+    await lc.sync();
+    expect(asked.filter((p) => p.startsWith('/sync')).length).toBeGreaterThan(prima);
+    expect(winListeners.online ?? []).toHaveLength(1);
   });
 });
