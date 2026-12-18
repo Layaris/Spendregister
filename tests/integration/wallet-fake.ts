@@ -173,7 +173,10 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   };
   // "wallet-pausa": alla seconda lettura dei conti (i saldi finali) Wallet chiede una pausa, poi risponde.
   if (path === '/accounts' && auth === 'Bearer wallet-pausa' && pauseHits++ === 1) return send(429, { error: 'rate limit' }, { 'Retry-After': '1' });
-  if (path === '/accounts') return pageOf(milli ? MILLI.accounts : pairs ? PAIRS.accounts : moved ? MOVED.accounts : resume ? RESUME.accounts : v3 ? V3.accounts : auth === 'Bearer wallet-pausa' ? AUDIT.accounts.slice(0, 2) : audit ? AUDIT.accounts : WALLET.accounts, 'accounts');
+  // Con «…verso2» la spesa da 100 $ e' diventata un'entrata, quindi il conto in Wallet vale 200 $: senza, il saldo
+  // dichiarato non mostrerebbe la differenza che l'allineamento nasconderebbe nell'apertura (audit del 18 dic 2026).
+  const v3accounts = flipped ? V3.accounts.map((a) => (a.id === 'v3-usd' ? { ...a, balance: { currentBalance: 200, currencyCode: 'USD' } } : a)) : V3.accounts;
+  if (path === '/accounts') return pageOf(milli ? MILLI.accounts : pairs ? PAIRS.accounts : moved ? MOVED.accounts : resume ? RESUME.accounts : v3 ? v3accounts : auth === 'Bearer wallet-pausa' ? AUDIT.accounts.slice(0, 2) : audit ? AUDIT.accounts : WALLET.accounts, 'accounts');
   if (path === '/categories') return pageOf(WALLET.categories, 'categories');
   if (path === '/labels') return pageOf(WALLET.labels, 'labels');
   if (path === '/records') {

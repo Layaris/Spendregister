@@ -18,6 +18,12 @@ export const ARCHIVED_TARGET = 'Il conto scelto per questa fonte è archiviato: 
 export const LOW_CONFIDENCE = 'Lettura incerta';
 /** Una regola dell'utente chiede di controllare il movimento. */
 export const RULE_REVIEW = 'Da controllare per regola';
+/**
+ * Riga importata da Wallet e poi divisa a mano qui, che in Wallet e' cambiata: la divisione non si tocca (e' lavoro
+ * dell'utente) e la modifica non si applica da sola, quindi il movimento si segnala invece di restare diverso in
+ * silenzio (audit del 18 dic 2026: la differenza finiva poi nel saldo iniziale del conto).
+ */
+export const WALLET_CHANGED = 'La riga \u00e8 cambiata in Wallet: controlla la divisione';
 
 export const reasonList = (r: string | null | undefined) => (r ?? '').split(' · ').map((x) => x.trim()).filter(Boolean);
 
@@ -33,7 +39,7 @@ export const hasChoices = (v: unknown): boolean => (Array.isArray(v) ? v.length 
 // Il dubbio sull'importo («1.234» mille o uno virgola due?) non lo risolve la categoria (caso 273).
 // Motivi che una categoria non risolve: il cambio, il doppione, il conto da scegliere, l'importo letto in modo ambiguo e
 // il conto archiviato di ripiego (caso 341: confermare la categoria approvava anche il conto).
-export const SOLVED_BY_CATEGORY = (r: string) => !r.startsWith(FX_MISSING) && r !== DUPLICATE && r !== PICK_SOURCE && r !== AMBIGUOUS && r !== ARCHIVED_TARGET;
+export const SOLVED_BY_CATEGORY = (r: string) => !r.startsWith(FX_MISSING) && r !== DUPLICATE && r !== PICK_SOURCE && r !== AMBIGUOUS && r !== ARCHIVED_TARGET && r !== WALLET_CHANGED;
 
 /**
  * Controvalore in euro mancante: valuta diversa dall'euro, né tasso né controvalore (il controvalore 0 non è uno zero

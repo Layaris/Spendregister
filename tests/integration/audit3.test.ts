@@ -482,6 +482,38 @@ describe('verifica 1 dic · Wallet', () => {
     const tr = after.find((t) => t.merchant === 'Cliente A')!;
     expect([tr.type, tr.transfer_group]).toEqual(['transfer', 'v3-tr']);
   });
+  it('18 dic \u00b7 una riga divisa a mano che cambia in Wallet tiene le sue parti e non finisce nel saldo iniziale', async () => {
+    const c = await guest();
+    const p = (await c.post('/api/import/wallet/prepare', { token: 'wallet-v3-verso' })).json;
+    const accounts = p.accounts.map((a: any) => ({ id: a.id, name: a.name, currency: a.currency, type: a.type, target: a.id === 'v3-usd' ? 'new' : 'skip' }));
+    const map = (await c.post('/api/import/wallet/start', { accounts, labels: [] })).json.accounts as Record<string, string>;
+    const cats = (await c.get('/api/bootstrap')).json.categories;
+    const cat = cats.find((x: any) => x.kind === 'expense' && x.parent_id).id as string;
+    const inCat = cats.find((x: any) => x.kind === 'income' && x.parent_id).id as string;
+    const since = new Date().toISOString();
+    const page = async (token: string) => (await c.post('/api/import/wallet/page',
+      { token, offset: 0, accounts: map, categories: { 'wc-rest': cat, 'wc-rimborsi': inCat }, before: null, since })).json;
+    await page('wallet-v3-verso');
+    const first = (await items(c)).find((t) => t.merchant === 'Fornitore B')!;
+    const opening = (await c.get('/api/bootstrap')).json.accounts.find((a: any) => a.id === map['v3-usd']).balance as number;
+    // L'utente divide la spesa a mano in 60 + 40 $.
+    expect((await c.post(`/api/transactions/${first.id}/split`, { parts: [{ amount: 60 }, { amount: 40 }] })).status).toBe(200);
+    // Alla lettura dopo, in Wallet quella riga è diventata un'entrata da 100 $. Le parti sono lavoro dell'utente: non si
+    // riscrivono, ma il cambiamento non può nemmeno sparire in silenzio e finire nell'apertura del conto.
+    const r = await page('wallet-v3-verso2');
+    expect(r.conflicts).toBe(1);
+    const parts = (await items(c)).filter((t) => t.merchant === 'Fornitore B');
+    expect(parts.map((t) => t.amount).sort((a, b) => a - b)).toEqual([-60_000, -40_000].sort((a, b) => a - b));
+    const head = (await c.get(`/api/transactions/${first.id}`)).json;
+    expect(head.status).toBe('review');
+    expect(head.review_reason).toContain('cambiata in Wallet');
+    // Wallet dichiara 200 $ (l'entrata al posto della spesa) e Ledgy ne ha 0: la differenza resta in vista, non diventa
+    // un saldo iniziale inventato.
+    const f = (await c.post('/api/import/wallet/finish', { token: 'wallet-v3-verso2', align: map })).json;
+    expect(f.aligned).toBe(0);
+    expect(f.pending.find((x: any) => x.account_id === map['v3-usd'])?.conflicts).toBe(1);
+    expect((await c.get('/api/bootstrap')).json.accounts.find((a: any) => a.id === map['v3-usd']).balance).toBe(opening);
+  });
   it('228 · «Conto nuovo» con il conto di prima archiviato crea un conto attivo con la spesa', async () => {
     const c = await guest();
     const map = await run(c, { 'v3-chf': 'new' });
