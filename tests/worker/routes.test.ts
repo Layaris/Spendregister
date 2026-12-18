@@ -1508,3 +1508,39 @@ describe('notifica col solo titolo (verifica B del 13 dic 2026)', () => {
     expect(await g.soldi()).toBe(soldi);
   });
 });
+
+// Audit del 18 dic 2026: la stessa ricevuta inoltrata da due telefoni diventava un secondo pagamento quando la spesa
+// era stata divisa in quote di valute diverse (24 € + 420.000 Rp = 21 €): il totale del gruppo sommava i due importi
+// originali e valeva «420.024 EUR», quindi non somigliava piu' ai 45 € della notifica (-90 € invece di -45).
+describe('doppione di una spesa divisa in pi\u00f9 valute (audit del 18 dic 2026)', () => {
+  const TXT = 'Hai pagato 45,00 EUR presso Palestra Cedro';
+  const dividi = async (g: Guest, inRupie: boolean) => {
+    const tx = (await g.db.prepare("SELECT id FROM transactions WHERE source = 'capture'").first<{ id: string }>())!;
+    expect((await g.post(`/transactions/${tx.id}/split`, { parts: [{ amount: 24 }, { amount: 21 }] })).status).toBe(200);
+    if (!inRupie) return;
+    const q = (await g.db.prepare('SELECT id FROM transactions WHERE split_group IS NOT NULL AND abs(amount) = 21000').first<{ id: string }>())!;
+    expect((await g.put(`/transactions/${q.id}`, { amount: 420_000, currency: 'IDR' })).status).toBe(200);
+  };
+  const telefono = async (g: Guest, nome: string) => new URL((await g.post('/capture/devices', { name: nome, platform: 'android' })).json.url).pathname.replace(/^\/api/, '');
+  const netto = async (g: Guest) => (await g.db.prepare('SELECT COALESCE(SUM(amount_eur), 0) AS s FROM transactions WHERE deleted_at IS NULL AND duplicate_of IS NULL').first<{ s: number }>())!.s;
+
+  it.each([['quota in rupie', true], ['controllo: tutte le quote in euro', false]])('%s: la ricevuta dall\u2019altro telefono resta un pagamento solo', async (_n, inRupie) => {
+    const g = await guest();
+    const [a, b] = [await telefono(g, 'A'), await telefono(g, 'B')];
+    await g.post(a, { ref: 'a1', title: 'Banca', text: TXT, posted_at: '2026-12-04 10:00:00' });
+    await dividi(g, inRupie);
+    await g.post(b, { ref: 'b1', title: 'Banca', text: TXT, posted_at: '2026-12-04 10:00:01' });
+    expect(await netto(g)).toBe(-45_000);
+  });
+
+  // Caso 169: il totale della divisa vale come doppione, una quota no. Un acquisto vero dell'importo di una quota
+  // resta una spesa a se', anche quando la quota e' in un'altra valuta.
+  it('un acquisto vero dell\u2019importo di una quota non e\u0300 un doppione', async () => {
+    const g = await guest();
+    const [a, b] = [await telefono(g, 'A'), await telefono(g, 'B')];
+    await g.post(a, { ref: 'a1', title: 'Banca', text: TXT, posted_at: '2026-12-04 10:00:00' });
+    await dividi(g, true);
+    await g.post(b, { ref: 'b1', title: 'Banca', text: 'Hai pagato 24,00 EUR presso Palestra Cedro', posted_at: '2026-12-04 10:00:30' });
+    expect(await netto(g)).toBe(-69_000);
+  });
+});

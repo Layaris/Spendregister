@@ -10,7 +10,7 @@ import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
 import { cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
 import { hasZoneOffset, normalizePostedAt } from '../shared/time';
-import { bad, body, getTimeZone, groupsOf, HttpError, intBetween, isoInDays, placeholders, newId, notFound, nowIso, optText, randomToken, runBatchCount, text, uid, type AppEnv, type Env } from './lib';
+import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, isoInDays, placeholders, newId, notFound, nowIso, optText, randomToken, runBatchCount, text, uid, type AppEnv, type Env } from './lib';
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource, renameCardStatements } from './cards';
 import { accountInfo } from './auth';
@@ -386,27 +386,41 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   // Una spesa divisa vale per il suo totale: la stessa ricevuta da 100 € dopo la divisione 70+30 è un doppione, un
   // acquisto vero da 30 € no (caso 169).
   const bankRef = bankReference(text);
-  type Near = { id: string; amount: number; currency: string; merchant_raw: string | null; occurred_at: string; split_group: string | null; card: string | null; capture_id: string | null };
+  type Near = { id: string; amount: number; amount_eur: number; currency: string; merchant_raw: string | null; occurred_at: string; split_group: string | null; card: string | null; capture_id: string | null };
+  // Le quote di una spesa divisa si leggono qualunque sia la loro valuta: se la quota rimasta nella valuta della
+  // notifica fosse l'unica letta, il gruppo non si troverebbe affatto (audit del 18 dic 2026).
   const { results: nearRows } = await db
-    .prepare(`SELECT id, amount, currency, merchant_raw, occurred_at, split_group, card, capture_id FROM transactions
-      WHERE user_id = ? AND source = 'capture' AND deleted_at IS NULL AND currency = ? AND occurred_utc BETWEEN ? AND ?
-        AND (split_group IS NOT NULL OR amount = ?)`)
-    .bind(userId, parsed.currency, windowStart, windowEnd, amount)
+    .prepare(`SELECT id, amount, amount_eur, currency, merchant_raw, occurred_at, split_group, card, capture_id FROM transactions
+      WHERE user_id = ? AND source = 'capture' AND deleted_at IS NULL AND occurred_utc BETWEEN ? AND ?
+        AND (split_group IS NOT NULL OR (currency = ? AND amount = ?))`)
+    .bind(userId, windowStart, windowEnd, parsed.currency, amount)
     .all<Near>();
   // Il totale di ogni spesa divisa conta tutte le sue quote, anche quelle spostate a un'altra ora (caso 207).
   const groups = [...new Set(nearRows.map((r) => r.split_group).filter((g): g is string => !!g))].slice(0, 90);
-  const groupTotal = new Map<string, { sum: number; head: string }>();
+  type Group = { sum: number; head: string; eur: number; cur: string | null; no_fx: number };
+  const groupTotal = new Map<string, Group>();
   if (groups.length) {
-    for (const g of (await db.prepare(`SELECT split_group AS g, SUM(amount) AS sum, MIN(CASE WHEN id = split_group THEN id END) AS head, MIN(id) AS any_id FROM transactions
+    for (const g of (await db.prepare(`SELECT split_group AS g, SUM(amount) AS sum, SUM(amount_eur) AS eur,
+          CASE WHEN MIN(currency) = MAX(currency) THEN MIN(currency) END AS cur,
+          SUM(CASE WHEN ${fxMissingSql()} THEN 1 ELSE 0 END) AS no_fx,
+          MIN(CASE WHEN id = split_group THEN id END) AS head, MIN(id) AS any_id FROM transactions
         WHERE user_id = ? AND deleted_at IS NULL AND split_group IN (${placeholders(groups)}) GROUP BY split_group`)
-      .bind(userId, ...groups).all<{ g: string; sum: number; head: string | null; any_id: string }>()).results) groupTotal.set(g.g, { sum: g.sum, head: g.head ?? g.any_id });
+      .bind(userId, ...groups).all<Group & { g: string; head: string | null; any_id: string }>()).results) {
+      groupTotal.set(g.g, { sum: g.sum, head: g.head ?? g.any_id, eur: g.eur, cur: g.cur, no_fx: g.no_fx });
+    }
   }
-  const wholes = new Map<string, Near>();
+  // Una spesa divisa in quote di valute diverse (24 € + 420.000 Rp) non ha un totale nella valuta della notifica: i due
+  // importi sommati davano «420.024 EUR» e la stessa ricevuta inoltrata da un altro telefono diventava un secondo
+  // pagamento (audit del 18 dic 2026: −90 € invece di −45). Con le valute miste si confronta il controvalore in euro.
+  const myEur = conv ? Math.abs(conv.amount_eur) * sign : (parsed.currency === 'EUR' ? amount : null);
+  const wholes = new Map<string, Near & { eur?: boolean }>();
   for (const r of nearRows) {
     const key = r.split_group ?? r.id;
     if (wholes.has(key)) continue;
     const g = r.split_group ? groupTotal.get(r.split_group) : undefined;
-    wholes.set(key, g ? { ...r, id: g.head, amount: g.sum } : r);
+    if (!g) { if (r.currency === parsed.currency && r.amount === amount) wholes.set(key, r); continue; }
+    if (g.cur === parsed.currency) wholes.set(key, { ...r, id: g.head, amount: g.sum, currency: g.cur });
+    else if (myEur != null && !g.no_fx) wholes.set(key, { ...r, id: g.head, amount: g.eur, currency: 'EUR', eur: true });
   }
   // Riferimenti della banca diversi: due pagamenti, anche a un minuto (caso 232). Il nome della carta da solo no: due
   // telefoni possono inoltrare la stessa ricevuta da app con titoli diversi.
@@ -418,7 +432,8 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   }
   const distinct = (n: Near) => !!bankRef && !!n.capture_id && !!refs.get(n.capture_id) && refs.get(n.capture_id) !== bankRef;
   const near = [...wholes.values()];
-  const twin = near.find((n) => !distinct(n) && isLikelyDuplicate(n, { amount, currency: parsed.currency, merchant_raw: merchantRaw, occurred_at: occurred }));
+  const twin = near.find((n) => !distinct(n)
+    && isLikelyDuplicate(n, { amount: n.eur ? myEur! : amount, currency: n.eur ? 'EUR' : parsed.currency, merchant_raw: merchantRaw, occurred_at: occurred }));
 
   // Conto imparato (fonte o regola) ma archiviato: la spesa va sul conto principale e si chiede di controllare (caso 236).
   const wantedAccount = rules.account_id ?? source?.account_id ?? null;
