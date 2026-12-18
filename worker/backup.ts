@@ -655,8 +655,10 @@ async function importChunk(c: AppContext): Promise<Response> {
       capture_id: cap(r.capture_id),
       account_id: acc(r.account_id),
       category_id: cat(r.category_id),
-      review_choices: choices[i].length ? JSON.stringify(choices[i].map(cat)) : r.review_choices ?? null,
-      rule_ids: ruleIdsIn[i].length ? JSON.stringify(ruleIdsIn[i].map(rul)) : r.rule_ids ?? null,
+      // Lista vuota = nessuna scelta: un file con «[]» al posto di NULL lasciava movimenti che l'elenco dava per
+      // pronti e che «Conferma i pronti» non confermava (audit del 18 dic 2026).
+      review_choices: choices[i].length ? JSON.stringify(choices[i].map(cat)) : null,
+      rule_ids: ruleIdsIn[i].length ? JSON.stringify(ruleIdsIn[i].map(rul)) : null,
       occurred_utc: r.occurred_utc ?? toUtc(String(r.occurred_at)),
       updated_at: r.updated_at ?? nowIso(),
       created_at: r.created_at ?? nowIso(),

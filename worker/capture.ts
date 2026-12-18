@@ -15,6 +15,7 @@ import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
 import { learnSource, renameCardStatements } from './cards';
 import { accountInfo } from './auth';
 import { isSeed } from './seed';
+import { hasChoices } from '../shared/review';
 import { activeAccount, AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, NO_CATEGORY, categoryFromWords, DUPLICATE, FX_MISSING, LOW_CONFIDENCE, RULE_REVIEW, PICK_SOURCE, classify, convertToEur, defaultAccountId, insertTransaction, insertTransactions, ruleInputFromTx, type NewTx, type TxRow } from './transactions';
 
 interface CapturePayload {
@@ -666,7 +667,7 @@ inboundApi.post('/:token/hint', async (c) => {
     .bind(String(b.capture_id ?? ''), dev.user_id)
     .first<TxRow & { cap_text: string | null; cap_app: string | null }>();
   if (!t) notFound('Spesa non trovata');
-  if (t.category_id || t.review_choices) return c.json({ status: 'ok' });
+  if (t.category_id || hasChoices(t.review_choices)) return c.json({ status: 'ok' });
   const kind = t.type === 'income' ? 'income' : 'expense';
   const clean = (v: unknown) => String(v ?? '').replace(/^["'«\s]+|["'»\s.]+$/g, '').slice(0, 80);
   const name = clean(b.category);

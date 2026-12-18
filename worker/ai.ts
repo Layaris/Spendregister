@@ -3,7 +3,7 @@
 // Le chiavi stanno nella tabella ai_settings dell'account: non tornano mai intere all'app; sono nel backup (scelta del
 // proprietario), così passano a un'installazione nuova.
 import { Hono } from 'hono';
-import { NO_CATEGORY } from '../shared/review';
+import { hasChoices, NO_CATEGORY } from '../shared/review';
 import { bad, body, HttpError, nowIso, uid, type AppEnv, type Env } from './lib';
 
 export const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
@@ -198,7 +198,7 @@ export async function aiCategorizeLater(env: Env, userId: string, txId: string):
   const db = env.DB;
   const t = await db.prepare('SELECT id, type, merchant, merchant_raw, amount_eur, currency, category_id, review_reason, review_choices, duplicate_of, capture_id, ai_tries FROM transactions WHERE id = ? AND user_id = ?')
     .bind(txId, userId).first<{ id: string; type: string; merchant: string | null; merchant_raw: string | null; amount_eur: number; currency: string; category_id: string | null; review_reason: string | null; review_choices: string | null; duplicate_of: string | null; capture_id: string | null; ai_tries: number }>();
-  if (!t || t.category_id || t.review_choices || t.ai_tries > 0) return;
+  if (!t || t.category_id || hasChoices(t.review_choices) || t.ai_tries > 0) return;
   // Un solo tentativo per movimento (scelta del proprietario): se l'AI non risponde, resta "da rivedere". Il tentativo si
   // prenota prima di chiamare, in un'istruzione sola: due richieste insieme (cron, sincronizzazione, due schede) lo
   // leggevano entrambe a zero e chiamavano l'AI due volte (U23).

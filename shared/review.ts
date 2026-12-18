@@ -1,3 +1,5 @@
+import { stringList } from './text';
+
 // Motivi per cui un movimento resta «da rivedere». Gli stessi testi e le stesse regole per il server
 // (worker/transactions.ts) e per le modifiche mostrate subito sul telefono (src/optimistic.ts): stavano scritti due volte.
 
@@ -18,6 +20,14 @@ export const LOW_CONFIDENCE = 'Lettura incerta';
 export const RULE_REVIEW = 'Da controllare per regola';
 
 export const reasonList = (r: string | null | undefined) => (r ?? '').split(' · ').map((x) => x.trim()).filter(Boolean);
+
+/**
+ * Scelte «Chiedimi» di un movimento: la colonna arriva come lista gia' letta (server e copia sul telefono) o come testo
+ * JSON (riga del database, backup). Una lista vuota («[]» scritto in un backup) e' «nessuna scelta»: letta diventava
+ * una lista vuota, quindi l'elenco diceva «pronto», ma le query la trattavano come una scelta aperta e «Conferma i
+ * pronti» non confermava niente (audit del 18 dic 2026).
+ */
+export const hasChoices = (v: unknown): boolean => (Array.isArray(v) ? v.length > 0 : stringList(typeof v === 'string' ? v : null).length > 0);
 
 // Motivi che la scelta della categoria (o la conferma dell'utente) risolve.
 // Il dubbio sull'importo («1.234» mille o uno virgola due?) non lo risolve la categoria (caso 273).
@@ -42,5 +52,5 @@ export const fxMissingRow = (t: Record<string, any>) => fxMissing(t as FxFields)
  * (audit del 10 dic, D23).
  */
 export function readyToConfirm(t: FxFields & { category_id: string | null; duplicate_of: string | null; review_choices?: unknown[] | string | null; review_reason: string | null }): boolean {
-  return !!t.category_id && !t.duplicate_of && !t.review_choices?.length && !fxMissing(t) && reasonList(t.review_reason).every(SOLVED_BY_CATEGORY);
+  return !!t.category_id && !t.duplicate_of && !hasChoices(t.review_choices) && !fxMissing(t) && reasonList(t.review_reason).every(SOLVED_BY_CATEGORY);
 }

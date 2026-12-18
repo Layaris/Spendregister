@@ -120,6 +120,12 @@ export function parseJson<T>(s: string | null | undefined, fallback: T): T {
  * In SQL: movimento senza cambio (né tasso né controvalore), la stessa condizione di `fxMissing` in shared/review.ts.
  * `alias` è il nome della tabella nella query («t», «x»), se serve.
  */
+/** «Nessuna scelta Chiedimi» in SQL: un backup puo' aver scritto «[]» dove la colonna vuole NULL (audit del 18 dic 2026). */
+export const noChoicesSql = (alias = ''): string => {
+  const p = alias ? `${alias}.` : '';
+  return `(${p}review_choices IS NULL OR ${p}review_choices IN ('[]', 'null', ''))`;
+};
+
 export const fxMissingSql = (alias = ''): string => {
   const p = alias ? `${alias}.` : '';
   return `${p}currency <> 'EUR' AND ${p}fx_rate IS NULL AND ${p}amount <> 0 AND ${p}amount_eur = 0`;

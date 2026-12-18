@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { foldSearch, foldSql } from '../shared/text';
 import { isCurrencyCode, MAX_OFFSET, roundMilli, toMilli } from '../shared/money';
-import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY } from '../shared/review';
+import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, hasChoices, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY } from '../shared/review';
 
 // I motivi di revisione stanno in shared/review.ts (li usa anche l'app): da qui li prendono gli altri file del Worker.
 export { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY };
@@ -14,7 +14,7 @@ import { getEurRate } from './fx';
 import { civilToday, DEFAULT_TIMEZONE, isDay, isInstant, normalizePostedAt } from '../shared/time';
 import { fxFeeEstimate, learnSource, type CardFx } from './cards';
 import { MAX_AMOUNT } from '../shared/money';
-import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, placeholders, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
+import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, noChoicesSql, placeholders, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
 import { seedCategory } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
@@ -1253,7 +1253,7 @@ transactionsApi.post('/:id/not-duplicate', async (c) => {
   if (!row) notFound();
   const reasons = reasonList(row.review_reason).filter((r) => r !== DUPLICATE && !r.startsWith('Il movimento di cui'));
   if (fxMissing(row) && !reasons.some((r) => r.startsWith(FX_MISSING))) reasons.push(FX_MISSING);
-  if (row.type !== 'transfer' && !row.category_id && !reasons.length) reasons.push(row.review_choices ? ASK_CATEGORY : NO_CATEGORY);
+  if (row.type !== 'transfer' && !row.category_id && !reasons.length) reasons.push(hasChoices(row.review_choices) ? ASK_CATEGORY : NO_CATEGORY);
   const ready = !reasons.length;
   // Un prelievo resta un prelievo: si libera tutta la coppia (caso 51).
   // Solo se è ancora un possibile doppione: «Sono due» e «Unisci» scelti insieme su due dispositivi non riescono entrambi
@@ -1275,7 +1275,7 @@ transactionsApi.post('/confirm-ready', async (c) => {
   const b = await body<{ ids?: unknown[] }>(c).catch(() => ({} as { ids?: unknown[] }));
   const ids = Array.isArray(b.ids) ? b.ids.filter((x): x is string => typeof x === 'string').slice(0, 1000) : null;
   const base = `UPDATE transactions SET status = 'confirmed', review_reason = NULL, updated_at = ? WHERE user_id = ? AND status = 'review' AND category_id IS NOT NULL
-    AND duplicate_of IS NULL AND review_choices IS NULL AND deleted_at IS NULL AND NOT (${fxMissingSql()})
+    AND duplicate_of IS NULL AND ${noChoicesSql()} AND deleted_at IS NULL AND NOT (${fxMissingSql()})
     AND instr(COALESCE(review_reason, ''), '${AMBIGUOUS}') = 0 AND instr(COALESCE(review_reason, ''), '${ARCHIVED_TARGET}') = 0
     AND NOT (transfer_group IS NOT NULL AND EXISTS (SELECT 1 FROM transactions o WHERE o.user_id = transactions.user_id AND o.transfer_group = transactions.transfer_group
       AND o.amount < 0 AND o.account_id IS NULL AND o.deleted_at IS NULL))`;

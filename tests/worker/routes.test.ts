@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import worker from '../../worker/index';
 import { drainInbound } from '../../worker/capture';
 import { memoryD1 } from './d1mem';
-import { AMBIGUOUS, readyToConfirm } from '../../shared/review';
+import { AMBIGUOUS, ASK_CATEGORY, readyToConfirm } from '../../shared/review';
 
 const ctx = { waitUntil: () => {}, passThroughOnException: () => {} };
 const env = (db: D1Database) => ({ DB: db, FX_FIXED: 'IDR:0.00005,USD:0.9', GUEST_LIMITS: '1000,100000' }) as never;
@@ -1542,5 +1542,26 @@ describe('doppione di una spesa divisa in pi\u00f9 valute (audit del 18 dic 2026
     await dividi(g, true);
     await g.post(b, { ref: 'b1', title: 'Banca', text: 'Hai pagato 24,00 EUR presso Palestra Cedro', posted_at: '2026-12-04 10:00:30' });
     expect(await netto(g)).toBe(-69_000);
+  });
+});
+
+// Audit del 18 dic 2026: un backup che scrive «[]» al posto di NULL in `review_choices` (o `rule_ids`) lasciava
+// movimenti che l'elenco dava per pronti — la lista letta e' vuota — e che «Conferma i pronti» non confermava mai,
+// perche' le query cercavano NULL. Con 205 movimenti cosi' restavano 205 da rivedere.
+describe('scelte «Chiedimi» vuote in un file di backup (audit del 18 dic 2026)', () => {
+  it('la lista vuota vale come nessuna scelta, e il ripristino non la scrive', async () => {
+    const g = await guest();
+    const cat = (await g.get('/bootstrap')).json.categories.find((c: { kind: string; parent_id: string | null }) => c.kind === 'expense' && c.parent_id)!;
+    const tx = (await g.post('/transactions', { amount: 12, currency: 'EUR', merchant: 'Bar', category_id: cat.id, occurred_at: '2026-12-02 10:00' })).json;
+    await g.db.prepare("UPDATE transactions SET status = 'review', review_reason = ?, review_choices = '[]' WHERE id = ?").bind(ASK_CATEGORY, tx.id).run();
+    // L'elenco la dà per pronta: la lista letta è vuota.
+    expect((await g.get('/transactions?status=review&limit=10')).json.items[0].review_choices).toEqual([]);
+    expect((await g.post('/transactions/confirm-ready', {})).json.confirmed).toBe(1);
+
+    const row = (await g.db.prepare('SELECT * FROM transactions WHERE id = ?').bind(tx.id).first<Record<string, unknown>>())!;
+    await g.call('POST', '/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+    await g.call('POST', '/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: [{ ...row, id: 'altro', external_id: 'x1', review_choices: '[]', rule_ids: '[]' }], maps: {} });
+    expect(await g.db.prepare("SELECT review_choices, rule_ids FROM transactions WHERE external_id = 'x1'").first())
+      .toMatchObject({ review_choices: null, rule_ids: null });
   });
 });
