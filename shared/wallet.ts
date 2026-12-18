@@ -1,6 +1,5 @@
 // Import da Wallet by BudgetBakers (API REST ufficiale, https://rest.budgetbakers.com/wallet).
 // Qui solo la parte pura: categoria di Ledgy suggerita per ogni categoria di Wallet e movimento convertito.
-import { categoryFromKeywords } from './keywords';
 import { toMilli } from './money';
 import { stripMarks } from './text';
 
@@ -137,14 +136,18 @@ const GROUPS: Record<string, string> = {
 /**
  * Categorie di Ledgy (id di base) da provare per una categoria di Wallet, in ordine.
  * Nome noto → gruppo della categoria personale → parole chiave → gruppo di Wallet → Altro.
+ * Le parole chiave arrivano da chi chiama (`categoryFromKeywords`): importarle qui portava l'elenco delle marche
+ * (110 kB, 53 kB compressi) nella pagina dell'importazione, che di questo file usa solo `walletResume` — e il
+ * telefono se lo scaricava e se lo teneva anche senza rete (18 dic 2026).
  */
-export function walletCategoryCandidates(c: Pick<WalletCategory, 'name' | 'parentName' | 'group'>): string[] {
+export function walletCategoryCandidates(c: Pick<WalletCategory, 'name' | 'parentName' | 'group'>,
+  fromKeywords: (kind: 'expense' | 'income', text: string) => string | null): string[] {
   const income = c.group?.id === 'income' || norm(c.group?.name ?? '') === 'income' || norm(c.group?.name ?? '') === 'entrate';
   const map = income ? INCOME_MAP : EXPENSE_MAP;
   const out: string[] = [];
   const add = (ids: readonly string[] | undefined | null) => { for (const id of ids ?? []) if (!out.includes(id)) out.push(id); };
   add(map.get(norm(c.name)) ?? (income ? EXPENSE_MAP.get(norm(c.name)) : INCOME_MAP.get(norm(c.name))));
-  const words = categoryFromKeywords(income ? 'income' : 'expense', c.name);
+  const words = fromKeywords(income ? 'income' : 'expense', c.name);
   if (words) add([words]);
   if (c.parentName) add(map.get(norm(c.parentName)));
   const g = c.group?.id ? GROUPS[c.group.id] : undefined;

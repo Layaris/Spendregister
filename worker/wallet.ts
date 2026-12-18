@@ -8,6 +8,7 @@ import {
   skipWalletRecord, walletAmounts, walletCategoryCandidates,
   type WalletAccount, type WalletCategory, type WalletLabel, type WalletRecord,
 } from '../shared/wallet';
+import { categoryFromKeywords } from '../shared/keywords';
 import { getEurRate } from './fx';
 import { bad, body, getTimeZone, groupsOf, HttpError, newId, nowIso, placeholders, uid, utcToday, type AppContext, type AppEnv, type Env } from './lib';
 import { seedId } from './seed';
@@ -124,7 +125,7 @@ walletApi.post('/prepare', async (c) => {
         id: w.id, name: w.name, parent: w.parentName ?? null, group: w.group?.name ?? null,
         suggest: cats.results.find((x) => x.external_id === `wallet:${w.id}` && !x.archived)?.id
           ?? (w.customCategory ? cats.results.find((x) => !x.archived && lower(x.name) === lower(w.name))?.id : undefined)
-          ?? walletCategoryCandidates(w).map((base) => seedOf(base)).find((id): id is string => !!id) ?? null,
+          ?? walletCategoryCandidates(w, categoryFromKeywords).map((base) => seedOf(base)).find((id): id is string => !!id) ?? null,
       })),
       labels: labels.filter((l) => !l.archived).map((l) => l.name),
     });
