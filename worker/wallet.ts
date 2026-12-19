@@ -20,6 +20,8 @@ import { addWrites, checkWrites, ROWS_PER_TX, ROWS_PER_TX_UPDATE } from './quota
 export const walletApi = new Hono<AppEnv>();
 
 const DEFAULT_API = 'https://rest.budgetbakers.com/wallet/v1/api';
+/** Al posto del conto di una riga divisa le cui quote stanno su conti diversi: non è uguale a nessun conto di Wallet. */
+const MIXED_ACCOUNTS = '\u0000conti diversi';
 const PAGE = 100;
 const OVERLAP = 10;
 /** Inizio della storia: senza un limite Wallet restituisce solo gli ultimi 3 mesi. */
@@ -98,7 +100,10 @@ walletApi.post('/prepare', async (c) => {
       // `wallet`: quanti di quei movimenti vengono da un'importazione da Wallet. Se vengono tutti da lì, il filtro «fino
       // al primo movimento» non va proposto: sarebbe la ripresa di un'importazione interrotta e lascerebbe fuori le
       // pagine mancanti (S10, audit del 12 dic di Codex). Mai `LIKE` con un codice esterno: `instr` (regola del 7 dic).
-      db.prepare("SELECT COUNT(*) AS n, MIN(substr(occurred_at, 1, 10)) AS first, SUM(CASE WHEN instr(COALESCE(external_id, ''), 'wallet:') = 1 THEN 1 ELSE 0 END) AS wallet, MIN(CASE WHEN instr(COALESCE(external_id, ''), 'wallet:') = 1 THEN NULL ELSE substr(occurred_at, 1, 10) END) AS first_own FROM transactions WHERE user_id = ? AND deleted_at IS NULL").bind(u).first<{ n: number; first: string | null; wallet: number | null; first_own: string | null }>(),
+      // Le quote di una riga di Wallet divisa a mano non hanno il codice di Wallet ma vengono da lì (`source`): contate
+      // come movimenti propri, il filtro proposto si fermava al loro giorno e le spese dopo non entravano più, con la
+      // differenza messa nell'apertura del conto (audit del 19 dic 2026, S17).
+      db.prepare("SELECT COUNT(*) AS n, MIN(substr(occurred_at, 1, 10)) AS first, SUM(CASE WHEN instr(COALESCE(external_id, ''), 'wallet:') = 1 THEN 1 ELSE 0 END) AS wallet, MIN(CASE WHEN instr(COALESCE(external_id, ''), 'wallet:') = 1 OR (source = 'wallet' AND split_group IS NOT NULL) THEN NULL ELSE substr(occurred_at, 1, 10) END) AS first_own FROM transactions WHERE user_id = ? AND deleted_at IS NULL").bind(u).first<{ n: number; first: string | null; wallet: number | null; first_own: string | null }>(),
     ]);
     const lower = (s: string) => s.trim().toLowerCase();
     // Categoria iniziale attiva per nome di base: prima quella col suffisso dell'account, poi quella arrivata da un altro
@@ -270,10 +275,15 @@ walletApi.post('/page', async (c) => {
   // divisa 60+40 con Wallet invariato, la prima quota non era i 100 di Wallet e il conflitto era falso (audit del 19 dic
   // 2026). Con quote in valute diverse il totale in valuta non esiste: si confrontano tipo, data e conto.
   for (const part of groupsOf([...splitRows.values()].map((r) => r.id))) {
-    for (const g of (await db.prepare(`SELECT split_group AS g, SUM(amount) AS amount, SUM(amount_eur) AS amount_eur, MIN(currency) = MAX(currency) AS one
+    // Una quota spostata su un altro conto: per Wallet la spesa è tutta su un conto, qui no. Vale come un conto diverso,
+    // se no l'allineamento metteva la differenza nelle aperture dei due conti (audit del 19 dic 2026, S15: −30 e +30).
+    for (const g of (await db.prepare(`SELECT split_group AS g, SUM(amount) AS amount, SUM(amount_eur) AS amount_eur, MIN(currency) = MAX(currency) AS one,
+          MIN(COALESCE(account_id, '')) = MAX(COALESCE(account_id, '')) AS same_account
         FROM transactions INDEXED BY tx_split WHERE split_group IN (${placeholders(part)}) AND user_id = ? AND deleted_at IS NULL GROUP BY split_group`).bind(...part, u)
-      .all<{ g: string; amount: number; amount_eur: number; one: number }>()).results) {
-      for (const row of splitRows.values()) if (row.id === g.g) Object.assign(row, { amount: g.one ? g.amount : null, amount_eur: g.one ? g.amount_eur : null });
+      .all<{ g: string; amount: number; amount_eur: number; one: number; same_account: number }>()).results) {
+      for (const row of splitRows.values()) {
+        if (row.id === g.g) Object.assign(row, { amount: g.one ? g.amount : null, amount_eur: g.one ? g.amount_eur : null, ...(g.same_account ? {} : { account_id: MIXED_ACCOUNTS }) });
+      }
     }
   }
   const now = nowIso();
@@ -293,8 +303,12 @@ walletApi.post('/page', async (c) => {
   // l'utente le ha fatte e il movimento va fra quelli da rivedere, con il motivo: senza, la modifica spariva e la
   // differenza finiva nel saldo iniziale del conto (audit del 18 dic).
   let conflicts = 0;
-  const conflict = (row: MineRow) => {
+  // Conti di Ledgy dove Wallet dice che sta una riga in conflitto: nemmeno loro si allineano (S14: la spesa divisa
+  // spostata in Wallet su un altro conto lasciava il primo fermo e dava al secondo un'apertura di −80 €).
+  const conflictAccounts = new Set<string>();
+  const conflict = (row: MineRow, walletAccount?: string | null) => {
     conflicts++;
+    if (walletAccount) conflictAccounts.add(walletAccount);
     if (reasonList(row.review_reason).includes(WALLET_CHANGED)) return;
     stmts.push(db.prepare("UPDATE transactions SET status = 'review', review_reason = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
       .bind([...reasonList(row.review_reason), WALLET_CHANGED].join(' \u00b7 '), now, row.id, u));
@@ -322,7 +336,15 @@ walletApi.post('/page', async (c) => {
     if (r.accountId && !acc) { unmapped++; continue; }
     const occurred = zonedIso(new Date(r.recordDate), tz);
     // "Fino al giorno X" nel fuso del bilancio: il giorno X è escluso per intero (caso 100).
-    if (b.before && occurred.slice(0, 10) >= b.before) { skipped++; continue; }
+    if (b.before && occurred.slice(0, 10) >= b.before) {
+      // Spostata in Wallet oltre il limite scelto dopo che questa importazione l'aveva già presa: non si tiene (il
+      // movimento che l'utente ha già per quei giorni è lo stesso), come per un conto non più importato. Prima restava,
+      // e con la spesa scritta a mano erano due (audit del 19 dic 2026, S13).
+      if (mineRows.has(`wallet:${r.id}`)) dropped.add(r.id);
+      else if (splitRows.has(`wallet:${r.id}`)) conflict(splitRows.get(`wallet:${r.id}`)!);
+      skipped++;
+      continue;
+    }
     if (seen.has(`wallet:${r.id}`)) {
       if (!reread && !thisRun.has(`wallet:${r.id}`)) alreadyKnown++;
       // Riga che questa importazione ha scritto e che in Wallet è cambiata nel frattempo (prezzo o data): si aggiorna,
@@ -342,7 +364,7 @@ walletApi.post('/page', async (c) => {
         // e la riga restava legata al lato sbagliato — eliminandone uno spariva l'accredito di un altro giroconto
         // (audit del 13 dic, blocco 13).
         || (r.transfer?.transferId ?? null) !== ref.transfer_group)) {
-        if (divisa) { conflict(divisa); continue; }
+        if (divisa) { conflict(divisa, acc); continue; }
         const old = ref as MineRow & { amount: number; amount_eur: number };
         const nfx = a.amount_eur != null
           ? { amount_eur: a.amount_eur, fx_rate: a.currency === 'EUR' ? 1 : a.fx_rate ?? (a.amount ? a.amount_eur / a.amount : null), fx_date: when.slice(0, 10) as string | null }
@@ -448,7 +470,7 @@ walletApi.post('/page', async (c) => {
   // `voided`: le righe annullate, che `ids` non contiene. Servono alla pulizia per contare quante righe di Wallet la
   // rilettura ha davvero visto e confrontarle con il totale dichiarato (audit del 13 dic, blocco 12).
   const voided = (page.records ?? []).filter((r) => skipWalletRecord(r) || dropped.has(r.id)).map((r) => r.id);
-  return c.json({ imported, already: already + alreadyKnown, skipped, unmapped, next, total: page.total ?? null, ids: keptIds, voided, created, conflicts });
+  return c.json({ imported, already: already + alreadyKnown, skipped, unmapped, next, total: page.total ?? null, ids: keptIds, voided, created, conflicts, ...(conflictAccounts.size ? { conflict_accounts: [...conflictAccounts] } : {}) });
 });
 
 /**
@@ -503,7 +525,7 @@ walletApi.post('/prune', async (c) => {
 
 /** 4. Saldi come in Wallet: il saldo iniziale dei conti scelti si corregge perché il totale torni uguale. */
 walletApi.post('/finish', async (c) => {
-  const b = await body<{ token?: string; align?: Record<string, string> }>(c);
+  const b = await body<{ token?: string; align?: Record<string, string>; blocked?: unknown }>(c);
   const token = checkToken(b.token);
   const db = c.env.DB;
   const u = uid(c);
@@ -550,10 +572,20 @@ walletApi.post('/finish', async (c) => {
   // insieme a `status = 'review'`, quindi l'indice li ha tutti e non si scorre lo storico di ogni conto.
   const conflicts = new Map<string, number>();
   {
-    const { results } = await db.prepare(`SELECT account_id, COUNT(*) AS n FROM transactions INDEXED BY tx_review
+    const { results } = await db.prepare(`SELECT id, account_id FROM transactions INDEXED BY tx_review
         WHERE user_id = ? AND status = 'review' AND source = 'wallet' AND deleted_at IS NULL
-          AND instr(COALESCE(review_reason, ''), ?) > 0 GROUP BY account_id`).bind(u, WALLET_CHANGED).all<{ account_id: string | null; n: number }>();
-    for (const r of results) if (r.account_id && targets.has(r.account_id)) conflicts.set(r.account_id, r.n);
+          AND instr(COALESCE(review_reason, ''), ?) > 0`).bind(u, WALLET_CHANGED).all<{ id: string; account_id: string | null }>();
+    const hold = (acc: string | null | undefined) => { if (acc && targets.has(acc)) conflicts.set(acc, (conflicts.get(acc) ?? 0) + 1); };
+    for (const r of results) hold(r.account_id);
+    // Con il conto della riga restano fermi i conti delle sue altre quote e quello dove Wallet dice che la spesa sta
+    // adesso (lo manda l'app, dalle pagine lette): la differenza riguarda tutti loro (audit del 19 dic 2026, S14/S15).
+    for (const part of groupsOf(results.map((r) => r.id))) {
+      for (const q of (await db.prepare(`SELECT DISTINCT split_group AS g, account_id FROM transactions INDEXED BY tx_split
+          WHERE split_group IN (${placeholders(part)}) AND user_id = ? AND deleted_at IS NULL`).bind(...part, u).all<{ g: string; account_id: string | null }>()).results) {
+        if (q.account_id !== results.find((r) => r.id === q.g)?.account_id) hold(q.account_id);
+      }
+    }
+    if (results.length) for (const acc of (Array.isArray(b.blocked) ? b.blocked : []).slice(0, 200)) if (typeof acc === 'string' && !conflicts.has(acc)) hold(acc);
   }
   for (const [ourId, target] of targets) {
     if (blocked.has(ourId) || missing.has(ourId)) continue;
@@ -563,7 +595,9 @@ walletApi.post('/finish', async (c) => {
     if (gap) { incomplete.set(ourId, gap); continue; }
     const ours = await accountBalance(db, ourId, u, now);
     if (!ours) continue;
-    await db.prepare('UPDATE accounts SET initial_balance = ? WHERE id = ? AND user_id = ?').bind(ours.initial + target - ours.balance, ourId, u).run();
+    // Un saldo già uguale non si riscrive: ogni UPDATE lascia una voce nel registro di sincronizzazione e fa dire al
+    // controllo del backup che l'account è cambiato, anche se l'apertura è la stessa.
+    if (target !== ours.balance) await db.prepare('UPDATE accounts SET initial_balance = ? WHERE id = ? AND user_id = ?').bind(ours.initial + target - ours.balance, ourId, u).run();
     aligned++;
   }
   const pendingIds = [...new Set([...blocked.keys(), ...missing.keys(), ...incomplete.keys(), ...conflicts.keys()])];

@@ -79,7 +79,11 @@ export const TREE: Group[] = [
   { id: 'cat_other', name: 'Altro', color: '#7D8790', icon: 'dots', kind: 'expense', nature: null, children: [] },
 ];
 
-export const CATALOG_VERSION = 5;
+export const CATALOG_VERSION = 6;
+
+/** La condizione di «Gojek» fino alla versione 5: «gocar» prendeva anche «GoCardless» (audit del 19 dic 2026). */
+const GOJEK_V5 = 'go-?jek|gopay|gofood|goride|gocar';
+const GOJEK = `${GOJEK_V5}(?![a-z])`;
 
 /** Categorie della versione 1 (stile Wallet) che non esistono più: dove vanno i loro movimenti. */
 export const RETIRED: Record<string, string> = {
@@ -118,7 +122,7 @@ const PRESETS: Array<{ id: string; name: string; priority: number; definition: R
     ],
   } },
   { id: 'rule_gojek', name: 'Gojek', priority: 11, definition: {
-    conditions: [{ field: 'merchant', op: 'regex', value: 'go-?jek|gopay|gofood|goride|gocar' }],
+    conditions: [{ field: 'merchant', op: 'regex', value: GOJEK }],
     actions: { merchant: 'Gojek' },
     bands: [
       { max: 2, actions: { category_id: 'cat_transport_taxi', nature: 'need' } },
@@ -353,6 +357,12 @@ export async function upgradeCatalog(db: D1Database, userId: string): Promise<vo
   for (const r of PRESETS.filter((p) => (p.since ?? 1) >= 3 && (p.since ?? 1) > row.v)) {
     stmts.push(db.prepare('INSERT OR IGNORE INTO rules (id, user_id, name, enabled, priority, definition, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?)')
       .bind(seedId(r.id, userId), userId, r.name, r.priority, JSON.stringify(remap(r.definition, userId)), now, now));
+  }
+  // Versione 6: la regola «Gojek» non prende più «GoCardless». Solo dove la condizione è ancora quella di partenza,
+  // scritta com'era: una regola che l'utente ha cambiato resta sua.
+  if (row.v < 6) {
+    stmts.push(db.prepare('UPDATE rules SET definition = replace(definition, ?1, ?2), updated_at = ?3 WHERE user_id = ?4 AND instr(definition, ?1) > 0')
+      .bind(`"value":"${GOJEK_V5}"`, `"value":"${GOJEK}"`, now, userId));
   }
   stmts.push(db.prepare('UPDATE users SET catalog_version = ? WHERE id = ?').bind(CATALOG_VERSION, userId));
   await runBatch(db, stmts);

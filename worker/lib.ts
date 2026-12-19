@@ -179,18 +179,44 @@ export function openingToAdd(row: { id?: string; initial_balance?: unknown; exte
   if (!total) return 0;
   const his = new Set(codesOf(target.external_id).filter((c) => !c.startsWith('bk:')));
   if (codesOf(row.external_id).some((c) => !c.startsWith('bk:') && his.has(c))) return 0;
-  let derived: number | null = null;
-  const count = (codes: string[], id: string) => {
-    for (const c of codes) {
-      if (!c.startsWith('bk:') || markKey(c) !== `bk:${id}`) continue;
-      const rest = c.slice(3 + id.length);
-      const n = rest.startsWith(':') ? Number(rest.slice(1)) : NaN;
-      derived = Number.isFinite(n) ? (derived ?? 0) + n : total;
-    }
-  };
-  count(codesOf(row.external_id), target.id);
-  if (row.id) count(codesOf(target.external_id), row.id);
-  return derived == null ? total : total - derived;
+  const theirs = openMarks(target.external_id), mine = openMarks(row.external_id);
+  // `target` ha gia' assorbito `row`: di lui c'e' gia' tutto quello che valeva allora, comprese le aperture che a sua
+  // volta aveva preso da altri (anche da `target` stesso). Resta solo quello che e' cresciuto dopo.
+  if (row.id && theirs.has(row.id)) return total - (theirs.get(row.id) ?? total);
+  // Altrimenti si tolgono le aperture che `row` ha preso da `target` o da un conto che anche `target` ha gia' preso:
+  // due profili che hanno aggiunto lo stesso backup e poi si uniscono contano quell'apertura una volta sola (audit del
+  // 19 dic 2026, S01/S08: 590 € diventavano 690 €).
+  let derived = 0;
+  for (const [id, amount] of mine) if (id === target.id || theirs.has(id)) derived += amount ?? total;
+  return total - derived;
+}
+
+/** I segni `bk:` di un conto: conto d'origine → importo assorbito (`null` per un segno vecchio, senza importo). */
+export function openMarks(externalId: unknown): Map<string, number | null> {
+  const out = new Map<string, number | null>();
+  for (const c of codesOf(externalId)) {
+    if (!c.startsWith('bk:')) continue;
+    // L'id del conto puo' contenere «:»? No: gli id sono `acc_…`, con eventuali suffissi `~usr_…`.
+    const [, id, amount] = c.split(':');
+    const n = amount === undefined ? NaN : Number(amount);
+    const before = out.get(id);
+    out.set(id, Number.isFinite(n) && before !== null ? (before ?? 0) + n : null);
+  }
+  return out;
+}
+
+/**
+ * I segni da scrivere sul conto che assorbe `row`: il suo (con tutta l'apertura di adesso) e quelli che `row` porta,
+ * cosi' il conto sa di contenere anche le aperture arrivate di seconda mano. Solo quelli che non ha gia'.
+ */
+export function marksToKeep(row: { id: string; initial_balance?: unknown; external_id?: unknown }, target: { id: string; external_id?: unknown }): string[] {
+  const has = openMarks(target.external_id);
+  const out = has.has(row.id) ? [] : [openMark(row.id, Number(row.initial_balance) || 0)];
+  for (const c of codesOf(row.external_id)) {
+    const id = c.startsWith('bk:') ? c.split(':')[1] : '';
+    if (id && id !== target.id && !has.has(id) && !out.some((x) => x.split(':')[1] === id)) out.push(c);
+  }
+  return out;
 }
 
 /**

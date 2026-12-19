@@ -84,7 +84,9 @@ export function TxDetail({ id }: { id: string }) {
       store.toast(msg);
     } catch (e) {
       // Senza rete le modifiche di testo restano sul telefono e partono da sole (caso 96).
-      const base = Object.fromEntries(Object.keys(patch).filter((k) => ['note', 'merchant', 'card'].includes(k))
+      // Con il valore che il telefono aveva sotto gli occhi: il server non riscrive un campo cambiato altrove nel
+      // frattempo, e per le etichette riporta solo le aggiunte e le rimozioni fatte qui.
+      const base = Object.fromEntries(Object.keys(patch).filter((k) => ['note', 'merchant', 'card', 'labels'].includes(k))
         .map((k) => [k, (t as unknown as Record<string, unknown>)[k] ?? null]));
       if (isUnreachable(e) && Object.keys(patch).every((k) => ['note', 'merchant', 'card', 'labels'].includes(k)) && await queueEdit(t.id, patch, base)) {
         store.toast('Modifica salvata sul telefono: parte appena il server risponde');

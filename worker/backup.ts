@@ -15,7 +15,7 @@ import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
 import { isCurrencyCode, MAX_MILLI } from '../shared/money';
 import { stringList } from '../shared/text';
-import { bad, body, codesOf, groupsOf, markKey, openMark, openingToAdd, sameAccountAs, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { bad, body, codesOf, groupsOf, markKey, marksToKeep, openingToAdd, sameAccountAs, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc, WIPED_CLIENT } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
@@ -216,6 +216,9 @@ async function foreignIds(db: D1Database, table: Owned, ids: unknown[], userId: 
   return out;
 }
 
+/** Tabelle con righe iniziali uguali in ogni profilo (`cat_food~<profilo>`): lì la radice dell'id non dice che è la stessa riga. */
+const SEEDED = new Set<string>(['accounts', 'categories', 'rules']);
+
 /**
  * Righe di questo account tornate a casa: il backup di A finisce in B («Aggiungi»: gli id diventano `X~B`), il backup
  * di B torna in A e `X~B` sembrava una riga di un altro account, quindi diventava `X~B~A`, cioè una riga nuova con gli
@@ -224,13 +227,19 @@ async function foreignIds(db: D1Database, table: Owned, ids: unknown[], userId: 
  */
 async function homeIds(db: D1Database, table: Owned, ids: unknown[], userId: string): Promise<Map<string, string>> {
   const want = new Map<string, string[]>();
+  // Radici da cui cercare una copia di questo account con dei suffissi in più (vedi sotto).
+  const stems = new Map<string, string[]>();
+  const push = (m: Map<string, string[]>, k: string, x: string) => m.set(k, [...(m.get(k) ?? []), x]);
   for (const x of ids) {
-    if (typeof x !== 'string' || !x.includes('~')) continue;
+    if (typeof x !== 'string' || !x) continue;
+    push(want, x, x);
+    push(stems, x, x);
     let p = x;
     for (let i = 0; i < 3 && p.includes('~'); i++) {
       p = p.slice(0, p.lastIndexOf('~'));
       if (!p) break;
-      want.set(p, [...(want.get(p) ?? []), x]);
+      push(want, p, x);
+      if (!SEEDED.has(table)) push(stems, p, x);
     }
   }
   const out = new Map<string, string>();
@@ -238,6 +247,27 @@ async function homeIds(db: D1Database, table: Owned, ids: unknown[], userId: str
     const { results } = await db.prepare(`SELECT id FROM ${table} WHERE user_id = ? AND id IN (${placeholders(part)})`).bind(userId, ...part).all<{ id: string }>();
     // Il prefisso più lungo vince: `X~B~C` tornato in A dopo due giri si riconosce comunque.
     for (const r of results) for (const x of want.get(r.id) ?? []) if ((out.get(x) ?? '').length < r.id.length) out.set(x, r.id);
+  }
+  // La stessa riga arrivata qui per un'altra strada: il file porta `X` (o `X~B`) e l'account ha `X~C`, perché l'ha
+  // presa da un altro profilo o è entrato in un profilo che l'aveva (audit del 19 dic 2026, S05/S33: la stessa
+  // rettifica entrava due volte, e «Sostituisci» scriveva `X~account` accanto a `X~ospite`). Le copie di una riga
+  // hanno l'id della riga più un suffisso per profilo: si cercano per intervallo sulla chiave. Per conti, categorie e
+  // regole solo le copie dell'id del file stesso: quelle iniziali di due profili hanno la stessa radice senza essere
+  // la stessa riga.
+  const open = [...stems.keys()].filter((k) => (stems.get(k) ?? []).some((x) => !out.has(x)));
+  for (const part of groupsOf(open)) {
+    // Una ricerca per chiave primaria per ogni radice (l'elenco passa come JSON): con un `OR` di intervalli il
+    // pianificatore scorreva l'intera chiave della tabella, di tutti gli account, a ogni gruppo (5.000 movimenti:
+    // 6,5 ms invece di 0,1, e tutte le righe lette).
+    const { results } = await db.prepare(`SELECT t.id FROM json_each(?2) j CROSS JOIN ${table} t
+        WHERE t.id >= j.value || '~' AND t.id < j.value || char(127) AND +t.user_id = ?1 ORDER BY t.id`)
+      .bind(userId, JSON.stringify(part)).all<{ id: string }>();
+    for (const r of results) {
+      for (let k = r.id; k.includes('~');) {
+        k = k.slice(0, k.lastIndexOf('~'));
+        for (const x of stems.get(k) ?? []) if (!out.has(x)) out.set(x, r.id);
+      }
+    }
   }
   return out;
 }
@@ -306,7 +336,7 @@ async function insertAll(db: D1Database, table: string, cols: string[], rows: Ro
  * se è diversa aggiorna solo le colonne cambiate (meno indici riscritti), se è uguale non scrive niente. UPDATE OR
  * IGNORE: un nome o un codice unico già usato da un'altra riga salta la riga invece di far fallire il blocco.
  */
-async function upsertAll(env: Env, db: D1Database, table: string, cols: string[], rows: Row[], userId: string) {
+async function upsertAll(env: Env, db: D1Database, table: string, cols: string[], rows: Row[], userId: string, seen: Record<string, unknown> = {}) {
   const keyCol = KEY_COLUMN[table] ?? 'id';
   const keys = [...new Set(rows.map((r) => r[keyCol]).filter((k): k is string => typeof k === 'string' && k.length > 0))];
   const existing = new Map<string, Row>();
@@ -316,31 +346,44 @@ async function upsertAll(env: Env, db: D1Database, table: string, cols: string[]
     for (const r of results) existing.set(r._k, r);
   }
   const inserts: Row[] = [];
-  const updates: Array<{ key: unknown; cols: string[]; vals: unknown[] }> = [];
+  const updates: Array<{ key: unknown; cols: string[]; vals: unknown[]; was?: string }> = [];
   let unchanged = 0;
+  // Movimenti cambiati da un altro dispositivo dopo il confronto fatto dal browser: restano com'erano (S02).
+  const changedKeys: string[] = [];
   for (const r of rows) {
     const old = existing.get(String(r[keyCol]));
     if (!old) { inserts.push(r); continue; }
+    const was = seen[String(r[keyCol])];
+    if (typeof was === 'string' && old.updated_at !== was) { changedKeys.push(String(r[keyCol])); continue; }
     const vals = pick(r, cols);
     const changed = cols.map((col, i) => [col, vals[i]] as const).filter(([col, v]) => col !== keyCol && !sameValue(old[col], v));
     if (!changed.length) { unchanged++; continue; }
-    updates.push({ key: r[keyCol], cols: changed.map(([col]) => col), vals: changed.map(([, v]) => v) });
+    updates.push({ key: r[keyCol], cols: changed.map(([col]) => col), vals: changed.map(([, v]) => v), ...(typeof was === 'string' ? { was } : {}) });
   }
   await checkWrites(env, inserts.length * insertCost(table) + updates.length * updateCost(table), 'Ripristino del backup');
-  const inserted = await insertAll(db, table, cols, inserts, userId);
-  const stmts = updates.map((x) => db.prepare(`UPDATE OR IGNORE ${table} SET ${x.cols.map((col) => `${col} = ?`).join(', ')} WHERE user_id = ? AND ${keyCol} = ? RETURNING 1`).bind(...x.vals, userId, x.key));
+  let inserted = await insertAll(db, table, cols, inserts, userId);
+  // La versione si ricontrolla nella scrittura stessa: fra la lettura qui sopra e questo batch può passare un PUT.
+  const stmts = updates.map((x) => db.prepare(`UPDATE OR IGNORE ${table} SET ${x.cols.map((col) => `${col} = ?`).join(', ')} WHERE user_id = ? AND ${keyCol} = ?${x.was ? ' AND updated_at = ?' : ''} RETURNING 1`)
+    .bind(...x.vals, userId, x.key, ...(x.was ? [x.was] : [])));
   let updated = 0;
   updated += await runBatchCount(db, stmts);
+  // Una riga nuova scartata perché il suo nome unico era ancora di una riga che questo stesso blocco ha poi rinominato
+  // (due abbonamenti dopo un'unione dei negozi: «Piscina» non entrava finché l'altra si chiamava ancora così) si
+  // riprova adesso: prima il ripristino finiva «riuscito» con un contratto in meno (audit del 19 dic 2026, S11).
+  if (inserted < inserts.length && updated) inserted += await insertAll(db, table, cols, inserts, userId);
   await addWrites(env, inserted * insertCost(table) + updated * updateCost(table));
   // Chiavi con cui le righe stanno nell'account (dopo un eventuale cambio di id): il browser le tiene alla fine.
-  return { inserted, updated, unchanged, skipped: rows.length - inserted - updated - unchanged, keys: rows.map((r) => String(r[keyCol])) };
+  return { inserted, updated, unchanged, skipped: rows.length - inserted - updated - unchanged, keys: rows.map((r) => String(r[keyCol])), ...(changedKeys.length ? { changed: changedKeys } : {}) };
 }
+
+/** Le versioni mandate dal browser (`id → updated_at`): solo un oggetto di testi, altrimenti niente. */
+const seenOf = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
 
 /** Tabelle da cui il ripristino può togliere righe (quelle che nel backup non ci sono). */
 const REMOVABLE = new Set([...ACCOUNT_DATA, 'transaction_labels']);
 
 /** Toglie righe dell'account per chiave, con quelle che dipendono da loro. */
-async function removeRows(db: D1Database, table: string, keys: Array<string | [string, string]>, u: string): Promise<number> {
+async function removeRows(db: D1Database, table: string, keys: Array<string | [string, string]>, u: string, seen: Record<string, unknown> = {}, changed: string[] = []): Promise<number> {
   const run = async (stmts: D1PreparedStatement[]) => {
     let n = 0;
     n += await runBatchCount(db, stmts);
@@ -359,11 +402,23 @@ async function removeRows(db: D1Database, table: string, keys: Array<string | [s
     const first: D1PreparedStatement[] = [];
     let del: D1PreparedStatement;
     if (table === 'transactions') {
+      // Solo i movimenti rimasti alla versione che il browser ha confrontato: uno corretto nel frattempo da un altro
+      // dispositivo resta, con etichette e viaggi (S03). La versione si guarda nella stessa istruzione che cancella.
+      const was = JSON.stringify(Object.fromEntries(part.filter((k) => typeof seen[k] === 'string').map((k) => [k, seen[k]])));
+      const still = 'NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE j.key = transactions.id AND j.value <> transactions.updated_at)';
       first.push(
-        db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ? AND id IN (${q}))`).bind(u, ...part),
-        db.prepare(`DELETE FROM trip_items WHERE user_id = ? AND transaction_id IN (${q})`).bind(u, ...part),
+        db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ? AND id IN (${q}) AND ${still})`).bind(u, ...part, was),
+        db.prepare(`DELETE FROM trip_items WHERE user_id = ? AND transaction_id IN (SELECT id FROM transactions WHERE user_id = ? AND id IN (${q}) AND ${still})`).bind(u, u, ...part, was),
       );
-    } else if (table === 'labels') {
+      const res = await db.batch([...first, db.prepare(`DELETE FROM transactions WHERE user_id = ? AND id IN (${q}) AND ${still} RETURNING 1`).bind(u, ...part, was)]);
+      const n = res[first.length].results?.length ?? 0;
+      removed += n;
+      if (n < part.length && was !== '{}') {
+        changed.push(...(await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND id IN (${q})`).bind(u, ...part).all<{ id: string }>()).results.map((r) => r.id));
+      }
+      continue;
+    }
+    if (table === 'labels') {
       first.push(db.prepare(`DELETE FROM transaction_labels WHERE label_id IN (SELECT id FROM labels WHERE user_id = ? AND id IN (${q}))`).bind(u, ...part));
     } else if (table === 'trips') {
       first.push(db.prepare(`DELETE FROM trip_items WHERE user_id = ? AND trip_id IN (${q})`).bind(u, ...part));
@@ -391,9 +446,11 @@ async function removeRows(db: D1Database, table: string, keys: Array<string | [s
 
 /** "Sostituisci" a differenze: toglie le righe dell'account che nel backup non ci sono (a blocchi guidati dal browser). */
 backupApi.post('/import/remove', async (c) => {
-  const b = await body<{ table?: string; keys?: unknown[] }>(c);
+  const b = await body<{ table?: string; keys?: unknown[]; seen?: unknown }>(c);
   const table = String(b.table ?? '');
   if (!REMOVABLE.has(table)) bad('Tabella sconosciuta');
+  const seen = seenOf(b.seen);
+  const changed: string[] = [];
   if (!Array.isArray(b.keys)) bad('Chiavi mancanti');
   if (b.keys.length > 500) bad('Massimo 500 chiavi per blocco');
   const keys: Array<string | [string, string]> = PAIR_KEY[table]
@@ -401,14 +458,14 @@ backupApi.post('/import/remove', async (c) => {
     : b.keys.filter((k): k is string => typeof k === 'string' && k.length > 0);
   if (!keys.length) return c.json({ removed: 0 });
   await checkWrites(c.env, keys.length * removeCost(table), 'Ripristino del backup');
-  const removed = await removeRows(c.env.DB, table, keys, uid(c));
+  const removed = await removeRows(c.env.DB, table, keys, uid(c), seen, changed);
   // Ricevute tolte dal ripristino: anche la loro prenotazione, così la stessa ricevuta reinviata si registra (caso 305).
   // Non gli scarti di uno svuotamento: non sono ricevute (audit del 10 dic, D27).
   if (table === 'captures' && removed) {
     await c.env.DB.prepare('DELETE FROM capture_claims WHERE user_id = ?1 AND instr(hash, ?2) != 1 AND NOT EXISTS (SELECT 1 FROM captures k WHERE k.user_id = ?1 AND k.hash = capture_claims.hash)').bind(uid(c), WIPED_CLIENT).run();
   }
   await addWrites(c.env, removed * removeCost(table));
-  return c.json({ removed });
+  return c.json({ removed, ...(changed.length ? { changed } : {}) });
 });
 
 /** Un blocco di righe di una tabella. In "aggiungi" restituisce come sono stati abbinati gli id per nome. */
@@ -430,7 +487,7 @@ backupApi.post('/import/chunk', async (c) => {
 });
 
 async function importChunk(c: AppContext): Promise<Response> {
-  const b = await body<{ mode?: 'merge' | 'restore'; table?: string; rows?: Row[]; maps?: Maps }>(c);
+  const b = await body<{ mode?: 'merge' | 'restore'; table?: string; rows?: Row[]; maps?: Maps; seen?: unknown }>(c);
   const table = b.table ?? '';
   const cols = TABLES[table];
   if (!cols) bad('Tabella sconosciuta');
@@ -539,6 +596,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     // ricaricare lo stesso file non somma una seconda volta la loro apertura.
     const absorbed = new Set(existing.flatMap((e) => codesOf(e.external_id).filter((x) => x.startsWith('bk:')).map((x) => `${e.id}|${markKey(x)}`)));
     const byIdRow = new Map(existing.map((e) => [e.id, e]));
+    const usedCodes = new Set(existing.flatMap((e) => codesOf(e.external_id)));
     const byId = new Set(existing.map((e) => e.id));
     // Un conto si riconosce per nome solo con la stessa valuta (caso 89: "Viaggio" in SGD non è "Viaggio" in EUR).
     const key = (name: unknown, parent: unknown) => `${String(name).trim().toLocaleLowerCase()}|${parent ?? ''}`;
@@ -572,10 +630,15 @@ async function importChunk(c: AppContext): Promise<Response> {
         // è già qui, e sommarla di nuovo gonfiava il saldo a ogni giro fra due profili (audit del 13 dic).
         if (table === 'accounts' && !byId.has(id) && !absorbed.has(`${found}|bk:${original}`)) {
           const add = openingToAdd({ ...r, id: original }, byIdRow.get(found) ?? { id: found });
-          if (add) {
-            opened.push([found, add, openMark(original, Number(r.initial_balance) || 0)]);
-            absorbed.add(`${found}|bk:${original}`);
-          }
+          // Il segno si scrive anche con un'apertura di zero, e il conto prende il collegamento a Wallet di quello che
+          // assorbe, se nessun altro conto ce l'ha: rinominato dopo, lo stesso file o la stessa banca lo ritrovano
+          // invece di aprirne un secondo (audit del 19 dic 2026, S21/S22: 420 € diventavano 840, e le spese del
+          // secondo file finivano su un conto nuovo). Solo i codici di Wallet: quello dell'app (`app:`) dice quale
+          // conto era nel profilo d'origine, e due conti che l'avessero preso entrambi sembrerebbero lo stesso conto.
+          const codes = codesOf(r.external_id).filter((x) => x.startsWith('wallet:') && !usedCodes.has(x));
+          for (const x of codes) usedCodes.add(x);
+          opened.push([found, add, [...marksToKeep({ ...r, id: original }, byIdRow.get(found) ?? { id: found }), ...codes].join(' ')]);
+          absorbed.add(`${found}|bk:${original}`);
         }
         map[original] = found; claimed.add(found); skipped++; continue;
       }
@@ -589,7 +652,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     if (opened.length) {
       await db.batch(opened.map(([acc, amount, mark]) => db.prepare(`UPDATE accounts SET initial_balance = initial_balance + ?1,
           external_id = CASE WHEN external_id IS NULL OR external_id = '' THEN ?2 ELSE external_id || ' ' || ?2 END
-        WHERE id = ?3 AND user_id = ?4 AND instr(' ' || COALESCE(external_id, '') || ' ', ' ' || ?2 || ' ') = 0`).bind(amount, mark, acc, u)));
+        WHERE id = ?3 AND user_id = ?4 AND instr(' ' || COALESCE(external_id, ''), ' ' || ?5) = 0`).bind(amount, mark, acc, u, markKey(mark) + ':')));
       // Anche queste scritture entrano nel conto di oggi: il tetto è per tutto l'account Cloudflare e il chiamante
       // conta solo gli inserimenti del blocco.
       await addWrites(c.env, opened.length * updateCost('accounts'));
@@ -640,9 +703,6 @@ async function importChunk(c: AppContext): Promise<Response> {
     const txMap: Record<string, string> = { ...(maps.transactions ?? {}) };
     for (const r of rows) { const k = known.get(String(r.external_id ?? '')); if (k && k !== r.id) txMap[String(r.id)] = k; }
     const id = await translator(db, 'transactions', rows.flatMap((r) => [r.id, r.duplicate_of, r.split_group]), u, txMap);
-    // Quota di una spesa divisa il cui originale l'account ha già intero (stesso id esterno, anche in un blocco
-    // precedente): il pagamento è già contato, la quota non si aggiunge (caso 164).
-    const partOfKnown = (r: Row) => merge && r.split_group != null && String(r.split_group) !== String(r.id) && !!txMap[String(r.split_group)];
     const cap = await translator(db, 'captures', rows.map((r) => r.capture_id), u);
     // Le scelte "chiedimi" e le regole applicate sono id dentro il testo: si traducono come categorie e regole (caso 91).
     const choices = rows.map((r) => parseList(r.review_choices));
@@ -675,7 +735,12 @@ async function importChunk(c: AppContext): Promise<Response> {
       phone_tz: r.phone_tz ? 1 : null,
     }));
     if (merge) {
-      const skip = new Set(rows.filter(partOfKnown).map((r) => id(r.id)));
+      const skip = new Set<string>();
+      // Quota di una spesa divisa il cui originale l'account ha già intero, riconosciuto dall'id o dall'id esterno
+      // (caso 164): il pagamento è già
+      // contato, la quota non si aggiunge. Prima bastava che l'account avesse la testa con lo stesso id esterno: ma
+      // se la testa l'aveva scritta questo stesso «Aggiungi», fermato da un errore fra due blocchi del database, la
+      // quota mancante non entrava più nemmeno ripetendolo (audit del 19 dic 2026, S28: −99 € invece di −129).
       // Quota di una spesa divisa il cui originale (stesso id) l'account ha già intero: il pagamento è già
       // contato, la quota non si aggiunge (caso 333: dopo un backup intero, quello diviso aggiungeva 40 € a 100 €).
       // Si confrontano i soldi del gruppo, non la sola presenza della testa: l'account ha già almeno quanto il
@@ -802,7 +867,7 @@ async function importChunk(c: AppContext): Promise<Response> {
 
   // Le righe che puntano a categorie o conti mancanti perdono il riferimento invece di far fallire il blocco.
   if (table === 'transactions' || table === 'favorites' || table === 'capture_sources') out = await keepRefs(db, u, out);
-  if (restore) return c.json(await upsertAll(c.env, db, table, cols, out, u));
+  if (restore) return c.json(await upsertAll(c.env, db, table, cols, out, u, table === 'transactions' ? seenOf(b.seen) : {}));
   const inserted = await insertAll(db, table, cols, out, u);
   // «Aggiungi» con una ricevuta che l'account ha già (stessa impronta, movimento diverso): la copia è un possibile
   // doppione, come alla cattura (caso 329).

@@ -3,7 +3,7 @@
 // Aggiornamento: GET /api/sync?since=<cursore> porta solo le righe cambiate (all'apertura, quando l'app torna in primo
 // piano, ogni minuto e dopo ogni modifica). La prima volta, o se la copia è troppo vecchia, si riscarica tutto a pagine.
 import { LOCAL_TABLES, LocalDb, type LocalSnapshot, type Row, type SyncExtras, type SyncResponse } from '../shared/local';
-import { heldHere } from './outbox';
+import { heldHere, OUTBOX_KEY } from './outbox';
 import { provisionalRows } from './pendingRows';
 import { missingRefs } from '../shared/refs';
 import type { HomeAppearance } from './api';
@@ -188,6 +188,8 @@ export async function clearLocal() {
   touches.length = 0;
   confirmedAppearance.clear();
   db = null;
+  pendingDb = null;
+  pendingKey = '';
   lastSync = 0;
   disk = null;
   rebase = true;
@@ -214,12 +216,6 @@ export function rememberHomeAppearance(session: number, patch: HomeAppearance) {
 }
 
 // ---- Spese aggiunte senza rete: compaiono subito nella copia, finché il server non le registra ----
-function provisional(): Row[] {
-  if (!db) return [];
-  // Solo le spese di questo account: entrando con un altro account quelle rimaste in coda del primo finivano nella sua
-  // copia, e si vedevano in Movimenti, nel saldo, in Statistiche e nel Budget (audit del 12 dic 2026).
-  return provisionalRows(heldHere(), db.extras.rates, db.tables.transactions.values());
-}
 // ---- Modifiche mostrate subito (src/optimistic.ts) ----
 // Un ritocco sta sopra la copia finché il server non ha risposto e una sincronizzazione partita dopo la risposta ha
 // portato la riga vera. La copia salvata e il cursore non cambiano mai per un ritocco.
@@ -252,18 +248,26 @@ let pendingKey = '';
 let pendingDb: LocalDb | null = null;
 function withPending(): LocalDb | null {
   if (!db) return null;
-  const extra = provisional();
-  if (!extra.length && !touches.length) return db;
-  const key = `${db.cursor}|${version}|${JSON.stringify(extra.map((r) => [r.id, r.amount, r.occurred_at]))}`;
-  if (key !== pendingKey || !pendingDb) {
+  // Solo le spese di questo account: entrando con un altro account quelle rimaste in coda del primo finivano nella sua
+  // copia, e si vedevano in Movimenti, nel saldo, in Statistiche e nel Budget (audit del 12 dic 2026).
+  const queue = heldHere();
+  if (!queue.length && !touches.length) { pendingDb = null; pendingKey = ''; return db; }
+  // Prima si guarda se copia, ritocchi e coda sono quelli dell'ultima volta, e solo se no si rifanno le righe
+  // provvisorie: farle vuol dire scorrere tutti i movimenti per sapere quali spese sono già arrivate, e succedeva a
+  // ogni lettura (19 dic 2026: con una spesa in attesa e 50.000 movimenti, otto letture 58 ms; ora 0,1). La coda entra
+  // nella chiave intera: anche il solo conto cambiato deve rifare la riga.
+  const key = `${gen}|${db.cursor}|${version}|${JSON.stringify(queue)}`;
+  if (key !== pendingKey) {
+    pendingKey = key;
+    const extra = provisionalRows(queue, db.extras.rates, db.tables.transactions.values());
+    if (!extra.length && !touches.length) { pendingDb = null; return db; }
     const snap = db.snapshot();
     snap.tables.transactions = [...snap.tables.transactions, ...extra];
     pendingDb = new LocalDb(snap);
     // Ogni ritocco nell'ordine in cui è stato fatto: un errore in uno non ferma le letture.
     for (const t of touches) { try { t.change.apply(pendingDb.tables.transactions, pendingDb.tables.categories); } catch { /* resta la riga della copia */ } }
-    pendingKey = key;
   }
-  return pendingDb;
+  return pendingDb ?? db;
 }
 
 /** Id del movimento confermato di una spesa partita dal telefono (`external_id = app:<client_id>`), se la copia lo ha. */
@@ -388,6 +392,10 @@ export async function startLocal(): Promise<void> {
   // fallite (retryWhenOnline in src/api.ts), e arrivava solo col giro del minuto: una schermata aperta senza rete e
   // mai vista prima restava in errore fino a un minuto dopo il ritorno della rete (audit del 18 dic 2026).
   if (typeof window !== 'undefined') window.addEventListener('online', () => { void sync(); });
+  // Un'altra scheda ha cambiato la coda delle spese in attesa (anche senza rete): le letture di qui la contano già,
+  // ma nessuno diceva alle schermate di rifarsi, e il saldo restava quello di prima accanto all'avviso «1 spesa in
+  // attesa» (audit del 19 dic 2026, C6).
+  if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === OUTBOX_KEY || e.key === null) emit(); });
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void sync(); else tidy(); });
     setInterval(() => { if (document.visibilityState === 'visible') void sync(); }, 60_000);

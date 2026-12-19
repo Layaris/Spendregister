@@ -207,6 +207,15 @@ export function periodChange(now: number, before: number): number | null {
 export const countOf = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /**
+ * Conti rimasti fuori dal saldo totale perché oggi la loro valuta non ha un cambio: il totale è parziale e va detto
+ * (audit del 19 dic 2026, C47: 100 € e 500 CHF senza cambio davano «100,00 €» senza avviso). `null` se ci sono tutti.
+ */
+export function partialTotalNote(accounts: Array<{ currency: string; balance: number; balance_eur: number | null }>): string | null {
+  const cur = [...new Set(accounts.filter((a) => a.balance_eur == null && a.balance !== 0).map((a) => a.currency))];
+  return cur.length ? `Totale parziale: senza i conti in ${cur.join(', ')} (cambio non disponibile)` : null;
+}
+
+/**
  * Spesa al giorno di un viaggio: a viaggio in corso conta i giorni passati fin qui, non tutti quelli previsti (al
  * secondo giorno di dieci la media sembrava un quinto del vero).
  */

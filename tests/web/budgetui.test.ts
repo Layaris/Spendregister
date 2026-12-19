@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { budgetTone, share, spentLabel } from '../../src/pages/Budget';
-import { eurRound, periodChange } from '../../src/util';
+import { eurRound, partialTotalNote, periodChange } from '../../src/util';
 
 // Audit del 12 dic 2026, secondo giro.
 describe('tetto a zero: ogni spesa è già oltre', () => {
@@ -44,4 +44,15 @@ describe('importi senza centesimi (Mese per mese)', () => {
   ])('%s', (_n, milli, want) => {
     expect(eurRound(milli)).toBe(want);
   });
+});
+
+// Audit del 19 dic 2026 (C47): un conto in una valuta senza cambio resta fuori dal «Saldo totale dei conti», che
+// mostrava il totale degli altri come se fosse completo.
+describe('saldo totale con un conto senza cambio', () => {
+  const conto = (currency: string, balance: number, balance_eur: number | null) => ({ currency, balance, balance_eur });
+  it.each([
+    ['tutti i conti hanno il cambio', [conto('EUR', 100_000, 100_000), conto('IDR', 5_000_000, 250)], null],
+    ['un conto in franchi senza cambio', [conto('EUR', 100_000, 100_000), conto('CHF', 500_000, null)], 'Totale parziale: senza i conti in CHF (cambio non disponibile)'],
+    ['il conto senza cambio è vuoto', [conto('EUR', 100_000, 100_000), conto('CHF', 0, null)], null],
+  ])('%s', (_n, conti, attesa) => expect(partialTotalNote(conti)).toBe(attesa));
 });

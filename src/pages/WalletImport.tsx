@@ -62,6 +62,8 @@ export function WalletImport() {
       });
       const before = onlyBefore ? walletResume(prep.ledgy).day : null;
       let done = 0, imported = 0, already = 0, unmapped = 0, conflicts = 0;
+      // Conti dove Wallet dice che sta una riga che qui è stata divisa a mano ed è cambiata: non si allineano.
+      const held = new Set<string>();
       setProgress({ done, imported, already, note: '' });
       // Wallet può cambiare mentre si legge (una spesa arretrata aggiunta, una tolta): il totale di ogni pagina si confronta
       // con quello della prima pagina. Se cambia si rilegge tutto da capo una volta (i già importati si saltano) e si tolgono
@@ -81,7 +83,7 @@ export function WalletImport() {
         changed = false;
         let offset: number | null = 0;
         while (offset != null) {
-          const r: { imported: number; already: number; skipped: number; unmapped?: number; next: number | null; retry_after?: number; total?: number | null; ids?: string[]; voided?: string[]; created?: string[]; conflicts?: number } = await api('/import/wallet/page', {
+          const r: { imported: number; already: number; skipped: number; unmapped?: number; next: number | null; retry_after?: number; total?: number | null; ids?: string[]; voided?: string[]; created?: string[]; conflicts?: number; conflict_accounts?: string[] } = await api('/import/wallet/page', {
             method: 'POST', json: { token, offset, before, since: start.started_at, accounts: { ...start.accounts, ...Object.fromEntries(Object.entries(accounts).filter(([, v]) => v === 'skip')) }, categories },
           });
           if (r.retry_after) {
@@ -101,6 +103,7 @@ export function WalletImport() {
           imported += r.imported;
           already += pass === 0 ? r.already : 0;
           conflicts += r.conflicts ?? 0;
+          for (const acc of r.conflict_accounts ?? []) held.add(acc);
           setProgress({ done, expected, imported, already, note: pass ? (changedAt0 ? 'Wallet è cambiato durante la lettura: ricontrollo…' : 'Ricontrollo che Wallet non sia cambiato…') : '' });
           offset = r.next;
         }
@@ -125,7 +128,7 @@ export function WalletImport() {
       if (align && stable) {
         // Anche alla fine Wallet può chiedere una pausa: si aspetta e si riprova, non si dichiara finito (caso 99).
         for (;;) {
-          const f = await api<{ aligned?: number; retry_after?: number; pending?: Array<{ account_id: string; currencies: string[]; missing?: string[]; incomplete?: string; conflicts?: number }> }>('/import/wallet/finish', { method: 'POST', json: { token, align: start.accounts } });
+          const f = await api<{ aligned?: number; retry_after?: number; pending?: Array<{ account_id: string; currencies: string[]; missing?: string[]; incomplete?: string; conflicts?: number }> }>('/import/wallet/finish', { method: 'POST', json: { token, align: start.accounts, blocked: [...held] } });
           if (f.retry_after) {
             setProgress({ done, expected, imported, already, note: `Wallet chiede una pausa prima dei saldi: riprendo tra ${f.retry_after} secondi…` });
             await wait(f.retry_after);

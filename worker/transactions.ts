@@ -748,6 +748,9 @@ transactionsApi.put('/:id', async (c) => {
   // manda il valore che aveva sotto gli occhi quando l'ha scritta, e un campo già cambiato da un'altra scheda (o da un
   // PUT più recente arrivato prima) non si riscrive (audit del 13 dic 2026: la modifica vecchia vinceva sulla nuova).
   const conflicts: Record<string, unknown> = {};
+  // Lo stesso confronto si ripete dentro la scrittura (`unchanged`): un PUT dell'altro dispositivo arrivato fra questa
+  // lettura e il batch non si sovrascrive (audit del 19 dic 2026, C5).
+  const unchanged = new Map<string, unknown>();
   if (b.if_unchanged && typeof b.if_unchanged === 'object' && !Array.isArray(b.if_unchanged)) {
     for (const [k, was] of Object.entries(b.if_unchanged as Record<string, unknown>)) {
       if (!['merchant', 'note', 'card'].includes(k) || !(k in b)) continue;
@@ -757,9 +760,15 @@ transactionsApi.put('/:id', async (c) => {
         // Con una risposta persa il valore può già essere quello desiderato.
         if ((fields[k] || null) !== now) conflicts[k] = now;
         delete fields[k];
-      }
+      } else unchanged.set(k, now);
     }
   }
+  // Etichette scritte senza rete: il telefono manda anche quelle che vedeva. Se nel frattempo un altro dispositivo le
+  // ha cambiate, sulle etichette di adesso si riportano solo le sue aggiunte e le sue rimozioni, invece di sostituire
+  // tutto (audit del 19 dic 2026, C5b: «Ufficio» aggiunta dal computer spariva). Due sostituzioni fatte in rete restano
+  // sostituzioni (caso 281).
+  const wasLabels = (b.if_unchanged as { labels?: unknown } | undefined)?.labels;
+  const labelBase = Array.isArray(wasLabels) && wasLabels.every((l) => typeof l === 'string') ? wasLabels as string[] : null;
   delete (b as Record<string, unknown>).if_unchanged;
   if (!Object.keys(b).length) return c.json({ ok: true, ...(Object.keys(conflicts).length ? { conflicts } : {}) });
   checkInput(b);
@@ -842,8 +851,11 @@ transactionsApi.put('/:id', async (c) => {
     }
     if (row.amount < 0 && !b.account_id && !reasons.includes(PICK_SOURCE)) { reasons.push(PICK_SOURCE); status = 'review'; }
   }
-  if (b.merchant !== undefined) set('merchant', b.merchant);
-  if (b.note !== undefined) set('note', b.note);
+  for (const k of ['merchant', 'note'] as const) {
+    if (b[k] === undefined) continue;
+    if (!unchanged.has(k)) set(k, b[k]);
+    else { sets.push(`${k} = CASE WHEN ${k} IS ? THEN ? ELSE ${k} END`); vals.push(unchanged.get(k), b[k]); }
+  }
   if (b.place !== undefined) set('place', b.place);
   if (b.country !== undefined) {
     if (b.country !== null && !isCountryCode(b.country)) bad('Paese non valido');
@@ -911,14 +923,23 @@ transactionsApi.put('/:id', async (c) => {
     throw e;
   }
   // La spesa usata per calcolare il ricarico della carta non è più quella misurata: il collegamento si toglie (caso 57).
-  if (moneyChanged) await db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(userId, id).run();
+  // Lo stesso quando la spesa passa a un'altra carta: la carta di prima rimandava a un acquisto non più suo (C57, 19 dic).
+  const cardChanged = b.card !== undefined && (b.card?.trim() || null) !== (row.card ?? null);
+  if (moneyChanged || cardChanged) await db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(userId, id).run();
   if (!moneyChanged && row.transfer_group && reason !== row.review_reason) {
     await db.prepare('UPDATE transactions SET review_reason = ?, status = ?, updated_at = ? WHERE user_id = ? AND transfer_group = ? AND id <> ? AND deleted_at IS NULL')
       .bind(reason, status, nowIso(), userId, row.transfer_group, id).run();
   }
   if (b.labels) {
+    let names = b.labels;
+    if (labelBase) {
+      const key = (l: string) => foldSearch(l.trim());
+      const now = (await db.prepare('SELECT l.name FROM transaction_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.transaction_id = ?').bind(id).all<{ name: string }>()).results.map((r) => r.name);
+      const [was, wanted] = [new Set(labelBase.map(key)), new Set(names.map(key))];
+      names = [...now.filter((l) => !was.has(key(l)) || wanted.has(key(l))), ...names.filter((l) => !was.has(key(l)) && !now.some((n) => key(n) === key(l)))];
+    }
     // Sostituzione intera in un batch solo: due schede che cambiano le etichette insieme non ne lasciano l'unione (caso 281).
-    const ids = await ensureLabels(db, userId, b.labels);
+    const ids = await ensureLabels(db, userId, names);
     await db.batch([
       db.prepare('DELETE FROM transaction_labels WHERE transaction_id = ?').bind(id),
       ...ids.map((l) => db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) VALUES (?, ?)').bind(id, l)),
@@ -949,8 +970,16 @@ transactionsApi.put('/:id', async (c) => {
   }
   // Il movimento stesso prende sempre la carta scelta: senza titolo né app la fonte non si può ricordare, e un titolo con
   // spazi o lettere accentate maiuscole non corrisponde alla chiave in SQL (audit Fable del 9 dic: la scelta spariva).
+  const card = source ? source.card : b.card?.trim().slice(0, 60) || null;
   if (b.card !== undefined) {
-    await db.prepare('UPDATE transactions SET card = ? WHERE id = ? AND user_id = ?').bind(source ? source.card : b.card, id, userId).run();
+    await db.prepare(`UPDATE transactions SET card = ? WHERE id = ? AND user_id = ?${unchanged.has('card') ? ' AND card IS ?' : ''}`)
+      .bind(card, id, userId, ...(unchanged.has('card') ? [unchanged.get('card')] : [])).run();
+  }
+  // Campi che l'altro dispositivo ha cambiato proprio durante questa scrittura: restano i suoi, e la risposta lo dice.
+  if (unchanged.size) {
+    const saved = await db.prepare('SELECT merchant, note, card FROM transactions WHERE id = ? AND user_id = ?').bind(id, userId).first<Record<string, string | null>>();
+    const wanted: Record<string, unknown> = { merchant: b.merchant, note: b.note, card };
+    for (const k of unchanged.keys()) if (saved && (saved[k] ?? null) !== (wanted[k] ?? null)) conflicts[k] = saved[k];
   }
   const merchant = b.merchant !== undefined ? b.merchant : row.merchant;
   // Categoria cambiata: quante altre spese (o entrate) dello stesso negozio hanno una categoria diversa (caso 116: stesso tipo).
@@ -962,7 +991,7 @@ transactionsApi.put('/:id', async (c) => {
       .bind(userId, merchant, id, type, category).first<{ n: number }>();
     others = r?.n ?? 0;
   }
-  return c.json({ ok: true, others, merchant, source, status, review_reason: reason, ...(Object.keys(conflicts).length ? { conflicts } : {}) });
+  return c.json({ ok: true, others, merchant: 'merchant' in conflicts ? conflicts.merchant : merchant, source, status, review_reason: reason, ...(Object.keys(conflicts).length ? { conflicts } : {}) });
 });
 
 /** Categoria chiesta all'AI (Gemini, poi NanoGPT), con una ricerca sul web del negozio: la propone, la salva l'app. */
@@ -1177,7 +1206,8 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   if (new Set(parts.map((p) => tripOf.get(p.id) ?? '')).size > 1) bad('Le parti sono in viaggi diversi: mettile nello stesso viaggio (o toglile) prima di riunirle');
   // Note o etichette diverse fra le parti: riunendo si perderebbero quelle delle altre (caso 249: «Rimborsabile» su €40).
   const extra = (await db.prepare(`SELECT t.id, COALESCE(t.note, '') AS note, COALESCE(t.country, '') AS country, (SELECT group_concat(label_id) FROM (SELECT label_id FROM transaction_labels WHERE transaction_id = t.id ORDER BY label_id)) AS labels
-      , COALESCE(t.card, '') AS card FROM transactions t WHERE t.user_id = ? AND t.split_group = ? AND t.deleted_at IS NULL`).bind(userId, row.split_group).all<{ id: string; note: string; country: string; card: string; labels: string | null }>()).results;
+      , COALESCE(t.card, '') AS card, COALESCE(t.merchant, '') AS merchant FROM transactions t WHERE t.user_id = ? AND t.split_group = ? AND t.deleted_at IS NULL`).bind(userId, row.split_group)
+    .all<{ id: string; note: string; country: string; card: string; merchant: string; labels: string | null }>()).results;
   if (new Set(extra.map((p) => p.note)).size > 1 || new Set(extra.map((p) => p.labels ?? '')).size > 1) {
     bad('Le parti hanno note o etichette diverse: rendile uguali (o toglile) prima di riunirle');
   }
@@ -1185,6 +1215,8 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   if (new Set(extra.map((p) => p.country)).size > 1) bad('Le parti hanno paesi diversi: scegli lo stesso paese (o «Decide Ledgy») prima di riunirle');
   // Carte diverse (60 € con la A, 40 € con la B): riunendo tutto andava alla prima e la B spariva da Carte (audit del 10 dic, D12).
   if (new Set(extra.map((p) => p.card)).size > 1) bad('Le parti sono su carte diverse: scegli la stessa carta prima di riunirle');
+  // Negozi diversi (una quota rinominata «Libreria»): riunendo tutto tornava al primo nome senza dirlo (audit del 19 dic 2026, C249).
+  if (new Set(extra.map((p) => p.merchant.trim().toLowerCase())).size > 1) bad('Le parti hanno negozi diversi: dai loro lo stesso nome prima di riunirle');
   const keep = parts.find((p) => p.id === row.split_group) ?? parts[0];
   const amount = parts.reduce((a, p) => a + p.amount, 0);
   // Una parte senza cambio: il totale in euro non si conosce, resta da rivedere (caso 171: −100 CHF confermati a −63 €).
@@ -1199,6 +1231,11 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   const stmts = [
     // Prima delle modifiche: dopo, nessuna riga ha più questo `split_group` e la sottoquery non troverebbe niente.
     db.prepare(`UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id IN (${inGroup})`).bind(userId, userId, row.split_group),
+    // La copia di una ricevuta (possibile doppione) legata a una quota che ora sparisce passa alla spesa riunita:
+    // restava appesa a un movimento eliminato, senza originale da unire, e togliendo la spesa riunita il pagamento
+    // usciva dai totali (audit del 19 dic 2026, C339).
+    db.prepare(`UPDATE transactions SET duplicate_of = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IN (${inGroup}) AND duplicate_of <> ?`)
+      .bind(keep.id, now, userId, userId, row.split_group, keep.id),
     db.prepare(`UPDATE transactions SET amount = ?, amount_eur = ?, fx_rate = ?, split_group = NULL, updated_at = ?,
         status = CASE WHEN ? THEN 'review' ELSE status END, review_reason = CASE WHEN ? THEN '${FX_MISSING}' ELSE review_reason END
         WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND amount = ? AND updated_at = ?`)

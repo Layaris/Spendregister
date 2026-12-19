@@ -1,7 +1,7 @@
 // Uso senza account: chi apre l'app riceve un account "ospite" (senza email) e può usarla subito,
 // anche con la cattura dal telefono. Quando entra in un account esistente sceglie cosa fare dei dati.
 import { markReceiptTwins } from './capture';
-import { openingToAdd, runBatch, sameAccountAs } from './lib';
+import { marksToKeep, openingToAdd, runBatch, sameAccountAs } from './lib';
 
 export type LoginChoice = 'account' | 'merge' | 'replace';
 export type RegisterChoice = 'keep' | 'fresh';
@@ -99,7 +99,7 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   }
 
   const all = <T>(sql: string, id: string) => db.prepare(sql).bind(id).all<T>().then((r) => r.results);
-  const [gCats, aCats, gAcc, aAcc, gLab, aLab, gRules, aRules, plans] = await Promise.all([
+  const [gCats, aCats, gAcc, aAcc, gLab, aLab, gRules, aRules, plans, gRec, aRec] = await Promise.all([
     all<Cat>('SELECT id, name, parent_id, kind FROM categories WHERE user_id = ? ORDER BY parent_id IS NOT NULL', g),
     all<Cat>('SELECT id, name, parent_id, kind FROM categories WHERE user_id = ?', a),
     all<Named>('SELECT id, name, currency, archived, initial_balance, external_id FROM accounts WHERE user_id = ?', g),
@@ -109,6 +109,8 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     all<RuleRow>('SELECT id, definition FROM rules WHERE user_id = ?', g),
     all<RuleRow>('SELECT id, definition FROM rules WHERE user_id = ?', a),
     db.prepare('SELECT id, income_plan FROM users WHERE id IN (?, ?)').bind(g, a).all<{ id: string; income_plan: string | null }>().then((r) => r.results),
+    all<{ id: string; merchant: string }>('SELECT id, merchant FROM recurring WHERE user_id = ?', g),
+    all<{ id: string; merchant: string }>('SELECT id, merchant FROM recurring WHERE user_id = ?', a),
   ]);
   const norm = (s: string) => s.trim().toLowerCase();
   const stmts: D1PreparedStatement[] = [];
@@ -200,7 +202,16 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
         // dell'apertura che ha già preso da lì (audit del 13 dic: 420 € diventavano 920 €).
         if (table === 'accounts' && !sameOrigin) {
           const add = openingToAdd(r, aById.get(target) ?? { id: target });
-          if (add) stmts.push(db.prepare('UPDATE accounts SET initial_balance = initial_balance + ? WHERE id = ? AND user_id = ?').bind(add, target, a));
+          // Con il segno dell'apertura presa, nella stessa scrittura: se l'unione si ferma a meta' e si rifa', il conto
+          // sa di averla gia' (audit del 19 dic 2026, S26: 298 € diventavano 498 €).
+          const marks = marksToKeep(r, aById.get(target) ?? { id: target });
+          // Gia' assorbito in un «Aggiungi» di prima e cresciuto dopo: si somma la differenza, il segno c'e' gia'.
+          if (add && !marks[0]?.startsWith(`bk:${r.id}:`)) stmts.push(db.prepare('UPDATE accounts SET initial_balance = initial_balance + ? WHERE id = ? AND user_id = ?').bind(add, target, a));
+          else if (add) {
+            stmts.push(db.prepare(`UPDATE accounts SET initial_balance = initial_balance + ?1,
+                external_id = CASE WHEN external_id IS NULL OR external_id = '' THEN ?2 ELSE external_id || ' ' || ?2 END
+              WHERE id = ?3 AND user_id = ?4 AND instr(' ' || COALESCE(external_id, ''), ' ' || ?5) = 0`).bind(add, marks.join(' '), target, a, `bk:${r.id}:`));
+          }
         }
         // Il conto assorbito porta con sé i suoi codici esterni, altrimenti l'account perde il collegamento a Wallet e
         // la seconda importazione della stessa banca crea un conto nuovo accanto a quello già pieno (S1, audit del 12
@@ -237,8 +248,17 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   }
 
   // Movimenti: categorie, scelte "chiedimi", conti, regole ed etichette tradotti, poi passano all'account.
+  // Scelte «Chiedimi» e regole applicate sono id dentro un testo: ogni traduzione scorre tutti i movimenti dell'ospite,
+  // e con un centinaio di categorie e di regole iniziali erano più di duecento passate, quasi sempre per niente. Si
+  // leggono una volta i due testi e si traducono solo gli id che ci sono davvero (19 dic 2026: con 2.000 movimenti
+  // l'unione leggeva 1,3 milioni di righe).
+  const texts = (await db.prepare('SELECT rule_ids AS r, review_choices AS c FROM transactions WHERE user_id = ? AND (rule_ids IS NOT NULL OR review_choices IS NOT NULL)')
+    .bind(g).all<{ r: string | null; c: string | null }>()).results;
+  const usedRules = texts.map((t) => t.r ?? '').join('\n');
+  const usedChoices = texts.map((t) => t.c ?? '').join('\n');
   for (const [from, to] of catMap) {
     stmts.push(db.prepare('UPDATE transactions SET category_id = ? WHERE user_id = ? AND category_id = ?').bind(to, g, from));
+    if (!usedChoices.includes(`"${from}"`)) continue;
     stmts.push(db.prepare("UPDATE transactions SET review_choices = replace(review_choices, ?, ?) WHERE user_id = ? AND instr(review_choices, ?) > 0")
       .bind(`"${from}"`, `"${to}"`, g, `"${from}"`));
   }
@@ -250,10 +270,22 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     stmts.push(db.prepare('UPDATE users SET income_plan = ? WHERE id = ? AND income_plan IS NULL').bind(translate(guestPlan), a));
   }
   for (const [from, to] of ruleMap) {
+    if (!usedRules.includes(`"${from}"`)) continue;
     stmts.push(db.prepare('UPDATE transactions SET rule_ids = replace(rule_ids, ?, ?) WHERE user_id = ? AND instr(rule_ids, ?) > 0').bind(`"${from}"`, `"${to}"`, g, `"${from}"`));
   }
   for (const [from, to] of labMap) {
     stmts.push(db.prepare('UPDATE OR IGNORE transaction_labels SET label_id = ? WHERE label_id = ?').bind(to, from));
+  }
+  // Abbonamento che l'account ha già (stesso negozio: quello dell'ospite non passa): le rate che l'ospite ha registrato
+  // da solo prendono il codice del contratto dell'account, così la rata della stessa scadenza già presente lì si
+  // riconosce come lo stesso movimento e le altre non restano appese a un contratto che sparisce (audit del 19 dic
+  // 2026, S23: il cron aveva lavorato nei due profili e l'unione contava −90 € invece di −45).
+  for (const r of gRec) {
+    const mine = aRec.find((x) => x.merchant === r.merchant);
+    if (mine && mine.id !== r.id) {
+      stmts.push(db.prepare('UPDATE OR IGNORE transactions SET external_id = ?1 || substr(external_id, length(?2) + 1) WHERE user_id = ?3 AND instr(external_id, ?2) = 1')
+        .bind(`rec:${mine.id}:`, `rec:${r.id}:`, g));
+    }
   }
   // Un movimento con lo stesso id esterno (es. importato due volte da Wallet) resta all'ospite e si cancella.
   // Movimento che l'account ha già (stesso id esterno): etichette e viaggi dell'ospite passano al movimento dell'account
@@ -272,11 +304,20 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   // Dal piu' corto: l'origine piu' vicina. Al massimo otto, per non allungare le istruzioni oltre i parametri di D1.
   const tailList = [...tails].sort((x, y) => x.length - y.length).slice(0, 8);
   const strip = (col: string, i: number) => `substr(${col}, 1, length(${col}) - length(?${i + 3}))`;
-  const cameFrom = (col: string, i: number) => `(substr(${col}, -length(?${i + 3})) = ?${i + 3} AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.id = ${strip(col, i)}))`;
-  const origin = (col: string) => `(CASE ${tailList.map((_, i) => `WHEN ${cameFrom(col, i)} THEN ${strip(col, i)}`).join(' ')} END)`;
-  const fromAccount = (col: string) => `(${tailList.map((_, i) => cameFrom(col, i)).join(' OR ')})`;
-  const twinOf = (col: string) => `(CASE WHEN ${fromAccount(col)} THEN ${origin(col)} ELSE
-      (SELECT x.id FROM transactions x JOIN transactions h ON h.external_id = x.external_id WHERE h.id = ${col} AND h.user_id = ?2 AND x.user_id = ?1) END)`;
+  // Le copie di una riga hanno il suo id più un suffisso per profilo: stanno tutte fra `id~` e `id` + l'ultimo carattere.
+  // Ogni ricerca va per chiave primaria (`+x.user_id` toglie al pianificatore l'indice per utente): con un `OR` solo
+  // sceglieva quello e scorreva tutti i movimenti dell'account per ogni movimento dell'ospite (2.500 × 2.500: 2,2 s).
+  const seek = (cond: string) => `(SELECT x.id FROM transactions x WHERE ${cond} AND +x.user_id = ?1 LIMIT 1)`;
+  const copies = (stem: string) => seek(`x.id >= ${stem} || '~' AND x.id < ${stem} || char(127)`);
+  // Il movimento dell'account che è lo stesso di quello dell'ospite: quello da cui l'ospite l'ha preso (id senza i
+  // suffissi), un'altra copia della stessa origine (l'account l'ha preso dallo stesso backup, o da un terzo profilo),
+  // o la copia che l'account ha preso dall'ospite. Prima valeva solo il primo caso: la stessa rettifica aggiunta nei due
+  // profili, o il backup dell'ospite già aggiunto all'account, contavano due volte (audit del 19 dic 2026, S06).
+  const tailed = (col: string, find: (stem: string) => string) => tailList.map((_, i) => `CASE WHEN substr(${col}, -length(?${i + 3})) = ?${i + 3} THEN ${find(strip(col, i))} END`);
+  const origin = (col: string) => `COALESCE(${[...tailed(col, (stem) => seek(`x.id = ${stem}`)), ...tailed(col, copies), copies(col)].join(',\n      ')})`;
+  const fromAccount = (col: string) => `(${origin(col)} IS NOT NULL)`;
+  const twinOf = (col: string) => `COALESCE(${origin(col)},
+      (SELECT x.id FROM transactions x JOIN transactions h ON h.external_id = x.external_id WHERE h.id = ${col} AND h.user_id = ?2 AND x.user_id = ?1))`;
   const dupes = `(SELECT h.id FROM transactions h WHERE h.user_id = ?2 AND (${fromAccount('h.id')}
     OR (h.external_id IS NOT NULL AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.external_id = h.external_id))))`;
   stmts.push(db.prepare(`INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ${twinOf('tl.transaction_id')}, tl.label_id FROM transaction_labels tl WHERE tl.transaction_id IN ${dupes}`).bind(a, g, ...tailList));
