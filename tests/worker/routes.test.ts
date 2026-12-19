@@ -1336,6 +1336,30 @@ describe('backup «Aggiungi»: una spesa divisa a cavallo dei blocchi (audit del
     expect([tot!.n, tot!.s]).toEqual([212, -290_000]);
   });
 
+  // Audit del 19 dic 2026 (S04, S12): i due lati di un giroconto viaggiano nello stesso blocco, e un lato che l'account
+  // ha eliminato non fa entrare l'altro da solo.
+  it.each([
+    ['l’invio si ferma dopo il primo blocco', false],
+    ['arriva un lato solo, lo si elimina e si ripete «Aggiungi»', true],
+  ])('giroconto a cavallo dei blocchi, %s: mai un lato solo', async (_nome, elimina) => {
+    const { chunksFor } = await import('../../shared/restore');
+    const g = await guest();
+    const righe: Record<string, unknown>[] = [];
+    for (let i = 0; i < 199; i++) righe.push(spesa(`tx_p${i}`, -1000, { account_id: g.account, category_id: g.expense[0] }));
+    const lato = (id: string, amount: number) => spesa(id, amount, { type: 'transfer', account_id: g.account, transfer_group: 'giro_1' });
+    righe.push(lato('tx_esce', -65_000), lato('tx_entra', 65_000));
+    const manda = (rows: Record<string, unknown>[]) => g.post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows, maps: {} });
+    await g.post('/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+    const blocchi = chunksFor('transactions', righe);
+    if (elimina) {
+      await manda([righe[199]]);
+      expect((await g.del('/transactions/tx_esce')).status).toBe(200);
+      for (const part of blocchi) await manda(part);
+    } else await manda(blocchi[0]);
+    const giro = await g.db.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM transactions WHERE type = 'transfer' AND deleted_at IS NULL").first<{ s: number }>();
+    expect(giro!.s).toBe(0);
+  });
+
   // Quando la divisione nell'account vale meno di quella del file (una quota persa da un'importazione finita male),
   // «Aggiungi» la rimette: prima bastava che la testa ci fosse e la quota non tornava più.
   // Anche quando la testa ha un id esterno (una spesa scritta nell'app, `app:<codice>`): prima «già nota per id

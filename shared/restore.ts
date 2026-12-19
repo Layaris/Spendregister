@@ -302,7 +302,9 @@ export async function runRestore(backup: BackupLike, current: BackupLike, post: 
 /**
  * Blocchi da 200 righe. I movimenti di una spesa divisa viaggiano tutti nello stesso blocco: il server decide se
  * quella divisione l'account ce l'ha già confrontando la somma del gruppo (worker/backup.ts), e con il gruppo
- * spezzato in due blocchi ne vedrebbe solo una parte (audit del 13 dic: la quota a cavallo spariva).
+ * spezzato in due blocchi ne vedrebbe solo una parte (audit del 13 dic: la quota a cavallo spariva). Lo stesso per
+ * i due lati di un giroconto o di un prelievo: con l'invio interrotto fra due blocchi restava un lato solo, e i soldi
+ * usciti da un conto non entravano nell'altro (audit del 19 dic 2026, S04).
  */
 export function chunksFor(table: string, rows: Row[]): Row[][] {
   const out: Row[][] = [];
@@ -318,7 +320,7 @@ export function chunksFor(table: string, rows: Row[]): Row[][] {
     const byGroup = new Map<string, Row[]>();
     const order: (Row | string)[] = [];
     for (const r of rows) {
-      const g = r.split_group == null ? '' : String(r.split_group);
+      const g = r.split_group != null ? `s:${String(r.split_group)}` : r.transfer_group != null ? `t:${String(r.transfer_group)}` : '';
       if (!g) { order.push(r); continue; }
       const list = byGroup.get(g);
       if (list) list.push(r);

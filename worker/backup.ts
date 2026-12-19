@@ -783,6 +783,16 @@ async function importChunk(c: AppContext): Promise<Response> {
         const g = String(r.split_group);
         if (whole.has(g) || (mine.get(g) ?? 0) >= (wanted.get(g) ?? 0)) skip.add(String(r.id));
       }
+      // Lato di un giroconto (o di un prelievo) che l'account ha eliminato: eliminare un lato elimina il giroconto, quindi
+      // l'altro lato non si aggiunge da solo. Dopo un «Aggiungi» interrotto, chi toglieva il lato rimasto e ripeteva
+      // l'importazione si trovava il solo lato opposto: 65 € entrati in un conto senza uscire dall'altro (S12).
+      const groups = [...new Set(out.filter((r) => r.transfer_group != null && r.deleted_at == null && !existing.has(String(r.id))).map((r) => String(r.transfer_group)))];
+      const gone = new Set<string>();
+      for (const part of groupsOf(groups)) {
+        for (const r of (await db.prepare(`SELECT DISTINCT transfer_group AS g FROM transactions INDEXED BY tx_transfer
+            WHERE user_id = ? AND transfer_group IN (${placeholders(part)}) AND deleted_at IS NOT NULL`).bind(u, ...part).all<{ g: string }>()).results) gone.add(r.g);
+      }
+      for (const r of out) if (r.transfer_group != null && gone.has(String(r.transfer_group)) && !existing.has(String(r.id))) skip.add(String(r.id));
       const inserted = await insertAll(db, table, cols, (await keepRefs(db, u, out)).filter((r) => !known.has(String(r.external_id ?? '')) && !skip.has(String(r.id))), u);
       return c.json({ inserted, skipped: out.length - inserted, map: txMap });
     }
