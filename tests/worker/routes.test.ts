@@ -2066,6 +2066,28 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
   });
 });
 
+// Audit del 19 dic 2026: la regola iniziale «Gojek» cercava «gocar» ovunque nel nome, quindi «GoCardless» (un
+// servizio di addebiti europeo) diventava Gojek, Ristoranti, confermato.
+describe('regola iniziale «Gojek» (audit del 19 dic 2026)', () => {
+  const nome = async (g: Guest, merchant: string) => (await g.get(`/transactions/${(await g.post('/transactions', { amount: 95, currency: 'EUR', merchant, occurred_at: '2026-12-01 09:00' })).json.id}`)).json.merchant;
+  const vecchia = '"value":"go-?jek|gopay|gofood|goride|gocar"';
+
+  it('«GoCardless» resta GoCardless, «GoCar» resta Gojek', async () => {
+    const g = await guest();
+    expect([await nome(g, 'GoCardless'), await nome(g, 'GOCAR 1234'), await nome(g, 'GoCar')]).toEqual(['GoCardless', 'Gojek', 'Gojek']);
+  });
+
+  it.each([['intatta', '', true], ['cambiata dall’utente', '|mia', false]])('un account di prima riceve la correzione solo sulla regola %s', async (_n, aggiunta, corretta) => {
+    const g = await guest();
+    const messa = vecchia.replace('gocar"', `gocar${aggiunta}"`);
+    await g.db.prepare("UPDATE rules SET definition = replace(definition, ?, ?) WHERE user_id = ? AND instr(definition, 'gocar') > 0").bind('"value":"go-?jek|gopay|gofood|goride|gocar(?![a-z])"', messa, g.user).run();
+    await g.db.prepare('UPDATE users SET catalog_version = 5 WHERE id = ?').bind(g.user).run();
+    await g.get('/bootstrap');
+    const def = (await g.db.prepare("SELECT definition AS d FROM rules WHERE user_id = ? AND instr(definition, 'gocar') > 0").bind(g.user).first<{ d: string }>())!.d;
+    expect([def.includes('gocar(?![a-z])'), def.includes(messa)]).toEqual([corretta, !corretta]);
+  });
+});
+
 describe('riunire una spesa divisa e cambiare carta (audit del 19 dic 2026)', () => {
   const divisa = async () => {
     const g = await guest();
