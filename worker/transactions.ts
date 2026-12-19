@@ -831,11 +831,27 @@ transactionsApi.put('/:id', async (c) => {
   if (b.amount != null) reasons = reasons.filter((r) => r !== AMBIGUOUS);
   if (b.account_id) reasons = reasons.filter((r) => r !== ARCHIVED_TARGET);
   if (reasons.length < before && status === 'review' && !reasons.length && !row.duplicate_of && !row.review_choices && (b.category_id ?? row.category_id)) status = 'confirmed';
+  const manualMove = row.type === 'transfer' && row.source === 'manual' && !!row.external_id && row.external_id.indexOf('move:') === 0;
+  let moveName: { from: string; to: string } | null = null;
   if (row.type === 'transfer' && row.transfer_group && b.account_id !== undefined) {
     // I due lati di uno spostamento stanno su conti diversi (caso 170: lo stesso conto sui due lati era accettato).
     const other = await db.prepare('SELECT account_id FROM transactions WHERE user_id = ? AND transfer_group = ? AND id <> ? AND deleted_at IS NULL LIMIT 1')
       .bind(userId, row.transfer_group, id).first<{ account_id: string | null }>();
     if (b.account_id && other?.account_id === b.account_id) bad('I due lati dello spostamento devono stare su conti diversi');
+    // Giroconto scritto a mano: resta fra due conti nella sua valuta, come alla creazione. «Nessuno» sul lato che esce
+    // faceva salire il totale dei conti (700 → 775 €) e un conto in un'altra valuta lo cambiava senza avviso (audit del
+    // 19 dic 2026, E4). Prelievi letti dalle notifiche e giroconti di Wallet tengono le loro regole, qui sotto.
+    if (manualMove && b.account_id !== row.account_id) {
+      if (!b.account_id) bad('Un giroconto ha bisogno dei suoi due conti: scegline un altro, oppure elimina il giroconto');
+      const names = (await db.prepare('SELECT id, name, currency FROM accounts WHERE user_id = ? AND id IN (?, ?)').bind(userId, b.account_id, row.account_id ?? '')
+        .all<{ id: string; name: string; currency: string }>()).results;
+      const chosen = names.find((a) => a.id === b.account_id);
+      if (chosen?.currency !== row.currency) bad(`Scegli un conto in ${row.currency}: il giroconto resta nella sua valuta`);
+      // L'altro lato porta il nome del conto di questo («Da Banca»): segue, se nessuno l'ha riscritto.
+      const was = names.find((a) => a.id === row.account_id);
+      const word = row.amount < 0 ? 'Da ' : 'A ';
+      if (was && chosen) moveName = { from: word + was.name, to: word + chosen.name };
+    }
     // Il lato che entra ha bisogno del suo conto: senza, i soldi uscirebbero e basta (caso 203).
     if (row.amount > 0 && !b.account_id) bad('Scegli il conto in cui entrano i soldi: uno spostamento senza arrivo toglierebbe soldi dal totale');
     // Due dispositivi che spostano insieme i due lati sullo stesso conto: si controlla anche nell'istante della scrittura (caso 204).
@@ -915,6 +931,10 @@ transactionsApi.put('/:id', async (c) => {
       legUpdates.push(db.prepare('UPDATE transactions SET occurred_at = ?, occurred_utc = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL')
         .bind(when, toUtc(when), nowIso(), o.id, userId));
     }
+  }
+  if (moveName && row.transfer_group) {
+    legUpdates.push(db.prepare('UPDATE transactions SET merchant = ?, updated_at = ? WHERE user_id = ? AND transfer_group = ? AND id <> ? AND merchant = ? AND deleted_at IS NULL')
+      .bind(moveName.to, nowIso(), userId, row.transfer_group, id, moveName.from));
   }
   try {
     await db.batch([ownUpdate, abortUnlessChanged(db), ...legUpdates]);

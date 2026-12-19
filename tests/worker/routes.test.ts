@@ -1976,6 +1976,13 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
     expect(await netto(g)).toBe(0);
     expect(await g.saldo('Primo')).toBe(749_980);
     expect(await g.saldo('Secondo')).toBe(950_020);
+    // Dal dettaglio valgono le regole della creazione: mai senza conto né in un'altra valuta (audit del 19 dic, E4).
+    const sposta = (account_id: string | null) => g.put('/transactions/' + a.json.id, { account_id });
+    expect([(await sposta(null)).status, (await sposta(yen)).status]).toEqual([400, 400]);
+    expect((await sposta(await conto('Terzo'))).status).toBe(200);
+    expect((await g.db.prepare("SELECT merchant FROM transactions WHERE amount > 0 AND type = 'transfer'").first<{ merchant: string }>())!.merchant).toBe('Da Terzo');
+    expect([await g.saldo('Primo'), await g.saldo('Terzo'), await netto(g)]).toEqual([850_000, 749_980, 0]);
+    expect((await sposta(from)).status).toBe(200);
     expect((await g.del('/transactions/' + a.json.id)).status).toBe(200);
     expect(await vive(g)).toHaveLength(0);
     expect((await send()).status).toBe(409);
