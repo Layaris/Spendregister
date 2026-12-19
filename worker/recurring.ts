@@ -155,7 +155,7 @@ recurringApi.post('/', async (c) => {
       ON CONFLICT (user_id, merchant) DO UPDATE SET category_id = excluded.category_id, amount_eur = excluded.amount_eur, period = excluded.period, every = excluded.every,
         status = excluded.status, last_date = COALESCE(excluded.last_date, recurring.last_date), day = COALESCE(excluded.day, recurring.day), auto_add = excluded.auto_add,
         account_id = CASE WHEN ? THEN excluded.account_id ELSE recurring.account_id END, amount = COALESCE(excluded.amount, recurring.amount),
-        currency = COALESCE(excluded.currency, recurring.currency), updated_at = excluded.updated_at
+        currency = COALESCE(excluded.currency, recurring.currency), updated_at = excluded.updated_at, skipped_dates = NULL
       WHERE recurring.status <> 'confirmed'
       RETURNING 1`)
     .bind(newId('rec'), u, merchant, cat, -Math.abs(amount), b.period, every, status, anchor, auto, account, original, original ? currency : null, now, now, accountGiven ? 1 : 0).all();
@@ -397,13 +397,16 @@ export async function runRecurring(env: Env): Promise<number> {
       // Al massimo 3 giri arretrati (es. server fermo): non si riempie lo storico di colpo.
       for (let i = 0; i < 3 && due && due <= today; i++) {
         const near = await paymentsNear(db, r.user_id, shiftDay(due, -w), shiftDay(due, w + 1), r.id);
-        const following = afterSkips(nextDate(due, r.period, every, domFor(r.last_date, due, r.period, r.day)), r)!;
+        // La data salvata è la scadenza dopo, com'è nel calendario: le rate saltate si tolgono leggendo (`afterSkips`).
+        // Salvata già oltre le saltate, ripristinare una rata non la faceva più tornare (audit del 19 dic 2026, C3).
+        const plain = nextDate(due, r.period, every, domFor(r.last_date, due, r.period, r.day));
+        const following = afterSkips(plain, r)!;
         // Un pagamento dallo stesso negozio ma da un altro conto è un altro pagamento: la rata del suo conto resta (caso 288).
         const code = `rec:${r.id}:${due}`;
         const paid = (t: (typeof near)[number]) => sameMerchant(t.merchant, r.merchant) && !otherName(t.merchant) && similarAmount(t, r, SAME_PAYMENT) && sameAccount(t) && notRejected(t);
         if (near.some(paid)) {
           // Già pagata (con un nome un po' diverso): questo giro è fatto, la prossima si conta da qui.
-          await db.prepare('UPDATE recurring SET last_date = ?, updated_at = ? WHERE id = ?').bind(following, nowIso(), r.id).run();
+          await db.prepare('UPDATE recurring SET last_date = ?, updated_at = ? WHERE id = ?').bind(plain, nowIso(), r.id).run();
         } else {
           const original = r.amount != null && r.currency;
           try {
@@ -434,7 +437,7 @@ export async function runRecurring(env: Env): Promise<number> {
             // la data non avanza, la rata si riprova al prossimo giro invece di saltare il mese (caso 191).
             if (!/UNIQUE constraint failed/i.test(String((e as Error)?.message ?? e))) throw e;
           }
-          if (r.last_date && r.last_date <= due) await db.prepare('UPDATE recurring SET last_date = ?, updated_at = ? WHERE id = ?').bind(following, nowIso(), r.id).run();
+          if (r.last_date && r.last_date <= due) await db.prepare('UPDATE recurring SET last_date = ?, updated_at = ? WHERE id = ?').bind(plain, nowIso(), r.id).run();
         }
         due = following;
       }

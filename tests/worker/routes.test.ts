@@ -2017,6 +2017,30 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
     expect(plan.next_date).toBe(giorno(7));
   });
 
+  // Audit del 19 dic 2026 (C3, C4): la data salvata dal cron era già oltre la rata saltata, e il contratto chiuso
+  // lasciava le sue rate saltate a quello nuovo con lo stesso nome.
+  it('N3 una rata saltata e poi ripristinata torna, anche dopo la rata prima', async () => {
+    const g = await guest();
+    await contratto(g);
+    await g.db.prepare('UPDATE recurring SET skipped_dates = ?').bind(JSON.stringify([giorno(7)])).run();
+    await cron(g);
+    const read = async () => (await g.get(`/recurring?today=${OGGI}`)).json.confirmed[0];
+    expect((await read()).next_date).toBe(giorno(14));
+    expect((await g.put(`/recurring/${(await read()).id}/skip`, { date: giorno(7), skip: false })).status).toBe(200);
+    expect((await read()).next_date).toBe(giorno(7));
+  });
+
+  it('N3 il contratto nuovo dopo la chiusura del vecchio non eredita le rate saltate', async () => {
+    const g = await guest();
+    await contratto(g, { next_date: giorno(2) });
+    const read = async () => (await g.get(`/recurring?today=${OGGI}`)).json.confirmed[0];
+    const id = (await read()).id;
+    expect((await g.put(`/recurring/${id}/skip`, { date: giorno(2), skip: true })).status).toBe(200);
+    await g.del(`/recurring/${id}`);
+    await contratto(g, { next_date: giorno(2), amount_eur: -80_000, amount: 80_000 });
+    expect(await read()).toMatchObject({ next_date: giorno(2), skipped: [] });
+  });
+
   // Audit del 19 dic 2026 (C2): la notifica della banca arriva dopo che il cron ha cercato i pagamenti vicini e prima
   // che scriva la rata. Nessuno dei due vedeva l'altro e restavano due uscite da 45 € per la stessa rata.
   it('la spesa vera arrivata fra il controllo del cron e la scrittura della rata resta l\u2019unica', async () => {
