@@ -1400,19 +1400,28 @@ describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
 
   // Audit del 19 dic 2026: dopo il primo «Aggiungi» il conto dell'account porta il segno di aver assorbito quello del
   // file, ma lo si ritrovava solo per nome. Rinominato, lo stesso file creava un secondo conto con l'apertura intera.
-  it('lo stesso file aggiunto di nuovo dopo aver rinominato il conto non riporta l’apertura (290 €, non 390)', async () => {
+  // Stesso giorno (S21, S22): con un'apertura di zero il segno non si scriveva affatto, e il collegamento a Wallet del
+  // conto assorbito si perdeva, quindi la stessa banca reimportata apriva un secondo conto.
+  it.each([
+    ['con le aperture (290 €, non 390)', 100, 200, 290_000],
+    ['senza aperture e con il conto di Wallet', 0, 0, -10_000],
+  ])('lo stesso file aggiunto di nuovo dopo aver rinominato il conto, %s: resta un conto solo', async (_n, aperturaA, aperturaB, atteso) => {
     const db = memoryD1();
     const A = await guest(db);
-    const accA = (await A.post('/accounts', { name: 'Alfa', currency: 'EUR', initial_balance: 100 })).json;
+    const accA = (await A.post('/accounts', { name: 'Alfa', currency: 'EUR', initial_balance: aperturaA })).json;
+    await db.prepare("UPDATE accounts SET external_id = 'wallet:alfa' WHERE id = ?").bind(accA.id).run();
     await A.post('/transactions', { amount: 10, currency: 'EUR', merchant: 'Spesa A', account_id: accA.id, occurred_at: '2026-12-01 10:00:00' });
     const file = { accounts: await tableRows(db, 'accounts', A.user), transactions: await tableRows(db, 'transactions', A.user) };
     const B = await guest(db);
-    const accB = (await B.post('/accounts', { name: 'Alfa', currency: 'EUR', initial_balance: 200 })).json;
+    const accB = (await B.post('/accounts', { name: 'Alfa', currency: 'EUR', initial_balance: aperturaB })).json;
     await aggiungi(B, file);
-    expect(await B.saldo('Alfa')).toBe(290_000);
+    expect(await B.saldo('Alfa')).toBe(atteso);
     await B.put(`/accounts/${accB.id}`, { name: 'Corrente' });
     await aggiungi(B, file);
-    expect(((await B.get('/bootstrap')).json.accounts as { name: string; balance: number }[]).filter((x) => x.balance).map((x) => [x.name, x.balance])).toEqual([['Corrente', 290_000]]);
+    const suoi = (await B.get('/bootstrap')).json.accounts as { name: string; balance: number }[];
+    expect(suoi.filter((x) => x.balance).map((x) => [x.name, x.balance])).toEqual([['Corrente', atteso]]);
+    expect(suoi.some((x) => x.name === 'Alfa')).toBe(false);
+    expect((await db.prepare('SELECT external_id AS e FROM accounts WHERE id = ?').bind(accB.id).first<{ e: string }>())!.e.split(' ')).toContain('wallet:alfa');
   });
 
   // Unendo i profili, due conti che sono lo stesso conto reale (stesso codice Wallet) hanno una sola apertura, anche

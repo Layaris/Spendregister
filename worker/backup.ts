@@ -591,6 +591,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     // ricaricare lo stesso file non somma una seconda volta la loro apertura.
     const absorbed = new Set(existing.flatMap((e) => codesOf(e.external_id).filter((x) => x.startsWith('bk:')).map((x) => `${e.id}|${markKey(x)}`)));
     const byIdRow = new Map(existing.map((e) => [e.id, e]));
+    const usedCodes = new Set(existing.flatMap((e) => codesOf(e.external_id)));
     const byId = new Set(existing.map((e) => e.id));
     // Un conto si riconosce per nome solo con la stessa valuta (caso 89: "Viaggio" in SGD non è "Viaggio" in EUR).
     const key = (name: unknown, parent: unknown) => `${String(name).trim().toLocaleLowerCase()}|${parent ?? ''}`;
@@ -624,10 +625,15 @@ async function importChunk(c: AppContext): Promise<Response> {
         // è già qui, e sommarla di nuovo gonfiava il saldo a ogni giro fra due profili (audit del 13 dic).
         if (table === 'accounts' && !byId.has(id) && !absorbed.has(`${found}|bk:${original}`)) {
           const add = openingToAdd({ ...r, id: original }, byIdRow.get(found) ?? { id: found });
-          if (add) {
-            opened.push([found, add, marksToKeep({ ...r, id: original }, byIdRow.get(found) ?? { id: found }).join(' ')]);
-            absorbed.add(`${found}|bk:${original}`);
-          }
+          // Il segno si scrive anche con un'apertura di zero, e il conto prende il collegamento a Wallet di quello che
+          // assorbe, se nessun altro conto ce l'ha: rinominato dopo, lo stesso file o la stessa banca lo ritrovano
+          // invece di aprirne un secondo (audit del 19 dic 2026, S21/S22: 420 € diventavano 840, e le spese del
+          // secondo file finivano su un conto nuovo). Solo i codici di Wallet: quello dell'app (`app:`) dice quale
+          // conto era nel profilo d'origine, e due conti che l'avessero preso entrambi sembrerebbero lo stesso conto.
+          const codes = codesOf(r.external_id).filter((x) => x.startsWith('wallet:') && !usedCodes.has(x));
+          for (const x of codes) usedCodes.add(x);
+          opened.push([found, add, [...marksToKeep({ ...r, id: original }, byIdRow.get(found) ?? { id: found }), ...codes].join(' ')]);
+          absorbed.add(`${found}|bk:${original}`);
         }
         map[original] = found; claimed.add(found); skipped++; continue;
       }
