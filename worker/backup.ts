@@ -13,7 +13,7 @@ import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
 import { isCurrencyCode, MAX_MILLI } from '../shared/money';
 import { stringList } from '../shared/text';
-import { bad, body, codesOf, groupsOf, markKey, openMark, openingToAdd, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { bad, body, codesOf, groupsOf, markKey, openMark, openingToAdd, sameAccountAs, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc, WIPED_CLIENT } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
@@ -555,7 +555,13 @@ async function importChunk(c: AppContext): Promise<Response> {
       const parent = parentTr && r.parent_id ? (map[String(r.parent_id)] ?? parentTr(r.parent_id)) : table === 'accounts' ? String(r.currency ?? 'EUR').toUpperCase() : null;
       const nameParent = table === 'categories' ? `${parent ?? ''}|${r.kind ?? 'expense'}` : parent;
       const named = merge ? (table === 'accounts' && r.archived ? archivedByName.get(key(r.name, nameParent)) : undefined) ?? byName.get(key(r.name, nameParent)) : undefined;
-      const found = byId.has(id) ? id : named && !(table === 'accounts' && claimed.has(named)) ? named : undefined;
+      // Prima del nome, lo stesso conto riconosciuto dai codici: quello che ha già assorbito questo conto del file in un
+      // «Aggiungi» di prima (segno `bk:`), o che ha lo stesso codice esterno (lo stesso conto Wallet). Rinominato dopo
+      // il primo «Aggiungi», il conto non si ritrovava più per nome e lo stesso file ne creava un secondo con
+      // l'apertura intera (audit del 19 dic 2026: 290 € diventavano 390 €).
+      const coded = merge && table === 'accounts'
+        ? sameAccountAs({ id: original, external_id: r.external_id }, existing.filter((e) => String(e.parent_id ?? '') === parent))?.id : undefined;
+      const found = byId.has(id) ? id : coded ?? (named && !(table === 'accounts' && claimed.has(named)) ? named : undefined);
       if (found) {
         // Il conto del file sparisce dentro un conto omonimo dell'account: il suo saldo iniziale va sommato, se no
         // quei soldi non tornano più da nessuna parte (G4, audit del 12 dic di Codex: l'apertura da 100 € spariva e il
@@ -563,7 +569,7 @@ async function importChunk(c: AppContext): Promise<Response> {
         // Non sempre tutta: l'apertura che il conto del file ha preso da questo stesso conto in un «Aggiungi» di prima
         // è già qui, e sommarla di nuovo gonfiava il saldo a ogni giro fra due profili (audit del 13 dic).
         if (table === 'accounts' && !byId.has(id) && !absorbed.has(`${found}|bk:${original}`)) {
-          const add = openingToAdd(r, byIdRow.get(found) ?? { id: found });
+          const add = openingToAdd({ ...r, id: original }, byIdRow.get(found) ?? { id: found });
           if (add) {
             opened.push([found, add, openMark(original, Number(r.initial_balance) || 0)]);
             absorbed.add(`${found}|bk:${original}`);
@@ -679,17 +685,26 @@ async function importChunk(c: AppContext): Promise<Response> {
       const partOfSplit = (r: Row) => r.split_group != null && String(r.split_group) !== String(r.id);
       const heads = [...new Set(out.filter(partOfSplit).map((r) => String(r.split_group)))];
       // Quanto vale il gruppo secondo il backup (il client manda ogni gruppo tutto in un blocco: src/backup.ts).
+      // Solo le quote vive: una quota eliminata prima di ridividere restava nel file, gonfiava il valore del gruppo
+      // (50 + 30 più i 20 cancellati = 100 contro gli 80 dell'account) e faceva aggiungere la quota da 30 a una spesa
+      // che l'account aveva già intera (audit del 19 dic 2026: 110 € invece di 80).
       const wanted = new Map<string, number>();
       for (const r of out) {
-        if (r.split_group == null) continue;
+        if (r.split_group == null || r.deleted_at != null) continue;
         const g = String(r.split_group);
         wanted.set(g, (wanted.get(g) ?? 0) + Math.abs(Number(r.amount) || 0));
       }
       // Quanto vale lo stesso gruppo nell'account: la testa intera, oppure le quote in cui l'ha divisa.
+      // Se l'account ha la spesa intera (non divisa) il pagamento è tutto lì, qualunque cosa valgano le quote del file:
+      // una quota cambiata di valuta (600.000 Rp) non si confronta con gli 80 € sommando i due numeri.
       const mine = new Map<string, number>();
+      const whole = new Set<string>();
       for (const part of groupsOf(heads, 45)) {
-        const sql = `SELECT COALESCE(split_group, id) AS g, SUM(ABS(amount)) AS s FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND (id IN (${placeholders(part)}) OR split_group IN (${placeholders(part)})) GROUP BY g`;
-        for (const r of (await db.prepare(sql).bind(u, ...part, ...part).all<{ g: string; s: number }>()).results) mine.set(String(r.g), Number(r.s) || 0);
+        const sql = `SELECT COALESCE(split_group, id) AS g, SUM(ABS(amount)) AS s, MAX(split_group IS NULL) AS whole FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND (id IN (${placeholders(part)}) OR split_group IN (${placeholders(part)})) GROUP BY g`;
+        for (const r of (await db.prepare(sql).bind(u, ...part, ...part).all<{ g: string; s: number; whole: number }>()).results) {
+          mine.set(String(r.g), Number(r.s) || 0);
+          if (r.whole) whole.add(String(r.g));
+        }
       }
       const ownIds = new Set(out.map((r) => String(r.id)));
       const existing = new Set<string>();
@@ -699,7 +714,7 @@ async function importChunk(c: AppContext): Promise<Response> {
       for (const r of out) {
         if (!partOfSplit(r) || existing.has(String(r.id))) continue;
         const g = String(r.split_group);
-        if ((mine.get(g) ?? 0) >= (wanted.get(g) ?? 0)) skip.add(String(r.id));
+        if (whole.has(g) || (mine.get(g) ?? 0) >= (wanted.get(g) ?? 0)) skip.add(String(r.id));
       }
       const inserted = await insertAll(db, table, cols, (await keepRefs(db, u, out)).filter((r) => !known.has(String(r.external_id ?? '')) && !skip.has(String(r.id))), u);
       return c.json({ inserted, skipped: out.length - inserted, map: txMap });

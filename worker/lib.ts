@@ -171,20 +171,39 @@ export const markKey = (code: string) => code.split(':').slice(0, 2).join(':');
  * solo la parte nuova se l'apertura di `row` comprende già quella di `target`, che è il caso del backup che torna al
  * profilo da cui era partito (audit del 13 dic: 100 € di apertura diventavano 200 € a ogni giro).
  * Un segno vecchio senza importo non dice quanto valesse: si considera tutta derivata, per non sommare due volte.
+ * Vale anche al contrario (`row.id`): se e' `target` ad aver gia' preso l'apertura di `row` in un «Aggiungi» di prima,
+ * quella parte e' gia' li' (audit del 19 dic 2026: il conto rinominato e poi riunito contava l'apertura due volte).
  */
-export function openingToAdd(row: { initial_balance?: unknown; external_id?: unknown }, target: { id: string; external_id?: unknown }): number {
+export function openingToAdd(row: { id?: string; initial_balance?: unknown; external_id?: unknown }, target: { id: string; external_id?: unknown }): number {
   const total = Number(row.initial_balance) || 0;
   if (!total) return 0;
   const his = new Set(codesOf(target.external_id).filter((c) => !c.startsWith('bk:')));
   if (codesOf(row.external_id).some((c) => !c.startsWith('bk:') && his.has(c))) return 0;
   let derived: number | null = null;
-  for (const c of codesOf(row.external_id)) {
-    if (!c.startsWith('bk:') || markKey(c) !== `bk:${target.id}`) continue;
-    const rest = c.slice(3 + target.id.length);
-    const n = rest.startsWith(':') ? Number(rest.slice(1)) : NaN;
-    derived = Number.isFinite(n) ? (derived ?? 0) + n : total;
-  }
+  const count = (codes: string[], id: string) => {
+    for (const c of codes) {
+      if (!c.startsWith('bk:') || markKey(c) !== `bk:${id}`) continue;
+      const rest = c.slice(3 + id.length);
+      const n = rest.startsWith(':') ? Number(rest.slice(1)) : NaN;
+      derived = Number.isFinite(n) ? (derived ?? 0) + n : total;
+    }
+  };
+  count(codesOf(row.external_id), target.id);
+  if (row.id) count(codesOf(target.external_id), row.id);
   return derived == null ? total : total - derived;
+}
+
+/**
+ * Il conto di `rows` che e' lo stesso conto reale di `row`, qualunque nome abbiano adesso: hanno un codice esterno in
+ * comune (lo stesso conto Wallet, lo stesso `app:<codice>`), oppure uno dei due porta il segno `bk:` di aver gia'
+ * assorbito l'altro. Prima i conti si ritrovavano solo per nome: bastava rinominarne uno perche' diventassero due, con
+ * l'apertura contata due volte (audit del 19 dic 2026: 420 € diventavano 920 €, 290 € diventavano 390 €).
+ */
+export function sameAccountAs<T extends { id: string; external_id?: unknown }>(row: { id: string; external_id?: unknown }, rows: T[]): T | undefined {
+  const mine = codesOf(row.external_id);
+  const codes = new Set(mine.filter((c) => !c.startsWith('bk:')));
+  const marks = new Set(mine.filter((c) => c.startsWith('bk:')).map(markKey));
+  return rows.find((x) => x.id !== row.id && (marks.has(`bk:${x.id}`) || codesOf(x.external_id).some((c) => (c.startsWith('bk:') ? markKey(c) === `bk:${row.id}` : codes.has(c)))));
 }
 
 /**

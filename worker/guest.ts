@@ -1,7 +1,7 @@
 // Uso senza account: chi apre l'app riceve un account "ospite" (senza email) e può usarla subito,
 // anche con la cattura dal telefono. Quando entra in un account esistente sceglie cosa fare dei dati.
 import { markReceiptTwins } from './capture';
-import { openingToAdd, runBatch } from './lib';
+import { openingToAdd, runBatch, sameAccountAs } from './lib';
 
 export type LoginChoice = 'account' | 'merge' | 'replace';
 export type RegisterChoice = 'keep' | 'fresh';
@@ -71,6 +71,9 @@ interface Cat { id: string; name: string; parent_id: string | null; kind: string
 interface Named { id: string; name: string; currency?: string; archived?: number; initial_balance?: number; external_id?: string | null }
 interface RuleRow { id: string; definition: string }
 
+/** Quanti profili al massimo si risalgono per ritrovare l'id di partenza di una riga arrivata da un backup. */
+const MAX_HOPS = 6;
+
 /**
  * Porta i dati dell'ospite `g` nell'account `a`:
  * - account: tiene solo i dati dell'account, quelli dell'ospite si cancellano;
@@ -126,6 +129,23 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
       .bind(a, c.parent_id ? catMap.get(c.parent_id) ?? c.parent_id : null, c.id));
   }
 
+  // Una riga arrivata all'ospite da un backup dell'account ha l'id dell'account con un suffisso `~profilo` per ogni
+  // profilo da cui il file e' passato: `acc` → `acc~ospite`, ma anche `acc~altro~ospite` se il backup e' stato
+  // ripristinato in un altro profilo e riesportato da li'. Si tolgono i suffissi uno alla volta finche' l'id e' uno
+  // dell'account. Prima se ne toglieva uno solo, e con due passaggi il conto tornava a unirsi per nome (apertura contata
+  // due volte) o restava un doppio, e i suoi movimenti si aggiungevano di nuovo (audit del 19 dic 2026: 83 € → 173 €).
+  const homeOf = (id: string, ids: Set<string>): string | null => {
+    if (!id.endsWith(`~${g}`)) return null;
+    let cur = id;
+    for (let i = 0; i < MAX_HOPS; i++) {
+      const cut = cur.lastIndexOf('~');
+      if (cut <= 0) return null;
+      cur = cur.slice(0, cut);
+      if (ids.has(cur)) return cur;
+    }
+    return null;
+  };
+
   // Conti ed etichette: stesso id iniziale o stesso nome.
   // Codici esterni già usati dai conti dell'account (Wallet, `app:<codice>`): un codice sta su un conto solo.
   const codesOf = (r: Named) => String(r.external_id ?? '').split(' ').filter(Boolean);
@@ -148,9 +168,8 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
       // dell'ospite al posto di quello dell'account (`acc~ospite` → `acc~account`); un conto creato dall'utente e
       // arrivato qui da un backup dell'account ha l'id dell'account con un suffisso in più (`acc` → `acc~ospite`).
       const seedId = swap(r.id, g, a);
-      const backId = r.id.endsWith(`~${g}`) ? r.id.slice(0, -g.length - 1) : null;
       const viaSeed = seedId !== r.id && ids.has(seedId) ? seedId : null;
-      const viaBackup = backId && ids.has(backId) ? backId : null;
+      const viaBackup = homeOf(r.id, ids);
       const same = viaSeed ?? viaBackup ?? seedId;
       const twin = aRows.find((x) => x.id === same);
       const sameCur = !r.currency || twin?.currency === r.currency;
@@ -161,7 +180,12 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
       // a vicenda il nome portava per giunta ogni conto dentro l'altro, 563 € invece di 263 €).
       const sameName = !r.currency || !viaSeed || (twin && nameKey(twin) === nameKey(r));
       const sameOrigin = !!(viaSeed ?? viaBackup) && sameCur && sameName && (!twin?.archived || !!r.archived);
-      const found = (sameOrigin ? same : null)
+      // Prima del nome: lo stesso conto reale riconosciuto dai codici (stesso conto Wallet nei due profili, o un conto
+      // che ha gia' assorbito l'altro in un «Aggiungi»). Rinominato nell'ospite non si ritrovava piu' e restava un
+      // secondo conto con la sua apertura intera (audit del 19 dic 2026: 420 € diventavano 920 €). Quanta apertura
+      // sommare lo decide `openingToAdd`, che legge gli stessi codici.
+      const viaCode = table === 'accounts' ? sameAccountAs(r, aRows.filter((x) => !x.currency || !r.currency || x.currency === r.currency))?.id : undefined;
+      const found = (sameOrigin ? same : null) ?? viaCode
         ?? (r.archived ? archivedNames.get(nameKey(r)) ?? names.get(nameKey(r)) : names.get(nameKey(r)));
       const target = found && !(table === 'accounts' && taken.has(found)) ? found : undefined;
       if (target) {
@@ -238,19 +262,31 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   // dell'account con il suffisso dell'ospite in più, come già i conti e le regole. Senza questo una rettifica, una
   // rata registrata da Ledgy (il suo `rec:` è tradotto, quindi l'id esterno non coincide più) o le due gambe di un
   // prelievo si aggiungevano una seconda volta (audit del 13 dic: 500 € di contanti diventavano 1.000).
-  const origin = (col: string) => `substr(${col}, 1, length(${col}) - length(?2) - 1)`;
-  const fromAccount = (col: string) => `(substr(${col}, -length(?2) - 1) = '~' || ?2 AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.id = ${origin(col)}))`;
+  // Con piu' passaggi fra profili i suffissi da togliere sono piu' d'uno (`~altro~ospite`): quali, lo dicono gli id
+  // stessi dei movimenti dell'ospite. Sono pochi valori diversi (uno per strada fatta dal file), letti una volta.
+  const tails = new Set<string>([`~${g}`]);
+  for (const { s } of (await db.prepare("SELECT DISTINCT substr(id, instr(id, '~')) AS s FROM transactions WHERE user_id = ? AND instr(id, '~') > 0").bind(g).all<{ s: string }>()).results) {
+    if (!s.endsWith(`~${g}`)) continue;
+    for (let at = s.lastIndexOf('~'), n = 0; at >= 0 && n < MAX_HOPS; at = at > 0 ? s.lastIndexOf('~', at - 1) : -1, n++) tails.add(s.slice(at));
+  }
+  // Dal piu' corto: l'origine piu' vicina. Al massimo otto, per non allungare le istruzioni oltre i parametri di D1.
+  const tailList = [...tails].sort((x, y) => x.length - y.length).slice(0, 8);
+  const strip = (col: string, i: number) => `substr(${col}, 1, length(${col}) - length(?${i + 3}))`;
+  const cameFrom = (col: string, i: number) => `(substr(${col}, -length(?${i + 3})) = ?${i + 3} AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.id = ${strip(col, i)}))`;
+  const origin = (col: string) => `(CASE ${tailList.map((_, i) => `WHEN ${cameFrom(col, i)} THEN ${strip(col, i)}`).join(' ')} END)`;
+  const fromAccount = (col: string) => `(${tailList.map((_, i) => cameFrom(col, i)).join(' OR ')})`;
   const twinOf = (col: string) => `(CASE WHEN ${fromAccount(col)} THEN ${origin(col)} ELSE
       (SELECT x.id FROM transactions x JOIN transactions h ON h.external_id = x.external_id WHERE h.id = ${col} AND h.user_id = ?2 AND x.user_id = ?1) END)`;
   const dupes = `(SELECT h.id FROM transactions h WHERE h.user_id = ?2 AND (${fromAccount('h.id')}
     OR (h.external_id IS NOT NULL AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.external_id = h.external_id))))`;
-  stmts.push(db.prepare(`INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ${twinOf('tl.transaction_id')}, tl.label_id FROM transaction_labels tl WHERE tl.transaction_id IN ${dupes}`).bind(a, g));
-  stmts.push(db.prepare(`UPDATE OR IGNORE trip_items SET transaction_id = ${twinOf('trip_items.transaction_id')} WHERE user_id = ?2 AND transaction_id IN ${dupes}`).bind(a, g));
-  // Le altre quote di una spesa divisa il cui originale l'account ha già (stesso id esterno) restano con lui: l'account
-  // conta già il pagamento intero (caso 164: 100 CHF più altri 40).
-  stmts.push(db.prepare(`UPDATE OR IGNORE transactions SET user_id = ?1 WHERE user_id = ?2 AND NOT ${fromAccount('transactions.id')} AND NOT (split_group IS NOT NULL AND split_group IN (
-      SELECT h.id FROM transactions h WHERE h.user_id = ?2 AND h.external_id IS NOT NULL
-        AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.external_id = h.external_id)))`).bind(a, g));
+  stmts.push(db.prepare(`INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ${twinOf('tl.transaction_id')}, tl.label_id FROM transaction_labels tl WHERE tl.transaction_id IN ${dupes}`).bind(a, g, ...tailList));
+  stmts.push(db.prepare(`UPDATE OR IGNORE trip_items SET transaction_id = ${twinOf('trip_items.transaction_id')} WHERE user_id = ?2 AND transaction_id IN ${dupes}`).bind(a, g, ...tailList));
+  // Le altre quote di una spesa divisa il cui originale l'account ha già restano con lui: l'account conta già il
+  // pagamento intero (caso 164: 100 CHF più altri 40). L'originale si riconosce dall'id esterno ma anche dall'id tornato
+  // a casa: la spesa da 80 € arrivata all'ospite con un backup dell'account e divisa lì 60+20 lasciava all'account i suoi
+  // 80 € più la quota da 20 € dell'ospite, appesa a un gruppo che non esiste più (audit del 19 dic 2026: −100 € invece di −80).
+  stmts.push(db.prepare(`UPDATE OR IGNORE transactions SET user_id = ?1 WHERE user_id = ?2 AND NOT ${fromAccount('transactions.id')}
+      AND NOT (split_group IS NOT NULL AND split_group IN ${dupes})`).bind(a, g, ...tailList));
   for (const t of ['devices', 'parsers', 'captures']) stmts.push(move(t));
   // Chiavi dell'AI: passano all'account solo se l'account non ne ha già.
   stmts.push(aiCopy(db, g, a));

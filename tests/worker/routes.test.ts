@@ -52,6 +52,23 @@ const tableRows = async (db: D1Database, table: string, user: string) =>
   (await db.prepare(`SELECT * FROM ${table} WHERE user_id = ?`).bind(user).all<Record<string, unknown>>()).results
     .map(({ user_id: _u, ...rest }) => rest);
 
+/** Il backup di un profilo come lo scarica l'app (tutte le tabelle, a pagine). */
+const esporta = async (g: Guest) => {
+  const { RESTORE_ORDER } = await import('../../shared/restore');
+  const tables: Record<string, any[]> = {};
+  for (const t of RESTORE_ORDER) {
+    tables[t] = [];
+    for (let after: unknown = 0; ;) { const r = (await g.get(`/backup/export?table=${t}&after=${after}&limit=1000`)).json; tables[t].push(...r.rows); if (r.next == null) break; after = r.next; }
+  }
+  return { format: 'ledgy-backup', version: 1, tables };
+};
+/** «Sostituisci» come lo fa l'app: confronto con i dati di adesso e solo le differenze (shared/restore.ts). */
+const sostituisci = async (g: Guest, file: Awaited<ReturnType<typeof esporta>>) => {
+  const { runRestore } = await import('../../shared/restore');
+  const post = async (path: string, json: unknown) => { const r = await g.post(path.replace(/^\/api/, ''), json); if (r.status >= 300) throw new Error(`${r.status} ${JSON.stringify(r.json)}`); return r.json; };
+  return runRestore(file, await esporta(g), post as never);
+};
+
 describe('valori del browser: 400 invece di dati sbagliati (confronto fra quattro audit)', () => {
   // U18: importo solo numero finito, positivo e sotto il tetto dei conti; U04: data illeggibile o impossibile.
   it.each([
@@ -1242,15 +1259,19 @@ describe('backup «Aggiungi»: una spesa divisa a cavallo dei blocchi (audit del
 
   // Il rovescio della stessa regola (caso 333/G1): la spesa che l'account ha già intera non si gonfia con le quote
   // del file, e un secondo «Aggiungi» non aggiunge niente.
-  it('la spesa che l’account ha già intera resta di 80 €', async () => {
+  // Audit del 19 dic 2026: il valore del gruppo nel file contava anche una quota eliminata prima di ridividere (50 + 30
+  // più i 20 cancellati = 100 contro gli 80 dell'account), e una quota cambiata di valuta si sommava com'era: in tutti
+  // e due i casi la quota da 30 si aggiungeva alla spesa intera (110 € invece di 80).
+  it.each([
+    ['divisa 60+20', [[-60_000], [-20_000]]],
+    ['ridivisa 50+30 dopo aver eliminato una quota da 20', [[-50_000], [-20_000, { deleted_at: '2026-12-03T10:00:00.000Z' }], [-30_000]]],
+    ['ridivisa 50 € + 600.000 Rp', [[-50_000], [-600_000_000, { currency: 'IDR', amount_eur: -30_000, fx_rate: 0.00005 }]]],
+  ] as Array<[string, Array<[number, Record<string, unknown>?]>]>)('la spesa che l’account ha già intera resta di 80 € (nel file: %s)', async (_n, quote) => {
     const { chunksFor } = await import('../../shared/restore');
     const g = await guest();
     const prima = await g.post('/transactions', { amount: 80, currency: 'EUR', merchant: 'Cena', occurred_at: '2026-12-02 10:00:00' });
     const id = prima.json.id as string;
-    const righe = [
-      spesa(id, -60_000, { account_id: g.account, category_id: g.expense[0], split_group: id, merchant: 'Cena' }),
-      spesa('tx_quota', -20_000, { account_id: g.account, category_id: g.expense[0], split_group: id, merchant: 'Cena' }),
-    ];
+    const righe = quote.map(([importo, extra], i) => spesa(i ? `tx_quota${i}` : id, importo, { account_id: g.account, category_id: g.expense[0], split_group: id, merchant: 'Cena', ...extra }));
     await g.post('/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
     for (let giro = 0; giro < 2; giro++) {
       for (const part of chunksFor('transactions', righe)) await g.post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: part, maps: {} });
@@ -1290,8 +1311,26 @@ describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
     expect(await A.saldo('Banca Alfa')).toBe(atteso);
   });
 
-  // Unendo i profili, due conti che sono lo stesso conto reale (stesso codice Wallet) hanno una sola apertura.
-  it('lo stesso conto Wallet importato nei due profili resta un conto da 420 €', async () => {
+  // Audit del 19 dic 2026: dopo il primo «Aggiungi» il conto dell'account porta il segno di aver assorbito quello del
+  // file, ma lo si ritrovava solo per nome. Rinominato, lo stesso file creava un secondo conto con l'apertura intera.
+  it('lo stesso file aggiunto di nuovo dopo aver rinominato il conto non riporta l’apertura (290 €, non 390)', async () => {
+    const db = memoryD1();
+    const A = await guest(db);
+    const accA = (await A.post('/accounts', { name: 'Alfa', currency: 'EUR', initial_balance: 100 })).json;
+    await A.post('/transactions', { amount: 10, currency: 'EUR', merchant: 'Spesa A', account_id: accA.id, occurred_at: '2026-12-01 10:00:00' });
+    const file = { accounts: await tableRows(db, 'accounts', A.user), transactions: await tableRows(db, 'transactions', A.user) };
+    const B = await guest(db);
+    const accB = (await B.post('/accounts', { name: 'Alfa', currency: 'EUR', initial_balance: 200 })).json;
+    await aggiungi(B, file);
+    expect(await B.saldo('Alfa')).toBe(290_000);
+    await B.put(`/accounts/${accB.id}`, { name: 'Corrente' });
+    await aggiungi(B, file);
+    expect(((await B.get('/bootstrap')).json.accounts as { name: string; balance: number }[]).filter((x) => x.balance).map((x) => [x.name, x.balance])).toEqual([['Corrente', 290_000]]);
+  });
+
+  // Unendo i profili, due conti che sono lo stesso conto reale (stesso codice Wallet) hanno una sola apertura, anche
+  // quando nell'ospite il conto ha cambiato nome (audit del 19 dic 2026: restava un secondo conto, 920 € in tutto).
+  it.each([['con lo stesso nome', null], ['rinominato nell’ospite', 'Cedro personale']])('lo stesso conto Wallet importato nei due profili, %s, resta un conto da 420 €', async (_n, nuovoNome) => {
     const db = memoryD1();
     const A = await guest(db);
     await A.post('/register', { email: 'a@test.it', password: 'password123' });
@@ -1304,8 +1343,29 @@ describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
     await metti(A);
     const B = await guest(db);
     await metti(B);
+    if (nuovoNome) await B.put(`/accounts/${((await B.get('/bootstrap')).json.accounts as { id: string; name: string }[]).find((x) => x.name === 'Banca Cedro')!.id}`, { name: nuovoNome });
     expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
-    expect(await B.saldo('Banca Cedro')).toBe(420_000);
+    expect(((await B.get('/bootstrap')).json.accounts as { name: string; balance: number }[]).filter((x) => x.balance).map((x) => [x.name, x.balance])).toEqual([['Banca Cedro', 420_000]]);
+  });
+
+  // Audit del 19 dic 2026: il backup dell'account ripristinato in un secondo profilo, riesportato da lì e ripristinato
+  // in un terzo ha gli id con due suffissi (`acc~secondo~terzo`). L'unione ne toglieva uno solo, non ritrovava il conto
+  // di partenza e contava apertura e spese un'altra volta (173 € invece di 83, anche senza rinominare niente).
+  it.each([['rinominato', 'Corrente'], ['con lo stesso nome', null]])('il backup passato per due profili torna a casa una volta sola (conto %s)', async (_n, nuovoNome) => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', { email: 'a@test.it', password: 'password123' });
+    const acc = (await A.post('/accounts', { name: 'Alfa', currency: 'EUR', initial_balance: 100 })).json;
+    await A.post('/transactions', { amount: 10, currency: 'EUR', merchant: 'Spesa A', account_id: acc.id, occurred_at: '2026-12-01 10:00:00' });
+    const B = await guest(db);
+    await sostituisci(B, await esporta(A));
+    const C = await guest(db);
+    await sostituisci(C, await esporta(B));
+    const suo = ((await C.get('/bootstrap')).json.accounts as { id: string; name: string }[]).find((x) => x.name === 'Alfa')!;
+    if (nuovoNome) await C.put(`/accounts/${suo.id}`, { name: nuovoNome });
+    await C.post('/transactions', { amount: 7, currency: 'EUR', merchant: 'Spesa C', account_id: suo.id, occurred_at: '2026-12-02 10:00:00' });
+    expect((await C.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
+    expect(((await C.get('/bootstrap')).json.accounts as { name: string; balance: number }[]).filter((x) => x.balance).map((x) => [x.name, x.balance])).toEqual([['Alfa', 83_000]]);
   });
 
   // Un conto arrivato nell'ospite da un backup dell'account resta quel conto anche se qui viene rinominato: la sua
@@ -1464,6 +1524,23 @@ describe('ricevute con lo stesso riferimento della banca fra due profili (audit 
     expect((await B.put(`/transactions/${tx.id}`, { merchant: 'Cartoleria Riva' })).status).toBe(200);
     expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
     expect(await saldo(B)).toBe(-80_000);
+  });
+
+  // Audit del 19 dic 2026: la spesa arrivata all'ospite con un backup dell'account e divisa lì 60+20. La testa si
+  // riconosceva (id tornato a casa) e restava all'ospite, ma la quota da 20 € passava all'account, appesa a un gruppo
+  // che non esiste più: −100 € invece di −80.
+  it('la spesa del backup divisa nell’ospite non lascia una quota in più', async () => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', { email: 'a@test.it', password: 'password123' });
+    await A.post(await device(A), { title: 'Banca', text: 'Hai pagato 80,00 EUR presso Cartoleria Riva. RRN 900100200300', posted_at: '2026-12-04 10:00:00' });
+    const B = await guest(db);
+    await sostituisci(B, await esporta(A));
+    const tx = (await B.get('/transactions?limit=5')).json.items[0];
+    expect((await B.post(`/transactions/${tx.id}/split`, { parts: [{ amount: 60 }, { amount: 20 }] })).status).toBe(200);
+    expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
+    expect(await saldo(B)).toBe(-80_000);
+    expect((await db.prepare('SELECT COUNT(*) AS n FROM transactions WHERE deleted_at IS NULL').first<{ n: number }>())!.n).toBe(1);
   });
 
   it.each([
