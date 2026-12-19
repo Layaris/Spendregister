@@ -9,7 +9,7 @@ import { outboxOwner } from '../outbox';
 import { confirmTx } from '../optimistic';
 import { ThemePicker } from '../ThemePicker';
 import { CategoryIcon, RowIcon, TxRow } from '../ui';
-import { catLink, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, movementAmount, readStored, countOf, svgPath } from '../util';
+import { catLink, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, movementAmount, readStored, countOf, partialTotalNote, svgPath } from '../util';
 import { BudgetBar, budgetTone, type BudgetView } from './Budget';
 import { SuggestionCard, useRecurring } from './Recurring';
 
@@ -413,7 +413,7 @@ export function Home() {
         ))}
       </a>
     ) : null,
-    balance: store.accounts.length > 0 ? <BalanceCard series={balance.data?.series ?? []} total={total} /> : null,
+    balance: store.accounts.length > 0 ? <BalanceCard series={balance.data?.series ?? []} total={total} note={partialTotalNote(store.accounts)} /> : null,
     top: s && s.by_category.length > 0 ? (
       <section className="card">
         <a href="#/statistiche/spese" className="row between" style={{ textDecoration: 'none', color: 'inherit' }} aria-label="Apri tutte le spese per categoria">
@@ -592,7 +592,7 @@ function CustomizeHome({ layout, onClose }: { layout: string[]; onClose: () => v
 }
 
 /** "Saldo totale dei conti": il totale di oggi, la variazione sui 30 giorni e l'andamento. */
-function BalanceCard({ series, total }: { series: Array<{ day: string; balance: number }>; total: number }) {
+function BalanceCard({ series, total, note }: { series: Array<{ day: string; balance: number }>; total: number; note?: string | null }) {
   const w = 320;
   const h = 44;
   const values = series.map((p) => p.balance);
@@ -636,6 +636,7 @@ function BalanceCard({ series, total }: { series: Array<{ day: string; balance: 
               <span className="saldo-sub" style={{ padding: 0 }}>in {countOf(values.length - 1, 'giorno', 'giorni')}</span>
             </span>
           )}
+          {note && <span className="saldo-sub" style={{ padding: 0 }}>{note}</span>}
         </div>
         {chart && (
           <div className="spark stack" style={{ gap: 2 }}>
