@@ -1201,6 +1201,45 @@ describe('coda delle notifiche: nessuna spesa persa (audit del 13 dic 2026)', ()
     await g.db.prepare('DROP TRIGGER veleno').run();
   });
 
+  // Audit del 19 dic 2026 (C1, C1b): un secondo giro della coda riprendeva la riga che il primo stava ancora
+  // registrando, riceveva «già vista» e la cancellava; poi il primo falliva, annullava movimento e ricevuta, e la
+  // spesa non esisteva più da nessuna parte. Il secondo caso è lo stesso con la ricevuta già scritta e visibile.
+  it.each([
+    ['prima che la ricevuta sia scritta', /INSERT INTO captures \(id, user_id/],
+    ['con la ricevuta già visibile', /UPDATE devices SET last_capture_at/],
+  ])('due giri insieme e un errore %s: la spesa resta', async (_nome, punto) => {
+    const g = await conTelefono();
+    const h = (await g.db.prepare('SELECT token_hash h FROM devices LIMIT 1').first<{ h: string }>())!.h;
+    await g.db.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) VALUES (?, ?, ?, ?)')
+      .bind(h, 'application/json', JSON.stringify({ text: 'Hai pagato 9,00 EUR presso Negozio Lento', title: 'Banca' }), new Date().toISOString()).run();
+    let fermo!: () => void, via!: () => void;
+    const inPausa = new Promise<void>(r => { fermo = r; }), riparti = new Promise<void>(r => { via = r; });
+    const prepare = g.db.prepare.bind(g.db);
+    let prima = true;
+    g.db.prepare = (sql: string) => {
+      const stmt = prepare(sql);
+      if (!prima || !punto.test(sql)) return stmt;
+      const bind = stmt.bind.bind(stmt);
+      stmt.bind = (...args: unknown[]) => {
+        const b = bind(...args);
+        if (prima) {
+          prima = false;
+          b.run = async () => { fermo(); await riparti; throw new Error('D1_ERROR: guasto di un momento'); };
+        }
+        return b;
+      };
+      return stmt;
+    };
+    const primo = drainInbound(env(g.db), ctx as never);
+    await inPausa;
+    await drainInbound(env(g.db), ctx as never);
+    via();
+    await primo;
+    g.db.prepare = prepare;
+    for (let i = 0; i < 3; i++) await drainInbound(env(g.db), ctx as never);
+    expect([await g.coda(), await g.soldi()]).toEqual([0, -9_000]);
+  });
+
   it('un giro lento non cancella la notifica che ha ereditato il suo numero', async () => {
     const g = await conTelefono();
     const row = await g.db.prepare('SELECT token_hash h FROM devices LIMIT 1').first<{ h: string }>();
