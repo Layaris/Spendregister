@@ -863,7 +863,9 @@ transactionsApi.put('/:id', async (c) => {
     throw e;
   }
   // La spesa usata per calcolare il ricarico della carta non è più quella misurata: il collegamento si toglie (caso 57).
-  if (moneyChanged) await db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(userId, id).run();
+  // Lo stesso quando la spesa passa a un'altra carta: la carta di prima rimandava a un acquisto non più suo (C57, 19 dic).
+  const cardChanged = b.card !== undefined && (b.card?.trim() || null) !== (row.card ?? null);
+  if (moneyChanged || cardChanged) await db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(userId, id).run();
   if (!moneyChanged && row.transfer_group && reason !== row.review_reason) {
     await db.prepare('UPDATE transactions SET review_reason = ?, status = ?, updated_at = ? WHERE user_id = ? AND transfer_group = ? AND id <> ? AND deleted_at IS NULL')
       .bind(reason, status, nowIso(), userId, row.transfer_group, id).run();
@@ -1138,7 +1140,8 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   if (new Set(parts.map((p) => tripOf.get(p.id) ?? '')).size > 1) bad('Le parti sono in viaggi diversi: mettile nello stesso viaggio (o toglile) prima di riunirle');
   // Note o etichette diverse fra le parti: riunendo si perderebbero quelle delle altre (caso 249: «Rimborsabile» su €40).
   const extra = (await db.prepare(`SELECT t.id, COALESCE(t.note, '') AS note, COALESCE(t.country, '') AS country, (SELECT group_concat(label_id) FROM (SELECT label_id FROM transaction_labels WHERE transaction_id = t.id ORDER BY label_id)) AS labels
-      , COALESCE(t.card, '') AS card FROM transactions t WHERE t.user_id = ? AND t.split_group = ? AND t.deleted_at IS NULL`).bind(userId, row.split_group).all<{ id: string; note: string; country: string; card: string; labels: string | null }>()).results;
+      , COALESCE(t.card, '') AS card, COALESCE(t.merchant, '') AS merchant FROM transactions t WHERE t.user_id = ? AND t.split_group = ? AND t.deleted_at IS NULL`).bind(userId, row.split_group)
+    .all<{ id: string; note: string; country: string; card: string; merchant: string; labels: string | null }>()).results;
   if (new Set(extra.map((p) => p.note)).size > 1 || new Set(extra.map((p) => p.labels ?? '')).size > 1) {
     bad('Le parti hanno note o etichette diverse: rendile uguali (o toglile) prima di riunirle');
   }
@@ -1146,6 +1149,8 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   if (new Set(extra.map((p) => p.country)).size > 1) bad('Le parti hanno paesi diversi: scegli lo stesso paese (o «Decide Ledgy») prima di riunirle');
   // Carte diverse (60 € con la A, 40 € con la B): riunendo tutto andava alla prima e la B spariva da Carte (audit del 10 dic, D12).
   if (new Set(extra.map((p) => p.card)).size > 1) bad('Le parti sono su carte diverse: scegli la stessa carta prima di riunirle');
+  // Negozi diversi (una quota rinominata «Libreria»): riunendo tutto tornava al primo nome senza dirlo (audit del 19 dic 2026, C249).
+  if (new Set(extra.map((p) => p.merchant.trim().toLowerCase())).size > 1) bad('Le parti hanno negozi diversi: dai loro lo stesso nome prima di riunirle');
   const keep = parts.find((p) => p.id === row.split_group) ?? parts[0];
   const amount = parts.reduce((a, p) => a + p.amount, 0);
   // Una parte senza cambio: il totale in euro non si conosce, resta da rivedere (caso 171: −100 CHF confermati a −63 €).
@@ -1160,6 +1165,11 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   const stmts = [
     // Prima delle modifiche: dopo, nessuna riga ha più questo `split_group` e la sottoquery non troverebbe niente.
     db.prepare(`UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id IN (${inGroup})`).bind(userId, userId, row.split_group),
+    // La copia di una ricevuta (possibile doppione) legata a una quota che ora sparisce passa alla spesa riunita:
+    // restava appesa a un movimento eliminato, senza originale da unire, e togliendo la spesa riunita il pagamento
+    // usciva dai totali (audit del 19 dic 2026, C339).
+    db.prepare(`UPDATE transactions SET duplicate_of = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IN (${inGroup}) AND duplicate_of <> ?`)
+      .bind(keep.id, now, userId, userId, row.split_group, keep.id),
     db.prepare(`UPDATE transactions SET amount = ?, amount_eur = ?, fx_rate = ?, split_group = NULL, updated_at = ?,
         status = CASE WHEN ? THEN 'review' ELSE status END, review_reason = CASE WHEN ? THEN '${FX_MISSING}' ELSE review_reason END
         WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND amount = ? AND updated_at = ?`)

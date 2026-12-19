@@ -2066,6 +2066,44 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
   });
 });
 
+describe('riunire una spesa divisa e cambiare carta (audit del 19 dic 2026)', () => {
+  const divisa = async () => {
+    const g = await guest();
+    const id = (await g.post('/transactions', { amount: 60, currency: 'EUR', merchant: 'Farmacia', occurred_at: '2026-12-01 09:00' })).json.id as string;
+    expect((await g.post(`/transactions/${id}/split`, { parts: [{ amount: 15 }, { amount: 45 }] })).status).toBe(200);
+    const quota = (await g.db.prepare('SELECT id FROM transactions WHERE split_group = ? AND id <> ?').bind(id, id).first<{ id: string }>())!.id;
+    return { g, id, quota };
+  };
+
+  // C339: la copia di una ricevuta legata a una quota restava appesa al movimento che «Riunisci» elimina.
+  it('il possibile doppione legato a una quota passa alla spesa riunita', async () => {
+    const { g, id, quota } = await divisa();
+    const copia = (await g.post('/transactions', { amount: 60, currency: 'EUR', merchant: 'Farmacia', occurred_at: '2026-12-01 09:01' })).json.id as string;
+    await g.db.prepare("UPDATE transactions SET duplicate_of = ?, status = 'review' WHERE id = ?").bind(quota, copia).run();
+    expect((await g.post(`/transactions/${id}/unsplit`, {})).status).toBe(200);
+    expect((await g.db.prepare('SELECT duplicate_of AS d FROM transactions WHERE id = ?').bind(copia).first<{ d: string }>())!.d).toBe(id);
+  });
+
+  // C249: una quota rinominata tornava al nome della prima senza dirlo, come già note, etichette e carte non fanno.
+  it('quote con negozi diversi non si riuniscono finché non hanno lo stesso nome', async () => {
+    const { g, id, quota } = await divisa();
+    await g.put(`/transactions/${quota}`, { merchant: 'Libreria' });
+    expect((await g.post(`/transactions/${id}/unsplit`, {})).status).toBe(400);
+    await g.put(`/transactions/${quota}`, { merchant: 'farmacia' });
+    expect((await g.post(`/transactions/${id}/unsplit`, {})).status).toBe(200);
+  });
+
+  // C57: la spesa usata per misurare il ricarico di una carta, passata a un'altra carta, restava il suo campione.
+  it('la spesa passata a un\u2019altra carta non resta il campione della prima', async () => {
+    const g = await guest();
+    const id = (await g.post('/transactions', { amount: 100, currency: 'USD', merchant: 'Hotel', card: 'Blu', occurred_at: '2026-12-01 09:00' })).json.id as string;
+    await g.db.prepare("UPDATE transactions SET card = 'Blu' WHERE id = ?").bind(id).run();
+    await g.db.prepare("INSERT INTO card_settings (user_id, card, markup_bp, sample_tx_id, updated_at) VALUES (?, 'Blu', 200, ?, '2026-12-01T10:00:00.000Z')").bind(g.user, id).run();
+    expect((await g.put(`/transactions/${id}`, { card: 'Rossa' })).status).toBe(200);
+    expect((await g.db.prepare("SELECT sample_tx_id AS s FROM card_settings WHERE card = 'Blu'").first<{ s: string | null }>())!.s).toBeNull();
+  });
+});
+
 // Audit del 19 dic 2026 (S13, S14, S15, S17): importazione da Wallet rifatta dopo che una riga è stata divisa a mano o
 // spostata. Wallet è finto (le risposte qui sotto), le rotte sono quelle vere.
 describe('Wallet riletto dopo una divisione o uno spostamento (audit del 19 dic 2026)', () => {
