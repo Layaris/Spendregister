@@ -100,8 +100,13 @@ syncApi.get('/', async (c) => {
     const all = [...set];
     const found: Array<Record<string, unknown> & { _k: string }> = [];
     // D1 accetta al massimo 100 parametri per query: a gruppi di 90.
+    // Movimenti: si cercano per id (chiave primaria) e l'account si controlla sulla riga trovata. Con `user_id = ?`
+    // scritto normalmente, da tre id in su il pianificatore partiva da un indice per utente e rileggeva tutto lo
+    // storico a ogni sincronizzazione con qualche modifica (misurato il 19 dic 2026 su 5.000 movimenti: 5.013 righe
+    // lette per tre note cambiate, 15 così). Il «+» toglie quel termine dalla scelta dell'indice, niente altro.
+    const mine = `${tbl === 'transactions' ? '+' : ''}${t.from.endsWith(' t') ? 't.' : ''}user_id = ?`;
     for (const part of groupsOf(all)) {
-      const { results } = await db.prepare(`SELECT ${t.select}, ${t.key} AS _k FROM ${t.from} WHERE ${t.from.endsWith(' t') ? 't.' : ''}user_id = ? AND ${t.key} IN (${placeholders(part)})`)
+      const { results } = await db.prepare(`SELECT ${t.select}, ${t.key} AS _k FROM ${t.from} WHERE ${mine} AND ${t.key} IN (${placeholders(part)})`)
         .bind(u, ...part).all<Record<string, unknown> & { _k: string }>();
       found.push(...results);
     }

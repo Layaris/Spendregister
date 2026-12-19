@@ -2553,6 +2553,13 @@ describe('copia completa sul telefono', () => {
     expect(again.json.reset).toBeUndefined();
     expect(Object.keys(again.json.changes)).toEqual([]);
     expect(again.rows).toBeLessThan(60);
+    // Qualche modifica: si leggono quelle righe, non lo storico (19 dic 2026: da tre id in su il pianificatore partiva
+    // dall'indice per utente e la sincronizzazione rileggeva tutti i 5.000 movimenti).
+    const tre = [...db.tables.transactions.keys()].slice(0, 3);
+    for (const id of tre) expect((await c.put(`/api/transactions/${id}`, { place: 'Canggu' })).status).toBe(200);
+    const pochi = await c.get(`/api/sync?since=${db.cursor}`);
+    expect([pochi.json.changes.transactions.length, pochi.rows < 150]).toEqual([3, true]);
+    for (const id of tre) await c.put(`/api/transactions/${id}`, { place: null });
   });
 
   it('account con tutto (viaggi, etichette, divise, ricorrenti, carte, budget): uguale anche dopo le modifiche, scaricando solo i cambi', async () => {
