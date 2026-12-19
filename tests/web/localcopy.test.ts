@@ -291,6 +291,19 @@ describe('copia sul telefono salvata in IndexedDB (audit del 10 dic: P03)', () =
 
 // Audit del 18 dic 2026: una schermata aperta senza rete e mai vista prima (nessuna copia da mostrare) resta in
 // errore finché la copia non dice che il server è tornato, e quel segnale arrivava solo col giro del minuto.
+// Audit del 19 dic 2026 (C6): la coda delle spese in attesa è del browser, non della scheda. Quando un'altra scheda la
+// cambia, questa deve ridisegnarsi: mostrava «1 spesa in attesa» accanto al saldo di prima.
+describe('coda cambiata da un\u2019altra scheda', () => {
+  it('le schermate di questa scheda si rifanno', async () => {
+    const lc = await start();
+    let rifatte = 0;
+    lc.onLocalChange(() => { rifatte++; });
+    for (const fn of winListeners.storage ?? []) (fn as (e: unknown) => void)({ key: 'ledgy-outbox' });
+    for (const fn of winListeners.storage ?? []) (fn as (e: unknown) => void)({ key: 'altro' });
+    expect(rifatte).toBe(1);
+  });
+});
+
 describe('ritorno della rete', () => {
   it('fa sincronizzare subito, senza aspettare il giro del minuto', async () => {
     online = false;

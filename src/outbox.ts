@@ -4,7 +4,9 @@ import { api, ApiError, isUnreachable } from './api';
 import { confirmedIdFor, localChanged, sync } from './localcopy';
 import type { SaveResult } from './txForm';
 
-const KEY = 'ledgy-outbox';
+/** Chiave della coda nel browser (la leggono tutte le schede). */
+export const OUTBOX_KEY = 'ledgy-outbox';
+const KEY = OUTBOX_KEY;
 /**
  * Una spesa in attesa. `owner` è l'account che l'ha scritta: parte solo verso quell'account (caso 01: con la sessione
  * scaduta l'app non la manda all'ospite nuovo). `rejected`: il server l'ha rifiutata (es. categoria tolta, caso 02):

@@ -3,7 +3,7 @@
 // Aggiornamento: GET /api/sync?since=<cursore> porta solo le righe cambiate (all'apertura, quando l'app torna in primo
 // piano, ogni minuto e dopo ogni modifica). La prima volta, o se la copia è troppo vecchia, si riscarica tutto a pagine.
 import { LOCAL_TABLES, LocalDb, type LocalSnapshot, type Row, type SyncExtras, type SyncResponse } from '../shared/local';
-import { heldHere } from './outbox';
+import { heldHere, OUTBOX_KEY } from './outbox';
 import { provisionalRows } from './pendingRows';
 import { missingRefs } from '../shared/refs';
 import type { HomeAppearance } from './api';
@@ -388,6 +388,10 @@ export async function startLocal(): Promise<void> {
   // fallite (retryWhenOnline in src/api.ts), e arrivava solo col giro del minuto: una schermata aperta senza rete e
   // mai vista prima restava in errore fino a un minuto dopo il ritorno della rete (audit del 18 dic 2026).
   if (typeof window !== 'undefined') window.addEventListener('online', () => { void sync(); });
+  // Un'altra scheda ha cambiato la coda delle spese in attesa (anche senza rete): le letture di qui la contano già,
+  // ma nessuno diceva alle schermate di rifarsi, e il saldo restava quello di prima accanto all'avviso «1 spesa in
+  // attesa» (audit del 19 dic 2026, C6).
+  if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === OUTBOX_KEY || e.key === null) emit(); });
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void sync(); else tidy(); });
     setInterval(() => { if (document.visibilityState === 'visible') void sync(); }, 60_000);
