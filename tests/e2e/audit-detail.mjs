@@ -99,6 +99,42 @@ export async function checkAuditDetail(browser, base, storageState) {
       .catch(() => assert.fail('D17: dopo 25 ore il riepilogo conta ancora le notifiche di ieri'));
     assert.deepEqual(await kept(), [], 'il riepilogo di Cattura non lascia chiavi in localStorage nemmeno alla seconda lettura');
     await capture.close();
+
+    // Audit del 19 dic 2026 · dalla Home una categoria si apre nei Movimenti con il periodo e il tipo della Home
+    // (prima si apriva tutto lo storico: la spesa da 80 di ottobre accanto a quella da 20 di novembre).
+    const food = cats.find((c) => c.kind === 'expense' && c.parent_id);
+    for (const [amount, when] of [[80, '2019-10-12 12:00:00'], [20, '2019-11-12 12:00:00']]) {
+      await create({ type: 'expense', amount, currency: 'EUR', merchant: 'Trattoria Periodo', category_id: food.id, occurred_at: when });
+    }
+    const home = await context.newPage();
+    await home.addInitScript(() => sessionStorage.setItem('ledgy-period', JSON.stringify({ kind: 'custom', offset: 0, from: '2019-11-01', to: '2019-11-30' })));
+    await home.goto(`${base}/#/`);
+    await home.locator('a[href^="#/movimenti/"]').filter({ hasText: '20,00' }).first().click();
+    await home.locator('.txrow').first().waitFor();
+    await home.waitForTimeout(400);
+    assert.equal(new URL(home.url()).hash.split('?')[1], 'from=2019-11-01&to=2019-11-30&type=expense', 'dalla Home: periodo e tipo nell’indirizzo');
+    assert.equal(await home.locator('.txrow').filter({ hasText: 'Trattoria Periodo' }).count(), 1, 'dalla Home: solo la spesa del periodo');
+    await home.close();
+
+    // Audit del 19 dic 2026 · con «Nascondi gli importi» il dettaglio non mostra la cifra né nel campo né nel testo
+    // della notifica, finché non si entra nel campo o non si tocca «Mostra».
+    const sent = await (await context.request.post(new URL(device.url).pathname, { data: { title: 'Banca Blu', text: 'Hai pagato 43,21 EUR presso Cartoleria Blu.' } })).json();
+    const hidden = await context.newPage();
+    await hidden.addInitScript(() => localStorage.setItem('ledgy-discreet', '1'));
+    await hidden.goto(`${base}/#/m/${sent.transaction_id}`);
+    const field = hidden.getByLabel('Importo in EUR');
+    await field.waitFor();
+    await hidden.getByText('Come è stato registrato').waitFor();
+    assert.notEqual(await field.inputValue(), '43,21', 'importi nascosti: il campo non mostra la cifra');
+    assert.doesNotMatch(await hidden.locator('.tx-detail').innerText(), /43,21/, 'importi nascosti: nemmeno il testo della notifica');
+    await field.focus();
+    assert.equal(await field.inputValue(), '43,21', 'entrando nel campo l’importo si vede');
+    await hidden.getByLabel('Descrizione').focus();
+    await hidden.waitForTimeout(600);
+    assert.equal((await get(sent.transaction_id)).amount, -43_210, 'entrare e uscire dal campo coperto non cambia l’importo');
+    await hidden.getByRole('button', { name: 'Mostra', exact: true }).click();
+    assert.match(await hidden.locator('.raw').innerText(), /43,21 EUR presso Cartoleria Blu/, '«Mostra» scopre il testo');
+    await hidden.close();
   } finally {
     await context.close();
   }

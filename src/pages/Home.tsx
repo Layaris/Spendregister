@@ -9,7 +9,7 @@ import { outboxOwner } from '../outbox';
 import { confirmTx } from '../optimistic';
 import { ThemePicker } from '../ThemePicker';
 import { CategoryIcon, RowIcon, TxRow } from '../ui';
-import { eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, movementAmount, readStored, countOf, svgPath } from '../util';
+import { catLink, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, movementAmount, readStored, countOf, svgPath } from '../util';
 import { BudgetBar, budgetTone, type BudgetView } from './Budget';
 import { SuggestionCard, useRecurring } from './Recurring';
 
@@ -421,7 +421,7 @@ export function Home() {
           <span className="row" style={{ gap: 2, color: 'var(--accent)', fontSize: 14, fontWeight: 600 }}>Tutte <Icon name="next" size={16} /></span>
         </a>
         {s.by_category.slice(0, 4).map((c) => (
-          <a key={c.category_id ?? 'none'} href={c.category_id ? `#/movimenti/${c.category_id}` : '#/movimenti'} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
+          <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, period.from, period.to, 'expense')}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
             <div className="row between" style={{ fontSize: 14 }}>
               <span>{store.catName(c.category_id)}</span>
               <span className="num money" style={{ fontWeight: 600 }}>{eur(c.total)}</span>

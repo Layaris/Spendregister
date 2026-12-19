@@ -9,7 +9,7 @@ import { useApi, useStore } from '../store';
 import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
 import { ErrorBox, Loading, RowIcon, Toggle } from '../ui';
-import { CURRENCIES, displayCurrency, formatMoney, localDay, relativeTime, countOf } from '../util';
+import { CURRENCIES, deviceSignal, displayCurrency, formatMoney, localDay, relativeTime, countOf } from '../util';
 
 const DISPLAY_CURRENCIES: Array<[string, string]> = [
   ['EUR', 'Euro'], ['USD', 'Dollaro USA'], ['AED', 'Dirham emiratino'], ['PHP', 'Peso filippino'], ['IDR', 'Rupia indonesiana'],
@@ -31,7 +31,7 @@ const LINKS: Array<[string, string, string, string, string]> = [
   ['Strumenti', '#/assistente', 'sparkle', 'Assistente AI', 'Domande sulle spese, scontrini, screenshot'],
 ];
 const LINK_GROUPS = [...new Set(LINKS.map(([g]) => g))];
-interface Device { name: string; last_seen_at: string | null; last_capture_at: string | null }
+interface Device { name: string; created_at?: string | null; last_seen_at: string | null; last_capture_at: string | null }
 
 /** Stato della cattura (era nella Home): telefoni collegati, segnale, ultima spesa. */
 function useCaptureStatus(): { text: string; warn: boolean } | null {
@@ -39,8 +39,10 @@ function useCaptureStatus(): { text: string; warn: boolean } | null {
   const items = devices.data?.items;
   if (!items) return null;
   if (!items.length) return { text: 'Nessun telefono collegato: collegane uno per registrare le spese da sole', warn: true };
-  const stale = items.filter((d) => !d.last_seen_at || Date.now() - Date.parse(d.last_seen_at) > 26 * 3600_000);
-  if (stale.length) return { text: `${stale.map((d) => d.name).join(', ')}: nessun segnale da oltre un giorno`, warn: true };
+  const names = (state: ReturnType<typeof deviceSignal>) => items.filter((d) => deviceSignal(d) === state).map((d) => d.name).join(', ');
+  if (names('stale')) return { text: `${names('stale')}: nessun segnale da oltre un giorno`, warn: true };
+  // Appena collegato: si aspetta il primo segnale, come in Cattura, invece di darlo già per fermo.
+  if (names('waiting')) return { text: `${names('waiting')}: in attesa del primo segnale`, warn: false };
   const last = items.map((d) => d.last_capture_at).filter(Boolean).sort().pop() ?? null;
   return { text: `Attiva su ${countOf(items.length, 'dispositivo', 'dispositivi')} · ultima spesa ${relativeTime(last)}`, warn: false };
 }

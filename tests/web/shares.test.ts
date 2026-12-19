@@ -42,7 +42,7 @@ describe('Parti di un movimento diviso (audit del 18 dic 2026)', () => {
 
   // Un'entrata divisa (uno stipendio, un rimborso) era chiamata «Spesa divisa» e «Riunisci in una spesa».
   it('un’entrata divisa si chiama entrata', () => {
-    expect(splitWords('income')).toMatchObject({ done: 'Entrata divisa', merge: 'Riunisci in un’entrata', title: 'Dividi l’entrata' });
-    expect(splitWords('expense')).toMatchObject({ done: 'Spesa divisa', merge: 'Riunisci in una spesa', title: 'Dividi la spesa' });
+    expect(splitWords('income')).toMatchObject({ done: 'Entrata divisa', merge: 'Riunisci in un’entrata', title: 'Dividi l’entrata', joined: 'Parti riunite in un’entrata' });
+    expect(splitWords('expense')).toMatchObject({ done: 'Spesa divisa', merge: 'Riunisci in una spesa', title: 'Dividi la spesa', joined: 'Parti riunite in una spesa' });
   });
 });

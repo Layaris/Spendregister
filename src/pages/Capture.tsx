@@ -5,7 +5,7 @@ import { Icon } from '../icons';
 import { buildMacros } from '../../shared/macrodroid';
 import { useApi, useStore } from '../store';
 import { CardSheet, ErrorBox, Loading, TopBar } from '../ui';
-import { countOf, formatMoney, maskAmount, relativeTime } from '../util';
+import { countOf, deviceSignal, formatMoney, maskAmount, relativeTime } from '../util';
 
 interface Device { id: string; name: string; platform: string; method: string; token_hint: string; created_at?: string | null; last_seen_at: string | null; last_capture_at: string | null; client_version: string | null }
 
@@ -200,8 +200,9 @@ function DeviceEntry({ device: d, hasShortcut, renewing, onRenew, onRevoke }: {
   device: Device; hasShortcut: boolean; renewing: boolean; onRenew: () => void; onRevoke: () => void;
 }) {
   const ios = d.method === 'shortcut';
-  const waiting = !d.last_seen_at && !!d.created_at && Date.now() - Date.parse(d.created_at) <= 26 * 3600_000;
-  const stale = !waiting && (!d.last_seen_at || Date.now() - Date.parse(d.last_seen_at) > 26 * 3600_000);
+  const signal = deviceSignal(d);
+  const waiting = signal === 'waiting';
+  const stale = signal === 'stale';
   return <div className="capture-device">
     <div className="device-heading"><span className="device-icon"><Icon name="phone" size={20} /></span>
       <span><b>{d.name}</b><small>{ios ? `Comandi${d.client_version ? ` v${d.client_version}` : ''}` : 'MacroDroid'}</small></span>

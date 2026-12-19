@@ -10,7 +10,7 @@ import { shiftDay } from '../../shared/time';
 import { useApi, useStore } from '../store';
 import { HowItWorks, ErrorBox, Loading, TopBar, TxRow } from '../ui';
 import { IncomePage, IncomeTile, PlanEditor } from './IncomeSplit';
-import { bucketize, displayCurrency, eur, eurRound, formatMoney, formatPercent, localDay, NATURE_LABEL, pct, periodOf, periodChange, countOf, svgPath, formatDayShort } from '../util';
+import { bucketize, catLink, displayCurrency, eur, eurRound, formatMoney, formatPercent, localDay, NATURE_LABEL, pct, periodOf, periodChange, countOf, svgPath, formatDayShort } from '../util';
 
 const NATURE_COLOR: Record<string, string> = { must: '#D9483B', need: '#F09A2E', want: '#2BB673', none: '#A9B6C7' };
 const GREY = '#A9B6C7';
@@ -133,8 +133,6 @@ function Tile({ to, label, value, chart, extra, note, tone }: { to: View; label:
 
 /** Giorno prima (date civili, senza fuso del telefono: caso 27, in Nuova Zelanda diventava il giorno dopo). */
 const dayBefore = (day: string) => shiftDay(day, -1);
-/** Movimenti di una categoria nello stesso periodo delle statistiche (caso 26); `to` delle statistiche è escluso. */
-/** Collegamento ai movimenti di una riga: tipo della vista (caso 257) ed `exact` per i soli movimenti messi sul gruppo (caso 256). */
 /** Movimenti senza cambio di un tipo: non sono «nessuna spesa» né «nessuna entrata» (casi 155 e 258). */
 export function pendingText(s: { missing_fx: number; missing_fx_by_type?: { expense: number; income: number } }, kind: 'expense' | 'income'): string | null {
   const n = s.missing_fx_by_type ? s.missing_fx_by_type[kind] : kind === 'expense' ? s.missing_fx : 0;
@@ -144,8 +142,7 @@ export function pendingText(s: { missing_fx: number; missing_fx_by_type?: { expe
   return `${what} senza cambio: non ${one ? 'è contata' : 'sono contate'} nei totali finché il cambio non arriva.`;
 }
 
-export const catLink = (id: string | null, from: string, to: string, type?: 'expense' | 'income', exact = false) =>
-  `/movimenti/${id ? encodeURIComponent(id) : '-'}?from=${from}&to=${dayBefore(to)}${type ? `&type=${type}` : ''}${exact ? '&exact=1' : ''}`;
+export { catLink };
 
 
 // ---- Dettagli ----

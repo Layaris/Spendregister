@@ -25,6 +25,12 @@ export function TxDetail({ id }: { id: string }) {
   const [confirmFor, setConfirmFor] = useState<string | null>(null);
   const confirmDelete = confirmFor === id;
   const setConfirmDelete = (on: boolean) => setConfirmFor(on ? id : null);
+  // «Nascondi gli importi»: il campo dell'importo e il testo della notifica restano coperti finché non li si tocca
+  // (audit del 19 dic 2026: l'importo si leggeva in tutti e due appena aperto il dettaglio). Vale per questo movimento.
+  const [amountOpen, setAmountOpen] = useState(false);
+  const [rawFor, setRawFor] = useState<string | null>(null);
+  const hideAmount = store.discreet && !amountOpen;
+  const hideRaw = store.discreet && rawFor !== id;
   const [form, setForm] = useState({ merchant: '', note: '', amount: '', labels: '', when: '', card: '' });
   const [picking, setPicking] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -257,8 +263,11 @@ export function TxDetail({ id }: { id: string }) {
         <label className="lrow">
           <span className="lrow-ic"><Icon name="income" size={18} /></span>
           <span className="lrow-label">Importo</span>
-          <input className="lrow-input num" inputMode="decimal" aria-label={`Importo in ${t.currency}`} value={form.amount} onChange={(e) => edit('amount', e.target.value)}
+          <input className="lrow-input num" inputMode="decimal" aria-label={`Importo in ${t.currency}`} autoComplete="off"
+            value={hideAmount ? HIDDEN_AMOUNT : form.amount} onChange={(e) => edit('amount', e.target.value)}
+            onFocus={() => setAmountOpen(true)}
             onBlur={() => {
+              setAmountOpen(false);
               // Solo se l'utente ha scritto qualcosa: entrare e uscire dal campo non salva (caso 12).
               if (!dirty.current.has('amount')) return;
               const v = parseTypedAmount(form.amount, t.currency);
@@ -331,7 +340,9 @@ export function TxDetail({ id }: { id: string }) {
       {(t.capture || t.rules.length > 0) && (
         <section className="card">
           <h2 className="h2">Come è stato registrato</h2>
-          {t.capture && <div className="raw">{[t.capture.title, t.capture.text].filter(Boolean).join('\n')}</div>}
+          {t.capture && (hideRaw
+            ? <div className="raw row between"><span>Contenuto nascosto</span><button className="btn small" onClick={() => setRawFor(id)}>Mostra</button></div>
+            : <div className="raw">{[t.capture.title, t.capture.text].filter(Boolean).join('\n')}</div>)}
           <ul style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 6, fontSize: 14 }}>
             {t.capture && <li>Notifica {t.card ? `di ${t.card} ` : ''}ricevuta il {new Intl.DateTimeFormat('it-IT', { timeZone: store.settings.timezone, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(t.capture.received_at))}</li>}
             {t.capture?.detail && <li>Letta con: {t.capture.detail}</li>}
@@ -474,14 +485,17 @@ function FxCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   );
 }
 
+/** Quel che si legge nel campo dell'importo con «Nascondi gli importi», finché non ci si entra. */
+export const HIDDEN_AMOUNT = '••••';
+
 /** Spesa divisa in più categorie: elenco delle parti, oppure l'editor per dividerla. */
 /**
  * Le parole della divisione: un movimento diviso puo' essere anche un'entrata, e il riquadro diceva «Spesa divisa» e
  * «Riunisci in una spesa» sopra un rimborso o uno stipendio (audit del 18 dic 2026).
  */
 export const splitWords = (kind: 'expense' | 'income') => (kind === 'expense'
-  ? { done: 'Spesa divisa', merge: 'Riunisci in una spesa', title: 'Dividi la spesa', parts: 'Parti della spesa', what: 'Spesa' }
-  : { done: 'Entrata divisa', merge: 'Riunisci in un\u2019entrata', title: 'Dividi l\u2019entrata', parts: 'Parti dell\u2019entrata', what: 'Entrata' });
+  ? { done: 'Spesa divisa', merge: 'Riunisci in una spesa', title: 'Dividi la spesa', parts: 'Parti della spesa', what: 'Spesa', joined: 'Parti riunite in una spesa' }
+  : { done: 'Entrata divisa', merge: 'Riunisci in un\u2019entrata', title: 'Dividi l\u2019entrata', parts: 'Parti dell\u2019entrata', what: 'Entrata', joined: 'Parti riunite in un\u2019entrata' });
 
 /** Importo scritto nel campo di una parte: dai millesimi a «432.000». */
 export const splitAmountText = (milli: number) => new Intl.NumberFormat('it-IT', { maximumFractionDigits: 3 }).format(Math.abs(milli) / 1000);
@@ -580,7 +594,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   const unsplit = async () => {
     try {
       const r = await api<{ id: string }>(`/transactions/${t.id}/unsplit`, { method: 'POST' });
-      store.toast('Parti riunite in una spesa');
+      store.toast(words.joined);
       if (r.id !== t.id) location.hash = `#/m/${r.id}`;
       else onSaved();
       await store.refresh();

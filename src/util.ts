@@ -1,4 +1,4 @@
-import { daysBetween } from '../shared/time';
+import { daysBetween, shiftDay } from '../shared/time';
 import { formatMoney as formatMoneyRaw, formatMovementAmount, missingExchangeRate, type MovementAmount } from '../shared/money';
 
 export { missingExchangeRate };
@@ -214,4 +214,24 @@ export function tripPerDay(t: { spent: number; days: number; start_date: string;
   if (today < t.start_date || today >= t.end_date) return t.per_day;
   const elapsed = daysBetween(t.start_date, today) + 1;
   return Math.round(t.spent / Math.max(1, Math.min(elapsed, t.days)));
+}
+
+/**
+ * Collegamento ai movimenti di una riga per categoria, nello stesso periodo di chi lo mostra (caso 26; `to` è escluso):
+ * tipo della vista (caso 257), `exact` per i soli movimenti messi sul gruppo (caso 256), «-» = senza categoria.
+ * Sta qui e non in Statistiche perché lo usa anche la Home, che non deve portarsi dietro quella pagina.
+ */
+export const catLink = (id: string | null, from: string, to: string, type?: 'expense' | 'income', exact = false) =>
+  `/movimenti/${id ? encodeURIComponent(id) : '-'}?from=${from}&to=${shiftDay(to, -1)}${type ? `&type=${type}` : ''}${exact ? '&exact=1' : ''}`;
+
+/** Ore senza segnale dopo le quali un telefono è «fermo»; per lo stesso tempo uno appena collegato aspetta il primo. */
+const SIGNAL_HOURS = 26;
+/**
+ * Stato del segnale di un telefono, uguale in Altro e in Cattura (audit del 19 dic 2026: appena collegato, Altro lo
+ * dava già «senza segnale da oltre un giorno» mentre Cattura aspettava il primo segnale).
+ */
+export function deviceSignal(d: { created_at?: string | null; last_seen_at: string | null }, now = Date.now()): 'waiting' | 'stale' | 'ok' {
+  const recent = (iso: string | null | undefined) => !!iso && now - Date.parse(iso) <= SIGNAL_HOURS * 3600_000;
+  if (d.last_seen_at) return recent(d.last_seen_at) ? 'ok' : 'stale';
+  return recent(d.created_at) ? 'waiting' : 'stale';
 }

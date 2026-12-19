@@ -534,7 +534,7 @@ describe('verifica 1 dic · Wallet', () => {
   // no); la conferma del singolo movimento, dopo aver sistemato le quote, sì: prima rispondeva 200 e il conflitto
   // restava per sempre, con il conto fuori dall'allineamento (audit del 19 dic 2026).
   it('19 dic · il conflitto con Wallet si chiude solo confermando quel movimento', async () => {
-    const { c, map, page, first, saldo, finish } = await divisa('Fornitore B', [60, 40]);
+    const { c, page, first, saldo, finish } = await divisa('Fornitore B', [60, 40]);
     expect((await page('wallet-v3-meta')).conflicts).toBe(1);
     expect((await c.post('/api/transactions/confirm-ready', { ids: [first.id] })).json.confirmed).toBe(0);
     expect((await c.post('/api/transactions/confirm-ready', {})).json.confirmed).toBe(0);

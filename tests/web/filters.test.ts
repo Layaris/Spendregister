@@ -40,6 +40,22 @@ describe('collegamenti dalle statistiche', () => {
   });
 });
 
+describe('stato del segnale di un telefono', () => {
+  // Audit del 19 dic 2026: appena collegato, Altro lo dava «senza segnale da oltre un giorno» e Cattura lo aspettava.
+  const now = Date.parse('2026-12-19T12:00:00Z');
+  const ago = (hours: number) => new Date(now - hours * 3600_000).toISOString();
+  it.each([
+    ['appena collegato, mai sentito', { created_at: ago(1), last_seen_at: null }, 'waiting'],
+    ['collegato da 27 ore, mai sentito', { created_at: ago(27), last_seen_at: null }, 'stale'],
+    ['senza data di collegamento, mai sentito', { last_seen_at: null }, 'stale'],
+    ['sentito un’ora fa', { created_at: ago(900), last_seen_at: ago(1) }, 'ok'],
+    ['sentito 27 ore fa', { created_at: ago(900), last_seen_at: ago(27) }, 'stale'],
+  ])('%s', async (_name, device, state) => {
+    const { deviceSignal } = await import('../../src/util');
+    expect(deviceSignal(device, now)).toBe(state);
+  });
+});
+
 describe('nascondi gli importi', () => {
   it('138 · con la modalità discreta nessuna cifra resta leggibile nei testi; tolta, tornano', async () => {
     const u = await import('../../src/util');
