@@ -1709,7 +1709,7 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
   const rata = async (g: Guest) => (await g.db.prepare("SELECT id FROM transactions WHERE source = 'recurring' AND deleted_at IS NULL").first<{ id: string }>())!.id;
   const vive = (g: Guest) => g.db.prepare(`SELECT t.type, t.amount, c.kind, t.note, t.country, t.category_id,
       (SELECT group_concat(l.name) FROM transaction_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.transaction_id = t.id) AS labels
-    FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.deleted_at IS NULL ORDER BY t.created_at, t.id`).all<Record<string, any>>().then((r) => r.results);
+    FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.deleted_at IS NULL ORDER BY t.rowid`).all<Record<string, any>>().then((r) => r.results);
   /** La copia sul telefono, scaricata come fa l'app. */
   const copia = async (g: Guest) => {
     const { LocalDb, LOCAL_TABLES } = await import('../../shared/local');
