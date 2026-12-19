@@ -1325,18 +1325,22 @@ describe('backup «Aggiungi»: una spesa divisa a cavallo dei blocchi (audit del
 
   // Quando la divisione nell'account vale meno di quella del file (una quota persa da un'importazione finita male),
   // «Aggiungi» la rimette: prima bastava che la testa ci fosse e la quota non tornava più.
-  it('un «Aggiungi» ripetuto recupera la quota che manca', async () => {
+  // Anche quando la testa ha un id esterno (una spesa scritta nell'app, `app:<codice>`): prima «già nota per id
+  // esterno» valeva «l'account ha il pagamento intero» (audit del 19 dic 2026, S28).
+  it.each([['senza id esterno', null], ['con l’id esterno dell’app, da un altro profilo', 'app:cena']])('un «Aggiungi» ripetuto recupera la quota che manca (testa %s)', async (_n, esterno) => {
     const { chunksFor } = await import('../../shared/restore');
     const g = await guest();
     const righe = [
-      spesa('tx_testa', -60_000, { account_id: g.account, category_id: g.expense[0], split_group: 'tx_testa' }),
+      spesa('tx_testa', -60_000, { account_id: g.account, category_id: g.expense[0], split_group: 'tx_testa', external_id: esterno }),
       spesa('tx_quota', -20_000, { account_id: g.account, category_id: g.expense[0], split_group: 'tx_testa' }),
     ];
+    // Il file viene da un altro profilo, che ha ancora quelle righe: qui gli id cambiano e la testa si ritrova dall'id esterno.
+    if (esterno) await (await guest(g.db)).post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: righe, maps: {} });
     await g.post('/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
     // Primo giro: arriva solo la testa (l'importazione di prima si era fermata lì).
     await g.post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: [righe[0]], maps: {} });
     for (const part of chunksFor('transactions', righe)) await g.post('/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: part, maps: {} });
-    const tot = await g.db.prepare('SELECT COUNT(*) n, COALESCE(SUM(amount),0) s FROM transactions WHERE deleted_at IS NULL').first<{ n: number; s: number }>();
+    const tot = await g.db.prepare('SELECT COUNT(*) n, COALESCE(SUM(amount),0) s FROM transactions WHERE deleted_at IS NULL AND user_id = ?').bind(g.user).first<{ n: number; s: number }>();
     expect([tot!.n, tot!.s]).toEqual([2, -80_000]);
   });
 

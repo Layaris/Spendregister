@@ -688,9 +688,6 @@ async function importChunk(c: AppContext): Promise<Response> {
     const txMap: Record<string, string> = { ...(maps.transactions ?? {}) };
     for (const r of rows) { const k = known.get(String(r.external_id ?? '')); if (k && k !== r.id) txMap[String(r.id)] = k; }
     const id = await translator(db, 'transactions', rows.flatMap((r) => [r.id, r.duplicate_of, r.split_group]), u, txMap);
-    // Quota di una spesa divisa il cui originale l'account ha già intero (stesso id esterno, anche in un blocco
-    // precedente): il pagamento è già contato, la quota non si aggiunge (caso 164).
-    const partOfKnown = (r: Row) => merge && r.split_group != null && String(r.split_group) !== String(r.id) && !!txMap[String(r.split_group)];
     const cap = await translator(db, 'captures', rows.map((r) => r.capture_id), u);
     // Le scelte "chiedimi" e le regole applicate sono id dentro il testo: si traducono come categorie e regole (caso 91).
     const choices = rows.map((r) => parseList(r.review_choices));
@@ -723,7 +720,12 @@ async function importChunk(c: AppContext): Promise<Response> {
       phone_tz: r.phone_tz ? 1 : null,
     }));
     if (merge) {
-      const skip = new Set(rows.filter(partOfKnown).map((r) => id(r.id)));
+      const skip = new Set<string>();
+      // Quota di una spesa divisa il cui originale l'account ha già intero, riconosciuto dall'id o dall'id esterno
+      // (caso 164): il pagamento è già
+      // contato, la quota non si aggiunge. Prima bastava che l'account avesse la testa con lo stesso id esterno: ma
+      // se la testa l'aveva scritta questo stesso «Aggiungi», fermato da un errore fra due blocchi del database, la
+      // quota mancante non entrava più nemmeno ripetendolo (audit del 19 dic 2026, S28: −99 € invece di −129).
       // Quota di una spesa divisa il cui originale (stesso id) l'account ha già intero: il pagamento è già
       // contato, la quota non si aggiunge (caso 333: dopo un backup intero, quello diviso aggiungeva 40 € a 100 €).
       // Si confrontano i soldi del gruppo, non la sola presenza della testa: l'account ha già almeno quanto il
