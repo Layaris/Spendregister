@@ -1,0 +1,217 @@
+/* Testi piccoli. Il colore delle cifre resta indipendente da quello delle barre. */
+:root:is([data-theme='light'], [data-theme='blue'], [data-theme='minimal'], [data-theme='aqua1'], [data-theme='navy']) {
+  --neg: #aa3618;
+  --budget-warning: #90500a;
+}
+:root[data-theme='navy'] .dashed { background: var(--card); }
+:root[data-theme='navy'] .saldo { --pos: #85f1c4; --neg: #ffb6a0; }
+:root[data-theme='aqua1'] :is(.saldo, .movement-day) { --pos: #006039; }
+:root[data-theme='light'] .home a[href*='rivedere'] { --accent: #005b3c; }
+:root[data-theme='light'] .btn.primary { background: #176a40; }
+:root:not([data-theme='sakura']) .side-label { opacity: 1; }
+
+/* Su schermi stretti va a capo il nome del conto, prima di troncare il saldo. */
+.lrow:has(> .lrow-value.money) > .lrow-label { min-width: 0; flex-shrink: 1; overflow-wrap: anywhere; }
+.lrow > .lrow-value.money { flex: 0 0 auto; margin-left: auto; }
+@media (max-width: 420px) {
+  .lrow:has(> .lrow-value.money) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 3px 10px;
+    > .lrow-ic { grid-area: 1 / 1 / 3 / 2; }
+    > .lrow-value.money { margin: 0; text-align: left; }
+    > svg { grid-area: 1 / 3 / 3 / 4; }
+  }
+}
+@media (max-width: 370px) {
+  .saldo .home-balance { gap: 6px; }
+  .home-head .periodpill { height: auto; min-height: 54px; padding-block: 5px; }
+  .home-head .periodpill-title { white-space: normal; font-size: 12.5px; text-wrap: balance; }
+}
+
+/* Le miniature usano solo il CSS. L'illustrazione è una risorsa locale della PWA. */
+[data-preview='ossidiana'] { --swatch-bg: #162327; --swatch-main: #25695a; }
+[data-preview='ossidiana'] .theme-swatch i + i::after { background: #80e8b3; }
+[data-preview='yuhi'] { --swatch-bg: #f1e9fc; --swatch-main: #574199; }
+[data-preview='yuhi'] .theme-swatch i:first-child {
+  background: linear-gradient(105deg, #202754 10%, #77519b 57%, #ff9367 83%, #774d91);
+}
+:root:is([data-theme='ossidiana'], [data-theme='yuhi']) {
+  .card.saldo { padding: 17px 17px 14px; gap: 7px; }
+  .card.saldo::before { display: none; }
+  .saldo-title { font-size: 14px; letter-spacing: .005em; }
+  .saldo-amount { letter-spacing: -.035em; }
+  .saldo-sub { font-size: 12px; }
+  .periodpill-sub { opacity: 1; }
+  .sidenav .side-item { font-size: 14px; letter-spacing: -.005em; }
+  .side-item:not([aria-current]) > svg { opacity: .84; }
+}
+
+/* Ossidiana */
+:root[data-theme='ossidiana'] {
+  color-scheme: dark;
+  --chrome: #152223;
+  --bg: #101719;
+  --bg-grad: linear-gradient(146deg, #152223, #0f151a 55%, #0e1518);
+  --card: #1b262a;
+  --card-grad: linear-gradient(132deg, #1e2a2e, #1a2429);
+  --card-border: #334347;
+  --tile: #202e32;
+  --tile-end: #1c2b30;
+  --sunken: #2b3a40;
+  --ink: #f5f8f7;
+  --muted: #b1c3c5;
+  --line: #35464a;
+  --accent: #6ee8c5;
+  --accent-deep: #8befd1;
+  --accent-soft: #20443d;
+  --accent-ink: #0a302a;
+  --primary-grad: linear-gradient(137deg, #8af4d2, #58d4b1);
+  --pos: #80e8b3;
+  --pos-soft: #203e35;
+  --neg: #ffb297;
+  --neg-soft: #482e29;
+  --out: #f79678;
+  --warn: #ffd290;
+  --warn-soft: #453723;
+  --warn-line: #8b6a39;
+  --danger: #ffb3a0;
+  --danger-soft: #55342a;
+  --blue-soft: #283950;
+  --blue-ink: #c2dbff;
+  --head-ink: #effaf7;
+  --head-btn: #243337;
+  --tabbar-bg: #141e22;
+  --tabbar-ink: #b3c0c6;
+  --tabbar-active: #92f3d3;
+  --tabbar-active-bg: #20463f;
+  --hero-bg: radial-gradient(ellipse at 96% 0%, #19574f, transparent 80%), linear-gradient(134deg, #163c38, #13302f);
+  --hero-ink: #fff;
+  --hero-line: #8bffcc;
+  --hero-muted: #c1e2da;
+  --ring-track: #35494e;
+  --income-bar: #61c99f;
+  --shadow-card: 0 3px 5px #00000012;
+  --brand-light: #86efcb;
+  --brand-mid: #18947b;
+  --brand-dark: #07554d;
+  --wallet-light: #78e2c7;
+  --wallet-dark: #289b80;
+  --wallet-paper: #ddf9f0;
+  --budget-warning: #fbc085;
+  --form-expense: var(--neg);
+  .card.saldo { border: 1px solid #397469; }
+  .card.saldo::after {
+    position: absolute; content: ''; inset: 0; z-index: -1; opacity: .24; pointer-events: none;
+    background: repeating-radial-gradient(ellipse 65% 235% at 100% 235%, transparent 0 10px, #4bb496 11px, transparent 12px 17px);
+    mask-image: linear-gradient(202deg, #000, transparent 53%);
+  }
+  .periodpill { background: #213035; border-color: var(--line); }
+  .periodpill-sub { color: #c1d5d4; }
+  .side-label { color: #9cb2b5; }
+  .side-brand { color: var(--ink); }
+  .fab { color: var(--accent-ink); box-shadow: 0 0 0 4px #173d37, 0 4px 12px #0003; }
+  .side-badge, .tab .badge { color: var(--accent-ink); background: var(--warn); }
+  .customize-switch[aria-checked='true'] { --switch-thumb: var(--accent-ink); }
+  .category-icon { box-shadow: inset 0 0 0 1px #ffffff19; }
+  .card.warn { border: 1px solid var(--warn-line); }
+  .tabbar { border-top: 1px solid var(--line); }
+  .tile { border-color: var(--line); }
+  .input::placeholder { color: var(--muted); }
+  .bar { background: #314246; }
+  .sidenav .btn:not(.primary) { color: #dbeceb; }
+}
+
+/* Yūhi. L'illustrazione compare solo su saldo e intestazione dei movimenti.
+   Il fondo indaco mantiene leggibile il testo anche con l'immagine assente. */
+:root[data-theme='yuhi'] {
+  --chrome: #ffefec;
+  --bg: #f9f5fe;
+  --bg-grad: linear-gradient(141deg, #ffefec 0%, #f4f0ff 45%, #e7eeff);
+  --card: #fffefd;
+  --card-grad: linear-gradient(155deg, #fff, #fffcff);
+  --card-border: #d5cde5;
+  --tile: #fffdfd;
+  --tile-end: #fff7f4;
+  --sunken: #efebfb;
+  --ink: #26244a;
+  --muted: #625879;
+  --line: #e3ddf1;
+  --accent: #574199;
+  --accent-ink: white;
+  --accent-soft: #ece5ff;
+  --accent-deep: #443282;
+  --primary-grad: linear-gradient(145deg, #8057b9, #4f388c);
+  --pos: #126346;
+  --pos-soft: #d8f5e6;
+  --neg: #a33240;
+  --neg-soft: #ffeaed;
+  --out: #ec706e;
+  --warn: #88350d;
+  --warn-soft: #ffeadb;
+  --warn-line: #e5ac85;
+  --danger: #9c3548;
+  --danger-soft: #ffe6e9;
+  --head-btn: #fffcff;
+  --head-ink: #392965;
+  --tabbar-bg: #fffaff;
+  --tabbar-ink: #584b73;
+  --tabbar-active: #44288a;
+  --tabbar-active-bg: #eae1fc;
+  --hero-bg: linear-gradient(135deg, #f7eaff, #e9e5ff);
+  --hero-ink: #26244a;
+  --hero-muted: #625879;
+  --hero-line: #92fcdd;
+  --ring-track: #d6cbec;
+  --shadow-card: 0 2px 0 #55398614;
+  --brand-light: #ffa08a;
+  --brand-mid: #8960bc;
+  --brand-dark: #433385;
+  --wallet-light: #a888e6;
+  --wallet-dark: #574199;
+  --wallet-paper: #f9efff;
+  --budget-warning: #88350d;
+  --form-expense: var(--neg);
+  .card.saldo, .movements-page .page-title {
+    background: linear-gradient(96deg, #121943ed, #111c4bc7 34%, #10143200 61%), #161e49 url('./yuhi.webp') 73% 52% / cover;
+    --hero-ink: white;
+    --hero-muted: #e8eaff;
+    color: white;
+    text-shadow: 0 1px 3px #091337;
+  }
+  .card.saldo {
+    --pos: #a1ffdf; --neg: #ffe2b3;
+    min-height: 156px; justify-content: center; gap: 3px; padding: 14px 17px 13px;
+    border: 1px solid #3a315d; box-shadow: 0 3px 0 #46377726;
+  }
+  .saldo .home-balance { flex-direction: column; align-items: start; gap: 6px; }
+  .saldo .fig { flex: none; max-width: 100%; }
+  .saldo .spark { flex: auto; width: 43%; gap: 1px !important; }
+  .saldo .spark svg { height: 31px !important; }
+  .saldo .spark .saldo-sub { font-size: 11px; color: #fff; }
+  .sidenav { background: linear-gradient(178deg, #fffafd, #f8f4ff 80%, #f3ecff); border-right: 1px solid #dbd3ee; }
+  .side-item[aria-current], .tab[aria-current] { background: #eae1fe; color: #452885; }
+  .card:not(.saldo), .movement-list { border-radius: 18px; border-color: var(--card-border); box-shadow: var(--shadow-card); }
+  .card.warn { border-color: #e9a886; }
+  .home .tile { border: 1px solid #d7cce6; background: #fffaff; }
+  .home .tile:nth-child(2) { background: #fff7f4; border-color: #e8c9c7; }
+  .bar { background: #eee9f8; }
+  .fab { box-shadow: 0 0 0 4px #f6d4e1, 0 4px 9px #2513541c; }
+  .side-badge, .tab .badge { background: #a4354a; color: white; }
+  .periodpill { border: 1px solid #dfd1e2; background: white; }
+  .periodpill-sub { color: #5d4b7a; }
+  .movements-page .page-title {
+    padding: 19px 18px 43px; border-radius: 18px; overflow-wrap: anywhere;
+    background-position: center, 77% 54%;
+    text-shadow: 0 1px 4px #101642, 0 0 8px #161c4f;
+  }
+}
+@media (min-width: 1024px) {
+  :root[data-theme='yuhi'] .card.saldo { min-height: 185px; padding: 18px 20px 15px; }
+  :root[data-theme='yuhi'] .saldo .spark { width: 42%; }
+  :root[data-theme='yuhi'] .movements-page .page-title { padding: 30px 24px 63px; }
+}
+@media (max-width: 359px) {
+  :root:is([data-theme='ossidiana'], [data-theme='yuhi']) .card.saldo { padding-inline: 12px; }
+  :root[data-theme='yuhi'] .card.saldo { background-position: center, 65% center; }
+}

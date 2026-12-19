@@ -919,6 +919,22 @@ describe('gestione categorie, preferiti, impostazioni', () => {
     expect(settings).toEqual(expect.arrayContaining([{ key: 'display_currency', value: 'AED' }, { key: 'theme', value: 'blue' }]));
     expect((await c.get('/api/backup/export?table=favorites')).json.rows.length).toBe(1);
   });
+  it('i nuovi temi sopravvivono al ripristino e non sostituiscono Acqua in Aggiungi', async () => {
+    const from = new Client('10.42.0.5');
+    const to = new Client('10.42.0.6');
+    await from.post('/api/guest');
+    await to.post('/api/guest');
+    for (const theme of ['ossidiana', 'yuhi']) {
+      expect((await from.put('/api/settings', { theme })).status).toBe(200);
+      const rows = (await from.get('/api/backup/export?table=settings')).json.rows;
+      expect(rows).toContainEqual({ key: 'theme', value: theme });
+      await to.put('/api/settings', { theme: 'aqua1' });
+      for (const mode of ['merge', 'restore']) {
+        expect((await to.post('/api/backup/import/chunk', { mode, table: 'settings', rows, maps: {} })).status).toBe(200);
+        expect((await to.get('/api/bootstrap')).json.settings.theme).toBe(mode === 'merge' ? 'aqua1' : theme);
+      }
+    }
+  });
   it('il backup con i preferiti si reimporta in un altro account', async () => {
     const b = await exportAll(c);
     b.tables.favorites = (await c.get('/api/backup/export?table=favorites')).json.rows;

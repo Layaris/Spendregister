@@ -1,3 +1,4 @@
+import { isTheme } from '../shared/themes';
 import { checkPlan } from '../shared/income';
 import { Hono } from 'hono';
 import { drainInbound, pendingHints } from './capture';
@@ -761,7 +762,7 @@ catalogApi.put('/settings', async (c) => {
     await db.prepare('UPDATE users SET display_currency = ? WHERE id = ?').bind(b.display_currency, uid(c)).run();
   }
   if (b.theme !== undefined) {
-    if (!['light', 'aqua1', 'blue', 'navy', 'minimal', 'sakura', 'dark', 'system'].includes(b.theme)) bad('Tema non valido');
+    if (!isTheme(b.theme)) bad('Tema non valido');
     await db.prepare('UPDATE users SET theme = ? WHERE id = ?').bind(b.theme, uid(c)).run();
   }
   if (b.home_layout !== undefined) {

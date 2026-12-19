@@ -770,7 +770,7 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
 .add-page :is(.cur-chip, .add-fields .lrow):focus-within { outline: 2px solid var(--form-action); outline-offset: -2px; }
 .add-page button:focus-visible { outline: 2px solid var(--form-action); outline-offset: -2px; }
 
-/* Anteprime dei sei temi disponibili, condivise dai due selettori. */
+/* Anteprime dei temi disponibili, condivise dai due selettori. */
 .theme-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .theme-picker .error { grid-column: 1 / -1; margin: 0; }
 .theme-picker button {

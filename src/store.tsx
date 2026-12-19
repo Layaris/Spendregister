@@ -1,3 +1,4 @@
+import { THEME_NAMES } from '../shared/themes';
 import { localSession, onLocalChange, rememberHomeAppearance } from './localcopy';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, isUnreachable, localDetail, retryWhenOnline, unhandledMessage, type Bootstrap, type Category, type HomeAppearance, type Theme } from './api';
@@ -101,15 +102,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 }
 
 /** Temi tra cui scegliere (Personalizza e Altro › Impostazioni): Acqua 1 è la prima versione, Acqua 2 quella della tavola. */
-export const THEMES: Array<[Theme, string]> = [['light', 'Salvia'], ['blue', 'Acqua 2'], ['navy', 'Navy'], ['minimal', 'Minimal'], ['sakura', 'Sakura Pop'], ['aqua1', 'Acqua 1']];
+export const THEMES = Object.entries(THEME_NAMES) as Array<[keyof typeof THEME_NAMES, string]>;
 
 /** Colore della fascia della barra di stato (iPhone, Android): uguale alla parte alta della pagina di ogni tema. */
-const TOP_COLOR: Record<string, string> = { light: '#e7eee3', aqua1: '#ebf2f7', blue: '#dceef7', navy: '#182b4d', minimal: '#eceef2', sakura: '#fff1f6', dark: '#111816' };
+const TOP_COLOR: Record<string, string> = { light: '#e7eee3', aqua1: '#ebf2f7', blue: '#dceef7', navy: '#182b4d', minimal: '#eceef2', sakura: '#fff1f6', ossidiana: '#152223', yuhi: '#ffefec', dark: '#111816' };
 export function setThemeColor(theme: Theme) {
   const dark = theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
   const color = TOP_COLOR[theme === 'system' ? (dark ? 'dark' : 'light') : theme] ?? TOP_COLOR.light;
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color);
-  document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.setAttribute('content', theme === 'navy' || theme === 'dark' || dark ? 'black-translucent' : 'default');
+  document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.setAttribute('content', theme === 'navy' || theme === 'ossidiana' || theme === 'dark' || dark ? 'black-translucent' : 'default');
 }
 
 /** Le vecchie preferenze Scuro e Auto mostrano Salvia anche nel selettore. */

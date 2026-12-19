@@ -196,7 +196,14 @@ check((await api('/api/capture/parsers')).items.some((p) => p.name === 'Carta E2
 await page.goto(`${BASE}/#/`);
 await page.click('button[aria-label="Personalizza la Home"]');
 const themeSheet = page.getByRole('dialog', { name: 'Personalizza la Home' });
-check(await themeSheet.locator('.theme-swatch').count() === 6, 'mostra le sei anteprime dei temi');
+check(await themeSheet.locator('.theme-swatch').count() === 8, 'mostra le otto anteprime dei temi');
+for (const [id, name, status] of [['ossidiana', 'Ossidiana', 'black-translucent'], ['yuhi', 'Yūhi', 'default']]) {
+  await themeSheet.getByRole('button', { name, exact: true }).click();
+  await page.waitForFunction((key) => document.documentElement.dataset.theme === key && !document.querySelector(`[data-preview="${key}"]`).disabled, id);
+  check((await api('/api/settings')).theme === id && await page.evaluate(() => localStorage.getItem('ledgy-theme')) === id &&
+    await page.locator('meta[name="apple-mobile-web-app-status-bar-style"]').getAttribute('content') === status,
+    `preferenza, primo avvio e barra di stato per ${name}`);
+}
 await themeSheet.getByRole('button', { name: 'Acqua 1 · Classico' }).click();
 await page.waitForFunction(() => document.documentElement.dataset.theme === 'aqua1' && !document.querySelector('[data-preview="aqua1"]').disabled);
 check((await api('/api/settings')).theme === 'aqua1', 'salva Acqua 1 con il suo identificatore originale');

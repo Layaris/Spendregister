@@ -3,6 +3,7 @@
 // legge nel browser, il server lavora su pochi righi alla volta.
 // Sicurezza tra account: l'import non sovrascrive mai righe esistenti. Se un id del file appartiene
 // già a un altro account, la riga riceve un id nuovo (id~account) e i riferimenti seguono lo stesso cambio.
+import { isTheme } from '../shared/themes';
 import { markReceiptTwins } from './capture';
 import { readPlan } from '../shared/income';
 import { DISPLAY_CURRENCIES } from './catalog';
@@ -477,7 +478,7 @@ async function importChunk(c: AppContext): Promise<Response> {
       const cur = get('display_currency');
       if (typeof cur === 'string' && DISPLAY_CURRENCIES.includes(cur)) await db.prepare('UPDATE users SET display_currency = ? WHERE id = ? AND display_currency IS NOT ?').bind(cur, u, cur).run();
       const theme = get('theme');
-      if (typeof theme === 'string' && ['light', 'aqua1', 'blue', 'navy', 'minimal', 'sakura', 'dark', 'system'].includes(theme)) await db.prepare('UPDATE users SET theme = ? WHERE id = ? AND theme IS NOT ?').bind(theme, u, theme).run();
+      if (isTheme(theme)) await db.prepare('UPDATE users SET theme = ? WHERE id = ? AND theme IS NOT ?').bind(theme, u, theme).run();
       // Valore predefinito dichiarato nel file (null): si rimette il predefinito; una chiave assente non tocca niente (caso 90).
       const has = (k: string) => rows.some((r) => r.key === k);
       for (const k of ['home_layout', 'features', 'dismissed_alerts', 'income_plan']) {

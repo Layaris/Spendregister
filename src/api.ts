@@ -1,5 +1,6 @@
 // Accesso all'API del Worker. In caso di 401 (sessione persa) l'app riparte, come ospite se serve.
 // Le letture che la copia completa sul telefono sa fare (src/localcopy.ts) non vanno al server.
+import type { Theme } from '../shared/themes';
 import { clearLocal, confirmedIdFor, localGet, onSyncStatus, optimistic, sync, touched } from './localcopy';
 // outbox.ts importa a sua volta questo file (come localcopy.ts): la sua funzione si usa solo dentro `api()`, mai al caricamento.
 import { supersededEdits } from './outbox';
@@ -219,7 +220,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
 export interface Account { id: string; name: string; type: string; currency: string; initial_balance: number; balance: number; balance_eur: number | null; color: string | null }
 export interface Category { id: string; name: string; parent_id: string | null; kind: 'expense' | 'income'; nature: string | null; color: string | null; icon: string | null }
 export interface Label { id: string; name: string }
-export type Theme = 'light' | 'aqua1' | 'blue' | 'navy' | 'minimal' | 'sakura' | 'dark' | 'system';
+export type { Theme } from '../shared/themes';
 export interface Settings { timezone: string; recovery_created_at: string | null; display_currency: string; theme: Theme; home_layout: string[] | null; home_layout_v?: number | null; features?: Record<string, boolean>; dismissed_alerts?: string[]; income_plan?: IncomePlan | null }
 export type HomeAppearance = Partial<Pick<Settings, 'theme' | 'home_layout'>>;
 export interface Bootstrap {
