@@ -154,7 +154,9 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   const fxed = auth === 'Bearer wallet-v3-cambio';
   // «wallet-v3-conto»: l'incasso in dollari è stato spostato in Wallet sul conto in dollari di Singapore.
   const moveAcc = auth === 'Bearer wallet-v3-conto';
-  const flip = auth === 'Bearer wallet-v3-verso' || auth === 'Bearer wallet-v3-verso2' || fxed || moveAcc;
+  // «wallet-v3-meta»: la spesa «Fornitore B» in Wallet e' stata corretta da 100 a 50 $ (audit del 19 dic 2026).
+  const halved = auth === 'Bearer wallet-v3-meta';
+  const flip = auth === 'Bearer wallet-v3-verso' || auth === 'Bearer wallet-v3-verso2' || fxed || moveAcc || halved;
   const flipped = auth === 'Bearer wallet-v3-verso2';
   const resume = auth === 'Bearer wallet-ripresa';
   const moved = auth === 'Bearer wallet-mosso';
@@ -175,7 +177,9 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
   if (path === '/accounts' && auth === 'Bearer wallet-pausa' && pauseHits++ === 1) return send(429, { error: 'rate limit' }, { 'Retry-After': '1' });
   // Con «…verso2» la spesa da 100 $ e' diventata un'entrata, quindi il conto in Wallet vale 200 $: senza, il saldo
   // dichiarato non mostrerebbe la differenza che l'allineamento nasconderebbe nell'apertura (audit del 18 dic 2026).
-  const v3accounts = flipped ? V3.accounts.map((a) => (a.id === 'v3-usd' ? { ...a, balance: { currentBalance: 200, currencyCode: 'USD' } } : a)) : V3.accounts;
+  // Con «…meta» la spesa vale 50 $ e il conto 50 $; con «…conto» l'incasso e' su un altro conto e questo vale −100 $.
+  const usd = flipped ? 200 : halved ? 50 : moveAcc ? -100 : 0;
+  const v3accounts = usd ? V3.accounts.map((a) => (a.id === 'v3-usd' ? { ...a, balance: { currentBalance: usd, currencyCode: 'USD' } } : a)) : V3.accounts;
   if (path === '/accounts') return pageOf(milli ? MILLI.accounts : pairs ? PAIRS.accounts : moved ? MOVED.accounts : resume ? RESUME.accounts : v3 ? v3accounts : auth === 'Bearer wallet-pausa' ? AUDIT.accounts.slice(0, 2) : audit ? AUDIT.accounts : WALLET.accounts, 'accounts');
   if (path === '/categories') return pageOf(WALLET.categories, 'categories');
   if (path === '/labels') return pageOf(WALLET.labels, 'labels');
@@ -192,8 +196,8 @@ export function walletFake(req: IncomingMessage, res: ServerResponse) {
       : fxed ? V3.records.map((r) => (r.id === 'v3-incasso' ? { ...r, convertedAmount: { value: 90, currencyCode: 'EUR' } } : r))
       : moved ? MOVED.records.map((r) => (r.id === 'mv-119' && movedNow ? { ...r, recordDate: new Date(Date.UTC(2026, 0, 6, 12)).toISOString() } : r))
       .sort((a, b) => String(a.recordDate).localeCompare(String(b.recordDate))) : resume ? RESUME.records : flip ? V3.records.map((r) => (r.id === 'v3-saldo'
-      ? { ...r, recordType: flipped ? 'income' : 'expense', amount: { value: flipped ? 100 : -100, currencyCode: 'USD' },
-        convertedAmount: { value: flipped ? 90 : -90, currencyCode: 'EUR' },
+      ? { ...r, recordType: flipped ? 'income' : 'expense', amount: { value: flipped ? 100 : halved ? -50 : -100, currencyCode: 'USD' },
+        convertedAmount: { value: flipped ? 90 : halved ? -45 : -90, currencyCode: 'EUR' },
         category: { id: flipped ? 'wc-rimborsi' : 'wc-rest', name: flipped ? 'Rimborsi' : 'Ristoranti' } }
       // L'incasso, nella seconda chiave, in Wallet è stato legato a un giroconto: stesso importo, tipo diverso.
       : r.id === 'v3-incasso' && flipped ? { ...r, transfer: { transferId: 'v3-tr', type: 'paired' } }

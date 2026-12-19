@@ -482,7 +482,13 @@ describe('verifica 1 dic · Wallet', () => {
     const tr = after.find((t) => t.merchant === 'Cliente A')!;
     expect([tr.type, tr.transfer_group]).toEqual(['transfer', 'v3-tr']);
   });
-  it('18 dic \u00b7 una riga divisa a mano che cambia in Wallet tiene le sue parti e non finisce nel saldo iniziale', async () => {
+  // Una riga importata da Wallet e poi divisa a mano. Le parti sono lavoro dell'utente e non si riscrivono, ma un
+  // cambiamento in Wallet non può nemmeno sparire in silenzio e finire nell'apertura del conto (audit del 18 dic 2026).
+  // Audit del 19 dic 2026: il confronto guardava la sola prima quota invece del totale delle quote. Divisa 50+50 e
+  // corretta in Wallet a 50, la prima quota era uguale al nuovo importo: nessun conflitto, e la differenza finiva
+  // nell'apertura. Divisa 60+40 con Wallet invariato, la prima quota (60) non era i 100 di Wallet: conflitto falso, e
+  // il conto restava fuori dall'allineamento. Lo spostamento verso un conto che non si importa non si vedeva affatto.
+  const divisa = async (merchant: string, parts: number[]) => {
     const c = await guest();
     const p = (await c.post('/api/import/wallet/prepare', { token: 'wallet-v3-verso' })).json;
     const accounts = p.accounts.map((a: any) => ({ id: a.id, name: a.name, currency: a.currency, type: a.type, target: a.id === 'v3-usd' ? 'new' : 'skip' }));
@@ -492,27 +498,56 @@ describe('verifica 1 dic · Wallet', () => {
     const inCat = cats.find((x: any) => x.kind === 'income' && x.parent_id).id as string;
     const since = new Date().toISOString();
     const page = async (token: string) => (await c.post('/api/import/wallet/page',
-      { token, offset: 0, accounts: map, categories: { 'wc-rest': cat, 'wc-rimborsi': inCat }, before: null, since })).json;
+      { token, offset: 0, accounts: { ...map, 'v3-chf': 'skip', 'v3-sgd': 'skip' }, categories: { 'wc-rest': cat, 'wc-rimborsi': inCat }, before: null, since })).json;
     await page('wallet-v3-verso');
-    const first = (await items(c)).find((t) => t.merchant === 'Fornitore B')!;
-    const opening = (await c.get('/api/bootstrap')).json.accounts.find((a: any) => a.id === map['v3-usd']).balance as number;
-    // L'utente divide la spesa a mano in 60 + 40 $.
-    expect((await c.post(`/api/transactions/${first.id}/split`, { parts: [{ amount: 60 }, { amount: 40 }] })).status).toBe(200);
-    // Alla lettura dopo, in Wallet quella riga è diventata un'entrata da 100 $. Le parti sono lavoro dell'utente: non si
-    // riscrivono, ma il cambiamento non può nemmeno sparire in silenzio e finire nell'apertura del conto.
-    const r = await page('wallet-v3-verso2');
-    expect(r.conflicts).toBe(1);
-    const parts = (await items(c)).filter((t) => t.merchant === 'Fornitore B');
-    expect(parts.map((t) => t.amount).sort((a, b) => a - b)).toEqual([-60_000, -40_000].sort((a, b) => a - b));
+    const first = (await items(c)).find((t) => t.merchant === merchant)!;
+    const saldo = async () => (await c.get('/api/bootstrap')).json.accounts.find((a: any) => a.id === map['v3-usd']).balance as number;
+    const opening = await saldo();
+    expect((await c.post(`/api/transactions/${first.id}/split`, { parts: parts.map((amount) => ({ amount, category_id: first.type === 'income' ? inCat : cat })) })).status).toBe(200);
+    const finish = async (token: string) => (await c.post('/api/import/wallet/finish', { token, align: map })).json;
+    return { c, map, page, first, saldo, opening, finish };
+  };
+  it.each([
+    ['18 dic · diventa un’entrata', 'Fornitore B', [60, 40], 'wallet-v3-verso2', 1],
+    ['19 dic · corretta a 50 $, con la prima quota già da 50 $', 'Fornitore B', [50, 50], 'wallet-v3-meta', 1],
+    ['19 dic · spostata su un conto che non si importa', 'Cliente A', [60, 40], 'wallet-v3-conto', 1],
+    ['19 dic · controllo: Wallet invariato, nessun conflitto', 'Fornitore B', [60, 40], 'wallet-v3-verso', 0],
+  ])('una riga divisa a mano e Wallet (%s)', async (_n, merchant, parts, token, conflitti) => {
+    const { c, map, page, first, saldo, opening, finish } = await divisa(merchant, parts);
+    expect((await page(token)).conflicts).toBe(conflitti);
+    // Le parti restano com'erano in ogni caso.
+    expect((await items(c)).filter((t) => t.merchant === merchant).map((t) => Math.abs(t.amount)).sort((a, b) => b - a)).toEqual(parts.map((x) => x * 1000));
     const head = (await c.get(`/api/transactions/${first.id}`)).json;
-    expect(head.status).toBe('review');
-    expect(head.review_reason).toContain('cambiata in Wallet');
-    // Wallet dichiara 200 $ (l'entrata al posto della spesa) e Ledgy ne ha 0: la differenza resta in vista, non diventa
-    // un saldo iniziale inventato.
-    const f = (await c.post('/api/import/wallet/finish', { token: 'wallet-v3-verso2', align: map })).json;
-    expect(f.aligned).toBe(0);
-    expect(f.pending.find((x: any) => x.account_id === map['v3-usd'])?.conflicts).toBe(1);
-    expect((await c.get('/api/bootstrap')).json.accounts.find((a: any) => a.id === map['v3-usd']).balance).toBe(opening);
+    const f = await finish(token);
+    if (conflitti) {
+      expect([head.status, head.review_reason]).toEqual(['review', expect.stringContaining('cambiata in Wallet')]);
+      // La differenza resta in vista, non diventa un saldo iniziale inventato.
+      expect([f.aligned, f.pending.find((x: any) => x.account_id === map['v3-usd'])?.conflicts]).toEqual([0, 1]);
+      expect(await saldo()).toBe(opening);
+    } else {
+      expect([head.status, head.review_reason]).toEqual(['confirmed', null]);
+      expect([f.aligned, f.pending]).toEqual([1, []]);
+      expect(await saldo()).toBe(0);
+    }
+  });
+  // «Conferma i pronti» non chiude un conflitto con Wallet, nemmeno indicando l'id (l'elenco lo esclude già, il server
+  // no); la conferma del singolo movimento, dopo aver sistemato le quote, sì: prima rispondeva 200 e il conflitto
+  // restava per sempre, con il conto fuori dall'allineamento (audit del 19 dic 2026).
+  it('19 dic · il conflitto con Wallet si chiude solo confermando quel movimento', async () => {
+    const { c, map, page, first, saldo, finish } = await divisa('Fornitore B', [60, 40]);
+    expect((await page('wallet-v3-meta')).conflicts).toBe(1);
+    expect((await c.post('/api/transactions/confirm-ready', { ids: [first.id] })).json.confirmed).toBe(0);
+    expect((await c.post('/api/transactions/confirm-ready', {})).json.confirmed).toBe(0);
+    expect((await c.get(`/api/transactions/${first.id}`)).json.status).toBe('review');
+    // Confermato senza sistemare le quote, alla rilettura il conflitto torna: il totale non è quello di Wallet.
+    expect((await c.post(`/api/transactions/${first.id}/confirm`, {})).json).toMatchObject({ status: 'confirmed', review_reason: null });
+    expect((await page('wallet-v3-meta')).conflicts).toBe(1);
+    // Wallet dice 50 $: la prima quota passa da 60 a 10 (10 + 40). La rilettura trova il totale giusto e lo chiude da sé.
+    expect((await c.put(`/api/transactions/${first.id}`, { amount: 10 })).status).toBe(200);
+    expect((await page('wallet-v3-meta')).conflicts).toBe(0);
+    expect((await c.get(`/api/transactions/${first.id}`)).json).toMatchObject({ status: 'confirmed', review_reason: null });
+    expect((await finish('wallet-v3-meta')).aligned).toBe(1);
+    expect(await saldo()).toBe(50_000);
   });
   it('228 · «Conto nuovo» con il conto di prima archiviato crea un conto attivo con la spesa', async () => {
     const c = await guest();

@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { foldSearch, foldSql } from '../shared/text';
 import { isCurrencyCode, MAX_OFFSET, roundMilli, toMilli } from '../shared/money';
-import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, hasChoices, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY } from '../shared/review';
+import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, hasChoices, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY, WALLET_CHANGED } from '../shared/review';
 
 // I motivi di revisione stanno in shared/review.ts (li usa anche l'app): da qui li prendono gli altri file del Worker.
 export { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY };
@@ -1181,7 +1181,10 @@ transactionsApi.post('/:id/confirm', async (c) => {
   // Un'entrata prende solo categorie di entrata e una spesa solo di spesa (caso 107).
   await checkKind(db, u, b.category_id, row.type);
   const nature = row.nature ?? (await defaultNature(db, u, category));
-  let reasons = reasonList(row.review_reason).filter((r) => !SOLVED_BY_CATEGORY(r));
+  // «La riga è cambiata in Wallet: controlla la divisione» si chiude qui, e solo qui: confermare questo movimento è
+  // dire «ho controllato». Prima la conferma rispondeva 200 e il motivo restava per sempre, con il conto fuori
+  // dall'allineamento dei saldi (audit del 19 dic 2026). La conferma in blocco non lo chiude (sotto).
+  let reasons = reasonList(row.review_reason).filter((r) => !SOLVED_BY_CATEGORY(r) && r !== WALLET_CHANGED);
   // Un prelievo senza il conto da cui esce non si conferma scegliendo una categoria (caso 170).
   if (row.type === 'transfer' && row.transfer_group && !reasons.includes(PICK_SOURCE)
     && await db.prepare('SELECT 1 FROM transactions WHERE user_id = ? AND transfer_group = ? AND amount < 0 AND account_id IS NULL AND deleted_at IS NULL').bind(u, row.transfer_group).first()) {
@@ -1278,6 +1281,7 @@ transactionsApi.post('/confirm-ready', async (c) => {
   const base = `UPDATE transactions SET status = 'confirmed', review_reason = NULL, updated_at = ? WHERE user_id = ? AND status = 'review' AND category_id IS NOT NULL
     AND duplicate_of IS NULL AND ${noChoicesSql()} AND deleted_at IS NULL AND NOT (${fxMissingSql()})
     AND instr(COALESCE(review_reason, ''), '${AMBIGUOUS}') = 0 AND instr(COALESCE(review_reason, ''), '${ARCHIVED_TARGET}') = 0
+    AND instr(COALESCE(review_reason, ''), '${WALLET_CHANGED}') = 0
     AND NOT (transfer_group IS NOT NULL AND EXISTS (SELECT 1 FROM transactions o WHERE o.user_id = transactions.user_id AND o.transfer_group = transactions.transfer_group
       AND o.amount < 0 AND o.account_id IS NULL AND o.deleted_at IS NULL))`;
   let confirmed = 0;

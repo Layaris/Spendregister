@@ -248,7 +248,7 @@ walletApi.post('/page', async (c) => {
   const thisRun = new Set<string>();
   const since = typeof b.since === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(b.since) ? b.since : null;
   // Righe già scritte da questa importazione: se Wallet le ha cambiate fra una pagina e l'altra si aggiornano (S11).
-  type MineRow = { id: string; type: string; amount: number; currency: string; amount_eur: number; occurred_at: string; account_id: string | null; transfer_group: string | null; review_reason: string | null };
+  type MineRow = { id: string; type: string; amount: number | null; currency: string; amount_eur: number | null; occurred_at: string; account_id: string | null; transfer_group: string | null; review_reason: string | null };
   const mineRows = new Map<string, MineRow>();
   /** Righe di questa importazione divise a mano: si confrontano con Wallet, ma non si riscrivono. */
   const splitRows = new Map<string, MineRow>();
@@ -265,6 +265,17 @@ walletApi.post('/page', async (c) => {
       }
     }
   }
+  // Una riga divisa vale per il totale delle sue quote, non per la prima: divisa 50+50 e corretta in Wallet a 50, la
+  // prima quota era uguale al nuovo importo e il conflitto non si vedeva (la differenza finiva nell'apertura del conto);
+  // divisa 60+40 con Wallet invariato, la prima quota non era i 100 di Wallet e il conflitto era falso (audit del 19 dic
+  // 2026). Con quote in valute diverse il totale in valuta non esiste: si confrontano tipo, data e conto.
+  for (const part of groupsOf([...splitRows.values()].map((r) => r.id))) {
+    for (const g of (await db.prepare(`SELECT split_group AS g, SUM(amount) AS amount, SUM(amount_eur) AS amount_eur, MIN(currency) = MAX(currency) AS one
+        FROM transactions INDEXED BY tx_split WHERE split_group IN (${placeholders(part)}) AND user_id = ? AND deleted_at IS NULL GROUP BY split_group`).bind(...part, u)
+      .all<{ g: string; amount: number; amount_eur: number; one: number }>()).results) {
+      for (const row of splitRows.values()) if (row.id === g.g) Object.assign(row, { amount: g.one ? g.amount : null, amount_eur: g.one ? g.amount_eur : null });
+    }
+  }
   const now = nowIso();
   // Righe di questa importazione che la lettura di adesso non considera più sue (conto non più importato): la pulizia
   // finale le toglie, ma contano fra le righe viste.
@@ -278,8 +289,19 @@ walletApi.post('/page', async (c) => {
   let firstNew = false;
   // Righe cambiate in Wallet e riscritte: costano come una modifica di movimento, non come una riga qualsiasi.
   let updCount = 0;
-  // Righe cambiate in Wallet che qui sono state divise a mano: non si riscrivono, si segnalano.
+  // Righe cambiate in Wallet che qui sono state divise a mano: non si riscrivono, si segnalano. Le quote restano come
+  // l'utente le ha fatte e il movimento va fra quelli da rivedere, con il motivo: senza, la modifica spariva e la
+  // differenza finiva nel saldo iniziale del conto (audit del 18 dic).
   let conflicts = 0;
+  const conflict = (row: MineRow) => {
+    conflicts++;
+    if (reasonList(row.review_reason).includes(WALLET_CHANGED)) return;
+    stmts.push(db.prepare("UPDATE transactions SET status = 'review', review_reason = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
+      .bind([...reasonList(row.review_reason), WALLET_CHANGED].join(' \u00b7 '), now, row.id, u));
+    isTx.push(false);
+    txWallet.push(null);
+    updCount++;
+  };
   for (const [i, r] of (page.records ?? []).entries()) {
     // I primi della pagina sono il ripasso di quella prima (OVERLAP): se già importati non si contano di nuovo.
     const reread = offset > 0 && i < OVERLAP;
@@ -291,6 +313,8 @@ walletApi.post('/page', async (c) => {
       // Spostata in Wallet su un conto che l'utente non importa: la riga che questa importazione aveva scritto nel conto
       // di prima non si tiene, altrimenti restava lì per sempre (audit del 13 dic, blocco 12).
       if (acc === 'skip' && mineRows.has(`wallet:${r.id}`)) dropped.add(r.id);
+      // La stessa riga, ma divisa a mano: non si toglie (le quote sono dell'utente) e non resta lì in silenzio.
+      else if (acc === 'skip' && splitRows.has(`wallet:${r.id}`)) conflict(splitRows.get(`wallet:${r.id}`)!);
       skipped++;
       continue;
     }
@@ -312,26 +336,14 @@ walletApi.post('/page', async (c) => {
       // Anche il solo controvalore in euro corretto in Wallet (stesso importo in valuta, cambio diverso) è un cambiamento:
       // prima la riga teneva per sempre il vecchio controvalore, e con lui euro, statistiche e budget (audit del 13 dic,
       // blocco 12). Si guarda solo il controvalore che Wallet dichiara: quello ricavato dai cambi di Ledgy è già il nostro.
-      if (ref && a && when && (a.type !== ref.type || a.amount !== ref.amount || a.currency !== ref.currency || when !== ref.occurred_at
-        || (a.amount_eur != null && a.amount_eur !== ref.amount_eur) || (acc ?? null) !== ref.account_id
+      if (ref && a && when && (a.type !== ref.type || (ref.amount != null && (a.amount !== ref.amount || a.currency !== ref.currency)) || when !== ref.occurred_at
+        || (a.amount_eur != null && ref.amount_eur != null && a.amount_eur !== ref.amount_eur) || (acc ?? null) !== ref.account_id
         // Anche il codice del giroconto: in Wallet due accrediti possono scambiarsi la coppia senza che cambi nient'altro,
         // e la riga restava legata al lato sbagliato — eliminandone uno spariva l'accredito di un altro giroconto
         // (audit del 13 dic, blocco 13).
         || (r.transfer?.transferId ?? null) !== ref.transfer_group)) {
-        // Riga divisa a mano: le quote restano come l'utente le ha fatte e il movimento va fra quelli da rivedere, con
-        // il motivo. Senza, la modifica spariva e la differenza finiva nel saldo iniziale del conto (audit del 18 dic).
-        if (divisa) {
-          conflicts++;
-          if (!reasonList(divisa.review_reason).includes(WALLET_CHANGED)) {
-            stmts.push(db.prepare("UPDATE transactions SET status = 'review', review_reason = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
-              .bind([...reasonList(divisa.review_reason), WALLET_CHANGED].join(' \u00b7 '), now, divisa.id, u));
-            isTx.push(false);
-            txWallet.push(null);
-            updCount++;
-          }
-          continue;
-        }
-        const old = ref;
+        if (divisa) { conflict(divisa); continue; }
+        const old = ref as MineRow & { amount: number; amount_eur: number };
         const nfx = a.amount_eur != null
           ? { amount_eur: a.amount_eur, fx_rate: a.currency === 'EUR' ? 1 : a.fx_rate ?? (a.amount ? a.amount_eur / a.amount : null), fx_date: when.slice(0, 10) as string | null }
           : await convertToEur(db, a.amount, a.currency, when);
@@ -364,6 +376,14 @@ walletApi.post('/page', async (c) => {
           .bind(a.type, a.amount, a.currency, nfx?.amount_eur ?? 0, nfx?.fx_rate ?? null, nfx?.fx_date ?? null, when, new Date(r.recordDate).toISOString(),
             acc ?? null, r.transfer?.transferId ?? null, reason ? 'review' : 'confirmed', reason,
             ...(kindChanged && upChosen ? [upChosen, upChosen, u] : []), now, old.id, u));
+        isTx.push(false);
+        txWallet.push(null);
+        updCount++;
+      } else if (divisa && reasonList(divisa.review_reason).includes(WALLET_CHANGED)) {
+        // Le quote sono state sistemate e adesso tornano con Wallet: il conflitto si chiude da sé alla rilettura.
+        const rest = reasonList(divisa.review_reason).filter((x) => x !== WALLET_CHANGED);
+        stmts.push(db.prepare('UPDATE transactions SET status = ?, review_reason = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL')
+          .bind(rest.length ? 'review' : 'confirmed', rest.join(' \u00b7 ') || null, now, divisa.id, u));
         isTx.push(false);
         txWallet.push(null);
         updCount++;
