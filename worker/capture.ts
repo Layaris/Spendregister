@@ -398,16 +398,16 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
     .all<Near>();
   // Il totale di ogni spesa divisa conta tutte le sue quote, anche quelle spostate a un'altra ora (caso 207).
   const groups = [...new Set(nearRows.map((r) => r.split_group).filter((g): g is string => !!g))].slice(0, 90);
-  type Group = { sum: number; head: string; eur: number; cur: string | null; no_fx: number };
+  type Group = { sum: number; head: string; eur: number; cur: string | null; no_fx: number; mine: number };
   const groupTotal = new Map<string, Group>();
   if (groups.length) {
     for (const g of (await db.prepare(`SELECT split_group AS g, SUM(amount) AS sum, SUM(amount_eur) AS eur,
           CASE WHEN MIN(currency) = MAX(currency) THEN MIN(currency) END AS cur,
-          SUM(CASE WHEN ${fxMissingSql()} THEN 1 ELSE 0 END) AS no_fx,
+          SUM(CASE WHEN ${fxMissingSql()} THEN 1 ELSE 0 END) AS no_fx, SUM(CASE WHEN currency = ?1 THEN 1 ELSE 0 END) AS mine,
           MIN(CASE WHEN id = split_group THEN id END) AS head, MIN(id) AS any_id FROM transactions
-        WHERE user_id = ? AND deleted_at IS NULL AND split_group IN (${placeholders(groups)}) GROUP BY split_group`)
-      .bind(userId, ...groups).all<Group & { g: string; head: string | null; any_id: string }>()).results) {
-      groupTotal.set(g.g, { sum: g.sum, head: g.head ?? g.any_id, eur: g.eur, cur: g.cur, no_fx: g.no_fx });
+        WHERE user_id = ?2 AND deleted_at IS NULL AND split_group IN (${groups.map((_, i) => `?${i + 3}`).join(', ')}) GROUP BY split_group`)
+      .bind(parsed.currency, userId, ...groups).all<Group & { g: string; head: string | null; any_id: string }>()).results) {
+      groupTotal.set(g.g, { sum: g.sum, head: g.head ?? g.any_id, eur: g.eur, cur: g.cur, no_fx: g.no_fx, mine: g.mine });
     }
   }
   // Una spesa divisa in quote di valute diverse (24 € + 420.000 Rp) non ha un totale nella valuta della notifica: i due
@@ -421,7 +421,11 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
     const g = r.split_group ? groupTotal.get(r.split_group) : undefined;
     if (!g) { if (r.currency === parsed.currency && r.amount === amount) wholes.set(key, r); continue; }
     if (g.cur === parsed.currency) wholes.set(key, { ...r, id: g.head, amount: g.sum, currency: g.cur });
-    else if (myEur != null && !g.no_fx) wholes.set(key, { ...r, id: g.head, amount: g.eur, currency: 'EUR', eur: true });
+    // Il confronto in euro vale solo per le quote in valute miste, e solo se una di loro e' nella valuta della notifica.
+    // Una spesa divisa tutta in euro si confronta come quella intera: un acquisto vero da 50 $ (45 €) un minuto dopo
+    // non e' la stessa ricevuta, ma dopo la divisione 24+21 veniva escluso come possibile doppione (audit del 19 dic
+    // 2026, regressione della correzione del 18: −45 € invece di −90).
+    else if (g.cur == null && g.mine > 0 && myEur != null && !g.no_fx) wholes.set(key, { ...r, id: g.head, amount: g.eur, currency: 'EUR', eur: true });
   }
   // Riferimenti della banca diversi: due pagamenti, anche a un minuto (caso 232). Il nome della carta da solo no: due
   // telefoni possono inoltrare la stessa ricevuta da app con titoli diversi.

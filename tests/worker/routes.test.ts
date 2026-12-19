@@ -6,11 +6,20 @@ import worker from '../../worker/index';
 import { drainInbound } from '../../worker/capture';
 import { memoryD1 } from './d1mem';
 import { AMBIGUOUS, ASK_CATEGORY, readyToConfirm } from '../../shared/review';
+import { shiftDay, zonedIso } from '../../shared/time';
 
 const ctx = { waitUntil: () => {}, passThroughOnException: () => {} };
 const env = (db: D1Database) => ({ DB: db, FX_FIXED: 'IDR:0.00005,USD:0.9', GUEST_LIMITS: '1000,100000' }) as never;
 
 type Guest = Awaited<ReturnType<typeof guest>>;
+
+/**
+ * Oggi nel fuso del bilancio (UTC+8) e i giorni contati da oggi. Il cron guarda l'orologio vero: una rata con la data
+ * fissa «1° dicembre 2026» da gennaio ne avrebbe generate due, e le prove che ne contano una avrebbero fermato la
+ * pubblicazione il 1° gennaio 2027 (audit del 19 dic 2026). Le prove che fanno girare il cron usano date relative.
+ */
+const OGGI = zonedIso(new Date(), 'Asia/Makassar').slice(0, 10);
+const giorno = (n: number) => shiftDay(OGGI, n);
 
 /** Un ospite nuovo su un database in memoria, con le richieste già firmate dal suo cookie. */
 async function guest(db = memoryD1()) {
@@ -825,11 +834,11 @@ describe('spesa eliminata dalla riga provvisoria senza la risposta del server (a
   // provvisoria toglieva solo la prima quota e i soldi delle altre restavano nei saldi (audit del 13 dic 2026).
   it.each([[[30, 15]], [[15, 30]]])('rata divisa %s ereditata: «Elimina» non lascia quote', async (parti) => {
     const g = await guest();
-    expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true })).status).toBe(200);
+    expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: giorno(-2), auto_add: true })).status).toBe(200);
     await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
     const rata = (await g.db.prepare("SELECT id FROM transactions WHERE source = 'recurring'").first<{ id: string }>())!;
     expect((await g.post(`/transactions/${rata.id}/split`, { parts: parti.map((a, i) => ({ amount: a, category_id: g.expense[i] })) })).status).toBe(200);
-    expect((await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-02 11:00', client_id: 'rata-divisa' })).json.replaced_auto).toBe(true);
+    expect((await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: `${giorno(-1)} 11:00`, client_id: 'rata-divisa' })).json.replaced_auto).toBe(true);
     expect((await g.del('/transactions/attesa-rata-divisa')).status).toBe(200);
     expect((await g.get('/transactions?limit=10')).json.items).toHaveLength(0);
     expect((await g.get('/bootstrap')).json.accounts.reduce((s: number, a: any) => s + a.balance, 0)).toBe(0);
@@ -1021,8 +1030,8 @@ describe('audit del 12 dic di Codex', () => {
   it.each([['sul conto principale', false], ['sul conto poi archiviato', true]])('S2 rata automatica su un conto archiviato, pagamento %s: la rata non si ripete', async (_n, suRiserva) => {
     const g = await guest();
     const acc = (await g.post('/accounts', { name: 'Riserva', currency: 'EUR' })).json.id;
-    expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true, account_id: acc })).status).toBe(200);
-    expect((await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-01 11:00', account_id: suRiserva ? acc : g.account })).status).toBe(201);
+    expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: giorno(-2), auto_add: true, account_id: acc })).status).toBe(200);
+    expect((await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: `${giorno(-2)} 11:00`, account_id: suRiserva ? acc : g.account })).status).toBe(201);
     expect((await g.put(`/accounts/${acc}`, { archived: true })).status).toBe(200);
     await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
     expect(await live(g)).toBe(1);
@@ -1043,15 +1052,15 @@ describe('audit del 12 dic di Codex', () => {
       const g = await guest();
       // Con l'importo originale (una rata creata dalla pagina Abbonamenti dopo qualche pagamento ce l'ha sempre) il
       // confronto avviene nella valuta originale, ed e' li' che la somma di due valute diverse non somigliava piu'.
-      expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true, ...(come === 'valuta' ? { amount: 45, currency: 'EUR' } : {}) })).status).toBe(200);
-      const tx = (await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-01 09:00' })).json;
+      expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: giorno(-2), auto_add: true, ...(come === 'valuta' ? { amount: 45_000, currency: 'EUR' } : {}) })).status).toBe(200);
+      const tx = (await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: `${giorno(-2)} 09:00` })).json;
       expect((await g.post(`/transactions/${tx.id}/split`, { parts: [{ amount: 24 }, { amount: 21 }] })).status).toBe(200);
       const quota = (await g.db.prepare('SELECT id FROM transactions WHERE split_group IS NOT NULL AND abs(amount) = 21000').first<{ id: string }>())!;
       if (come === 'valuta') expect((await g.put(`/transactions/${quota.id}`, { amount: 420_000, currency: 'IDR' })).status).toBe(200);
-      else if (come === 'giorni') expect((await g.put(`/transactions/${quota.id}`, { merchant: 'Abbigliamento', occurred_at: '2026-11-25 09:00' })).status).toBe(200);
+      else if (come === 'giorni') expect((await g.put(`/transactions/${quota.id}`, { merchant: 'Abbigliamento', occurred_at: `${giorno(-8)} 09:00` })).status).toBe(200);
       else {
         expect((await g.put(`/transactions/${quota.id}`, { merchant: 'Lezione privata' })).status).toBe(200);
-        await g.db.prepare("UPDATE transactions SET occurred_at = '2026-12-01T08:00:00+08:00', occurred_utc = '2026-12-01T00:00:00.000Z' WHERE id = ?").bind(quota.id).run();
+        await g.db.prepare('UPDATE transactions SET occurred_at = ?, occurred_utc = ? WHERE id = ?').bind(`${giorno(-2)}T08:00:00+08:00`, `${giorno(-2)}T00:00:00.000Z`, quota.id).run();
       }
       await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
       expect(await live(g)).toBe(2);
@@ -1062,7 +1071,7 @@ describe('audit del 12 dic di Codex', () => {
   it.each([['S6 quota spostata prima della testa', 2, false], ['S7 rata divisa in undici quote', 11, false],
     ['quota rinominata e spostata prima della testa', 2, true]])('%s: la spesa vera entra una volta sola', async (_n, parts, rinomina) => {
     const g = await guest();
-    expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: '2026-12-01', auto_add: true })).status).toBe(200);
+    expect((await g.post('/recurring', { merchant: 'Palestra Cedro', period: 'month', every: 1, amount_eur: -45_000, status: 'confirmed', next_date: giorno(-2), auto_add: true })).status).toBe(200);
     await worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
     const rate = (await g.db.prepare("SELECT id, user_id FROM transactions WHERE source = 'recurring'").first<{ id: string; user_id: string }>())!;
     // La rata divisa a mano: la quota col codice `rec:` resta, le altre arrivano prima in ordine di ora.
@@ -1071,10 +1080,10 @@ describe('audit del 12 dic di Codex', () => {
       .bind(rate.id, -(45_000 - share * (parts - 1)), -(45_000 - share * (parts - 1)), rate.id).run();
     for (let i = 1; i < parts; i++) {
       await g.db.prepare(`INSERT INTO transactions (id, user_id, type, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc, split_group, source, status, category_id, merchant, created_at, updated_at)
-        SELECT ?1, user_id, type, ?2, currency, ?2, fx_rate, fx_date, '2026-12-01 08:00', '2026-12-01T08:00:00Z', ?3, source, status, category_id, ?4, created_at, updated_at FROM transactions WHERE id = ?3`)
-        .bind(`q${i}`, -share, rate.id, rinomina ? 'Lezione privata' : 'Palestra Cedro').run();
+        SELECT ?1, user_id, type, ?2, currency, ?2, fx_rate, fx_date, ?5, ?6, ?3, source, status, category_id, ?4, created_at, updated_at FROM transactions WHERE id = ?3`)
+        .bind(`q${i}`, -share, rate.id, rinomina ? 'Lezione privata' : 'Palestra Cedro', `${giorno(-2)} 08:00`, `${giorno(-2)}T08:00:00Z`).run();
     }
-    const real = await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: '2026-12-02 11:00' });
+    const real = await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: `${giorno(-1)} 11:00` });
     expect(real.status).toBe(201);
     expect(await g.db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE deleted_at IS NULL AND source = 'recurring'").first<{ n: number }>().then((r) => r!.n)).toBe(0);
     expect(await g.db.prepare("SELECT SUM(amount) AS s FROM transactions WHERE deleted_at IS NULL AND type = 'expense'").first<{ s: number }>().then((r) => r!.s)).toBe(-45_000);
@@ -1550,6 +1559,19 @@ describe('doppione di una spesa divisa in pi\u00f9 valute (audit del 18 dic 2026
     expect(await netto(g)).toBe(-45_000);
   });
 
+  // Audit del 19 dic 2026 (regressione della correzione sopra): il confronto in euro valeva per ogni spesa divisa, anche
+  // tutta in euro, quindi un acquisto vero in un'altra valuta dello stesso controvalore (50 $ o 900.000 Rp = 45 €), che
+  // con la spesa intera resta un secondo pagamento, dopo la divisione veniva escluso come possibile doppione.
+  it.each([['divisa in euro, 50 $', false, '50,00 USD'], ['divisa in euro, 900.000 Rp', false, 'IDR 900.000'], ['quote in euro e rupie, 50 $', true, '50,00 USD']])(
+    'un acquisto vero in un\u2019altra valuta dopo la divisione (%s) resta un secondo pagamento', async (_n, inRupie, importo) => {
+      const g = await guest();
+      const [a, b] = [await telefono(g, 'A'), await telefono(g, 'B')];
+      await g.post(a, { ref: 'a1', title: 'Banca', text: TXT, posted_at: '2026-12-04 10:00:00' });
+      await dividi(g, inRupie);
+      expect((await g.post(b, { ref: 'b1', title: 'Banca', text: `Hai pagato ${importo} presso Palestra Cedro`, posted_at: '2026-12-04 10:01:00' })).json.status).toBe('created');
+      expect(await netto(g)).toBe(-90_000);
+    });
+
   // Caso 169: il totale della divisa vale come doppione, una quota no. Un acquisto vero dell'importo di una quota
   // resta una spesa a se', anche quando la quota e' in un'altra valuta.
   it('un acquisto vero dell\u2019importo di una quota non e\u0300 un doppione', async () => {
@@ -1580,5 +1602,131 @@ describe('scelte «Chiedimi» vuote in un file di backup (audit del 18 dic 2026)
     await g.call('POST', '/backup/import/chunk', { mode: 'merge', table: 'transactions', rows: [{ ...row, id: 'altro', external_id: 'x1', review_choices: '[]', rule_ids: '[]' }], maps: {} });
     expect(await g.db.prepare("SELECT review_choices, rule_ids FROM transactions WHERE external_id = 'x1'").first())
       .toMatchObject({ review_choices: null, rule_ids: null });
+  });
+});
+
+// Audit di Codex del 19 dic 2026 sulle ricorrenze: dieci casi (R1-R10), sei cause. Le date sono contate da oggi, perché
+// il cron guarda l'orologio vero.
+describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
+  const cron = (g: Guest) => worker.scheduled({ cron: '0 1 * * *' } as never, env(g.db), ctx as never);
+  const netto = async (g: Guest) => (await g.db.prepare('SELECT COALESCE(SUM(amount_eur), 0) AS s FROM transactions WHERE deleted_at IS NULL AND duplicate_of IS NULL').first<{ s: number }>())!.s;
+  const contratto = (g: Guest, extra: object = {}) => g.post('/recurring', { merchant: 'Palestra Cedro', period: 'week', every: 1, amount_eur: -45_000, amount: 45_000, currency: 'EUR', status: 'confirmed', next_date: OGGI, auto_add: true, ...extra });
+  const paga = (g: Guest, day: string, extra: object = {}) => g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'Palestra Cedro', occurred_at: `${day} 00:10`, ...extra });
+  const quota = async (g: Guest, abs: number) => (await g.db.prepare('SELECT id FROM transactions WHERE split_group IS NOT NULL AND abs(amount) = ? AND deleted_at IS NULL').bind(abs).first<{ id: string }>())!.id;
+  const rata = async (g: Guest) => (await g.db.prepare("SELECT id FROM transactions WHERE source = 'recurring' AND deleted_at IS NULL").first<{ id: string }>())!.id;
+  const vive = (g: Guest) => g.db.prepare(`SELECT t.type, t.amount, c.kind, t.note, t.country, t.category_id,
+      (SELECT group_concat(l.name) FROM transaction_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.transaction_id = t.id) AS labels
+    FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.deleted_at IS NULL ORDER BY t.created_at, t.id`).all<Record<string, any>>().then((r) => r.results);
+  /** La copia sul telefono, scaricata come fa l'app. */
+  const copia = async (g: Guest) => {
+    const { LocalDb, LOCAL_TABLES } = await import('../../shared/local');
+    const { cursor, reset: _r, changes: _c, removed: _d, ...extras } = (await g.get('/sync?since=0')).json;
+    const tables: Record<string, any[]> = {};
+    for (const t of LOCAL_TABLES) {
+      tables[t] = [];
+      for (let after: unknown = 0; ;) { const r = (await g.get(`/sync/full?table=${t}&after=${after}&limit=1000`)).json; tables[t].push(...r.rows); if (r.next == null) break; after = r.next; }
+    }
+    return new LocalDb({ cursor, extras, tables } as any);
+  };
+
+  // R1 (regressione della correzione del 18 dic): completando il gruppo, una quota da 21 € spostata a oggi portava con
+  // sé tutti i 45 € della settimana prima, e la rata di oggi risultava già pagata. Il pagamento vale nel giorno della sua
+  // parte originale: la rata di oggi si registra (una volta sola, anche con due giri del cron).
+  it.each([
+    ['settimanale, quota della settimana prima spostata a oggi', 'week', -7, 0, -90_000],
+    ['mensile, quota del mese prima spostata a oggi', 'month', -30, 0, -90_000],
+    ['controllo: pagata oggi, una quota spostata alla settimana prima', 'week', 0, -7, -45_000],
+  ])('R1 %s', async (_n, period, pagata, quotaA, atteso) => {
+    const g = await guest();
+    expect((await contratto(g, { period })).status).toBe(200);
+    const tx = (await paga(g, giorno(pagata))).json;
+    expect((await g.post(`/transactions/${tx.id}/split`, { parts: [{ amount: 24 }, { amount: 21 }] })).status).toBe(200);
+    expect((await g.put(`/transactions/${await quota(g, 21_000)}`, { occurred_at: `${giorno(quotaA)} 00:20` })).status).toBe(200);
+    await cron(g); await cron(g);
+    expect(await netto(g)).toBe(atteso);
+  });
+
+  // R2: la pagina Abbonamenti leggeva i pagamenti per negozio e fino a oggi, quindi la quota rinominata o spostata in
+  // avanti restava fuori, il pagamento valeva 24 € su 45 e la rata di oggi restava «da pagare». Server e copia uguali.
+  it.each([['rinominata', { merchant: 'Abbigliamento' }], ['spostata avanti di sei giorni', { occurred_at: `${giorno(6)} 00:20` }]])('R2 pagata oggi 24+21, la seconda quota %s: risulta pagata', async (_n, patch) => {
+    const g = await guest();
+    await contratto(g);
+    const tx = (await paga(g, OGGI)).json;
+    await g.post(`/transactions/${tx.id}/split`, { parts: [{ amount: 24 }, { amount: 21 }] });
+    expect((await g.put(`/transactions/${await quota(g, 21_000)}`, patch)).status).toBe(200);
+    const server = (await g.get(`/recurring?today=${OGGI}`)).json;
+    expect(server.confirmed[0]).toMatchObject({ state: 'paid', last_date: OGGI, last_id: tx.id });
+    expect((await copia(g)).get(`/recurring?today=${OGGI}`)).toEqual(server);
+  });
+
+  // R4, R5, R7, R10: la spesa vera che sostituisce una rata divisa. Quattro difetti nella stessa funzione
+  // (`replaceAutoTwin`): proporzioni prese sommando valute diverse; etichette, nota e paese di una quota copiati su
+  // tutte; rata non riconosciuta dopo l'eliminazione della quota col codice; categoria di entrata data a una quota di
+  // spesa; spesa vera già divisa ridivisa come la rata.
+  it.each<[string, (g: Guest, ids: string[]) => Promise<unknown>, number[], (rows: Record<string, any>[], g: Guest) => void]>([
+    ['R4 una quota in rupie: le proporzioni contano in euro', (g, ids) => g.put(`/transactions/${ids[1]}`, { amount: 420_000, currency: 'IDR' }), [-24_000, -21_000],
+      (rows, g) => expect(rows.map((r) => r.category_id)).toEqual([g.expense[0], g.expense[1]])],
+    ['R4 una quota in dollari: 24 su 45, non su 47,33', (g, ids) => g.put(`/transactions/${ids[1]}`, { amount: 23.33, currency: 'USD' }), [-24_000, -21_000], () => {}],
+    ['R4 nota, etichette e paese restano della loro quota', async (g, ids) => {
+      await g.put(`/transactions/${ids[0]}`, { note: 'Nota A', labels: ['A'], country: 'ID' });
+      await g.put(`/transactions/${ids[1]}`, { note: 'Nota B', labels: ['B'], country: 'TH' });
+    }, [-24_000, -21_000], (rows) => expect(rows.map((r) => [r.note, r.labels, r.country])).toEqual([['Nota A', 'A', 'ID'], ['Nota B', 'B', 'TH']])],
+    ['R5 eliminata la quota col codice della rata', (g, ids) => g.del(`/transactions/${ids[0]}`), [-45_000], () => {}],
+    ['R7 una quota cambiata in entrata non dà la sua categoria a una spesa', (g, ids) => g.put(`/transactions/${ids[1]}`, { type: 'income', category_id: g.income }), [-24_000, -21_000],
+      (rows) => expect(rows.map((r) => [r.type, r.kind])).toEqual([['expense', 'expense'], ['expense', null]])],
+  ])('%s', async (_n, prepara, importi, controlla) => {
+    const g = await guest();
+    await contratto(g); await cron(g);
+    const ids: string[] = (await g.post(`/transactions/${await rata(g)}/split`, { parts: [{ amount: 24, category_id: g.expense[0] }, { amount: 21, category_id: g.expense[1] }] })).json.ids;
+    await prepara(g, ids);
+    expect((await paga(g, OGGI)).json.replaced_auto).toBe(true);
+    const rows = await vive(g);
+    if (importi.length > 1) expect(rows.map((r) => r.amount)).toEqual(importi);
+    expect(await netto(g)).toBe(-45_000);
+    controlla(rows, g);
+  });
+
+  // R6: la rata già registrata resta la copia del pagamento anche se poi l'abbonamento si spegne o passa a «Dalla
+  // carta». Prima contava solo `auto_add = 1` su una ricorrente qualsiasi: −90 € se era l'unica, −45 € con un'altra.
+  it.each([['spento', (g: Guest, id: string) => g.del(`/recurring/${id}`)], ['passato a «Dalla carta»', (g: Guest, id: string) => g.put(`/recurring/${id}`, { auto_add: false })]])(
+    'R6 abbonamento %s dopo la rata: la spesa vera la sostituisce', async (_n, cambia) => {
+      const g = await guest();
+      await contratto(g); await cron(g);
+      expect((await cambia(g, (await g.get(`/recurring?today=${OGGI}`)).json.confirmed[0].id)).status).toBe(200);
+      expect((await paga(g, OGGI)).json.replaced_auto).toBe(true);
+      expect(await netto(g)).toBe(-45_000);
+    });
+
+  // R10: una spesa vera già divisa tiene la sua divisione (prima 24+21 diventava 8+16+21, come la rata 15+30).
+  // R9: il «Sì» a «È il rinnovo?» si ricontrolla sul server: se la spesa è cambiata da un'altra sessione non tocca niente.
+  it.each([['R10 pagamento vero già diviso 24+21', false, 200, [-24_000, -21_000], -45_000], ['R9 la spesa nel frattempo è diventata «Libreria Blu» da 5 €', true, 409, [-45_000, -5_000], -50_000]])(
+    '%s', async (_n, cambiata, stato, importi, atteso) => {
+      const g = await guest();
+      await contratto(g, { merchant: 'Palestra Aurora', period: 'month', next_date: giorno(-8) }); await cron(g);
+      expect((await g.post(`/transactions/${await rata(g)}/split`, { parts: [{ amount: 15, category_id: g.expense[0] }, { amount: 30, category_id: g.expense[1] }] })).status).toBe(200);
+      if (cambiata) expect((await g.post(`/transactions/${await rata(g)}/unsplit`, {})).status).toBe(200);
+      const tx = (await g.post('/transactions', { amount: 45, currency: 'EUR', merchant: 'PALESTRA AURORA SRL', occurred_at: `${OGGI} 00:10` })).json;
+      const [domanda] = (await g.get(`/recurring?today=${OGGI}`)).json.checks;
+      expect(domanda).toMatchObject({ tx_id: tx.id });
+      if (cambiata) expect((await g.put(`/transactions/${tx.id}`, { merchant: 'Libreria Blu', amount: 5 })).status).toBe(200);
+      else expect((await g.post(`/transactions/${tx.id}/split`, { parts: [{ amount: 24, category_id: g.expense[2] }, { amount: 21, category_id: g.expense[3] }] })).status).toBe(200);
+      expect((await g.post(`/recurring/${domanda.id}/link`, { tx_id: domanda.tx_id, answer: 'yes' })).status).toBe(stato);
+      expect((await vive(g)).map((r) => r.amount)).toEqual(importi);
+      expect(await netto(g)).toBe(atteso);
+    });
+
+  // R8: un contratto confermato non si sovrascrive con POST. Dal dettaglio di una spesa senza negozio (nome scritto a
+  // mano) e da una proposta rimasta aperta mentre un'altra sessione confermava il contratto: 409, il contratto resta.
+  it.each([
+    ['dal dettaglio di una spesa da 7 €, mensile', { period: 'month', every: 1, amount_eur: -7000, amount: -7000, currency: 'EUR', status: 'confirmed', next_date: giorno(29), auto_add: true }, 409],
+    ['proposta vecchia, «Sì»', { period: 'week', every: 1, amount_eur: -7000, status: 'confirmed' }, 409],
+    ['proposta vecchia, «No»', { period: 'week', every: 1, amount_eur: -7000, status: 'dismissed' }, 409],
+    ['controllo: la stessa richiesta mandata due volte', { period: 'week', every: 1, amount_eur: -45_000, status: 'confirmed' }, 200],
+  ])('R8 %s: il contratto da 45 € a settimana resta com’era', async (_n, richiesta, stato) => {
+    const g = await guest();
+    expect((await contratto(g, { new: true })).status).toBe(200);
+    const prima = await g.db.prepare('SELECT * FROM recurring').all();
+    expect((await g.post('/recurring', { merchant: 'palestra cedro', ...richiesta })).status).toBe(stato);
+    expect((await g.db.prepare('SELECT * FROM recurring').all()).results).toEqual(prima.results);
   });
 });

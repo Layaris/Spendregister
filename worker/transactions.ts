@@ -595,7 +595,8 @@ transactionsApi.post('/', async (c) => {
     when(),
     canonicalMerchant(db, userId, cleaned),
     cleaned ? loadRules(db, userId) : null,
-    type === 'expense' ? db.prepare('SELECT 1 FROM recurring WHERE user_id = ? AND auto_add = 1 LIMIT 1').bind(userId).first() : null,
+    // Una ricorrente qualsiasi, anche spenta: la rata gia' registrata resta la copia del pagamento (replaceAutoTwin).
+    type === 'expense' ? db.prepare('SELECT 1 FROM recurring WHERE user_id = ? LIMIT 1').bind(userId).first() : null,
     b.account_id ? null : defaultAccountId(db, userId),
   ]);
   if (seen) return c.json({ id: seen.id, repeated: true });

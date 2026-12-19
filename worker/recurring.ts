@@ -1,6 +1,6 @@
 // Spese ricorrenti: proposte dallo storico (shared/recurring.ts), confermate o scartate dall'utente.
 import { Hono } from 'hono';
-import { domFor, firstDue, groupOccurrences, halfPeriodDays, lowerKey, matchWindowDays, nextDate, paymentTolerance, recurringView, REPLACED_DAYS, REPLACED_NOTE, SAME_PAYMENT,
+import { domFor, firstDue, groupOccurrences, halfPeriodDays, lowerKey, matchWindowDays, nextDate, paymentsUntil, paymentTolerance, recurringView, REPLACED_DAYS, REPLACED_NOTE, SAME_PAYMENT,
   similarAmount, type Occurrence, type Period, type ReplacedCopy, type SavedRecurring } from '../shared/recurring';
 import { sameMerchant } from '../shared/merchants';
 import { stringList } from '../shared/text';
@@ -58,7 +58,8 @@ recurringApi.get('/', async (c) => {
       .all<SavedRecurring>(),
     // Un solo passaggio sul periodo, fino a oggi: i pagamenti futuri non sono ancora storia (caso 72).
     db.prepare(`SELECT ${OCC} FROM transactions
-      WHERE user_id = ?1 AND deleted_at IS NULL AND duplicate_of IS NULL AND type = 'expense' AND merchant IS NOT NULL AND occurred_at >= ?2 AND occurred_at < date(?3, '+1 day')
+      WHERE user_id = ?1 AND deleted_at IS NULL AND duplicate_of IS NULL AND type = 'expense' AND merchant IS NOT NULL AND occurred_at >= ?2
+        AND (occurred_at < date(?3, '+1 day') OR split_group IS NOT NULL)
       ORDER BY occurred_at`).bind(u, since, today).all<Occurrence & { group: string }>(),
     // I pagamenti delle ricorrenti confermate (anche se segnate a mano da una spesa sola), senza i possibili doppioni (caso 78).
     db.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
@@ -70,7 +71,11 @@ recurringApi.get('/', async (c) => {
       WHERE user_id = ? AND occurred_at >= ? AND source = 'recurring' AND deleted_at IS NOT NULL AND note = ?`).bind(u, swapSince, REPLACED_NOTE).all<ReplacedCopy>(),
   ]);
   const arch = await db.prepare('SELECT id FROM accounts WHERE user_id = ? AND archived = 1').bind(u).all<{ id: string }>();
-  return c.json(recurringView(saved.results, groupOccurrences(rows.results), groupOccurrences(mine.results), today, replaced.results, await defaultAccountId(db, u), arch.results.map((x) => x.id)));
+  // Le spese divise contano intere, nel giorno della loro parte originale: una quota spostata dopo oggi (la prima
+  // lettura la prende con `split_group IS NOT NULL`) o rinominata (la seconda cerca per negozio: `withSplitParts`)
+  // lasciava il pagamento a 24 € su 45 e l'abbonamento «da pagare» (audit del 19 dic 2026). Uguale in shared/local.ts.
+  return c.json(recurringView(saved.results, paymentsUntil(rows.results, today), paymentsUntil(await withSplitParts(db, u, mine.results), today), today, replaced.results,
+    await defaultAccountId(db, u), arch.results.map((x) => x.id)));
 });
 
 const everyOf = (v: unknown) => { const n = Math.round(Number(v ?? 1)); return n >= 1 && n <= 24 ? n : null; };
@@ -90,16 +95,26 @@ recurringApi.post('/', async (c) => {
   if (!b.period || !PERIODS.includes(b.period)) bad('Ogni quanto?');
   const every = everyOf(b.every);
   if (!every) bad('Ogni quanto?');
-  const existing = (await db.prepare('SELECT merchant FROM recurring WHERE user_id = ?').bind(u).all<{ merchant: string }>()).results
+  const existing = (await db.prepare('SELECT merchant, status, period, every, amount_eur FROM recurring WHERE user_id = ?').bind(u)
+    .all<{ merchant: string; status: string; period: string; every: number; amount_eur: number }>()).results
     .find((r) => r.merchant.trim().toLocaleLowerCase() === merchant.toLocaleLowerCase());
   if (existing) merchant = existing.merchant;
-  // «Aggiungi» di una ricorrente nuova con il nome di una già confermata: non si sovrascrive il primo contratto
-  // (caso 251: due utenze dello stesso fornitore, restava solo la seconda).
-  if (b.new && existing && (await db.prepare("SELECT 1 FROM recurring WHERE user_id = ? AND merchant = ? AND status = 'confirmed'").bind(u, existing.merchant).first())) {
-    throw new HttpError(409, `C'è già una spesa ricorrente «${existing.merchant}»: per un secondo contratto dai un nome diverso (es. «${existing.merchant} Studio»), oppure modifica quella che c'è`);
-  }
   const anchor = isDay(b.next_date) ? b.next_date : null;
   const status = b.status === 'dismissed' ? 'dismissed' : 'confirmed';
+  // Un contratto già confermato non si sovrascrive da qui, mai: si modifica con PUT (prezzo, frequenza, data, conto) e
+  // si chiude con DELETE. «Aggiungi» lo rifiutava già (caso 251: due utenze dello stesso fornitore, restava solo la
+  // seconda); le altre due strade no. Dal dettaglio di una spesa senza negozio, scrivendo il nome di un contratto che
+  // c'è, la palestra da 45 € a settimana diventava 7 € al mese; e una proposta rimasta aperta mentre un'altra sessione
+  // confermava il contratto lo spegneva con «No» o lo riscriveva con «Sì» (audit del 19 dic 2026). La stessa richiesta
+  // mandata due volte (risposta persa) resta un successo e non scrive niente.
+  if (existing?.status === 'confirmed') {
+    const same = !b.new && status === 'confirmed' && existing.period === b.period && (existing.every || 1) === every
+      && typeof b.amount_eur === 'number' && Math.abs(existing.amount_eur) === Math.abs(Math.round(b.amount_eur));
+    if (same) return c.json({ ok: true, repeated: true });
+    throw new HttpError(409, b.new
+      ? `C'è già una spesa ricorrente «${existing.merchant}»: per un secondo contratto dai un nome diverso (es. «${existing.merchant} Studio»), oppure modifica quella che c'è`
+      : `C'è già una spesa ricorrente «${existing.merchant}»: la trovi in Abbonamenti, dove puoi cambiarla o chiuderla. Per un secondo contratto dai un nome diverso`);
+  }
   // Zero (o vuoto) non è un prezzo, come nella modifica (caso 77): il cron registrava spese da 0 € (U17). Un pagamento
   // senza cambio (0 €) vale con il suo importo originale.
   const amount = typeof b.amount_eur === 'number' ? Math.round(b.amount_eur) : NaN;
@@ -141,12 +156,12 @@ recurringApi.post('/', async (c) => {
         status = excluded.status, last_date = COALESCE(excluded.last_date, recurring.last_date), day = COALESCE(excluded.day, recurring.day), auto_add = excluded.auto_add,
         account_id = CASE WHEN ? THEN excluded.account_id ELSE recurring.account_id END, amount = COALESCE(excluded.amount, recurring.amount),
         currency = COALESCE(excluded.currency, recurring.currency), updated_at = excluded.updated_at
-      WHERE ? = 0 OR recurring.status <> 'confirmed'
+      WHERE recurring.status <> 'confirmed'
       RETURNING 1`)
-    .bind(newId('rec'), u, merchant, cat, -Math.abs(amount), b.period, every, status, anchor, auto, account, original, original ? currency : null, now, now, accountGiven ? 1 : 0, b.new ? 1 : 0).all();
-  // Due «Aggiungi» simultanei con lo stesso nome: il controllo sopra non li vede, la scrittura sì. Il secondo non
+    .bind(newId('rec'), u, merchant, cat, -Math.abs(amount), b.period, every, status, anchor, auto, account, original, original ? currency : null, now, now, accountGiven ? 1 : 0).all();
+  // Due richieste simultanee con lo stesso nome: il controllo sopra non le vede, la scrittura sì. La seconda non
   // sovrascrive il primo contratto (caso 317), riceve lo stesso messaggio del caso 251.
-  if (b.new && !saved.results.length) {
+  if (!saved.results.length) {
     throw new HttpError(409, `C'è già una spesa ricorrente «${merchant}»: per un secondo contratto dai un nome diverso (es. «${merchant} Studio»), oppure modifica quella che c'è`);
   }
   return c.json({ ok: true });
@@ -200,9 +215,9 @@ export const SAVED_COLS = 'id, merchant, period, every, status, auto_add, accoun
  * un altro conto) e arrivava il giorno sbagliato (audit dell'8 dic sera, A8).
  */
 export async function nextChargeOf(db: D1Database, u: string, r: SavedRecurring, today: string, defaultAccount?: string | null, archived?: string[]) {
-  const occ = groupOccurrences((await db.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
+  const occ = paymentsUntil(await withSplitParts(db, u, (await db.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
       WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
-    .bind(u, r.merchant, today).all<Occurrence & { group: string }>()).results);
+    .bind(u, r.merchant, today).all<Occurrence & { group: string }>()).results), today);
   const main = defaultAccount === undefined ? await defaultAccountId(db, u) : defaultAccount;
   // I conti archiviati li può passare il chiamante: il cron del mattino chiama questa per ogni abbonamento e ripeteva
   // la stessa lettura una volta per riga.
@@ -261,6 +276,15 @@ recurringApi.post('/:id/link', async (c) => {
     return c.json({ ok: true });
   }
   if (!tx.merchant) bad('La spesa non ha un nome');
+  // La domanda può essere rimasta aperta mentre la spesa cambiava da un'altra sessione: si ricontrolla adesso che sia
+  // ancora il pagamento proposto (stesso criterio di `recurringView`: nome simile, importo simile, tutte le sue quote).
+  // Prima il «Sì» valeva per qualunque spesa: una «Libreria Blu» da 5 € prendeva il nome dell'abbonamento e la rata da
+  // 45 € si toglieva (saldo −5 € invece di −50: audit del 19 dic 2026).
+  const whole = groupOccurrences((await db.prepare(`SELECT ${OCC} FROM transactions WHERE user_id = ? AND (id = ? OR split_group = ?) AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL`)
+    .bind(u, tx.id, tx.split_group ?? tx.id).all<Occurrence & { group: string }>()).results)[0];
+  if (!whole || !sameMerchant(tx.merchant, rec.merchant) || !similarAmount(whole, rec, paymentTolerance(rec))) {
+    throw new HttpError(409, `Questa spesa è cambiata nel frattempo e non sembra più il pagamento di «${rec.merchant}»: non ho toccato niente`);
+  }
   if (lowerKey(tx.merchant) !== lowerKey(rec.merchant)) {
     // Un'altra spesa ricorrente con quel nome non si unisce a questa (si perderebbe).
     const other = (await db.prepare("SELECT merchant FROM recurring WHERE user_id = ? AND id <> ? AND status = 'confirmed'").bind(u, rec.id).all<{ merchant: string }>()).results
@@ -299,7 +323,10 @@ async function paymentsNear(db: D1Database, userId: string, from: string, to: st
         AND (external_id IS NULL OR instr(external_id, 'rec:') <> 1 OR instr(external_id, ?) = 1
           OR NOT EXISTS (SELECT 1 FROM recurring o WHERE o.user_id = ?1 AND o.id <> ?5 AND instr(external_id, 'rec:' || o.id || ':') = 1))`)
     .bind(userId, from, to, `rec:${recId}:`, recId).all<Occurrence & { group: string; external_id: string | null }>();
-  return groupOccurrences(await withSplitParts(db, userId, results));
+  // Il gruppo si completa, ma il pagamento vale nel giorno della sua parte originale: una quota da 21 € spostata a oggi
+  // portava con se' tutti i 45 € della settimana prima, e la rata di oggi risultava gia' pagata (audit del 19 dic 2026,
+  // regressione della correzione del 18: −45 € invece di −90).
+  return groupOccurrences(await withSplitParts(db, userId, results)).filter((o) => o.day >= from && o.day < to);
 }
 
 /**
@@ -338,7 +365,7 @@ export async function runRecurring(env: Env): Promise<number> {
       const { results: mine } = await db.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
           WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
         .bind(r.user_id, r.merchant, today).all<Occurrence & { group: string }>();
-      const own = groupOccurrences(await withSplitParts(db, r.user_id, mine)).filter((o) => similarAmount(o, r, SAME_PAYMENT) && sameAccount(o) && notRejected(o));
+      const own = paymentsUntil(await withSplitParts(db, r.user_id, mine), today).filter((o) => similarAmount(o, r, SAME_PAYMENT) && sameAccount(o) && notRejected(o));
       const lastDay = own.length ? own[own.length - 1].day : null;
       let due = firstDue(r.period, every, lastDay, r.last_date, r.day);
       // Al massimo 3 giri arretrati (es. server fermo): non si riempie lo storico di colpo.
@@ -402,16 +429,26 @@ export interface TwinOptions {
  */
 export async function replaceAutoTwin(db: D1Database, userId: string, txId: string, opts: TwinOptions = {}): Promise<{ replaced: boolean; category_id: string | null }> {
   const none = { replaced: false, category_id: null };
-  const has = opts.only || (opts.hasAuto ?? await db.prepare('SELECT 1 FROM recurring WHERE user_id = ? AND auto_add = 1 LIMIT 1').bind(userId).first());
+  // Basta che l'account abbia una ricorrente, anche spenta o passata a «Dalla carta»: la rata gia' registrata resta
+  // la copia di quel pagamento. Prima si guardava solo `auto_add = 1`, quindi disattivato l'unico abbonamento
+  // automatico la spesa vera non toglieva piu' la rata (−90 € invece di −45), mentre con un altro abbonamento
+  // automatico qualsiasi la toglieva (audit del 19 dic 2026). Decidono le rate dei giorni vicini, lette sotto.
+  const has = opts.only || (opts.hasAuto ?? await db.prepare('SELECT 1 FROM recurring WHERE user_id = ? LIMIT 1').bind(userId).first());
   if (!has) return none;
   const t = await db.prepare(`SELECT ${OCC}, occurred_at, duplicate_of, review_reason FROM transactions WHERE id = ? AND user_id = ? AND type = 'expense' AND deleted_at IS NULL`)
-    .bind(txId, userId).first<Occurrence & { group: string; id: string; occurred_at: string; source: string; account_id: string | null; duplicate_of: string | null; review_reason: string | null }>();
+    .bind(txId, userId).first<Occurrence & { group: string; id: string; occurred_at: string; source: string; account_id: string | null; duplicate_of: string | null; review_reason: string | null; split_group: string | null }>();
   if (!t || t.source === 'recurring' || !t.merchant || t.duplicate_of) return none;
   const day = t.occurred_at.slice(0, 10);
-  const { results } = await db.prepare(`SELECT ${OCC}, external_id, split_group FROM transactions INDEXED BY tx_user_occurred
+  // `head_code`: il codice `rec:` della parte originale di una rata divisa, anche se quella parte e' stata eliminata.
+  // Tolta la prima quota (12 di 12+21+12) nessuna riga viva portava piu' il codice, la rata non si riconosceva e la
+  // spesa vera le si sommava (−78 € invece di −45; togliendo l'ultima quota tornava giusto: audit del 19 dic 2026).
+  const { results } = await db.prepare(`SELECT ${OCC}, external_id,
+        CASE WHEN split_group IS NOT NULL AND split_group <> id THEN (SELECT h.external_id FROM transactions h WHERE h.id = transactions.split_group AND h.user_id = transactions.user_id) END AS head_code
+      FROM transactions INDEXED BY tx_user_occurred
       WHERE user_id = ? AND source = 'recurring' AND deleted_at IS NULL AND occurred_at >= ? AND occurred_at < ? ORDER BY occurred_at`)
     .bind(userId, opts.only?.from ?? shiftDay(day, -5), opts.only?.to ?? shiftDay(day, 6))
-    .all<Occurrence & { group: string; id: string; external_id: string | null; split_group: string | null; account_id: string | null }>();
+    .all<Occurrence & { group: string; id: string; external_id: string | null; head_code: string | null; split_group: string | null; account_id: string | null }>();
+  if (!results.length) return none;
   const recs = new Map((await db.prepare('SELECT id, merchant, amount_eur, amount, currency, period, every, category_id, account_id, auto_add, status, rejected_tx FROM recurring WHERE user_id = ?').bind(userId)
     .all<{ id: string; merchant: string; amount_eur: number; amount: number | null; currency: string | null; period: Period; every: number; category_id: string | null; account_id: string | null; auto_add: number; status: string; rejected_tx: string | null }>()).results.map((r) => [r.id, r]));
   // La ricevuta col nome esatto di un contratto è di quel contratto: non sostituisce la rata di uno dal nome simile (caso 335).
@@ -425,16 +462,17 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
     // divisione basta spostare una quota un'ora indietro perché la prima sia una quota senza codice, e la spesa vera non
     // sostituiva più la rata (S6, audit del 12 dic di Codex: 45 € contati due volte).
     const first = parts.find((x) => x.external_id?.startsWith('rec:')) ?? parts[0];
+    const code = first.external_id?.startsWith('rec:') ? first.external_id : parts.map((x) => x.head_code).find((x) => x?.startsWith('rec:')) ?? null;
     if (opts.only) {
       // In ordine di data: resta la più recente di quell'abbonamento.
-      const mine = first.external_id?.startsWith(`rec:${opts.only.recId}:`) ? recs.get(opts.only.recId) : undefined;
+      const mine = code?.startsWith(`rec:${opts.only.recId}:`) ? recs.get(opts.only.recId) : undefined;
       if (mine) { twin = first; twinRec = mine; }
       continue;
     }
     // Rate vecchie portate da un backup prima del caso 287 hanno l'id della ricorrente dell'altro profilo: si riconosce
     // dal negozio, se una sola ricorrente automatica corrisponde.
     const byName = [...recs.values()].filter((r) => r.auto_add && sameMerchant(r.merchant, first.merchant ?? ''));
-    const rec = first.external_id?.startsWith('rec:') ? recs.get(first.external_id.split(':')[1]) ?? (byName.length === 1 ? byName[0] : undefined) : undefined;
+    const rec = code ? recs.get(code.split(':')[1]) ?? (byName.length === 1 ? byName[0] : undefined) : undefined;
     if (!rec) continue;
     if (exactOwner && exactOwner.id !== rec.id) continue;
     // Hai detto che questo pagamento non è il rinnovo: la rata resta (caso 316).
@@ -449,9 +487,18 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
   const now = nowIso();
   // Rata divisa a mano (es. Danza 60, Musica 40): la spesa vera prende la stessa divisione, in proporzione se l'importo
   // è un po' diverso (caso 187), anche se la cattura le aveva dato una categoria automatica (caso 214).
-  const split = twin.split_group && t.group === t.id
-    ? (await db.prepare('SELECT amount, category_id FROM transactions WHERE user_id = ? AND split_group = ? AND deleted_at IS NULL ORDER BY created_at, id')
-      .bind(userId, twin.split_group).all<{ amount: number; category_id: string | null }>()).results
+  // Una spesa vera già divisa tiene la sua divisione: prima il controllo era `t.group === t.id`, vero anche per la parte
+  // originale di una spesa divisa, e la sua prima quota veniva divisa di nuovo come la rata (24+21 con la rata 15+30
+  // diventava 8+16+21: audit del 19 dic 2026).
+  // La categoria di una quota vale solo se è di spesa: una quota cambiata in entrata («Stipendio») dava alla spesa vera
+  // una quota di spesa in una categoria di entrata, lo stato che `checkKind` vieta dappertutto (stesso audit).
+  type Part = { id: string; amount: number; amount_eur: number; currency: string; fx_missing: number; category_id: string | null };
+  const split = twin.split_group && !t.split_group
+    ? (await db.prepare(`SELECT t.id, t.amount, t.amount_eur, t.currency, CASE WHEN ${fxMissingSql('t')} THEN 1 ELSE 0 END AS fx_missing,
+          CASE WHEN c.kind = 'expense' AND t.type = 'expense' THEN t.category_id END AS category_id
+        FROM transactions t LEFT JOIN categories c ON c.id = t.category_id AND c.user_id = t.user_id
+        WHERE t.user_id = ? AND t.split_group = ? AND t.deleted_at IS NULL ORDER BY t.created_at, t.id`)
+      .bind(userId, twin.split_group).all<Part>()).results
       .filter((_, __, all) => !opts.chosenCategory || !t.category_id || all.some((p) => p.category_id === t.category_id))
       // Una divisione senza categorie non dice niente da conservare: la spesa vera resta intera (caso 81).
       .filter((_, __, all) => all.some((p) => p.category_id))
@@ -459,10 +506,12 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
   // Nota ed etichette scritte sulla rata passano alla spesa vera, prima che la rata si tolga (caso 301: «Pratica rimborso
   // n. 25» ed «Rimborsabile» sparivano). La nota della spesa vera, se c'è, resta.
   const twinRows = twin.split_group ? `SELECT id FROM transactions WHERE user_id = ?1 AND split_group = ?2 AND deleted_at IS NULL` : `SELECT ?2`;
-  // Prima ciò che non cambia la spesa vera (etichette, viaggio, paese scelto a mano: caso 342), poi la divisione (che
-  // controlla che la spesa non sia cambiata e copia tutto nelle parti), poi nome e nota: cambiare prima nome o nota
-  // faceva fallire il controllo della divisione e restavano rata e spesa insieme (caso 334).
-  const stmts: D1PreparedStatement[] = [
+  const AUTO_NOTE = 'Registrata da sola (spesa ricorrente)';
+  // Senza divisione da replicare, ciò che era scritto sulla rata va tutto sulla spesa vera: prima ciò che non la cambia
+  // (etichette, viaggio, paese scelto a mano: caso 342), poi nome e nota. Con la divisione ogni quota nuova prende
+  // etichette, viaggio, paese e nota della quota corrispondente (sotto): prima tutto finiva su tutte le quote, e «Nota A»
+  // e «Thailandia» della prima quota comparivano anche sulla seconda (audit del 19 dic 2026).
+  const carryAll: D1PreparedStatement[] = [
     db.prepare(`INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ?3, label_id FROM transaction_labels WHERE transaction_id IN (${twinRows})`)
       .bind(userId, twin.split_group ?? twin.id, t.id),
     db.prepare(`INSERT OR IGNORE INTO trip_items (user_id, trip_id, transaction_id, mode) SELECT user_id, trip_id, ?3, mode FROM trip_items
@@ -472,38 +521,53 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
         WHERE id = ?3 AND user_id = ?1 AND country IS NULL AND EXISTS (SELECT 1 FROM transactions r WHERE r.id IN (${twinRows}) AND r.country IS NOT NULL)`)
       .bind(userId, twin.split_group ?? twin.id, t.id),
   ];
-  const tail: D1PreparedStatement[] = [
-    // La spesa vera prende il nome dell'abbonamento («NETFLIX.COM» → «Netflix»): è il suo pagamento, così la pagina
-    // Abbonamenti la mostra come pagata (con il collegamento) e non chiede «È il rinnovo di…?». Il testo della banca
-    // resta in merchant_raw. Dopo la divisione: vale anche per le parti nuove (stesso gruppo).
-    ...(lowerKey(t.merchant) !== lowerKey(twinRec.merchant)
-      ? [db.prepare('UPDATE transactions SET merchant = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL AND (id = ? OR split_group = ?)')
-        .bind(twinRec.merchant, now, userId, t.id, t.group)]
-      : []),
-    // Nota scritta sulla rata (caso 301), anche sulle parti della spesa vera divisa.
-    db.prepare(`UPDATE transactions SET note = (SELECT r.note FROM transactions r WHERE r.id IN (${twinRows}) AND r.note IS NOT NULL AND r.note <> '' AND r.note <> 'Registrata da sola (spesa ricorrente)' ORDER BY r.created_at LIMIT 1), updated_at = ?4
+  const noteAll = db.prepare(`UPDATE transactions SET note = (SELECT r.note FROM transactions r WHERE r.id IN (${twinRows}) AND r.note IS NOT NULL AND r.note <> '' AND r.note <> '${AUTO_NOTE}' ORDER BY r.created_at LIMIT 1), updated_at = ?4
         WHERE (id = ?3 OR split_group = ?3) AND user_id = ?1 AND deleted_at IS NULL AND (note IS NULL OR note = '')
-          AND EXISTS (SELECT 1 FROM transactions r WHERE r.id IN (${twinRows}) AND r.note IS NOT NULL AND r.note <> '' AND r.note <> 'Registrata da sola (spesa ricorrente)')`)
-      .bind(userId, twin.split_group ?? twin.id, t.id, now),
-    db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ?, note = ? WHERE user_id = ? AND deleted_at IS NULL AND ${twin.split_group ? 'split_group = ?' : 'id = ?'}`)
-      .bind(now, now, REPLACED_NOTE, userId, twin.split_group ?? twin.id),
-  ];
+          AND EXISTS (SELECT 1 FROM transactions r WHERE r.id IN (${twinRows}) AND r.note IS NOT NULL AND r.note <> '' AND r.note <> '${AUTO_NOTE}')`)
+    .bind(userId, twin.split_group ?? twin.id, t.id, now);
+  // La spesa vera prende il nome dell'abbonamento («NETFLIX.COM» → «Netflix»): è il suo pagamento, così la pagina
+  // Abbonamenti la mostra come pagata (con il collegamento) e non chiede «È il rinnovo di…?». Il testo della banca
+  // resta in merchant_raw. Dopo la divisione: vale anche per le parti nuove (stesso gruppo).
+  const rename = lowerKey(t.merchant) !== lowerKey(twinRec.merchant)
+    ? [db.prepare('UPDATE transactions SET merchant = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL AND (id = ? OR split_group = ?)')
+      .bind(twinRec.merchant, now, userId, t.id, t.group)]
+    : [];
+  const remove = db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ?, note = ? WHERE user_id = ? AND deleted_at IS NULL AND ${twin.split_group ? 'split_group = ?' : 'id = ?'}`)
+    .bind(now, now, REPLACED_NOTE, userId, twin.split_group ?? twin.id);
+  const stmts: D1PreparedStatement[] = [];
   let splitDone = false;
   // Oltre dieci quote la divisione non si può replicare (limite di `splitStatements`): la spesa vera resta intera invece
   // di essere rifiutata con un 400 e persa (S7, audit del 12 dic di Codex).
   if (split.length >= 2 && split.length <= 10) {
     const row = await liveTx(db, userId, t.id);
-    const total = split.reduce((a, p) => a + Math.abs(p.amount), 0);
-    if (row && total > 0) {
+    // Le proporzioni si prendono nella valuta delle quote solo se è una sola; con quote in valute diverse (24 € +
+    // 420.000 Rp, o 24 € + 23,33 $) contano i controvalori in euro: i due importi sommati com'erano davano alla prima
+    // quota lo 0,006% (divisione persa) o 24 su 47,33 invece che su 45 (audit del 19 dic 2026). Senza cambio su una
+    // quota le proporzioni non si conoscono: la spesa vera resta intera.
+    const oneCurrency = split.every((p) => p.currency === split[0].currency);
+    const known = oneCurrency || split.every((p) => !p.fx_missing);
+    const weights = split.map((p) => Math.abs(oneCurrency ? p.amount : p.amount_eur));
+    const total = weights.reduce((a, w) => a + w, 0);
+    if (row && known && total > 0) {
       const abs = Math.abs(row.amount);
-      const amounts = split.map((p) => roundMilli((abs * Math.abs(p.amount)) / total, row.currency));
+      const amounts = weights.map((w) => roundMilli((abs * w) / total, row.currency));
       amounts[amounts.length - 1] = abs - amounts.slice(0, -1).reduce((a, x) => a + x, 0);
       if (amounts.every((a) => a > 0)) {
-        stmts.push(...(await splitStatements(db, userId, row, split.map((p, i) => ({ amount: amounts[i], category_id: p.category_id })))).stmts);
+        const made = await splitStatements(db, userId, row, split.map((p, i) => ({ amount: amounts[i], category_id: p.category_id })));
+        stmts.push(...made.stmts);
+        // Dopo la divisione (che copia sulle quote nuove ciò che la spesa vera aveva già): a ogni quota il suo.
+        split.forEach((p, i) => stmts.push(
+          db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ?, label_id FROM transaction_labels WHERE transaction_id = ?').bind(made.ids[i], p.id),
+          db.prepare('INSERT OR IGNORE INTO trip_items (user_id, trip_id, transaction_id, mode) SELECT user_id, trip_id, ?, mode FROM trip_items WHERE user_id = ? AND transaction_id = ?').bind(made.ids[i], userId, p.id),
+          db.prepare(`UPDATE transactions SET country = COALESCE(country, (SELECT r.country FROM transactions r WHERE r.id = ?1 AND r.user_id = ?3)),
+              note = CASE WHEN note IS NULL OR note = '' THEN COALESCE((SELECT r.note FROM transactions r WHERE r.id = ?1 AND r.user_id = ?3 AND r.note <> '' AND r.note <> '${AUTO_NOTE}'), note) ELSE note END
+            WHERE id = ?2 AND user_id = ?3 AND deleted_at IS NULL`).bind(p.id, made.ids[i], userId),
+        ));
         splitDone = true;
       }
     }
   }
+  if (!splitDone) stmts.push(...carryAll);
   if (!splitDone && twin.category_id && !t.category_id) {
     // La categoria risolve solo i suoi motivi: il conto archiviato o il separatore ambiguo restano da rivedere (U32).
     // Senza cambio resta da rivedere: la categoria non dà il controvalore in euro (caso 215).
@@ -514,7 +578,7 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
         nature = COALESCE(nature, (SELECT COALESCE(c.nature, p.nature) FROM categories c LEFT JOIN categories p ON p.id = c.parent_id AND p.user_id = c.user_id WHERE c.id = ?1 AND c.user_id = ?6))
         WHERE id = ?5 AND user_id = ?6 AND duplicate_of IS NULL`).bind(twin.category_id, now, reasons.length ? 'review' : 'confirmed', reasons.join(' · ') || null, t.id, userId));
   }
-  stmts.push(...tail);
+  stmts.push(...rename, ...(splitDone ? [] : [noteAll]), remove);
   if (opts.failWrite) throw new Error('D1_ERROR: scrittura finta fallita');
   try {
     await db.batch(stmts);

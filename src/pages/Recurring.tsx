@@ -4,7 +4,7 @@ import { fxMissing } from '../../shared/review';
 import { useState } from 'react';
 import { parseAmount } from '../../shared/money';
 import { everyLabel, FREQUENCIES, nextDate, subscriptionMatcher, type SubscriptionState } from '../../shared/recurring';
-import { api, type Tx } from '../api';
+import { api, ApiError, type Tx } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { AccountOptions, CategoryIcon, CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
@@ -55,6 +55,12 @@ export function useRecurring(enabled = true) {
   return useApi<RecurringData>(enabled ? `/recurring?today=${localDay()}` : null, [store.review_count]);
 }
 
+/**
+ * Il server ha rifiutato perché la scheda era vecchia (409): il contratto è stato confermato, o la spesa cambiata, da
+ * un'altra sessione. Non c'è niente da riprovare: si dice perché e si rilegge (audit del 19 dic 2026).
+ */
+const isStale = (e: unknown) => e instanceof ApiError && e.status === 409;
+
 /** Riquadro "Sembra un abbonamento": Sì / No. */
 export function SuggestionCard({ s, onDone }: { s: Suggestion; onDone: () => void }) {
   const store = useStore();
@@ -69,6 +75,7 @@ export function SuggestionCard({ s, onDone }: { s: Suggestion; onDone: () => voi
       store.toast(status === 'confirmed' ? `${s.merchant}: spesa ricorrente` : `${s.merchant}: non te la propongo più`);
       onDone();
     } catch (e) {
+      if (isStale(e)) { store.toast((e as Error).message); store.refresh().catch(() => {}); onDone(); return; }
       setError(`${(e as Error).message}. Riprova.`);
     } finally {
       setBusy(false);
@@ -136,6 +143,7 @@ function RenewalCard({ c, onDone }: { c: RenewalCheck; onDone: () => void }) {
       onDone();
       if (answer === 'yes') store.refresh().catch(() => {});
     } catch (e) {
+      if (isStale(e)) { store.toast((e as Error).message); store.refresh().catch(() => {}); onDone(); return; }
       setError(`${(e as Error).message}. Riprova.`);
     } finally {
       setBusy(false);
@@ -382,8 +390,6 @@ function RecurringSheet({ t, item, onClose, onSaved }: { t: Parameters<typeof Re
     const merchant = name.trim();
     if (!merchant) { setError('Scrivi il nome (es. Netflix, Internet): è quello delle spese future'); return; }
     try {
-      // Movimento senza negozio: il nome scelto diventa anche il suo.
-      if (merchant !== t.merchant) await api(`/transactions/${t.id}`, { method: 'PUT', json: { merchant } });
       // Già ricorrente: si cambiano solo frequenza, data, modo e conto; prezzo e categoria restano quelli attuali,
       // anche se il dettaglio aperto è una fattura vecchia (caso 84).
       if (item) await api(`/recurring/${item.id}`, { method: 'PUT', json: { period, every: Number(every), next_date: next, auto_add: auto, account_id: auto ? account : null } });
@@ -391,6 +397,9 @@ function RecurringSheet({ t, item, onClose, onSaved }: { t: Parameters<typeof Re
         merchant, period, every: Number(every), amount_eur: t.amount_eur, amount: t.amount, currency: t.currency, category_id: t.category_id,
         status: 'confirmed', next_date: next, auto_add: auto, account_id: auto ? account : null,
       } });
+      // Movimento senza negozio: il nome scelto diventa anche il suo. Dopo la ricorrente, non prima: se quel nome è già
+      // di un altro contratto il server rifiuta, e la spesa non resta rinominata come lui (audit del 19 dic 2026).
+      if (merchant !== t.merchant) await api(`/transactions/${t.id}`, { method: 'PUT', json: { merchant } });
       store.toast(`${merchant}: ricorrente, ${FREQUENCIES.find(([k]) => k === freq)?.[1].toLowerCase()}${auto ? ', la registra Ledgy' : ''}`);
       onSaved();
     } catch (e) { setError((e as Error).message); }

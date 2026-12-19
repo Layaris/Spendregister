@@ -12,7 +12,7 @@ import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlace
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
 import { budgetAlerts, findDuplicates, hideDismissed, monthForecast, silentDevices, type Alert } from './insights';
 import { computeIncome, defaultPlan, resolvePlan, incomeRange, readPlan, type AccRow, type CatRow, type IncomeRow, type TransferRow } from './income';
-import { groupOccurrences, recurringView, REPLACED_DAYS, REPLACED_NOTE, type Period } from './recurring';
+import { paymentsUntil, recurringView, REPLACED_DAYS, REPLACED_NOTE, type Period } from './recurring';
 import { monthsView, statsSums } from './stats';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -712,16 +712,22 @@ export class LocalDb {
       merchant: t.merchant, day: t.occurred_at.slice(0, 10), amount_eur: t.amount_eur, category_id: t.category_id, amount: t.amount, currency: t.currency,
       account_id: t.account_id, group: t.split_group ?? t.id, fx_missing: fxMissingRow(t) ? 1 : 0,
     });
-    const rows = this.period(since, null).filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end).map(occ);
+    // Le spese divise contano intere (worker/recurring.ts): nella prima lista entrano anche le quote spostate dopo
+    // oggi, nella seconda le quote che il filtro per negozio e data lascia fuori (`withSplitParts` sul server).
+    const rows = this.period(since, null).filter((t) => live(t) && t.type === 'expense' && t.merchant != null && (t.occurred_at < end || t.split_group != null)).map(occ);
     const confirmedNames = saved.filter((r) => r.status === 'confirmed').map((r) => r.merchant);
     const confirmedKeys = new Set(confirmedNames.filter((n) => n != null).map(nocaseKey));
-    const mine = this.txs().filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end && confirmedKeys.has(nocaseKey(t.merchant))).map(occ);
+    const paid = this.txs().filter((t) => live(t) && t.type === 'expense' && t.merchant != null && t.occurred_at < end && confirmedKeys.has(nocaseKey(t.merchant)));
+    const groups = new Set(paid.filter((t) => t.split_group != null).map((t) => t.split_group as string));
+    const have = groups.size ? new Set(paid.map((t) => t.id)) : null;
+    const parts = have ? this.txs().filter((t) => t.split_group != null && groups.has(t.split_group) && !have.has(t.id) && live(t) && t.type === 'expense') : [];
+    const mine = (parts.length ? [...paid, ...parts] : paid).map(occ);
     // Rate di Ledgy tolte perché è arrivata la spesa vera (worker/recurring.ts).
     const replaced = this.period(shiftDay(today, -REPLACED_DAYS), null)
       .filter((t) => t.source === 'recurring' && t.deleted_at != null && t.note === REPLACED_NOTE)
       .map((t) => ({ external_id: t.external_id ?? null, day: t.occurred_at.slice(0, 10) }));
     const main = this.rows('accounts').filter((a) => !a.archived).sort((a, b) => a.position - b.position || (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0))[0];
-    return recurringView(saved, groupOccurrences(rows), groupOccurrences(mine), today, replaced, main?.id ?? null, this.rows('accounts').filter((a) => a.archived).map((a) => a.id));
+    return recurringView(saved, paymentsUntil(rows, today), paymentsUntil(mine, today), today, replaced, main?.id ?? null, this.rows('accounts').filter((a) => a.archived).map((a) => a.id));
   }
 
   // ---- /cards (worker/cards.ts) ----

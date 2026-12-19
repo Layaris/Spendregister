@@ -191,7 +191,8 @@ export interface SavedRecurring {
   rejected_tx?: string | null;
 }
 
-export const lowerKey = (m: string) => m.trim().toLocaleLowerCase();
+/** `null`: una quota senza negozio di una spesa divisa (le quote arrivano anche senza il filtro per negozio). */
+export const lowerKey = (m: string | null | undefined) => (m ?? '').trim().toLocaleLowerCase();
 
 /**
  * Riconosce i pagamenti degli abbonamenti confermati: stesso nome e importo simile, come nella pagina Abbonamenti (un
@@ -305,13 +306,13 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
 /** Pagamenti per l'elenco: le parti di una stessa spesa divisa diventano un pagamento solo (caso 80). */
 export function groupOccurrences(list: Array<Occurrence & { group: string }>): Occurrence[] {
   const by = new Map<string, Occurrence>();
-  // Id del pagamento: la parte originale di una divisa (ha l'id del gruppo), altrimenti il più piccolo: uguale sul server
-  // e sul telefono, che non leggono le righe nello stesso ordine.
-  const pick = (a: string | undefined, b: string | undefined, group: string) => (a === group || b === group ? group : a == null ? b : b == null ? a : a < b ? a : b);
-  // Negozio, giorno, categoria e conto del pagamento sono quelli della parte originale (quella col l'id del gruppo),
+  // Negozio, giorno, categoria e conto del pagamento sono quelli della parte originale (quella con l'id del gruppo),
   // non della prima riga che arriva dalla query: una quota rinominata e spostata un'ora prima faceva sembrare il
   // pagamento di un altro negozio, e il cron registrava la rata una seconda volta (audit del 13 dic: 90 € invece di 45).
-  const head = (o: Occurrence & { group: string }) => ({ merchant: o.merchant, day: o.day, category_id: o.category_id, currency: o.currency, account_id: o.account_id, source: o.source });
+  // Se la parte originale non c'e' piu' (eliminata) vale la quota con l'id piu' piccolo, la stessa che da' l'id al
+  // pagamento: server e telefono non leggono le righe nello stesso ordine, e con «la prima che arriva» lo stesso
+  // pagamento poteva avere giorno e negozio diversi nei due posti (audit del 19 dic 2026).
+  const head = (o: Occurrence & { group: string }) => ({ merchant: o.merchant, day: o.day, category_id: o.category_id, currency: o.currency, account_id: o.account_id, source: o.source, id: o.id });
   // L'importo nella valuta originale esiste solo se tutte le quote sono nella stessa valuta: una quota pagata in rupie
   // (24 € + 420.000 Rp) si sommava comunque, e il pagamento risultava di 420.024 «EUR», quindi non somigliava piu'
   // all'abbonamento e il cron ne registrava la rata una seconda volta (audit del 18 dic 2026: 90 € invece di 45).
@@ -320,9 +321,10 @@ export function groupOccurrences(list: Array<Occurrence & { group: string }>): O
   const cur = new Map<string, string | undefined>();
   for (const o of list) {
     const prev = by.get(o.group);
-    if (!prev) { by.set(o.group, { ...head(o), amount_eur: o.amount_eur, amount: o.amount, fx_missing: o.fx_missing, id: o.id }); cur.set(o.group, o.currency); } else {
+    if (!prev) { by.set(o.group, { ...head(o), amount_eur: o.amount_eur, amount: o.amount, fx_missing: o.fx_missing }); cur.set(o.group, o.currency); } else {
       if (cur.get(o.group) !== o.currency) mixed.add(o.group);
-      by.set(o.group, { ...prev, ...(o.id === o.group ? head(o) : {}), amount_eur: prev.amount_eur + o.amount_eur, amount: (prev.amount ?? 0) + (o.amount ?? 0), fx_missing: Math.max(prev.fx_missing ?? 0, o.fx_missing ?? 0), id: pick(prev.id, o.id, o.group) });
+      const better = prev.id !== o.group && (o.id === o.group || prev.id == null || (o.id != null && o.id < prev.id));
+      by.set(o.group, { ...prev, ...(better ? head(o) : {}), amount_eur: prev.amount_eur + o.amount_eur, amount: (prev.amount ?? 0) + (o.amount ?? 0), fx_missing: Math.max(prev.fx_missing ?? 0, o.fx_missing ?? 0) });
     }
   }
   // Un giro solo sulla mappa invece di `[...by.entries()].map(...)`, che costruiva due liste intere in piu'; quando
@@ -332,3 +334,11 @@ export function groupOccurrences(list: Array<Occurrence & { group: string }>): O
   if (mixed.size) for (const [g, o] of by) out.push(mixed.has(g) ? { ...o, amount: undefined } : o);
   return out.sort((a, b) => a.day.localeCompare(b.day) || ((a.id ?? '') < (b.id ?? '') ? -1 : (a.id ?? '') > (b.id ?? '') ? 1 : 0));
 }
+
+/**
+ * I pagamenti fino a `today` compreso, con le spese divise intere. Il giorno di un pagamento diviso e' quello della sua
+ * parte originale: una quota spostata avanti o indietro non lo sposta, e una quota rinominata non lo spezza. Chi chiama
+ * passa anche le quote che i suoi filtri (data, negozio) lascerebbero fuori (audit del 19 dic 2026: un pagamento di oggi
+ * diviso 24+21 con la seconda quota rinominata o spostata di sei giorni restava «da pagare»).
+ */
+export const paymentsUntil = (list: Array<Occurrence & { group: string }>, today: string): Occurrence[] => groupOccurrences(list).filter((o) => o.day <= today);

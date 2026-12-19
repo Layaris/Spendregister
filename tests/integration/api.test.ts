@@ -1527,14 +1527,15 @@ describe('spese ricorrenti', () => {
     expect(r.per_month).toBe(-39_990);
     // A gennaio Netflix non è più arrivata: in ritardo.
     expect((await c.get('/api/recurring?today=2027-01-20')).json.confirmed.find((x: any) => x.merchant === 'Netflix').late).toBe(true);
-    // Scartata non torna; nel backup.
+    // Scartata non torna; nel backup. Un contratto confermato si chiude con DELETE («Non è più ricorrente»): il «No» di
+    // una proposta rimasta aperta altrove non lo spegne più (audit del 19 dic 2026, R8).
     const id = r.confirmed.find((x: any) => x.merchant === 'Netflix').id;
-    await c.post('/api/recurring', { merchant: 'Netflix', period: 'month', amount_eur: -9990, status: 'dismissed' });
+    expect((await c.post('/api/recurring', { merchant: 'Netflix', period: 'month', amount_eur: -9990, status: 'dismissed' })).status).toBe(409);
+    await c.del(`/api/recurring/${id}`);
     r = (await c.get('/api/recurring?today=2026-11-17')).json;
     expect(r.suggestions).toEqual([]);
     expect(r.dismissed).toBe(1);
     expect((await c.get('/api/backup/export?table=recurring')).json.rows).toHaveLength(2);
-    await c.del(`/api/recurring/${id}`);
     // "Non è più ricorrente" la lascia scartata (caso 82 dell'audit): non si ripropone sulle stesse date.
     expect((await c.get('/api/recurring/of/netflix')).json.item.status).toBe('dismissed');
   });
