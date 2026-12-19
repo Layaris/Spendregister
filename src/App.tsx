@@ -10,22 +10,33 @@ import { Add } from './pages/Add';
 // invece di 262. Appena l'app è in piedi i pezzi si scaricano lo stesso (`prefetchPages`), così chi apre Statistiche
 // o Altro li trova già pronti e l'uso senza rete resta come prima; il service worker li precarica comunque tutti
 // (`assets/` in vite.config.ts). Le pagine della barra in basso (Home, Movimenti, Aggiungi) restano nell'avvio.
-const Capture = lazy(() => import('./pages/Capture').then((m) => ({ default: m.Capture })));
-const Merchants = lazy(() => import('./pages/Merchants').then((m) => ({ default: m.Merchants })));
-const Cards = lazy(() => import('./pages/Cards').then((m) => ({ default: m.Cards })));
-const Categories = lazy(() => import('./pages/Categories').then((m) => ({ default: m.Categories })));
+// Un pezzo che non si scarica (scheda rimasta aperta mentre usciva una versione nuova: il suo file non c'è più; o
+// rete assente prima che fosse arrivato) lasciava la pagina bianca, senza barra (audit del 19 dic 2026, C7). Al suo
+// posto una schermata con «Ricarica»: la coda delle spese e le bozze stanno nella memoria del browser e restano.
+// Niente ricarica automatica: senza rete girerebbe in tondo.
+function Stale() {
+  return <div className="empty stack" role="alert" style={{ gap: 12 }}>
+    <span>Questa pagina non si è caricata: Ledgy è stato aggiornato, oppure manca la rete. Le spese in attesa restano salvate.</span>
+    <button className="btn primary" onClick={() => location.reload()}>Ricarica</button>
+  </div>;
+}
+const stale = () => ({ default: Stale as never });
+const Capture = lazy(() => import('./pages/Capture').then((m) => ({ default: m.Capture })).catch(stale));
+const Merchants = lazy(() => import('./pages/Merchants').then((m) => ({ default: m.Merchants })).catch(stale));
+const Cards = lazy(() => import('./pages/Cards').then((m) => ({ default: m.Cards })).catch(stale));
+const Categories = lazy(() => import('./pages/Categories').then((m) => ({ default: m.Categories })).catch(stale));
 import { Home } from './pages/Home';
 import { Login } from './pages/Login';
-const More = lazy(() => import('./pages/More').then((m) => ({ default: m.More })));
+const More = lazy(() => import('./pages/More').then((m) => ({ default: m.More })).catch(stale));
 import { Movements } from './pages/Movements';
 import { Review } from './pages/Review';
-const RuleEditor = lazy(() => import('./pages/Rules').then((m) => ({ default: m.RuleEditor })));
-const RulesList = lazy(() => import('./pages/Rules').then((m) => ({ default: m.RulesList })));
-const Stats = lazy(() => import('./pages/Stats').then((m) => ({ default: m.Stats })));
-const TxDetail = lazy(() => import('./pages/TxDetail').then((m) => ({ default: m.TxDetail })));
-const WalletImport = lazy(() => import('./pages/WalletImport').then((m) => ({ default: m.WalletImport })));
+const RuleEditor = lazy(() => import('./pages/Rules').then((m) => ({ default: m.RuleEditor })).catch(stale));
+const RulesList = lazy(() => import('./pages/Rules').then((m) => ({ default: m.RulesList })).catch(stale));
+const Stats = lazy(() => import('./pages/Stats').then((m) => ({ default: m.Stats })).catch(stale));
+const TxDetail = lazy(() => import('./pages/TxDetail').then((m) => ({ default: m.TxDetail })).catch(stale));
+const WalletImport = lazy(() => import('./pages/WalletImport').then((m) => ({ default: m.WalletImport })).catch(stale));
 import { Budget } from './pages/Budget';
-const Assistant = lazy(() => import('./pages/Assistant').then((m) => ({ default: m.Assistant })));
+const Assistant = lazy(() => import('./pages/Assistant').then((m) => ({ default: m.Assistant })).catch(stale));
 import { Recurring } from './pages/Recurring';
 import { TripDetail, Trips } from './pages/Trips';
 import { go, useRoute } from './router';
@@ -153,7 +164,7 @@ function ConnectionBanner() {
 function prefetchPages() {
   void import('./pages/Stats'); void import('./pages/More'); void import('./pages/Capture'); void import('./pages/Categories');
   void import('./pages/Cards'); void import('./pages/Merchants'); void import('./pages/Rules'); void import('./pages/Assistant');
-  void import('./pages/WalletImport');
+  void import('./pages/WalletImport'); void import('./pages/TxDetail');
 }
 
 function Shell({ onAuthChange }: { onAuthChange: () => void }) {
