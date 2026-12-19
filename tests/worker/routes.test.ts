@@ -1023,6 +1023,22 @@ describe('audit del 12 dic di Codex', () => {
     expect(await live(g)).toBe(3);
   });
 
+  // Audit del 19 dic 2026 (T1), con i testi esatti: l'avviso provvisorio e la ricevuta definitiva hanno lo stesso
+  // riferimento della banca, ma «Tech Store pending» non era lo stesso negozio di «Tech Store» e oltre i tre minuti
+  // (dove non c'è più il confronto dei doppioni vicini) restavano due pagamenti. La finestra non c'entra e non cambia:
+  // un altro acquisto dello stesso importo con un altro riferimento resta un altro acquisto.
+  it.each([['pending', 181], ['pending', 600], ['processing', 600]])('T1 «%s» e poi «completed» dopo %i secondi: un pagamento solo', async (parola, secondi) => {
+    const g = await guest();
+    const path = await device(g);
+    const quando = (s: number) => new Date(Date.UTC(2026, 11, 4, 2, 0, s)).toISOString();
+    const manda = (ref: string, testo: string, s: number) => g.post(path, { ref, title: 'Banca Demo', text: testo, posted_at: quando(s) });
+    await manda('d1', `Card payment of 80.00 EUR at Tech Store ${parola}. RRN 805300192745`, 0);
+    expect((await manda('d2', 'Card payment of 80.00 EUR at Tech Store completed. RRN 805300192745', secondi)).json.status).toBe('duplicate');
+    expect(await live(g)).toBe(1);
+    expect((await manda('d3', 'Card payment of 80.00 EUR at Tech Store completed. RRN 805300199999', secondi + 60)).json.status).not.toBe('duplicate');
+    expect(await live(g)).toBe(2);
+  });
+
   // G7: la variante si prenotava soltanto; dopo l'unione di un ospite, un ripristino o i 30 minuti della prenotazione il
   // reinvio della stessa ricevuta diventava un secondo pagamento. Ora la notifica già registrata vale quanto la prenotazione.
   it('G7 la variante reinviata dopo la scadenza della prenotazione resta un pagamento solo', async () => {

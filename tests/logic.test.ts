@@ -1001,6 +1001,13 @@ describe('lettura generica: confronto fra quattro audit (8 dic 2026)', () => {
     ['U01b disetujui', 'Pembayaran Rp 55.000 ke WARUNG MADE disetujui', ['expense', 55000, 'IDR', 'WARUNG MADE']],
     ['U01b selesai', 'Transaksi Rp 55.000 di WARUNG MADE selesai', ['expense', 55000, 'IDR', 'WARUNG MADE']],
     ['U01b accettato', 'Pagamento di 12,50 EUR presso BAR ROMA accettato', ['expense', 12.5, 'EUR', 'BAR ROMA']],
+    // Audit del 19 dic 2026: anche lo stato provvisorio, che arriva prima della ricevuta definitiva con lo stesso RRN.
+    ['U01b pending', 'Card payment of 80.00 EUR at Tech Store pending. RRN 805300192745', ['expense', 80, 'EUR', 'Tech Store']],
+    ['U01b processing', 'Card payment of 80.00 EUR at Tech Store processing. RRN 805300192745', ['expense', 80, 'EUR', 'Tech Store']],
+    ['U01b authorised', 'Card payment of 80.00 EUR at Tech Store authorised', ['expense', 80, 'EUR', 'Tech Store']],
+    ['U01b in corso', 'Pagamento di 12,50 EUR presso BAR ROMA in corso', ['expense', 12.5, 'EUR', 'BAR ROMA']],
+    ['U01b diproses', 'Pembayaran Rp 55.000 ke WARUNG MADE diproses', ['expense', 55000, 'IDR', 'WARUNG MADE']],
+    ['U01b controllo: «Processing» dentro il nome', 'Paid USD 9.00 at Processing Lab Bali', ['expense', 9, 'USD', 'Processing Lab Bali']],
     // U02: suffissi indonesiani attaccati o subito dopo il numero.
     ['U02 rb', 'Bayar Rp50rb ke Warung Bu Sri', ['expense', 50000, 'IDR', 'Warung Bu Sri']],
     ['U02 jt', 'Transfer Rp 1,2jt ke Budi', ['expense', 1200000, 'IDR', 'Budi']],

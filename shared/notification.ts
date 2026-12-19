@@ -187,7 +187,10 @@ const AMOUNT_INSIDE = new RegExp(`(?:^|[^A-Za-z])(?:${CURRENCY_ALT})\\s?\\d|\\d\
 // Una parola di esito che resta attaccata al nome non sporca solo il nome: con lo stesso riferimento della banca,
 // l'avviso «… accepted» e la ricevuta «… completed» sembravano due negozi diversi, quindi due acquisti, e la spesa
 // si contava due volte (audit del 18 dic 2026: −160 € invece di −80).
-const STATUS_TAIL = /(?:\s+(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|processed|approved|accepted|confirmed|credited|disetujui|selesai|eseguit[oa]|riuscit[oa]|completat[oa]|accettat[oa]|confermat[oa]|effettuat[oa]))+$/i;
+// Lo stesso per le parole di stato provvisorio («… at Tech Store pending.», «processing», «in corso»): senza «is»
+// davanti non sono un rifiuto né un'attesa riconosciuta, l'avviso si registra, e il nome «Tech Store pending» non era
+// quello della ricevuta «completed» arrivata oltre i tre minuti (audit del 19 dic 2026: ancora −160 €).
+const STATUS_TAIL = /(?:\s+(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|processed|approved|accepted|confirmed|credited|disetujui|selesai|eseguit[oa]|riuscit[oa]|completat[oa]|accettat[oa]|confermat[oa]|effettuat[oa]|pending|processing|authori[sz]ed|diproses|menunggu|in corso|in attesa|in elaborazione))+$/i;
 
 // Nemmeno il numero del conto («ke rekening 1234567890 a.n. KADEK»: il nome è dopo «a.n.») né l'inizio di una frase
 // inglese con l'articolo («A transaction of SGD 5.60 … at 7-ELEVEN»).
