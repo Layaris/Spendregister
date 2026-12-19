@@ -1473,6 +1473,57 @@ describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
     expect(dopo.filter((x) => x.name.startsWith('Banca')).reduce((s, x) => s + x.balance, 0)).toBe(atteso);
     expect([await B.saldo('Cassa famiglia'), await B.saldo('Cassa personale')]).toEqual([300_000, 500_000]);
   });
+  // Audit del 19 dic 2026 (S01, S08, S20): l'apertura di A (100 €) presa da due profili, o tornata indietro, si
+  // contava di nuovo quando quei profili si riunivano. Ogni conto ricorda da chi ha già preso un'apertura, anche di
+  // seconda mano, e quella parte non si somma più.
+  const file = async (db: D1Database, g: { user: string }) => ({ accounts: await tableRows(db, 'accounts', g.user), transactions: await tableRows(db, 'transactions', g.user) });
+  const login = { email: 'a@test.it', password: 'password123' };
+  it.each([['aggiunge il file di B', false, 590_000], ['accoglie B che entra con «Unisci»', true, 588_000]])('B e C hanno aggiunto lo stesso backup di A, poi C %s: l’apertura di A conta una volta', async (_n, unisci, atteso) => {
+    const db = memoryD1();
+    const [A, B, C] = [await guest(db), await guest(db), await guest(db)];
+    if (unisci) await C.post('/register', login);
+    const accA = (await A.post('/accounts', { name: 'Cassa', currency: 'EUR', initial_balance: 100 })).json;
+    await A.post('/transactions', { amount: 10, currency: 'EUR', merchant: 'Spesa A', account_id: accA.id, occurred_at: '2026-12-01 10:00:00', client_id: 'spesa-di-a' });
+    const accB = (await B.post('/accounts', { name: 'Cassa', currency: 'EUR', initial_balance: 200 })).json;
+    await C.post('/accounts', { name: 'Cassa', currency: 'EUR', initial_balance: 300 });
+    const daA = await file(db, A);
+    await aggiungi(B, daA);
+    await aggiungi(C, daA);
+    if (unisci) {
+      await B.post('/transactions', { amount: 2, currency: 'EUR', merchant: 'Spesa B', account_id: accB.id, occurred_at: '2026-12-02 10:00:00' });
+      expect((await B.post('/login', { ...login, choice: 'merge' })).status).toBe(200);
+    } else await aggiungi(C, await file(db, B));
+    expect(await (unisci ? B : C).saldo('Cassa')).toBe(atteso);
+  });
+
+  it('due profili che si sono aggiunti a vicenda e poi si uniscono non tolgono né sommano l’apertura', async () => {
+    const db = memoryD1();
+    const [A, B] = [await guest(db), await guest(db)];
+    await A.post('/register', login);
+    await A.post('/accounts', { name: 'Cassa', currency: 'EUR', initial_balance: 100 });
+    const accB = (await B.post('/accounts', { name: 'Cassa', currency: 'EUR', initial_balance: 200 })).json;
+    await aggiungi(B, await file(db, A));
+    await aggiungi(A, await file(db, B));
+    await B.post('/transactions', { amount: 2, currency: 'EUR', merchant: 'Spesa B', account_id: accB.id, occurred_at: '2026-12-02 10:00:00' });
+    expect((await B.post('/login', { ...login, choice: 'merge' })).status).toBe(200);
+    expect(await B.saldo('Cassa')).toBe(298_000);
+  });
+
+  // S26: l'unione scrive a blocchi; fermata fra il primo e il secondo e poi rifatta, sommava l'apertura due volte.
+  it('«Unisci» fermato a metà da un errore e rifatto somma l’apertura una volta sola', async () => {
+    const db = memoryD1();
+    const [A, B] = [await guest(db), await guest(db)];
+    await A.post('/register', login);
+    await A.post('/accounts', { name: 'Cassa', currency: 'EUR', initial_balance: 100 });
+    await B.put(`/accounts/${B.account}`, { name: 'Cassa', initial_balance: 200 });
+    const batch = db.batch.bind(db);
+    let giri = 0;
+    db.batch = (async (stmts: D1PreparedStatement[]) => { if (++giri === 2) throw new Error('D1_ERROR: guasto di un momento'); return batch(stmts); }) as typeof db.batch;
+    expect((await B.post('/login', { ...login, choice: 'merge' })).status).toBeGreaterThanOrEqual(500);
+    db.batch = batch;
+    expect((await B.post('/login', { ...login, choice: 'merge' })).status).toBe(200);
+    expect(await B.saldo('Cassa')).toBe(300_000);
+  });
 });
 
 describe('unione dei profili: niente copie dei movimenti tornati a casa (audit del 13 dic 2026)', () => {

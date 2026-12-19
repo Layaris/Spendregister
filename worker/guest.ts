@@ -1,7 +1,7 @@
 // Uso senza account: chi apre l'app riceve un account "ospite" (senza email) e può usarla subito,
 // anche con la cattura dal telefono. Quando entra in un account esistente sceglie cosa fare dei dati.
 import { markReceiptTwins } from './capture';
-import { openingToAdd, runBatch, sameAccountAs } from './lib';
+import { marksToKeep, openingToAdd, runBatch, sameAccountAs } from './lib';
 
 export type LoginChoice = 'account' | 'merge' | 'replace';
 export type RegisterChoice = 'keep' | 'fresh';
@@ -200,7 +200,16 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
         // dell'apertura che ha già preso da lì (audit del 13 dic: 420 € diventavano 920 €).
         if (table === 'accounts' && !sameOrigin) {
           const add = openingToAdd(r, aById.get(target) ?? { id: target });
-          if (add) stmts.push(db.prepare('UPDATE accounts SET initial_balance = initial_balance + ? WHERE id = ? AND user_id = ?').bind(add, target, a));
+          // Con il segno dell'apertura presa, nella stessa scrittura: se l'unione si ferma a meta' e si rifa', il conto
+          // sa di averla gia' (audit del 19 dic 2026, S26: 298 € diventavano 498 €).
+          const marks = marksToKeep(r, aById.get(target) ?? { id: target });
+          // Gia' assorbito in un «Aggiungi» di prima e cresciuto dopo: si somma la differenza, il segno c'e' gia'.
+          if (add && !marks[0]?.startsWith(`bk:${r.id}:`)) stmts.push(db.prepare('UPDATE accounts SET initial_balance = initial_balance + ? WHERE id = ? AND user_id = ?').bind(add, target, a));
+          else if (add) {
+            stmts.push(db.prepare(`UPDATE accounts SET initial_balance = initial_balance + ?1,
+                external_id = CASE WHEN external_id IS NULL OR external_id = '' THEN ?2 ELSE external_id || ' ' || ?2 END
+              WHERE id = ?3 AND user_id = ?4 AND instr(' ' || COALESCE(external_id, ''), ' ' || ?5) = 0`).bind(add, marks.join(' '), target, a, `bk:${r.id}:`));
+          }
         }
         // Il conto assorbito porta con sé i suoi codici esterni, altrimenti l'account perde il collegamento a Wallet e
         // la seconda importazione della stessa banca crea un conto nuovo accanto a quello già pieno (S1, audit del 12

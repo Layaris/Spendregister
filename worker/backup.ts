@@ -14,7 +14,7 @@ import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
 import { isCurrencyCode, MAX_MILLI } from '../shared/money';
 import { stringList } from '../shared/text';
-import { bad, body, codesOf, groupsOf, markKey, openMark, openingToAdd, sameAccountAs, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { bad, body, codesOf, groupsOf, markKey, marksToKeep, openingToAdd, sameAccountAs, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc, WIPED_CLIENT } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
@@ -572,7 +572,7 @@ async function importChunk(c: AppContext): Promise<Response> {
         if (table === 'accounts' && !byId.has(id) && !absorbed.has(`${found}|bk:${original}`)) {
           const add = openingToAdd({ ...r, id: original }, byIdRow.get(found) ?? { id: found });
           if (add) {
-            opened.push([found, add, openMark(original, Number(r.initial_balance) || 0)]);
+            opened.push([found, add, marksToKeep({ ...r, id: original }, byIdRow.get(found) ?? { id: found }).join(' ')]);
             absorbed.add(`${found}|bk:${original}`);
           }
         }
@@ -588,7 +588,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     if (opened.length) {
       await db.batch(opened.map(([acc, amount, mark]) => db.prepare(`UPDATE accounts SET initial_balance = initial_balance + ?1,
           external_id = CASE WHEN external_id IS NULL OR external_id = '' THEN ?2 ELSE external_id || ' ' || ?2 END
-        WHERE id = ?3 AND user_id = ?4 AND instr(' ' || COALESCE(external_id, '') || ' ', ' ' || ?2 || ' ') = 0`).bind(amount, mark, acc, u)));
+        WHERE id = ?3 AND user_id = ?4 AND instr(' ' || COALESCE(external_id, ''), ' ' || ?5) = 0`).bind(amount, mark, acc, u, markKey(mark) + ':')));
       // Anche queste scritture entrano nel conto di oggi: il tetto è per tutto l'account Cloudflare e il chiamante
       // conta solo gli inserimenti del blocco.
       await addWrites(c.env, opened.length * updateCost('accounts'));
