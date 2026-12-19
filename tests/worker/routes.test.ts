@@ -843,6 +843,19 @@ describe('modifica vecchia e modifica recente sullo stesso campo (audit del 13 d
     expect((await g.get(`/transactions/${tx.id}`)).json.merchant).toBe(atteso);
   });
 
+  // Audit del 19 dic 2026 (C5b): le etichette scritte senza rete sostituivano quelle messe nel frattempo dall'altro
+  // dispositivo. Con le etichette di partenza il server riporta solo aggiunte e rimozioni del telefono.
+  it.each([
+    ['il telefono aggiunge «Famiglia»', ['Base', 'Famiglia'], ['Base', 'Famiglia', 'Ufficio']],
+    ['il telefono toglie «Base»', [], ['Ufficio']],
+  ])('etichette: %s mentre il computer aggiungeva «Ufficio»', async (_n, telefono, attese) => {
+    const g = await guest();
+    const tx = (await g.post('/transactions', { amount: 11, currency: 'EUR', merchant: 'Bar', labels: ['Base'], occurred_at: '2026-12-01 09:00' })).json;
+    expect((await g.put(`/transactions/${tx.id}`, { labels: ['Base', 'Ufficio'] })).status).toBe(200);
+    expect((await g.put(`/transactions/${tx.id}`, { labels: telefono, if_unchanged: { labels: ['Base'] } })).status).toBe(200);
+    expect([...(await g.get(`/transactions/${tx.id}`)).json.labels].sort()).toEqual(attese);
+  });
+
   // Audit del 19 dic 2026 (C5): il confronto si faceva solo sulla riga letta, quindi la modifica dell'altro dispositivo
   // arrivata fra quella lettura e la scrittura veniva sovrascritta da quella vecchia.
   it.each(['merchant', 'note', 'card'] as const)('%s cambiato dall\u2019altro dispositivo durante la scrittura: resta il suo', async (campo) => {

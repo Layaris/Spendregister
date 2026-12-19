@@ -710,6 +710,12 @@ transactionsApi.put('/:id', async (c) => {
       else unchanged.set(k, now);
     }
   }
+  // Etichette scritte senza rete: il telefono manda anche quelle che vedeva. Se nel frattempo un altro dispositivo le
+  // ha cambiate, sulle etichette di adesso si riportano solo le sue aggiunte e le sue rimozioni, invece di sostituire
+  // tutto (audit del 19 dic 2026, C5b: «Ufficio» aggiunta dal computer spariva). Due sostituzioni fatte in rete restano
+  // sostituzioni (caso 281).
+  const wasLabels = (b.if_unchanged as { labels?: unknown } | undefined)?.labels;
+  const labelBase = Array.isArray(wasLabels) && wasLabels.every((l) => typeof l === 'string') ? wasLabels as string[] : null;
   delete (b as Record<string, unknown>).if_unchanged;
   checkInput(b);
   await checkOwned(db, 'categories', b.category_id, userId);
@@ -871,8 +877,15 @@ transactionsApi.put('/:id', async (c) => {
       .bind(reason, status, nowIso(), userId, row.transfer_group, id).run();
   }
   if (b.labels) {
+    let names = b.labels;
+    if (labelBase) {
+      const key = (l: string) => foldSearch(l.trim());
+      const now = (await db.prepare('SELECT l.name FROM transaction_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.transaction_id = ?').bind(id).all<{ name: string }>()).results.map((r) => r.name);
+      const [was, wanted] = [new Set(labelBase.map(key)), new Set(names.map(key))];
+      names = [...now.filter((l) => !was.has(key(l)) || wanted.has(key(l))), ...names.filter((l) => !was.has(key(l)) && !now.some((n) => key(n) === key(l)))];
+    }
     // Sostituzione intera in un batch solo: due schede che cambiano le etichette insieme non ne lasciano l'unione (caso 281).
-    const ids = await ensureLabels(db, userId, b.labels);
+    const ids = await ensureLabels(db, userId, names);
     await db.batch([
       db.prepare('DELETE FROM transaction_labels WHERE transaction_id = ?').bind(id),
       ...ids.map((l) => db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) VALUES (?, ?)').bind(id, l)),
