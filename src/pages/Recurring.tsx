@@ -17,7 +17,7 @@ export interface Confirmed {
   last_date: string | null; next_date: string | null; late: boolean; new_amount: number | null; new_amount_original?: number | null; new_currency?: string | null;
   per_month: number; per_year?: number; auto_add?: number | boolean; account_id?: string | null;
   /** Addebito di adesso: pagato, da pagare, in ritardo, prossimo. */
-  state?: SubscriptionState;
+  state?: SubscriptionState; day?: number | null; skipped?: string[]; paid_on_skip?: boolean;
   /** Ultimo pagamento riconosciuto (collegamento) e se è la copia registrata da Ledgy. */
   last_id?: string | null; last_auto?: boolean;
   /** Giorno della copia di Ledgy tolta perché è arrivata la spesa vera (ultimi 60 giorni). */
@@ -165,11 +165,17 @@ function RenewalCard({ c, onDone }: { c: RenewalCheck; onDone: () => void }) {
   );
 }
 
+function needsCheck(c: Confirmed) {
+  return c.state === 'due' || c.state === 'late';
+}
+
 export function Recurring() {
   const store = useStore();
   const r = useRecurring();
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [exception, setException] = useState<{ id: string; date: string; skip: boolean; name: string } | null>(null);
+  const [saving, setSaving] = useState(false);
   const [allSuggestions, setAllSuggestions] = useState(false);
   // Il cambio si fissa all’apertura del modulo (casi 286, 306).
   const [unit, setUnit] = useState(draftUnit);
@@ -177,6 +183,8 @@ export function Recurring() {
   if (!r.data) return <Loading error={r.error} />;
   const d = r.data;
   const act = async (fn: () => Promise<unknown>) => { setError(null); try { await fn(); r.reload(); } catch (e) { setError((e as Error).message); } };
+  const due = d.confirmed.filter(needsCheck);
+  const upcoming = d.confirmed.filter(c => !needsCheck(c));
   const perYear = d.per_year ?? d.per_month * 12;
   return (
     <div className={`stack finance-page ${store.discreet ? 'discreet' : ''}`}>
@@ -188,6 +196,11 @@ export function Recurring() {
       <AddRecurring open={adding} unit={unit} onClose={() => setAdding(false)} onDone={r.reload} />
       {d.confirmed.length > 0 && (
         <section className="card finance-card subscription-totals" aria-label="Totale degli abbonamenti">
+          {due.length > 0 && <div className="context-banner">
+            <span>In scadenza o già scaduti</span>
+            <small>{due.length} {due.length === 1 ? 'addebito' : 'addebiti'} senza riscontro</small>
+            <b className="num money">{eur(due.reduce((sum, c) => sum + Math.abs(c.amount_eur), 0))}</b>
+          </div>}
           <div><span>Al mese</span><b className="num money">{eur(-d.per_month)}</b></div>
           <div><span>All’anno</span><b className="num money">{eur(-perYear)}</b></div>
         </section>
@@ -211,10 +224,10 @@ export function Recurring() {
         </section>
       )}
       {d.confirmed.length > 0 ? (
-        <section className="card finance-card">
-          <h2 className="h2">Scadenze</h2>
+        [due, upcoming].map((group, index) => group.length > 0 && <section key={index} className={`card finance-card ${index === 0 ? 'due-list' : ''}`}>
+          <h2 className="h2">{index === 0 ? 'Da verificare' : 'Prossime scadenze'}</h2>
           <div className="subscription-columns" aria-hidden="true"><span>Scadenza</span><span>Abbonamento</span><span>Importo</span></div>
-          <div>{d.confirmed.map((c) => {
+          <div>{group.map((c) => {
             const amount = eur(-c.amount_eur);
             const [day, month] = c.next_date ? formatDayShort(c.next_date).split(' ') : ['—', ''];
             return (
@@ -227,6 +240,8 @@ export function Recurring() {
                     <span><b>{c.merchant}</b><small>{everyLabel(c.period, c.every)} · {c.auto_add ? 'Automatico' : 'Dalla carta'}</small>
                       {c.state === 'paid' && c.last_date && <small className="subscription-paid">Pagato il {formatDayShort(c.last_date)}{c.last_auto ? ' · registrato da Ledgy' : ''}</small>}
                       {c.state !== 'paid' && c.state !== 'upcoming' && <StateLine c={c} />}
+                      {c.skipped?.filter(date => date >= localDay()).map(date => <small key={date}>Saltata il {formatDayShort(date)}</small>)}
+                      {c.paid_on_skip && <small className="finance-warning">Pagamento ricevuto vicino alla rata saltata. Verifica la spesa.</small>}
                       {c.new_amount != null && <small className="finance-warning">Prezzo da verificare</small>}
                     </span>
                   </span>
@@ -246,6 +261,10 @@ export function Recurring() {
                       <option value="auto">Automatico</option>
                     </select>
                   </span>
+                  {!!c.auto_add && c.next_date && c.next_date > localDay() &&
+                    <button className="btn" onClick={() => setException({ id: c.id, name: c.merchant, date: c.next_date!, skip: true })}>Salta il {formatDayShort(c.next_date)}</button>}
+                  {c.skipped?.filter(date => date > localDay()).map(date =>
+                    <button className="btn" key={date} onClick={() => setException({ id: c.id, name: c.merchant, date, skip: false })}>Ripristina il {formatDayShort(date)}</button>)}
                   {c.replaced && (
                     <span className="muted" style={{ fontSize: 13 }}>
                       Il {formatDayShort(c.replaced)} è arrivata la spesa vera: Ledgy ha tolto la sua copia, così non conta due volte.
@@ -262,8 +281,20 @@ export function Recurring() {
               </details>
             );
           })}</div>
-        </section>
+        </section>)
       ) : !d.suggestions.length && <p className="empty">Nessun abbonamento per ora. Usa Aggiungi o apri il dettaglio di un movimento.</p>}
+      {exception && <SheetDialog label={exception.skip ? 'Salta una rata' : 'Ripristina una rata'} onClose={() => !saving && setException(null)}>
+        <div className="stack">
+          <h2 className="h2">{exception.name} · {formatDayShort(exception.date)} {exception.date.slice(0, 4)}</h2>
+          <div>{exception.skip ? 'Ledgy salterà solo questa registrazione automatica.' : 'Ledgy registrerà di nuovo questa rata alla scadenza.'} Il contratto resta invariato. I pagamenti reali verranno comunque registrati.</div>
+          <button disabled={saving} className="btn primary" onClick={async () => {
+            setSaving(true);
+            await act(() => api(`/recurring/${exception.id}/skip`, { method: 'PUT', json: { date: exception.date, skip: exception.skip } }));
+            setException(null); setSaving(false);
+          }}>Conferma su Ledgy</button>
+          <button disabled={saving} className="btn" onClick={() => setException(null)}>Annulla</button>
+        </div>
+      </SheetDialog>}
       <details className="subscription-help"><summary>Come funzionano gli abbonamenti</summary>
         <p>Ledgy propone un abbonamento se lo stesso negozio torna almeno 3 volte con importo simile e a intervalli regolari. Decidi tu se lo è.</p>
         <p>«Dalla carta» aspetta la notifica della carta. Con «Automatico» (PayPal, bonifico, contanti…), Ledgy registra la spesa il giorno previsto. Se arriva anche la spesa vera, tiene quella e toglie la sua copia.</p>

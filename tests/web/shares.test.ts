@@ -1,5 +1,8 @@
+import { commitments } from '../../src/pages/Budget';
+import type { Confirmed } from '../../src/pages/Recurring';
+import type { Tx } from '../../src/api';
 import { describe, expect, it } from 'vitest';
-import { percentageShares } from '../../src/shares';
+import { percentageShares, points, splitByPercent } from '../../src/shares';
 import { splitTotal, splitWords, withFirstShare } from '../../src/pages/TxDetail';
 
 describe('Quote di viaggio e parti di un movimento', () => {
@@ -45,4 +48,32 @@ describe('Parti di un movimento diviso (audit del 18 dic 2026)', () => {
     expect(splitWords('income')).toMatchObject({ done: 'Entrata divisa', merge: 'Riunisci in un’entrata', title: 'Dividi l’entrata', joined: 'Parti riunite in un’entrata' });
     expect(splitWords('expense')).toMatchObject({ done: 'Spesa divisa', merge: 'Riunisci in una spesa', title: 'Dividi la spesa', joined: 'Parti riunite in una spesa' });
   });
+});
+
+describe('E3 divisione per percentuale', () => {
+  it('assegna il resto e rifiuta percentuali ambigue o incomplete', () => {
+    expect(points('33,33')).toBe(3333);
+    expect(points('1.000')).toBeNull();
+    expect(splitByPercent(10010, 10, [5000, 5000])).toEqual([5010, 5000]);
+    expect(splitByPercent(10000, 10, [3333, 3333, 3333])).toBeNull();
+    expect(splitByPercent(10001, 10, [5000, 5000])).toBeNull();
+  });
+  it.each([1, 10, 1000])('non perde unità di valore %i, anche su importi elevati', step => {
+    for (let i = 1; i <= 100; i++) {
+      const total = Math.floor(9e12 / i) * step;
+      const amounts = splitByPercent(total, step, [i, 3333, 6667 - i])!;
+      expect(amounts.reduce((s, val) => s + val, 0)).toBe(total);
+      expect(amounts.every(a => a % step === 0)).toBe(true);
+    }
+  });
+});
+
+it('E7 una rata futura divisa pesa una volta sola. Si escludono quella saltata e le scadenze del mese dopo', () => {
+  const plan = { id: 'p', merchant: 'Yoga', period: 'week', every: 1, next_date: '2026-12-05', amount_eur: 45000,
+    currency: 'EUR', amount: 45000, auto_add: true, skipped: ['2026-12-19'] } as Confirmed;
+  const payment = { id: 'x', split_group: 'x', merchant: 'Yoga', type: 'expense', currency: 'EUR', amount: -24000,
+    amount_eur: -24000, occurred_at: '2026-12-12T10:30' } as Tx;
+  const other = { ...payment, id: 'y', merchant: 'Altro', amount: -21000, amount_eur: -21000 };
+  const rows = commitments([plan], [other, payment], '2026-12-07', '2027-01-01');
+  expect(rows.map(r => [r.date, r.amount])).toEqual([['2026-12-26', 45000]]);
 });

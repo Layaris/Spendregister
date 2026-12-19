@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { currencyDecimals, fromMilli, roundMilli, toMilli } from '../../shared/money';
+import { parseTypedAmount, currencyDecimals, fromMilli, roundMilli, toMilli } from '../../shared/money';
 import { movedOccurredAt } from '../../shared/time';
 import { api, ApiError, isUnreachable, type Tx } from '../api';
 import { dropPending, newClientId, pending, saveNow } from '../outbox';
@@ -18,6 +18,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
   // Una spesa in attesa rifiutata dal server si corregge qui con lo stesso codice (caso 02): niente doppioni.
   const [held] = useState(() => (draft ? pending().find((p) => p.client_id === draft) : undefined));
   const hj = (held?.json ?? {}) as Record<string, string | number | null | undefined>;
+  const [transfer, setTransfer] = useState(false);
   const [kind, setKind] = useState<Kind>(hj.type === 'income' ? 'income' : held ? 'expense' : initialKind);
   const [note, setNote] = useState(String(hj.note ?? ''));
   const [star, setStar] = useState(false);
@@ -99,7 +100,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
-      if (e.metaKey || e.ctrlKey || e.altKey || el?.closest('input, textarea, select, dialog')) return;
+      if (transfer || e.metaKey || e.ctrlKey || e.altKey || el?.closest('input, textarea, select, dialog')) return;
       if (/^\d$/.test(e.key)) press(e.key);
       else if (e.key === ',' || e.key === '.') press(',');
       else if (e.key === 'Backspace') press('del');
@@ -244,6 +245,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
   const acc = store.accounts.find((a) => a.id === account);
   const cat = store.cat(category);
   const hidePad = () => setPad(false);
+  if (transfer) return <TransferForm close={() => setTransfer(false)} />;
   const saveLabel = busy ? 'Salvataggio…' : kind === 'expense' ? 'Salva spesa' : 'Salva entrata';
 
   return (
@@ -259,6 +261,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
         {/* Toccare il tipo già scelto non toglie la categoria (caso 121). */}
         <button aria-pressed={kind === 'expense'} onClick={() => { if (kind !== 'expense') { setKind('expense'); setCategory(null); } }}>Spesa</button>
         <button aria-pressed={kind === 'income'} onClick={() => { if (kind !== 'income') { setKind('income'); setCategory(null); } }}>Entrata</button>
+        {!held && <button aria-pressed="false" onClick={() => setTransfer(true)}>Giroconto</button>}
       </div>
 
       <div className="amount-card" role="group" aria-label="Importo">
@@ -380,4 +383,61 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
       )}
     </div>
   );
+}
+
+function TransferForm({ close }: { close: () => void }) {
+  const store = useStore();
+  const accounts = store.accounts;
+  const [from, setFrom] = useState(accounts[0]?.id ?? '');
+  const [to, setTo] = useState('');
+  const [value, setValue] = useState('');
+  const [date, setDate] = useState(() => localIso().slice(0, 16));
+  const [client] = useState(newClientId);
+  const [locked, setLocked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const a = accounts.find(x => x.id === from);
+  const destinations = accounts.filter(x => x.id !== from && x.currency === a?.currency);
+  const b = destinations.find(x => x.id === to);
+  const amount = a && parseTypedAmount(value, a.currency);
+  const submit = async () => {
+    if (!a || !b || !amount || amount <= 0 || !date || busy) return;
+    setBusy(true); setError('');
+    try {
+      const result = await api<{ id: string }>('/transactions/transfer', { method: 'POST',
+        json: { from, to, amount, currency: a.currency, occurred_at: localIso(new Date(date)), client_id: client } });
+      await store.refresh().catch(() => {});
+      store.toast('Giroconto registrato');
+      go('/m/' + result.id);
+    } catch (err) {
+      if (isUnreachable(err)) setLocked(true);
+      setError((err as Error).message);
+    } finally { setBusy(false); }
+  };
+  return <div className={`stack finance-page ${store.discreet ? 'discreet' : ''}`}>
+    <button className="btn" disabled={busy} onClick={close}>Torna a Spesa ed Entrata</button>
+    <h1 className="h2">Giroconto</h1>
+    <section className="card stack">
+      <label>Da<select className="input" disabled={busy || locked} value={from} onChange={e => { setFrom(e.target.value); setTo(''); }}><AccountOptions /></select></label>
+      <label>A<select className="input" disabled={busy || locked} value={to} onChange={e => setTo(e.target.value)}>
+        <option value="">Scegli un conto</option>
+        {destinations.map(x => <option key={x.id} value={x.id}>{x.name} · {x.currency}</option>)}
+      </select></label>
+      {!destinations.length && <span>Servono due conti attivi nella stessa valuta. <a href="#/altro">Gestisci conti</a></span>}
+      <label>Importo · {a?.currency}<input type={store.discreet ? 'password' : 'text'} autoComplete="off" className="input" disabled={busy || locked} value={value} inputMode="decimal" onChange={e => setValue(e.target.value)} /></label>
+      <label>Quando<input className="input" type="datetime-local" disabled={busy || locked} value={date} onChange={e => setDate(e.target.value)} /></label>
+      {a && b && !!amount && amount > 0 && <div className="context-banner stack">
+        <b>Saldi dopo lo spostamento</b>
+        {[a, b].map((x, i) => <span key={x.id} className="row between wrap">{x.name}
+          <b className="money">{formatMoney(x.balance + (i ? 1 : -1) * toMilli(amount), x.currency)}</b></span>)}
+        <span className="row between wrap">Totale invariato <b className="money">{formatMoney(a.balance + b.balance, a.currency)}</b></span>
+      </div>}
+      <small>Non incide sulle spese. Serve una connessione per confermare entrambi i conti insieme.</small>
+      <ErrorBox error={error} />
+      {locked && <span>Risposta non ricevuta. Riprova qui con lo stesso codice per evitare doppioni.</span>}
+      <button className="btn primary" disabled={!a || !b || !amount || amount <= 0 || !date || busy} onClick={submit}>
+        {busy ? 'Invio…' : locked ? 'Riprova il giroconto' : 'Conferma giroconto'}
+      </button>
+    </section>
+  </div>;
 }

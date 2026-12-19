@@ -34,7 +34,7 @@ function hashFilters(): Filters {
   const type = ['expense', 'income', 'transfer'].includes(q.get('type') ?? '') ? q.get('type')! : undefined;
   const exact = q.get('exact') === '1' ? '1' : undefined;
   const notacc = q.get('notacc')?.trim() || undefined;
-  return Object.fromEntries(Object.entries({ from: day('from'), to: day('to'), type, exact, notacc }).filter(([, v]) => v)) as Filters;
+  return Object.fromEntries(Object.entries({ from: day('from'), to: day('to'), type, exact, notacc, account: q.get('account') || undefined }).filter(([, v]) => v)) as Filters;
 }
 
 function readSaved(): Filters {
@@ -77,14 +77,14 @@ function movementQuery(search: string, filters: Filters) {
  * Ricerca e righe caricate dell'ultimo elenco aperto, per riprenderli tornando indietro (per esempio dopo aver
  * eliminato una spesa dal dettaglio): l'elenco si ridisegna da zero e senza queste la posizione salvata non ci sarebbe.
  */
-let lastList: { key: string; q: string; count: number } | null = null;
+let lastList: { key: string; q: string; count: number; filters: Filters } | null = null;
 
 export function Movements({ category }: { category?: string }) {
   const store = useStore();
-  const listKey = category ?? '';
+  const listKey = location.hash;
   const [resume] = useState(() => (isReturning() && lastList?.key === listKey ? lastList : null));
   const [q, setQ] = useState(resume?.q ?? '');
-  const [filters, setFilters] = useState<Filters>(() => (category || location.hash.includes('?') ? hashFilters() : readSaved()));
+  const [filters, setFilters] = useState<Filters>(() => resume?.filters ?? (category || listKey.includes('?') ? hashFilters() : readSaved()));
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Tx[] | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -125,7 +125,7 @@ export function Movements({ category }: { category?: string }) {
         hasMore = r.items.length > batch;
       }
       visibleCount.current = offset + rows.length;
-      lastList = { key: listKey, q: q.trim(), count: visibleCount.current };
+      lastList = { key: listKey, q: q.trim(), count: visibleCount.current, filters };
       setItems((prev) => offset ? [...(prev ?? []), ...rows] : rows);
       setNet((prev) => offset ? { ...prev, ...totals } : totals);
       if (!offset) setSummary(summary);
@@ -137,20 +137,11 @@ export function Movements({ category }: { category?: string }) {
     }
   }, [query]);
 
-  // Filtri arrivati dall'indirizzo (giroconti della Ripartizione del reddito): valgono solo lì, non si salvano, e
-  // tornando a #/movimenti dalla barra si riprendono quelli salvati.
-  const fromUrl = useRef(!category && location.hash.includes('?'));
+  // Il router rimonta la lista quando cambia l'indirizzo. I percorsi guidati non
+  // sovrascrivono la ricerca manuale, neppure dopo aver aperto tutto lo storico.
   useEffect(() => {
-    if (category) return;
-    const back = () => {
-      if (fromUrl.current && !location.hash.includes('?') && /^#\/movimenti\/?$/.test(location.hash)) { fromUrl.current = false; setFilters(readSaved()); }
-    };
-    window.addEventListener('hashchange', back);
-    return () => window.removeEventListener('hashchange', back);
-  }, [category]);
-  useEffect(() => {
-    if (!category && !fromUrl.current) try { sessionStorage.setItem('ledgy-filters', JSON.stringify(filters)); } catch { /* ignora */ }
-  }, [category, filters]);
+    if (!category && !listKey.includes('?')) try { sessionStorage.setItem('ledgy-filters', JSON.stringify(filters)); } catch { /* memoria piena */ }
+  }, [category, filters, listKey]);
   const delay = q.trim() ? 250 : 0;
   useEffect(() => {
     setItems(null);
@@ -197,6 +188,7 @@ export function Movements({ category }: { category?: string }) {
     if (k === 'period') { delete next.from; delete next.to; delete next.country; } else if (k === 'amount') { delete next.min; delete next.max; } else delete next[k as keyof Filters];
     setFilters(next);
   };
+  const scoped = (category || filters.account) && (filters.from || filters.to);
   const filtering = chips.length > 0 || !!q.trim();
   // Totali e netti arrivano già nella valuta delle righe; se il suo cambio manca, in euro convertiti come prima.
   const money = (x: number) => (base !== 'EUR' && base === displayCurrency() ? formatMoney(x, base) : eur(x));
@@ -204,6 +196,18 @@ export function Movements({ category }: { category?: string }) {
   return (
     <div className={`stack movements-page ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
       <h1 className="page-title">{category === '-' ? 'Senza categoria' : category ? store.catName(category) : 'Movimenti'}</h1>
+      {scoped && (
+        <section className="context-banner row between wrap">
+          <div className="stack" style={{ gap: 3 }}>
+            <b>{filters.account ? store.accounts.find(a => a.id === filters.account)?.name ?? 'Conto' : 'Periodo selezionato'} · {periodChip(filters.from, filters.to)}</b>
+            {summary && <>
+              <strong className="money">{filters.type === 'expense' ? money(summary.spent) : filters.type === 'income' ? money(summary.income) : countOf(summary.count, 'movimento', 'movimenti')}</strong>
+              {filters.type && filters.type !== 'transfer' && <span>{countOf(summary.count, 'movimento', 'movimenti')}</span>}
+            </>}
+          </div>
+          <button className="btn small" onClick={() => drop('period')}>Tutto lo storico</button>
+        </section>
+      )}
       <div className="row movement-search">
         <label className="grow">
           <Icon name="search" size={18} />
@@ -223,7 +227,7 @@ export function Movements({ category }: { category?: string }) {
           <button className="btn ghost" style={{ minHeight: 28, fontSize: 13 }} onClick={() => setFilters({})}>Azzera</button>
         </div>
       )}
-      {filtering && summary && (
+      {filtering && summary && (!scoped || !filters.type || filters.type === 'transfer') && (
         <span className="muted" style={{ fontSize: 14, padding: '0 4px' }}>
           {countOf(summary.count, 'movimento', 'movimenti')}
           {summary.spent ? <> · spesi <b className="num money" style={{ color: 'var(--ink)' }}>{money(summary.spent)}</b></> : null}

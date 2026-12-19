@@ -176,7 +176,7 @@ function translatorFor(current: BackupLike): (k: string) => string {
 }
 
 /** Confronta il backup con i dati attuali dell'account (esportati nello stesso formato). */
-export function restorePlan(backup: BackupLike, current: BackupLike): RestorePlan {
+export function restorePlan(backup: BackupLike, current: BackupLike, onTxChange?: (before: Row, after: Row) => void): RestorePlan {
   const plan: RestorePlan = { send: {}, remove: {}, writes: {}, deletes: {}, same: 0, kept: {} };
   const tr = translatorFor(current);
   const key = (table: string, r: Row) => { const k = rowKey(table, r); return keyText(Array.isArray(k) ? [tr(k[0]), tr(k[1])] : tr(k)); };
@@ -191,7 +191,13 @@ export function restorePlan(backup: BackupLike, current: BackupLike): RestorePla
       const k = key(table, r);
       keep.add(k);
       const old = now.get(k);
-      if (old && sameRow(old, r)) { plan.same++; plan.kept[table].push(k); } else send.push(r);
+      if (old && sameRow(old, r)) {
+        plan.same++;
+        plan.kept[table].push(k);
+      } else {
+        if (table === 'transactions' && old) onTxChange?.(old, r);
+        send.push(r);
+      }
     }
     const gone = (current.tables[table] ?? []).filter((r) => !keep.has(keyText(rowKey(table, r))));
     plan.send[table] = table === 'categories' ? [...send].sort((x, y) => (x.parent_id ? 1 : 0) - (y.parent_id ? 1 : 0)) : send;

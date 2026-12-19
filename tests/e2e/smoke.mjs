@@ -21,6 +21,7 @@ import { checkAudit287 } from './audit-287.mjs';
 import { checkInstant } from './instant.mjs';
 import { checkAssistantClear } from './assistant-clear.mjs';
 import { checkPlacesAndSubscriptions } from './places-subs.mjs';
+import { checkPlanning } from './planning.mjs';
 
 // Playwright può essere installato globalmente: lo si cerca anche in NODE_PATH.
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -382,6 +383,8 @@ await checkAudit161(browser, BASE, await page.context().storageState());
 check(true, 'seconda verifica: rettifica col saldo futuro, decimali in italiano, divisione in KWD (casi 173, 180, 181)');
 await checkAudit196(browser, BASE, await page.context().storageState());
 check(true, 'terza verifica: correzione nella valuta cambiata, budget ambiguo o negativo, file di backup scelto per ultimo (casi 222, 225, 230)');
+await checkPlanning(browser, BASE);
+check(true, 'conti, giroconto con risposta persa, percentuali, rate, budget, saldo e bozza');
 await checkAudit233(browser, BASE, await page.context().storageState());
 check(true, 'quarta verifica: spesa in attesa corretta dopo un viaggio, primo di due viaggi sovrapposti, budget di categoria senza totale, categoria senza movimenti, fascia «2,5» (casi 250, 260, 261, 263, 271)');
 await checkAudit287(browser, BASE, await page.context().storageState());

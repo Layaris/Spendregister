@@ -5,7 +5,7 @@
 import { displayValue, intBetween, isCurrencyCode, MAX_OFFSET, roundMilli } from './money';
 import { foldSearch } from './text';
 import { fxMissingRow } from './review';
-import { balanceRange, balanceSeries } from './balance';
+import { addFlow, balanceDetails, balanceRange, balanceSeries } from './balance';
 import { civilToday, daysBetween, DEFAULT_TIMEZONE, historyDays, isDay, lastMonths, monthStart, periodForecast, previousPeriod, shiftDay, zonedIso } from './time';
 import { cardsView, feesView, fxFeeEstimate, type CardFx } from './cardfx';
 import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceTrip } from './countries';
@@ -22,6 +22,7 @@ export interface SyncExtras {
   user_id: string;
   today: string;
   rates: Record<string, number | null>;
+  rate_dates?: Record<string, string>;
   devices: Array<{ name: string; last_capture_at: string | null }>;
   card_sources?: Array<{ key: string; card: string }>;
   parsers?: Array<{ name: string; app: string }>;
@@ -94,6 +95,9 @@ const live = (t: Row) => t.deleted_at == null && t.duplicate_of == null;
 const byNewest = (a: Row, b: Row) => cmp(b.occurred_utc, a.occurred_utc) || cmp(b.created_at, a.created_at) || cmp(b.id, a.id);
 const sumBy = <T>(xs: T[], f: (x: T) => number) => xs.reduce((a, x) => a + f(x), 0);
 
+type CurrencyTotal = { amount: number; eur: number };
+type LedgerTotals = { accounts: Map<string | null, Map<string, CurrencyTotal>>; review: number };
+
 type TripChoices = Map<string, 'in' | 'out'>;
 
 function tripInfo(trip: Row) {
@@ -109,6 +113,27 @@ export class LocalDb {
   private byTime: Row[] | null = null;
   /** Movimenti nell'ordine della lista (/transactions senza `from`): ricostruiti solo se cambiano i movimenti. */
   private byNew: Row[] | null = null;
+  private totals: LedgerTotals | null = null;
+
+  /** Come account_totals su D1. Qui restano solo importi registrati, prima di arrotondare o
+   * applicare i cambi di oggi. Cambi, valuta del conto e conti archiviati si rileggono a ogni vista. */
+  private ledgerTotals(): LedgerTotals {
+    if (this.totals) return this.totals;
+    const accounts: LedgerTotals['accounts'] = new Map();
+    let review = 0;
+    for (const t of this.txs()) {
+      if (t.status === 'review' && t.deleted_at == null) review++;
+      if (!live(t)) continue;
+      const id = t.account_id ?? null;
+      let currencies = accounts.get(id);
+      if (!currencies) accounts.set(id, currencies = new Map());
+      let sum = currencies.get(t.currency);
+      if (!sum) currencies.set(t.currency, sum = { amount: 0, eur: 0 });
+      sum.amount += t.amount;
+      sum.eur += t.amount_eur;
+    }
+    return this.totals = { accounts, review };
+  }
 
   constructor(s: LocalSnapshot) {
     this.cursor = s.cursor;
@@ -141,7 +166,7 @@ export class LocalDb {
     if (JSON.stringify(extras) !== JSON.stringify(this.extras)) changed = true;
     this.extras = extras;
     this.cursor = cursor;
-    if (changes?.transactions?.length || removed?.transactions?.length) { this.byTime = null; this.byNew = null; }
+    if (changes?.transactions?.length || removed?.transactions?.length) { this.byTime = null; this.byNew = null; this.totals = null; }
     return changed;
   }
 
@@ -155,7 +180,7 @@ export class LocalDb {
     return other ? String(other.id) : own;
   }
   private txs(): Row[] {
-    if (!this.byTime) this.byTime = this.rows('transactions').sort((a, b) => cmp(a.occurred_at, b.occurred_at));
+    if (!this.byTime) this.byTime = this.rows('transactions').sort((a, b) => cmp(a.occurred_at, b.occurred_at) || cmp(a.id, b.id));
     return this.byTime;
   }
   /**
@@ -196,6 +221,34 @@ export class LocalDb {
       // Date illeggibili: risponde il server con 400, come fa per /stats e /stats/fees (audit dell'8 dic sera, A4 e A12).
       case '/transactions': return (q.from && !isDay(q.from)) || (q.to && !isDay(q.to)) ? undefined : this.transactions(q);
       case '/stats': return isDay(q.from) && isDay(q.to) ? this.stats(q.from, q.to, q.currency, civilToday(q.today, now), q.country) : undefined;
+      case '/stats/explain': {
+        const today = civilToday(q.today, now);
+        if (!isDay(q.date) || q.date > today) return undefined;
+        const active = new Set<string>();
+        const info = balanceDetails(0, 0, 0);
+        for (const a of this.rows('accounts')) {
+          if (a.archived) continue;
+          active.add(a.id);
+          if (!a.initial_balance) continue;
+          const rate = a.currency === 'EUR' ? 1 : this.extras.rates[a.currency];
+          if (rate) info.start += Math.round(a.initial_balance * rate);
+          else info.missing++;
+        }
+        const from = shiftDay(q.date, 1), tomorrow = shiftDay(today, 1);
+        const { accounts } = this.ledgerTotals();
+        for (const id of active) {
+          const totals = accounts.get(id);
+          if (totals) for (const value of totals.values()) info.start += value.eur;
+        }
+        for (const t of this.period(from, null)) {
+          if (!live(t) || !active.has(t.account_id)) continue;
+          if (fxMissingRow(t)) info.missing++;
+          const future = t.occurred_at >= tomorrow;
+          addFlow(info, future ? 'future' : t.type, t.amount_eur);
+          if (future && info.upcoming.length < 12) info.upcoming.push({ id: t.id, merchant: t.merchant, day: t.occurred_at.slice(0, 10), amount: t.amount_eur });
+        }
+        return info;
+      }
       case '/stats/balance': return this.balance(q, now);
       case '/stats/fees': return isDay(q.from) && isDay(q.to) ? this.fees(q.from, q.to) : undefined;
       case '/stats/countries': return isDay(q.from) && isDay(q.to) ? this.countries(q.from, q.to) : undefined;
@@ -219,7 +272,8 @@ export class LocalDb {
       case '/fx': {
         const cur = (q.currency ?? 'EUR').toUpperCase();
         if (q.date || (cur !== 'EUR' && !(cur in this.extras.rates))) return undefined;
-        return { currency: cur, eurPerUnit: cur === 'EUR' ? 1 : this.extras.rates[cur] };
+        const date = this.extras.rate_dates?.[cur];
+        return { currency: cur, eurPerUnit: cur === 'EUR' ? 1 : this.extras.rates[cur], ...(date && { date }) };
       }
       default: {
         // Dettaglio di un viaggio anche senza rete, dalla stessa copia dell'elenco (caso 135).
@@ -274,23 +328,20 @@ export class LocalDb {
   bootstrap() {
     const rates = this.extras.rates;
     const accounts = this.rows('accounts').filter((a) => !a.archived).sort((a, b) => a.position - b.position || cmp(a.name, b.name));
-    const sums = new Map<string, { same: number; other: number }>();
-    const accCur = new Map(this.rows('accounts').map((a) => [a.id, a.currency]));
-    for (const t of this.txs()) {
-      if (!live(t) || !t.account_id) continue;
-      const s = sums.get(t.account_id) ?? { same: 0, other: 0 };
-      if (t.currency === accCur.get(t.account_id)) s.same += t.amount;
-      else s.other += t.amount_eur;
-      sums.set(t.account_id, s);
-    }
+    const sums = this.ledgerTotals();
     return {
       accounts: accounts.map((a) => {
-        const s = sums.get(a.id) ?? { same: 0, other: 0 };
+        let same = 0, other = 0;
+        const totals = sums.accounts.get(a.id);
+        if (totals) for (const [currency, value] of totals) {
+          if (currency === a.currency) same += value.amount;
+          else other += value.eur;
+        }
         const rate = a.currency !== 'EUR' ? rates[a.currency] ?? null : 1;
-        const extra = s.other && rate ? Math.round(s.other / rate) : 0;
-        const balance = roundMilli((a.initial_balance ?? 0) + s.same + extra, a.currency);
+        const extra = other && rate ? Math.round(other / rate) : 0;
+        const balance = roundMilli((a.initial_balance ?? 0) + same + extra, a.currency);
         // Movimenti in euro su un conto senza cambio: non entrano nel saldo nativo, si dicono a parte (caso 47).
-        return { ...a, balance, balance_eur: rate ? Math.round(balance * rate) : null, unconverted_eur: s.other && !rate ? s.other : 0 };
+        return { ...a, balance, balance_eur: rate ? Math.round(balance * rate) : null, unconverted_eur: other && !rate ? other : 0 };
       }),
       categories: this.rows('categories').filter((c) => !c.archived).sort((a, b) => a.position - b.position || cmp(a.name, b.name)),
       archived_categories: this.rows('categories').filter((c) => c.archived).sort((a, b) => a.position - b.position || cmp(a.name, b.name))
@@ -298,7 +349,7 @@ export class LocalDb {
       archived_accounts: this.rows('accounts').filter((a) => a.archived).sort((a, b) => a.position - b.position || cmp(a.name, b.name))
         .map((a) => ({ id: a.id, name: a.name, currency: a.currency })),
       labels: this.rows('labels').sort((a, b) => cmp(a.name, b.name)),
-      review_count: this.rows('transactions').filter((t) => t.status === 'review' && t.deleted_at == null).length,
+      review_count: sums.review,
       settings: this.extras.settings,
       account: this.extras.account,
     };
@@ -495,13 +546,17 @@ export class LocalDb {
     // Come worker/stats.ts: oggi la curva vale quanto i conti (caso 221).
     const accCur = new Map(this.rows('accounts').map((a) => [a.id, a.currency]));
     const groups = new Map<string, { cur: string; acur: string | null; amount: number; eur: number }>();
-    for (const t of this.rows('transactions')) {
-      if (!live(t) || !inScope(t)) continue;
-      const acur = (t.account_id && accCur.get(t.account_id)) ?? null;
-      const k = `${t.currency}|${acur ?? ''}`;
-      const g = groups.get(k) ?? { cur: t.currency, acur, amount: 0, eur: 0 };
-      g.amount += t.amount; g.eur += t.amount_eur;
-      groups.set(k, g);
+    // Un solo arrotondamento per coppia di valute, come sul server, anche con più conti.
+    for (const [account, totals] of this.ledgerTotals().accounts) {
+      if (active && (!account || !activeIds.has(account))) continue;
+      const acur = account ? accCur.get(account) ?? null : null;
+      for (const [cur, sum] of totals) {
+        const key = `${cur}|${acur ?? ''}`;
+        const g = groups.get(key) ?? { cur, acur, amount: 0, eur: 0 };
+        g.amount += sum.amount;
+        g.eur += sum.eur;
+        groups.set(key, g);
+      }
     }
     let all = 0;
     for (const g of groups.values()) {
@@ -705,7 +760,7 @@ export class LocalDb {
     const saved = this.rows('recurring').map((r) => ({
       id: r.id, merchant: r.merchant, category_id: r.category_id, amount_eur: r.amount_eur, period: r.period as Period, every: r.every, status: r.status,
       last_date: r.last_date, auto_add: r.auto_add, account_id: r.account_id, amount: r.amount, currency: r.currency, updated_at: r.updated_at, day: r.day ?? null,
-      rejected_tx: r.rejected_tx ?? null,
+      rejected_tx: r.rejected_tx ?? null, skipped_dates: r.skipped_dates ?? null,
     }));
     const occ = (t: Row) => ({
       id: t.id, source: t.source,

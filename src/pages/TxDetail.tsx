@@ -9,8 +9,8 @@ import { back } from '../router';
 import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
 import { CategoryIcon, CategorySheet, ErrorBox, Loading, RowIcon, TopBar, type CardInfo, AccountOptions } from '../ui';
-import { parseTypedAmount } from '../../shared/money';
-import { percentageShares } from '../shares';
+import { currencyDecimals, parseTypedAmount } from '../../shared/money';
+import { percentageShares, points, splitByPercent } from '../shares';
 import { detailForm } from '../txForm';
 import { movedOccurredAt } from '../../shared/time';
 import { COUNTRY_CHOICES, countryInfo, type PlaceHow } from '../../shared/countries';
@@ -315,12 +315,9 @@ export function TxDetail({ id }: { id: string }) {
       <datalist id="known-cards">{cards.data?.items.map((c) => <option key={c.name} value={c.name} />)}</datalist>
       <span className="section-title">Altro</span>
       <div className="list">
-        <label className="lrow">
-          <span className="lrow-ic"><Icon name="tag" size={18} /></span>
-          <span className="lrow-label">Etichette</span>
-          <input className="lrow-input" placeholder="Es. Viaggio Bangkok" value={form.labels} onChange={(e) => edit('labels', e.target.value)}
-            onBlur={() => { if (form.labels !== detailForm(t, editFor(t.id)).labels) save({ labels: form.labels.split(',').map((x) => x.trim()).filter(Boolean) }); }} />
-        </label>
+        <LabelInput value={form.labels} change={value => edit('labels', value)} commit={value => {
+          if (value !== detailForm(t, editFor(t.id)).labels) save({ labels: value.split(',').map(x => x.trim()).filter(Boolean) });
+        }} />
         {/* Riga provvisoria (spesa appena salvata o in attesa): il viaggio si sceglie sul movimento registrato. */}
         {t.type !== 'transfer' && !t.id.startsWith('attesa-') && <TripRowForTx txId={t.id} />}
         {t.type === 'expense' && <CountryRowForTx t={t} onChange={(country) => save({ country },
@@ -531,7 +528,9 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   const [rows, setRows] = useState<Array<{ amount: string; category_id: string | null }>>([]);
   const [err, setErr] = useState<string | null>(null);
   const [pick, setPick] = useState<number | null>(null);
+  const [percent, setPercent] = useState(false);
   const [manual, setManual] = useState(false);
+  const [alternative, setAlternative] = useState<{ amounts: string[]; manual: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -550,13 +549,16 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   }, [open]);
   const start = () => {
     scroll.current = window.scrollY;
-    setManual(false);
+    setManual(false); setPercent(false); setAlternative(null);
     setPick(null);
     setRows([{ amount: splitAmountText(t.amount), category_id: t.category_id }, { amount: '', category_id: null }]);
     setErr(null);
     setOpen(true);
   };
-  const values = rows.map((r) => parseTypedAmount(r.amount, t.currency) ?? 0);
+  const rates = rows.map(r => points(r.amount) ?? 0);
+  const totalPoints = rates.reduce((a, b) => a + b, 0);
+  const calculated = percent ? splitByPercent(Math.abs(t.amount), 10 ** (3 - currencyDecimals(t.currency)), rates) : null;
+  const values = rows.map((r, i) => percent ? (calculated?.[i] ?? 0) / 1000 : parseTypedAmount(r.amount, t.currency) ?? 0);
   const total = Math.abs(t.amount) / 1000;
   const used = values.reduce((a, v) => a + v, 0);
   const rest = Math.round((total - used) * 1000) / 1000;
@@ -568,11 +570,22 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
     if (i > 0 && !manual) recalculate(next);
     else setRows(next);
   };
-  const recalculate = (next: typeof rows) => setRows(withFirstShare(next, total, t.currency));
+  const recalculate = (next: typeof rows) => {
+    if (!percent) return setRows(withFirstShare(next, total, t.currency));
+    const diff = 10000 - next.slice(1).reduce((sum, r) => sum + (points(r.amount) ?? 0), 0);
+    setRows([{ ...next[0], amount: diff > 0 ? String(diff / 100).replace('.', ',') : '' }, ...next.slice(1)]);
+  };
+  const switchMode = (next: boolean) => {
+    if (next === percent) return;
+    setAlternative({ amounts: rows.map(r => r.amount), manual });
+    setRows(rows.map((r, i) => ({ ...r, amount: alternative?.amounts[i] ?? (i ? '' : next ? '100' : splitAmountText(t.amount)) })));
+    setPercent(next); setManual(alternative?.manual ?? false); setErr(null);
+  };
   // Togliendo una parte la prima si ricalcola come quando se ne cambia l'importo: senza, restava il valore di prima
   // (720.000 divisi in 432.000 + 180.000 + 108.000, tolta la terza restavano 612.000) e «Dividi» era bloccato
   // perche' la somma non tornava (audit del 18 dic 2026).
   const removeRow = (i: number) => {
+    setAlternative(old => old && { ...old, amounts: old.amounts.filter((_, j) => j !== i) });
     const next = rows.filter((_, j) => j !== i);
     if (manual) setRows(next); else recalculate(next);
   };
@@ -645,12 +658,14 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
     );
   }
   const filledCount = values.filter((value) => value > 0).length;
-  const invalid = rows.some((r, i) => !!r.amount.trim() && values[i] <= 0);
+  const invalid = rows.some((r, i) => !!r.amount.trim() && (percent ? !rates[i] || (calculated && !calculated[i]) : values[i] <= 0));
   const balanced = !invalid && rest === 0 && filledCount >= 2;
   const shares = percentageShares(values.map((v) => Math.round(v * 1000)), Math.abs(t.amount));
   const account = store.accounts.find((a) => a.id === t.account_id)?.name ?? store.archived_accounts?.find((a) => a.id === t.account_id)?.name;
   const title = words.title;
-  const status = invalid ? 'Controlla gli importi' : rest !== 0
+  const status = invalid ? (percent ? 'Controlla le percentuali e le quote troppo piccole' : 'Controlla gli importi')
+    : percent && !calculated ? totalPoints === 10000 ? 'Usa gli importi per questa valuta' : `Totale ${(totalPoints / 100).toLocaleString('it-IT')}% su 100%`
+    : rest !== 0
     ? `${rest > 0 ? 'Mancano' : 'In eccesso'} ${formatMoney(Math.round(Math.abs(rest) * 1000), t.currency)}`
     : filledCount < 2 ? 'Inserisci la seconda parte' : 'Somma corretta';
   const cancel = () => setOpen(false);
@@ -685,21 +700,25 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
         </section>
         <section className="card finance-card ux-form">
           <div className="ux-subhead"><h2>{words.parts}</h2>
-            <small>Importi in {t.currency === 'IDR' ? 'rupie' : t.currency}</small>
+            <small>{percent ? 'Totale 100%' : 'Importi in ' + (t.currency === 'IDR' ? 'rupie' : t.currency)}</small>
+          </div>
+          <div className="seg">
+            <button aria-pressed={!percent} disabled={saving} onClick={() => switchMode(false)}>Importi</button>
+            <button aria-pressed={percent} disabled={saving} onClick={() => switchMode(true)}>Percentuali</button>
           </div>
           <div>{rows.map((r, i) => (
             <div key={i} className="ux-part">
               <button className="ux-pick" id={`split-cat-${i}`} aria-haspopup="dialog" aria-label={`Categoria della parte ${i + 1}, ${store.catName(r.category_id)}`} onClick={() => setPick(i)}>
                 <CategoryIcon id={r.category_id} size={36} />
                 <span><b>{r.category_id ? store.catName(r.category_id) : 'Scegli categoria'}</b>
-                  {!store.discreet && values[i] > 0 && shares.length > 0 && <small>{formatPercent(shares[i])}%</small>}
+                  {!store.discreet && values[i] > 0 && shares.length > 0 && <small>{percent ? formatMoney(calculated![i], t.currency) : formatPercent(shares[i]) + '%'}</small>}
                 </span>
                 <Icon name="down" size={16} />
               </button>
               <label className="ux-field">
-                <input type={store.discreet ? 'password' : 'text'} autoComplete="off" inputMode="decimal" aria-label={`Importo della parte ${i + 1}`}
+                <input type={store.discreet ? 'password' : 'text'} autoComplete="off" inputMode="decimal" aria-label={`${percent ? 'Percentuale' : 'Importo'} della parte ${i + 1}`}
                   placeholder="0" value={r.amount} onChange={(e) => setAmount(i, e.target.value)} />
-                <span>{t.currency === 'IDR' ? 'Rp' : t.currency}</span>
+                <span>{percent ? '%' : t.currency === 'IDR' ? 'Rp' : t.currency}</span>
               </label>
               {i > 1 && <button className="ux-remove" aria-label={`Togli la parte ${i + 1}`} onClick={() => removeRow(i)}><Icon name="close" size={16} /></button>}
             </div>
@@ -719,4 +738,30 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
         onPick={(id) => { setRow(pick, { category_id: id }); setPick(null); }} onClose={() => setPick(null)} />}
     </div>
   );
+}
+
+function LabelInput({ value, change, commit }: { value: string; change: (s: string) => void; commit: (s: string) => void }) {
+  const { labels } = useStore();
+  const [active, setActive] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
+  const names = value.split(',').map(s => s.trim());
+  const q = names.pop()!.toLocaleLowerCase();
+  const used = new Set(names.map(s => s.toLocaleLowerCase()));
+  const suggestions = active && q ? labels.filter(l => {
+    const name = l.name.toLocaleLowerCase();
+    return name.startsWith(q) && name !== q && !used.has(name);
+  }).slice(0, 6) : [];
+  return <div onBlur={e => {
+    if (!e.currentTarget.contains(e.relatedTarget)) { setActive(false); commit(value); }
+  }}>
+    <label className="lrow"><span className="lrow-ic"><Icon name="tag" size={18} /></span>
+      <span className="lrow-label">Etichette</span>
+      <input ref={field} className="lrow-input" placeholder="Es. Viaggio Bangkok" value={value}
+        onChange={e => change(e.target.value)} onFocus={() => setActive(true)} />
+    </label>
+    {suggestions.length > 0 && <div className="row wrap" style={{ padding: 8 }}>
+      {suggestions.map(l => <button className="btn small" key={l.id} onMouseDown={e => e.preventDefault()}
+        onClick={() => { field.current?.focus(); change([...names, l.name].filter(Boolean).join(', ')); }}>Usa {l.name}</button>)}
+    </div>}
+  </div>;
 }

@@ -21,7 +21,7 @@ export const SYNC_TABLES: Record<string, { select: string; key: string; from: st
     key: 't.id', from: 'transactions t',
   },
   budgets: { select: 'category_id, amount, percent, rollover_from, rollover_carry, rollover_past, period, updated_at', key: 'category_id', from: 'budgets' },
-  recurring: { select: 'id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, day, rejected_tx, created_at, updated_at', key: 'id', from: 'recurring' },
+  recurring: { select: 'id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, day, rejected_tx, skipped_dates, created_at, updated_at', key: 'id', from: 'recurring' },
   trips: { select: 'id, name, place, start_date, end_date, country, created_at', key: 'id', from: 'trips' },
   trip_items: { select: "trip_id, transaction_id, mode, trip_id || '|' || transaction_id AS k", key: "trip_id || '|' || transaction_id", from: 'trip_items' },
   card_settings: { select: 'card, currency, markup_bp, sample_tx_id, sample_charged, updated_at', key: 'card', from: 'card_settings' },
@@ -46,9 +46,14 @@ async function extras(db: D1Database, u: string) {
   // Insieme, non in fila (ogni sincronizzazione passa di qui); l'ordine delle chiavi resta quello di prima.
   const wanted = [...new Set([...curs.map((x) => x.currency), info.display_currency])].filter((cur) => cur && cur !== 'EUR');
   const found = await Promise.all(wanted.map((cur) => getEurRate(db, cur, today)));
-  wanted.forEach((cur, i) => { rates[cur] = found[i]?.eurPerUnit ?? null; });
+  const rate_dates: Record<string, string> = {};
+  wanted.forEach((cur, i) => {
+    const rate = found[i];
+    rates[cur] = rate?.eurPerUnit ?? null;
+    if (rate) rate_dates[cur] = rate.date;
+  });
   return {
-    user_id: u, today, rates, devices, card_sources: sources, parsers,
+    user_id: u, today, rates, rate_dates, devices, card_sources: sources, parsers,
     settings: { timezone: info.timezone, recovery_created_at: info.recovery_created_at, display_currency: info.display_currency, theme: info.theme, home_layout: info.home_layout, home_layout_v: info.home_layout_v, features: info.features, dismissed_alerts: info.dismissed_alerts, income_plan: info.income_plan },
     account: { email: info.email },
   };

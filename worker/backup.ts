@@ -3,6 +3,7 @@
 // legge nel browser, il server lavora su pochi righi alla volta.
 // Sicurezza tra account: l'import non sovrascrive mai righe esistenti. Se un id del file appartiene
 // già a un altro account, la riga riceve un id nuovo (id~account) e i riferimenti seguono lo stesso cambio.
+import { skippedDates } from '../shared/recurring';
 import { isTheme } from '../shared/themes';
 import { markReceiptTwins } from './capture';
 import { readPlan } from '../shared/income';
@@ -49,7 +50,7 @@ export const TABLES: Record<string, string[]> = {
   budgets: ['category_id', 'amount', 'percent', 'rollover_from', 'rollover_carry', 'rollover_past', 'period', 'updated_at'],
   trips: ['id', 'name', 'place', 'start_date', 'end_date', 'country', 'created_at'],
   trip_items: ['trip_id', 'transaction_id', 'mode'],
-  recurring: ['id', 'merchant', 'category_id', 'amount_eur', 'period', 'every', 'status', 'last_date', 'auto_add', 'account_id', 'amount', 'currency', 'day', 'created_at', 'updated_at', 'rejected_tx'],
+  recurring: ['id', 'merchant', 'category_id', 'amount_eur', 'period', 'every', 'status', 'last_date', 'auto_add', 'account_id', 'amount', 'currency', 'day', 'created_at', 'updated_at', 'rejected_tx', 'skipped_dates'],
   card_settings: ['card', 'currency', 'markup_bp', 'sample_tx_id', 'sample_charged', 'updated_at'],
   merchant_aliases: ['alias', 'merchant', 'created_at'],
 };
@@ -745,7 +746,8 @@ async function importChunk(c: AppContext): Promise<Response> {
       const cid = cat(r.category_id);
       const no = lists[i] ? JSON.stringify((JSON.parse(lists[i]!) as string[]).map((x) => txId(x) ?? x)) : null;
       return { ...r, id: id(r.id), category_id: cid && cats.has(cid) ? cid : null, every: Number(r.every) >= 1 ? Number(r.every) : 1, auto_add: r.auto_add ? 1 : 0, account_id: acc(r.account_id),
-        created_at: r.created_at ?? nowIso(), updated_at: r.updated_at ?? nowIso(), rejected_tx: no };
+        created_at: r.created_at ?? nowIso(), updated_at: r.updated_at ?? nowIso(), rejected_tx: no,
+        skipped_dates: typeof r.skipped_dates === 'string' ? JSON.stringify(skippedDates(r.skipped_dates)) : null };
     });
   } else if (table === 'trip_items') {
     // Solo se viaggio e movimento esistono e sono dell'account.

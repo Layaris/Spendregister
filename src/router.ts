@@ -88,7 +88,8 @@ function setup(): ScrollMemory {
   window.addEventListener('hashchange', () => {
     const { assign, y } = m.navigate(entryOf(history.state));
     if (assign != null) history.replaceState({ ...(history.state ?? {}), [KEY]: assign }, '');
-    returning = assign == null && y > 0;
+    // In cima alla lista la posizione è zero, ma anche qui si devono ritrovare ricerca e filtri.
+    returning = assign == null;
     restore(y);
   });
   memory = m;

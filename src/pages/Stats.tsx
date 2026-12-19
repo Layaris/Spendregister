@@ -1,5 +1,6 @@
 // Statistiche come in Wallet: schede riassuntive (Saldo, Spesa, Flusso di cassa, Previsioni, Entrate),
 // ognuna con il suo dettaglio, e il periodo scelto in basso uguale per tutte.
+import type { BalanceDetails } from '../../shared/balance';
 import { Fragment, useState } from 'react';
 import type { Stats as StatsData, Tx } from '../api';
 import { Icon } from '../icons';
@@ -79,7 +80,7 @@ function Overview({ view }: { view: View }) {
       {!s ? <Loading /> : (
         <>
           {tab === 'spese' ? <Spending s={s} label={period.label} /> : tab === 'entrate' ? <Income s={s} />
-            : tab === 'flusso' ? <Cashflow s={s} /> : <Balance series={series} label={period.label} />}
+            : tab === 'flusso' ? <Cashflow s={s} /> : <><Balance series={series} label={period.label} /><ExplainBalance /></>}
           {/* Il confronto col periodo prima stava nel riquadro del flusso: resta subito sotto i suoi numeri. */}
           {tab === 'flusso' && prevFlow !== 0 && (
             <span className="row" style={{ gap: 8, padding: '0 4px', fontSize: 14 }}><span className="muted">Rispetto al periodo precedente</span><Delta now={flow} before={prevFlow} up="good" /></span>
@@ -357,6 +358,41 @@ function Income({ s }: { s: StatsData }) {
       </section>
     </>
   );
+}
+
+function ExplainBalance() {
+  const store = useStore();
+  const today = localDay();
+  const [date, setDate] = useState(() => shiftDay(today.slice(0, 7) + '-01', -1));
+  const [chosen, choose] = useState('');
+  return <section className={`card stack ${store.discreet ? 'discreet' : ''}`}>
+    <h2 className="h2">Spiegami il saldo della Home</h2>
+    <label>Confronta con la fine del giorno<input className="input" type="date" max={today} value={date}
+      onChange={e => { setDate(e.target.value); choose(''); }} /></label>
+    <button className="btn" disabled={!date || date > today} onClick={() => choose(date)}>Spiegami la differenza</button>
+    {chosen && <Breakdown key={chosen} date={chosen} today={today} />}
+  </section>;
+}
+
+function Breakdown({ date, today }: { date: string; today: string }) {
+  const { accounts } = useStore();
+  const { data: d, error } = useApi<BalanceDetails>(`/stats/explain?date=${date}&today=${today}`);
+  if (!d || error) return <Loading error={error} />;
+  const total = accounts.reduce((n, a) => n + (a.balance_eur ?? 0), 0);
+  const missing = d.missing || accounts.some(a => a.balance_eur == null);
+  const fx = total - d.start - d.income - d.expense - d.transfer - d.future;
+  const lines: Array<[string, number]> = [['Partenza ricostruita', d.start], ['Entrate', d.income], ['Spese', d.expense],
+    ['Giroconti e rettifiche', d.transfer], [missing ? 'Differenza non verificabile' : 'Cambi e arrotondamenti', fx], ['Movimenti futuri', d.future], ['Saldo della Home', total]];
+  return <div className="stack">
+    {lines.map(([text, value]) => <div key={text} className="row between wrap"><span>{text}</span><b className="money">{eur(value)}</b></div>)}
+    <div className="context-banner row between wrap">Variazione <strong className="money">{eur(total - d.start, true)}</strong></div>
+    {missing ? <small className="finance-warning">Totali parziali. Mancano dei cambi.</small> : null}
+    <small>Solo conti attivi. Saldi iniziali al cambio attuale, movimenti ai cambi registrati. La differenza include la rivalutazione dei conti, anche per le operazioni più vecchie.</small>
+    {d.upcoming.length > 0 && <details><summary>Vedi le prossime registrazioni incluse (fino a 12)</summary>
+      {d.upcoming.map(t => <a className="lrow" key={t.id} href={`#/m/${encodeURIComponent(t.id)}`}>
+        <span className="grow">{formatDayShort(t.day)} · {t.merchant || 'Movimento'}</span><b className="money">{eur(t.amount)}</b></a>)}
+    </details>}
+  </div>;
 }
 
 function Balance({ series, label }: { series?: Array<{ day: string; balance: number }>; label: string }) {

@@ -910,30 +910,10 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
    Budget a schede per categoria, Statistiche a quattro viste, Home con saldo e andamento affiancati.
    Tutto usa i colori del tema: niente valori fissi oltre le trasparenze. */
 
-/* Scheda con intestazione colorata (Budget: una per categoria, col colore della categoria).
-   Nomi `.slice-*` e non `.sheet-*`: `.sheet` è già dei pannelli modali (src/ui.tsx), e `.note` è già della riga Descrizione. */
+/* Budget per categoria e dettaglio modificabile. */
 .slice { background: var(--card); border: 1px solid var(--card-border); border-radius: 18px; box-shadow: var(--shadow-card); overflow: hidden; }
 .slice-head { display: flex; align-items: center; gap: 9px; width: 100%; padding: 11px 13px; border: 0; font: inherit; color: inherit; text-align: left; }
-/* Solo la riga che si apre: su «Tutto il resto» il puntatore prometteva un'apertura che non c'è. */
-button.slice-head { cursor: pointer; }
-.slice-head[aria-expanded] { background: var(--head-tint, var(--sunken)); }
 .slice-body { padding: 11px 13px; display: flex; flex-direction: column; gap: 9px; }
-.slice-figs { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
-.slice-fig { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.slice-fig > span { font-size: 13px; color: var(--muted); }
-.slice-fig > b { font: 700 19px/1.15 var(--f-display); }
-.slice-fig.right { text-align: right; align-items: flex-end; }
-
-/* Legenda a pallini sotto una barra (Spesi / Disponibili). */
-.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; }
-.legend > div { display: flex; flex-direction: column; gap: 1px; }
-.legend .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
-.legend .k { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
-.legend .v { font: 700 17px/1.2 var(--f-display); }
-
-/* Barra a due segmenti: speso e disponibile, senza spazi vuoti. */
-.splitbar { display: flex; gap: 3px; height: 10px; }
-.splitbar > i { display: block; border-radius: 5px; min-width: 3px; }
 
 /* Pulsante tratteggiato per aggiungere (Budget: un budget di categoria). */
 .dashed { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 14px; border: 1.5px dashed var(--line);

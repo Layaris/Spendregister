@@ -1722,6 +1722,89 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
     return new LocalDb({ cursor, extras, tables } as any);
   };
 
+  it('E4 due richieste contemporanee e un reinvio muovono i due saldi una volta sola', async () => {
+    const g = await guest();
+    const conto = async (name: string, currency = 'EUR') => (await g.post('/accounts', { name, currency, initial_balance: 850 })).json.id;
+    const from = await conto('Primo'), to = await conto('Secondo'), yen = await conto('Estero', 'JPY');
+    const body = { from, to, amount: 100.02, currency: 'EUR', occurred_at: OGGI + 'T10:00', client_id: 'transfer-123' };
+    const send = (change = {}) => g.post('/transactions/transfer', { ...body, ...change });
+    expect((await send({ to: from })).status).toBe(400);
+    expect((await send({ to: yen })).status).toBe(400);
+    expect((await send({ amount: 100.001 })).status).toBe(400);
+    const [a, b] = await Promise.all([send(), send()]);
+    expect([a.status, b.status].sort()).toEqual([200, 201]);
+    expect(b.json.id).toBe(a.json.id);
+    expect((await send()).json.id).toBe(a.json.id);
+    expect((await send({ amount: 90 })).status).toBe(409);
+    expect(await vive(g)).toHaveLength(2);
+    expect(await netto(g)).toBe(0);
+    expect(await g.saldo('Primo')).toBe(749_980);
+    expect(await g.saldo('Secondo')).toBe(950_020);
+    expect((await g.del('/transactions/' + a.json.id)).status).toBe(200);
+    expect(await vive(g)).toHaveLength(0);
+    expect((await send()).status).toBe(409);
+    expect(await g.saldo('Primo')).toBe(850_000);
+  });
+
+  it('N2 la carta dichiarata alla creazione si ritrova nella calibrazione e nella copia locale', async () => {
+    const g = await guest();
+    const fields = { amount: 10, currency: 'USD', merchant: 'Caffè', card: '  Carta Blu  ', occurred_at: OGGI + ' 10:00', client_id: 'manual-card-123' };
+    const id = (await g.post('/transactions', fields)).json.id;
+    const row = (await g.get('/transactions')).json.items[0];
+    expect(row.card).toBe('Carta Blu');
+    expect((await g.post('/transactions', fields)).json.id).toBe(id);
+    expect((await g.post('/cards/calibrate', { tx_id: id, charged: Math.abs(row.amount_eur) * 1.02 / 1000, currency: 'EUR' })).status).toBe(200);
+    const cards = (await g.get('/cards')).json;
+    expect(cards.items[0].fx.markup_bp).toBeCloseTo(200, -1);
+    expect((await copia(g)).get('/cards')).toEqual(cards);
+    expect(await vive(g)).toHaveLength(1);
+  });
+
+  it('N1 il saldo ricostruito separa i movimenti futuri anche sul telefono', async () => {
+    const g = await guest();
+    await paga(g, giorno(-3));
+    await paga(g, OGGI, { type: 'income', amount: 60 });
+    await paga(g, giorno(1), { amount: 25 });
+    const path = `/stats/explain?date=${giorno(-1)}&today=${OGGI}`;
+    const info = (await g.get(path)).json;
+    expect(info).toMatchObject({ start: -45_000, income: 60_000, expense: 0, future: -25_000, transfer: 0, missing: 0 });
+    expect(info.upcoming).toHaveLength(1);
+    expect((await copia(g)).get(path)).toEqual(info);
+  });
+
+  it('N3 salta, reinvia e riattiva solo la data scelta. La copia e il backup la conservano', async () => {
+    const g = await guest();
+    await contratto(g, { next_date: giorno(2) });
+    const path = `/recurring?today=${OGGI}`;
+    const read = async () => (await g.get(path)).json.confirmed[0];
+    const id = (await read()).id;
+    const change = (n: number, skip = true) => g.put(`/recurring/${id}/skip`, { date: giorno(n), skip });
+    expect((await change(0)).status).toBe(400);
+    expect((await change(3)).status).toBe(409);
+    expect((await change(2)).status).toBe(200);
+    expect((await change(2)).status).toBe(200);
+    expect(await read()).toMatchObject({ next_date: giorno(9), skipped: [giorno(2)] });
+    expect((await copia(g)).get(path)).toEqual((await g.get(path)).json);
+    const file = await esporta(g);
+    expect((await change(2, false)).status).toBe(200);
+    expect((await read()).next_date).toBe(giorno(2));
+    await sostituisci(g, file);
+    expect((await read()).next_date).toBe(giorno(9));
+  });
+
+  it('N3 il cron ripetuto non crea la rata saltata, resta la spesa vera', async () => {
+    const g = await guest();
+    await contratto(g);
+    await g.db.prepare('UPDATE recurring SET skipped_dates = ?').bind(JSON.stringify([OGGI])).run();
+    await cron(g); await cron(g);
+    expect(await vive(g)).toHaveLength(0);
+    await paga(g, OGGI); await cron(g);
+    expect(await netto(g)).toBe(-45_000);
+    const plan = (await g.get(`/recurring?today=${OGGI}`)).json.confirmed[0];
+    expect(plan.paid_on_skip).toBe(true);
+    expect(plan.next_date).toBe(giorno(7));
+  });
+
   // R1 (regressione della correzione del 18 dic): completando il gruppo, una quota da 21 € spostata a oggi portava con
   // sé tutti i 45 € della settimana prima, e la rata di oggi risultava già pagata. Il pagamento vale nel giorno della sua
   // parte originale: la rata di oggi si registra (una volta sola, anche con due giri del cron).
@@ -1773,7 +1856,8 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
     const ids: string[] = (await g.post(`/transactions/${await rata(g)}/split`, { parts: [{ amount: 24, category_id: g.expense[0] }, { amount: 21, category_id: g.expense[1] }] })).json.ids;
     await prepara(g, ids);
     expect((await paga(g, OGGI)).json.replaced_auto).toBe(true);
-    const rows = await vive(g);
+    // A parità di millisecondo l'ordine di inserimento non identifica la quota.
+    const rows = (await vive(g)).sort((a, b) => a.amount - b.amount);
     if (importi.length > 1) expect(rows.map((r) => r.amount)).toEqual(importi);
     expect(await netto(g)).toBe(-45_000);
     controlla(rows, g);

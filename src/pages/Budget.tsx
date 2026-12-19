@@ -4,8 +4,12 @@
 // categoria può avere un budget annuale invece che mensile (scelte del proprietario, 8 dic 2026).
 import { useState } from 'react';
 import { currencyDecimals, parseBudgetInput } from '../../shared/money';
-import type { BudgetView } from '../../shared/budget';
-import { api } from '../api';
+import { perDay, type BudgetView } from '../../shared/budget';
+import { api, type Tx } from '../api';
+import { useRecurring, type Confirmed } from './Recurring';
+import { fxMissing } from '../../shared/review';
+import { domFor, groupOccurrences, lowerKey, matchWindowDays, nextDate, paymentTolerance, similarAmount } from '../../shared/recurring';
+import { daysBetween, shiftDay } from '../../shared/time';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
@@ -28,10 +32,10 @@ export function BudgetBar({ spent, amount, dayPct, height = 10 }: { spent: numbe
   // restava vuota e verde accanto a «Hai superato di …» (audit del 12 dic 2026, secondo giro).
   const pct = amount > 0 ? (spent / amount) * 100 : spent > 0 ? 999 : 0;
   return (
-    <div style={{ position: 'relative', height, borderRadius: height / 2, background: 'var(--sunken)' }}>
-      <div style={{ position: 'absolute', inset: 0, width: `${Math.min(pct, 100)}%`, borderRadius: height / 2, background: budgetTone(pct) }} />
-      {dayPct != null && dayPct > 0 && dayPct < 100 && <div aria-hidden="true" style={{ position: 'absolute', left: `${dayPct}%`, top: -3, width: 2, height: height + 6, borderRadius: 1, background: 'var(--ink)', opacity: 0.35 }} />}
-    </div>
+    <span style={{ display: 'block', position: 'relative', height, borderRadius: height / 2, background: 'var(--sunken)' }}>
+      <span style={{ position: 'absolute', inset: 0, width: `${Math.min(pct, 100)}%`, borderRadius: height / 2, background: budgetTone(pct) }} />
+      {dayPct != null && dayPct > 0 && dayPct < 100 && <span aria-hidden="true" style={{ position: 'absolute', left: `${dayPct}%`, top: -3, width: 2, height: height + 6, borderRadius: 1, background: 'var(--ink)', opacity: 0.35 }} />}
+    </span>
   );
 }
 
@@ -153,47 +157,83 @@ export const spentLabel = (spent: number, amount: number) => (amount > 0 ? `Spes
  * Definita fuori dal componente: dentro, ogni ridisegno le dava un'identità nuova e React rimontava il campo
  * dell'importo mentre lo scrivevi (audit dell'11 dic 2026).
  */
-function Slice({ id, name, tint, amount, spent, left, pct, onOpen, open, children, foot }: {
-  id: string; name: string; tint: string; amount: number; spent: number; left: number; pct?: number;
+function Slice({ id, name, amount, spent, left, pct, onOpen, open, children, foot }: {
+  id: string; name: string; amount: number; spent: number; left: number; pct?: number;
   onOpen?: () => void; open?: boolean; children?: React.ReactNode; foot?: React.ReactNode;
 }) {
-  return (
-    <div className="slice">
-      {onOpen ? (
-        <button className="slice-head" style={{ '--head-tint': tint } as React.CSSProperties} aria-expanded={!!open} onClick={onOpen}>
-          <CategoryIcon id={id} size={28} />
-          <span className="grow" style={{ fontWeight: 700 }}>{name}</span>
-          <span className="muted" style={{ fontSize: 14 }}>Tetto <b className="num money" style={{ color: 'var(--ink)' }}>{eur(amount)}</b></span>
-          <Icon name={open ? 'down' : 'next'} size={16} />
-        </button>
-      ) : (
-        <div className="slice-head" style={{ background: tint }}>
-          <span className="lrow-ic"><Icon name="dots" size={16} /></span>
-          <span className="grow" style={{ fontWeight: 700 }}>{name}</span>
-          <span className="muted" style={{ fontSize: 14 }}>Tetto <b className="num money" style={{ color: 'var(--ink)' }}>{eur(amount)}</b></span>
-        </div>
-      )}
-      <div className="slice-body">
-        <div className="slice-figs">
-          <div className="slice-fig">
-            <span>{left >= 0 ? 'Disponibili' : 'Oltre il tetto'}</span>
-            <b className="num money" style={{ color: left < 0 ? 'var(--neg)' : undefined }}>{eur(Math.abs(left))}</b>
-          </div>
-          <div className="slice-fig right">
-            <span>{spentLabel(spent, amount)}</span>
-            <b className="num money">{eur(spent)}</b>
-          </div>
-        </div>
-        <BudgetBar spent={spent} amount={amount} dayPct={pct} height={8} />
-        {foot}
-        {children}
-      </div>
-    </div>
-  );
+  const content = <>
+    {id ? <CategoryIcon id={id} size={32} /> : <span className="lrow-ic"><Icon name="dots" size={17} /></span>}
+    <span className="grow stack" style={{ gap: 6, minWidth: 0 }}>
+      <span className="row between wrap">
+        <b>{name}</b>
+        <strong className="money" style={{ color: left < 0 ? 'var(--neg)' : 'var(--pos)' }}>
+          {left < 0 ? 'Oltre di' : 'Restano'} {eur(Math.abs(left))}
+        </strong>
+      </span>
+      <BudgetBar spent={spent} amount={amount} dayPct={pct} height={7} />
+      <small className="row between wrap muted"><span className="money">{eur(spent)} su {eur(amount)}</span>
+        {amount > 0 && <b>{pctText(share(spent, amount))}</b>}</small>
+    </span>
+    {onOpen && <Icon name={open ? 'down' : 'next'} size={16} />}
+  </>;
+  return <div className="slice">
+    {onOpen ? <button className="plan-row" aria-expanded={!!open} onClick={onOpen}>{content}</button> : <div className="plan-row">{content}</div>}
+    {(children || foot) && <div className="slice-body">{foot}{children}</div>}
+  </div>;
+}
+
+/** La scadenza viene dalla vista condivisa, già al netto dei pagamenti riconosciuti fino a oggi.
+ * Gli acquisti con data futura sono già fra le spese del budget. Li abbiniamo una sola volta. */
+export function commitments(confirmed: Confirmed[], future: Tx[], from: string, to: string) {
+  const rows = [];
+  const payments = groupOccurrences(future.filter(t => !t.duplicate_of && t.type === 'expense').map(t => ({
+    id: t.id, group: t.split_group ?? t.id, day: t.occurred_at.slice(0, 10), merchant: t.merchant ?? '',
+    amount: t.amount, currency: t.currency, amount_eur: t.amount_eur, fx_missing: fxMissing(t) ? 1 : 0,
+    account_id: t.account_id, category_id: t.category_id,
+  })));
+  const used = new Set<typeof payments[number]>();
+  for (const c of confirmed) {
+    let day = c.next_date;
+    // Una rata arretrata non elimina le successive. Parti dalla prima data utile.
+    for (let i = 0; day && day < from && i < 600; i++) day = nextDate(day, c.period, c.every, domFor(null, day, c.period, c.day));
+    for (let i = 0; i < 8 && day && day >= from && day < to; i++) {
+      const date = day;
+      day = nextDate(date, c.period, c.every, domFor(null, date, c.period, c.day));
+      if (c.skipped?.includes(date)) continue;
+      const paid = payments.find(t => !used.has(t) &&
+        lowerKey(t.merchant) === lowerKey(c.merchant) && (!c.account_id || t.account_id === c.account_id) &&
+        Math.abs(daysBetween(t.day, date)) <= matchWindowDays(c.period, c.every) &&
+        similarAmount(t, { ...c, amount: c.amount ?? null, currency: c.currency ?? null }, paymentTolerance(c)));
+      if (paid) used.add(paid);
+      else rows.push({ id: c.id, date, name: c.merchant, amount: Math.abs(c.amount_eur) });
+    }
+  }
+  return rows.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+function AfterBills({ left, days, to }: { left: number; days: number; to: string }) {
+  const today = localDay();
+  const r = useRecurring();
+  const tomorrow = shiftDay(today, 1);
+  const future = useApi<{ items: Tx[] }>(tomorrow < to ? `/transactions?type=expense&from=${tomorrow}&to=${to}&limit=500` : null);
+  if (r.error || future.error) return <ErrorBox error={r.error ?? future.error} />;
+  if (!r.data || (tomorrow < to && !future.data)) return <Loading />;
+  const booked = tomorrow < to ? future.data?.items ?? [] : [];
+  if (booked.length >= 500) return <span>Troppi movimenti futuri per una stima affidabile.</span>;
+  const rows = commitments(r.data.confirmed, booked, today, to);
+  const reserved = rows.reduce((sum, row) => sum + row.amount, 0);
+  return <div className="stack" style={{ gap: 8 }}>
+    {rows.map(row => <div key={row.id + row.date} className="row between"><span>{row.name} · {row.date.slice(8)} del mese</span><b className="money">{eur(row.amount)}</b></div>)}
+    {!rows.length && <small>Nessun rinnovo confermato ancora da pagare entro fine mese.</small>}
+    <span className="row between wrap">Residuo dopo i rinnovi <b className="money">{eur(left - reserved)}</b></span>
+    <strong className="money">{eur(perDay(left - reserved, days))} al giorno</strong>
+    <small>Stima sulle scadenze da oggi a fine mese. Il budget impostato resta invariato.</small>
+  </div>;
 }
 
 export function Budget() {
   const store = useStore();
+  const [plan, setPlan] = useState(false);
   const [offset, setOffset] = useState(0);
   const period = monthPeriod(offset);
   const month = period.from.slice(0, 7);
@@ -216,20 +256,20 @@ export function Budget() {
     }
   };
 
-  if (!b.data) return <Loading error={b.error} />;
+  if (!b.data || b.data.month !== month) return <Loading error={b.error} />;
   const v = b.data;
   const dayPct = v.days.total ? (v.days.elapsed / v.days.total) * 100 : undefined;
   const current = offset === 0;
   const daysLeft = v.days.total - v.days.elapsed + 1;
   const ro = v.total?.rollover ?? null;
   const yearPct = v.year.days ? (v.year.elapsed / v.year.days) * 100 : undefined;
+  const over = v.categories.filter(c => c.left < 0);
   const yearLabel = month.slice(0, 4);
 
   return (
-    <div className="stack" style={{ gap: 14 }}>
-      <TopBar heading title="Budget" backTo="/altro" />
-      {/* A 320 px titolo e mesi non stanno su una riga: i mesi vanno sotto, a destra (audit del 10 dic, D16). */}
-      <div className="row between" style={{ flexWrap: 'wrap', rowGap: 4 }}>
+    <div className={`stack budget-page ${store.discreet ? 'discreet' : ''}`} style={{ gap: 14 }}>
+      <div className="row wrap between">
+        <TopBar heading title="Budget" backTo="/altro" />
         <div className="row" style={{ gap: 2, marginLeft: 'auto' }}>
           <button className="iconbtn" aria-label="Mese precedente" onClick={() => setOffset(offset - 1)}><Icon name="back" size={18} /></button>
           <span style={{ fontWeight: 600, fontSize: 14, minWidth: 110, textAlign: 'center' }}>{period.label}</span>
@@ -237,9 +277,7 @@ export function Budget() {
         </div>
       </div>
       <ErrorBox error={error} />
-
-      {/* Tetto del mese: importo, barra a due segmenti e legenda (tavola 04). Sotto restano le spiegazioni del
-          riporto, della percentuale e delle spese senza cambio, che la tavola non aveva. */}
+      <div className="budget-layout"><div className="stack">
       <section className="card">
         {!v.total || editing === '*' ? (
           <>
@@ -249,32 +287,33 @@ export function Budget() {
           </>
         ) : (
           <>
-            <div className="row between" style={{ alignItems: 'flex-start' }}>
-              <div className="stack" style={{ gap: 2 }}>
-                <span style={{ fontWeight: 700, fontSize: 15 }}>{ro ? 'Disponibile del mese' : 'Budget del mese'}</span>
-                <span className="num money" style={{ font: `700 ${fitSize(eur(v.total.amount), 30)}px var(--f-display)` }}>{eur(v.total.amount)}</span>
+            <div className="context-banner plan-total stack">
+            <div className="row between wrap">
+              <div className="stack" style={{ gap: 4 }}>
+                <span style={{ fontWeight: 700, fontSize: 15 }}>{v.total.left < 0 ? 'Oltre il budget' : 'Disponibili'} · {period.label}</span>
+                <span className="num money" style={{ font: `700 ${fitSize(eur(Math.abs(v.total.left)), 30)}px var(--f-display)` }}>{eur(Math.abs(v.total.left))}</span>
               </div>
               <button className="btn small" onClick={() => setEditing('*')}>Modifica</button>
             </div>
             <div className="splitbar" aria-hidden="true">
-              <i style={{ flex: Math.max(1, Math.min(v.total.spent, v.total.amount)), background: budgetTone(share(v.total.spent, v.total.amount)) }} />
-              {v.total.left > 0 && <i style={{ flex: v.total.left, background: 'var(--accent-soft)' }} />}
+              <i style={{ width: `${Math.min(100, Math.max(0, share(v.total.spent, v.total.amount)))}%` }} />
             </div>
-            <div className="legend">
-              <div>
-                <span className="k"><i className="dot" style={{ background: budgetTone(share(v.total.spent, v.total.amount)) }} />{spentLabel(v.total.spent, v.total.amount)}</span>
-                <span className="v num money">{eur(v.total.spent)}</span>
-              </div>
-              <div>
-                <span className="k"><i className="dot" style={{ background: v.total.left < 0 ? 'var(--neg)' : 'var(--accent-soft)' }} />{v.total.left >= 0 ? (ro ? 'Puoi ancora spendere' : 'Disponibili') : 'Hai superato di'}</span>
-                <span className="v num money" style={{ color: v.total.left < 0 ? 'var(--neg)' : 'var(--accent-deep)' }}>{eur(Math.abs(v.total.left))}</span>
-              </div>
+            <div className="row between wrap">
+              <span>{spentLabel(v.total.spent, v.total.amount)} · <b className="money">{eur(v.total.spent)}</b></span>
+              <span>{ro ? 'Con riporto' : 'Tetto'} <b className="money">{eur(v.total.amount)}</b></span>
             </div>
-            {current && v.total.left > 0 && (
-              <span className="muted" style={{ fontSize: 14 }}>
-                Al massimo <b className="num money" style={{ color: 'var(--ink)' }}>{eur(v.total.per_day)}</b> al giorno per {countOf(daysLeft, 'giorno', 'giorni')}
-              </span>
-            )}
+            {current && <div className="plan-daily">
+              <b className="money">{eur(v.total.per_day)}</b> al giorno per {countOf(daysLeft, 'giorno', 'giorni')}
+            </div>}
+            </div>
+            {current && <>
+              <button className="btn" aria-expanded={plan} onClick={() => setPlan(!plan)}>Dopo gli impegni <Icon name={plan ? 'up-arrow' : 'down'} size={16} /></button>
+              {plan && <AfterBills left={v.total.left} days={daysLeft} to={period.to} />}
+            </>}
+            {over.length > 0 && <div className="plan-warning">
+              <b className="row between wrap">{countOf(over.length, 'categoria', 'categorie')} oltre il tetto <span className="money">{eur(over.reduce((s, c) => s - c.left, 0))}</span></b>
+              <small>Importo già scalato da «Tutto il resto».</small>
+            </div>}
             {ro && (
               <>
                 <span className="muted" style={{ fontSize: 14 }}>
@@ -309,6 +348,7 @@ export function Budget() {
         )}
       </section>
 
+      </div><div className="stack">
       {/* Anche senza il totale i budget di categoria restano visibili e modificabili: continuano a mandare avvisi (caso 261). */}
       {(v.total || v.categories.length > 0 || v.yearly.length > 0) && (
         <>
@@ -320,10 +360,9 @@ export function Budget() {
               </div>
               <div className="stack" style={{ gap: 10 }}>
                 {v.categories.map((c) => (
-                  <Slice key={c.category_id} id={c.category_id} name={store.catName(c.category_id)} tint={`${store.cat(c.category_id)?.color ?? store.parentOf(c.category_id)?.color ?? '#7D8790'}22`}
+                  <Slice key={c.category_id} id={c.category_id} name={store.catName(c.category_id)}
                     amount={c.amount} spent={c.spent} left={c.left} pct={current ? dayPct : undefined} open={editing === c.category_id}
-                    onOpen={() => setEditing(editing === c.category_id ? null : c.category_id)}
-                    foot={c.left < 0 ? <span style={{ fontSize: 13, color: 'var(--neg)' }}>{eur(-c.left)} oltre il tetto: tolti da tutto il resto</span> : undefined}>
+                    onOpen={() => setEditing(editing === c.category_id ? null : c.category_id)}>
                     {editing === c.category_id && <AmountEditor label={`Budget per ${store.catName(c.category_id)}`} initial={c.amount} onSave={(a) => put(c.category_id, a)} onRemove={() => put(c.category_id, null)} />}
                   </Slice>
                 ))}
@@ -340,7 +379,7 @@ export function Budget() {
                     </div>
                   </div>
                 ) : (
-                  <Slice id="" name="Tutto il resto" tint="var(--accent-soft)" amount={v.rest.amount} spent={v.rest.amount - v.rest.left} left={v.rest.left} pct={current ? dayPct : undefined} />
+                  <Slice id="" name="Tutto il resto" amount={v.rest.amount} spent={v.rest.amount - v.rest.left} left={v.rest.left} pct={current ? dayPct : undefined} />
                 ))}
               </div>
             </>
@@ -350,7 +389,7 @@ export function Budget() {
               <h2 className="h2" style={{ margin: '2px 4px 0' }}>All'anno · {yearLabel}</h2>
               <div className="stack" style={{ gap: 10 }}>
                 {v.yearly.map((c) => (
-                  <Slice key={c.category_id} id={c.category_id} name={store.catName(c.category_id)} tint={`${store.cat(c.category_id)?.color ?? store.parentOf(c.category_id)?.color ?? '#7D8790'}22`}
+                  <Slice key={c.category_id} id={c.category_id} name={store.catName(c.category_id)}
                     amount={c.amount} spent={c.spent} left={c.left} pct={current ? yearPct : undefined} open={editing === c.category_id}
                     onOpen={() => setEditing(editing === c.category_id ? null : c.category_id)}
                     foot={<span style={{ fontSize: 13, color: c.left < 0 ? 'var(--neg)' : 'var(--muted)' }}>
@@ -384,6 +423,7 @@ export function Budget() {
           )}
         </>
       )}
+      </div></div>
     </div>
   );
 }

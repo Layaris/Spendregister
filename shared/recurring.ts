@@ -1,6 +1,6 @@
 import { sameMerchant } from './merchants';
 import { stringList } from './text';
-import { daysBetween, shiftDay } from './time';
+import { daysBetween, isDay, shiftDay } from './time';
 
 // Spese ricorrenti: l'app propone, l'utente conferma o scarta. Per evitare errori una proposta nasce solo se:
 // stesso negozio (nome pulito), importo simile (entro il 15%), intervallo regolare (settimana, mese o anno,
@@ -189,6 +189,7 @@ export interface SavedRecurring {
   day?: number | null;
   /** Movimenti per cui hai risposto «No» a «È il rinnovo di…?» (JSON, migrazione 0025). */
   rejected_tx?: string | null;
+  skipped_dates?: string | null;
 }
 
 /** `null`: una quota senza negozio di una spesa divisa (le quote arrivano anche senza il filtro per negozio). */
@@ -221,6 +222,20 @@ export const CHECK_DAYS = 45;
 export interface ReplacedCopy { external_id: string | null; day: string }
 
 const parseIds = stringList;
+
+/** Le eccezioni restano tali anche se il cron è in ritardo. Non si sposta il giorno pattuito. */
+export function skippedDates(value: string | null | undefined): string[] {
+  return [...new Set(stringList(value).filter(isDay))].sort();
+}
+
+export function afterSkips(due: string | null, plan: Pick<SavedRecurring, 'period' | 'every' | 'day' | 'last_date' | 'skipped_dates'>) {
+  if (!due || !plan.skipped_dates) return due;
+  const skips = new Set(skippedDates(plan.skipped_dates));
+  while (skips.delete(due)) {
+    due = nextDate(due, plan.period, plan.every || 1, domFor(plan.last_date, due, plan.period, plan.day));
+  }
+  return due;
+}
 
 /**
  * La pagina Spese ricorrenti, uguale sul server e sul telefono: proposte dallo storico fino a oggi (caso 72) e le
@@ -258,7 +273,8 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
     const l = own.length ? own.reduce((a, b) => (b.day >= a.day ? b : a)) : undefined;
     // Registrata da Ledgy e mai pagata: la prima data, anche se è già passata, è quella che il cron registrerà (caso 320).
     const due = r.auto_add && !l && r.last_date ? { next: firstDue(r.period, every, null, r.last_date, r.day), fromTx: false } : nextDue(r.period, every, l?.day ?? null, r.last_date, today, r.day);
-    const next = due.next;
+    const next = r.auto_add ? afterSkips(due.next, r) : due.next;
+    const skipped = r.auto_add ? skippedDates(r.skipped_dates) : [];
     // In ritardo: c'è già stata una spesa del negozio e la successiva non è arrivata entro qualche giorno
     // (non per quelle che registra Ledgy da sola).
     const late = !!l && !!next && !r.auto_add && between(next, today) > graceDays(r.period, every);
@@ -273,10 +289,11 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
     // Rata di Ledgy tolta nei giorni scorsi perché è arrivata la spesa vera: la pagina lo dice (niente doppioni).
     const swapped = replaced.filter((x) => x.external_id?.startsWith(`rec:${r.id}:`) && x.day >= shiftDay(today, -REPLACED_DAYS))
       .reduce<string | null>((a, x) => (a == null || x.day > a ? x.day : a), null);
-    const { rejected_tx: _rejected, ...rest } = r;
-    void _rejected;
+    const { rejected_tx: _rejected, skipped_dates: _skips, ...rest } = r;
+    void _rejected; void _skips;
     return {
-      ...rest, every, last_date: l?.day ?? null, next_date: next, late, new_amount: changed, new_amount_original: changedOriginal, new_currency: changed != null ? l?.currency ?? null : null,
+      ...rest, every, skipped, paid_on_skip: !!l && l.source !== 'recurring' && skipped.some(d => Math.abs(daysBetween(d, l.day)) <= matchWindowDays(r.period, every)),
+      last_date: l?.day ?? null, next_date: next, late, new_amount: changed, new_amount_original: changedOriginal, new_currency: changed != null ? l?.currency ?? null : null,
       per_month: perMonth(r.amount_eur, r.period, every), per_year: perYear(r.amount_eur, r.period, every),
       last_id: l?.id ?? null, last_auto: l?.source === 'recurring', state, replaced: swapped,
     };
