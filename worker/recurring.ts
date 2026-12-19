@@ -1,12 +1,12 @@
 // Spese ricorrenti: proposte dallo storico (shared/recurring.ts), confermate o scartate dall'utente.
 import { Hono } from 'hono';
-import { domFor, firstDue, groupOccurrences, halfPeriodDays, lowerKey, matchWindowDays, nextDate, paymentsUntil, paymentTolerance, recurringView, REPLACED_DAYS, REPLACED_NOTE, SAME_PAYMENT,
+import { afterSkips, skippedDates, domFor, firstDue, groupOccurrences, halfPeriodDays, lowerKey, matchWindowDays, nextDate, paymentsUntil, paymentTolerance, recurringView, REPLACED_DAYS, REPLACED_NOTE, SAME_PAYMENT,
   similarAmount, type Occurrence, type Period, type ReplacedCopy, type SavedRecurring } from '../shared/recurring';
 import { sameMerchant } from '../shared/merchants';
 import { stringList } from '../shared/text';
 import { mergeMerchants } from './merchants';
 import { civilToday, daysBetween, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
-import { bad, body, fxMissingSql, groupsOf, HttpError, newId, notFound, nowIso, optText, placeholders, text, uid, type AppEnv, type Env } from './lib';
+import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, newId, notFound, nowIso, optText, placeholders, text, uid, type AppEnv, type Env } from './lib';
 import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, liveTx, reasonList, SOLVED_BY_CATEGORY, splitStatements } from './transactions';
 import { isCurrencyCode, MAX_MILLI, roundMilli } from '../shared/money';
 
@@ -54,7 +54,7 @@ recurringApi.get('/', async (c) => {
   const since = shiftDay(today, -800);
   const swapSince = shiftDay(today, -REPLACED_DAYS);
   const [saved, rows, mine, replaced] = await Promise.all([
-    db.prepare('SELECT id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, updated_at, day, rejected_tx FROM recurring WHERE user_id = ?').bind(u)
+    db.prepare('SELECT id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, updated_at, day, rejected_tx, skipped_dates FROM recurring WHERE user_id = ?').bind(u)
       .all<SavedRecurring>(),
     // Un solo passaggio sul periodo, fino a oggi: i pagamenti futuri non sono ancora storia (caso 72).
     db.prepare(`SELECT ${OCC} FROM transactions
@@ -207,7 +207,7 @@ recurringApi.delete('/:id', async (c) => {
   return c.json({ ok: true });
 });
 
-export const SAVED_COLS = 'id, merchant, period, every, status, auto_add, account_id, last_date, amount_eur, amount, currency, category_id, day, rejected_tx';
+export const SAVED_COLS = 'id, merchant, period, every, status, auto_add, account_id, last_date, amount_eur, amount, currency, category_id, day, rejected_tx, skipped_dates';
 
 /**
  * Prossimo addebito di un abbonamento, con gli stessi pagamenti della pagina Abbonamenti (`recurringView`): stesso importo,
@@ -224,6 +224,32 @@ export async function nextChargeOf(db: D1Database, u: string, r: SavedRecurring,
   const arch = archived ?? (await db.prepare('SELECT id FROM accounts WHERE user_id = ? AND archived = 1').bind(u).all<{ id: string }>()).results.map((x) => x.id);
   return recurringView([{ ...r, status: 'confirmed' }], [], occ, today, [], main, arch).confirmed[0];
 }
+
+// Eccezione solo per una rata futura. Non si elimina mai un pagamento già arrivato.
+// Confronto sulla versione letta: una seconda richiesta non può cancellare un'altra eccezione.
+recurringApi.put('/:id/skip', async (c) => {
+  const { date, skip } = await body<{ date: string; skip: boolean }>(c);
+  if (!isDay(date) || typeof skip !== 'boolean') bad('Scadenza non valida');
+  const db = c.env.DB, u = uid(c);
+  const r = await db.prepare(`SELECT ${SAVED_COLS}, updated_at FROM recurring
+    WHERE user_id = ? AND id = ? AND auto_add = 1 AND status = 'confirmed'`)
+    .bind(u, c.req.param('id')).first<SavedRecurring>();
+  if (!r) return notFound();
+  const zone = await getTimeZone(db, u);
+  const today = zonedIso(new Date(), zone).slice(0, 10);
+  if (date <= today) bad('Puoi modificare solo una scadenza futura');
+  const dates = new Set(skippedDates(r.skipped_dates));
+  if (dates.has(date) === skip) return c.json({ ok: true });
+  if (skip) {
+    if ((await nextChargeOf(db, u, r, today)).next_date !== date) throw new HttpError(409, 'La prossima scadenza è cambiata. Riapri gli abbonamenti.');
+    dates.add(date);
+  } else dates.delete(date);
+  const result = await db.prepare(`UPDATE recurring SET skipped_dates = ?, updated_at = ?
+    WHERE user_id = ? AND id = ? AND updated_at IS ? AND skipped_dates IS ? AND auto_add = 1 AND status = 'confirmed' RETURNING id`)
+    .bind(dates.size ? JSON.stringify([...dates].sort()) : null, nowIso(), u, r.id, r.updated_at ?? null, r.skipped_dates ?? null).first();
+  if (!result) throw new HttpError(409, 'Abbonamento modificato nel frattempo. Riaprilo prima di continuare.');
+  return c.json({ ok: true });
+});
 
 /** Stato di un negozio (per il dettaglio di un movimento). */
 recurringApi.get('/of/:merchant', async (c) => {
@@ -307,7 +333,7 @@ recurringApi.post('/:id/link', async (c) => {
   return c.json({ ok: true, merged: false, replaced: (await swap()).replaced });
 });
 
-interface AutoRec { id: string; user_id: string; merchant: string; category_id: string | null; amount_eur: number; period: Period; every: number; last_date: string | null; account_id: string | null; amount: number | null; currency: string | null; timezone: string | null; day: number | null; rejected_tx: string | null }
+interface AutoRec { id: string; user_id: string; merchant: string; category_id: string | null; amount_eur: number; period: Period; every: number; last_date: string | null; account_id: string | null; amount: number | null; currency: string | null; timezone: string | null; day: number | null; rejected_tx: string | null; skipped_dates: string | null }
 
 /** Movimenti per cui hai risposto «No» a «È il rinnovo di…?». */
 export const rejectedIds = stringList;
@@ -337,7 +363,7 @@ async function paymentsNear(db: D1Database, userId: string, from: string, to: st
  */
 export async function runRecurring(env: Env): Promise<number> {
   const db = env.DB;
-  const { results } = await db.prepare(`SELECT r.id, r.user_id, r.merchant, r.category_id, r.amount_eur, r.period, r.every, r.last_date, r.account_id, r.amount, r.currency, r.day, r.rejected_tx, u.timezone
+  const { results } = await db.prepare(`SELECT r.id, r.user_id, r.merchant, r.category_id, r.amount_eur, r.period, r.every, r.last_date, r.account_id, r.amount, r.currency, r.day, r.rejected_tx, r.skipped_dates, u.timezone
       FROM recurring r JOIN users u ON u.id = r.user_id WHERE r.auto_add = 1 AND r.status = 'confirmed'`).all<AutoRec>();
   let created = 0;
   // Nomi delle ricorrenti confermate di ogni account: un pagamento col nome esatto di un altro contratto è di quello (caso 335).
@@ -367,11 +393,11 @@ export async function runRecurring(env: Env): Promise<number> {
         .bind(r.user_id, r.merchant, today).all<Occurrence & { group: string }>();
       const own = paymentsUntil(await withSplitParts(db, r.user_id, mine), today).filter((o) => similarAmount(o, r, SAME_PAYMENT) && sameAccount(o) && notRejected(o));
       const lastDay = own.length ? own[own.length - 1].day : null;
-      let due = firstDue(r.period, every, lastDay, r.last_date, r.day);
+      let due = afterSkips(firstDue(r.period, every, lastDay, r.last_date, r.day), r);
       // Al massimo 3 giri arretrati (es. server fermo): non si riempie lo storico di colpo.
       for (let i = 0; i < 3 && due && due <= today; i++) {
         const near = await paymentsNear(db, r.user_id, shiftDay(due, -w), shiftDay(due, w + 1), r.id);
-        const following = nextDate(due, r.period, every, domFor(r.last_date, due, r.period, r.day));
+        const following = afterSkips(nextDate(due, r.period, every, domFor(r.last_date, due, r.period, r.day)), r)!;
         // Un pagamento dallo stesso negozio ma da un altro conto è un altro pagamento: la rata del suo conto resta (caso 288).
         if (near.some((t) => sameMerchant(t.merchant, r.merchant) && !otherName(t.merchant) && similarAmount(t, r, SAME_PAYMENT) && sameAccount(t) && notRejected(t))) {
           // Già pagata (con un nome un po' diverso): questo giro è fatto, la prossima si conta da qui.

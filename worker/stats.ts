@@ -1,6 +1,6 @@
 import { isCurrencyCode } from '../shared/money';
 import { Hono } from 'hono';
-import { balanceRange, balanceSeries } from '../shared/balance';
+import { addFlow, balanceDetails, balanceRange, balanceSeries } from '../shared/balance';
 import { getEurRate } from './fx';
 import { seedCategoryId } from './seed';
 import { cardFxAll } from './cards';
@@ -81,6 +81,38 @@ statsApi.get('/', async (c) => {
 });
 
 /** Saldo storico di tutti i conti: il giorno finale è escluso e gli intervalli lunghi si campionano a 1.100 punti. */
+statsApi.get('/explain', async c => {
+  const db = c.env.DB, u = uid(c);
+  const date = c.req.query('date'), today = civilToday(c.req.query('today'));
+  if (!date || !isDay(date) || date > today) bad('Scegli una data fino a oggi');
+  const from = shiftDay(date, 1), tomorrow = shiftDay(today, 1);
+  const active = 'user_id = ?1 AND account_id IN (SELECT id FROM accounts WHERE user_id = ?1 AND archived = 0)';
+  const live = active + ' AND deleted_at IS NULL AND duplicate_of IS NULL';
+  const [initial, booked, groups, future] = await db.batch<Record<string, string | number | null>>([
+    db.prepare('SELECT currency, initial_balance FROM accounts WHERE user_id = ? AND archived = 0 AND initial_balance <> 0').bind(u),
+    db.prepare(`SELECT SUM(amount_eur) AS total FROM account_totals WHERE ${active}`).bind(u),
+    db.prepare(`SELECT CASE WHEN occurred_at >= ?3 THEN 'future' ELSE type END AS kind,
+      SUM(amount_eur) AS total, SUM(CASE WHEN ${fxMissingSql()} THEN 1 ELSE 0 END) AS missing
+      FROM transactions WHERE ${live} AND occurred_at >= ?2 GROUP BY 1`).bind(u, from, tomorrow),
+    db.prepare(`SELECT id, substr(occurred_at,1,10) AS day, merchant, amount_eur AS amount FROM transactions
+      WHERE ${live} AND occurred_at >= ?2 ORDER BY occurred_at, id LIMIT 12`).bind(u, tomorrow),
+  ]);
+  const info = balanceDetails(0, Number(booked.results[0]?.total ?? 0), 0);
+  const rates = new Map<string, number | null>();
+  for (const row of initial.results) {
+    const cur = String(row.currency);
+    if (!rates.has(cur)) rates.set(cur, (await getEurRate(db, cur, utcToday()))?.eurPerUnit ?? null);
+    const rate = rates.get(cur);
+    if (rate) info.start += Math.round(Number(row.initial_balance) * rate);
+    else info.missing++;
+  }
+  for (const row of groups.results) {
+    addFlow(info, row.kind as Parameters<typeof addFlow>[1], Number(row.total));
+    info.missing += Number(row.missing);
+  }
+  return c.json({ ...info, upcoming: future.results });
+});
+
 statsApi.get('/balance', async (c) => {
   const range = balanceRange(c.req.query(), civilToday(c.req.query('today')));
   if (!range) return c.json({ series: [] });

@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { parseSignedAmount } from '../../shared/money';
 import { TIMEZONES } from '../../shared/time';
 import { api, clearCache, pushEndpoint } from '../api';
-import { dropMany, heldHere, newClientId, outboxState, pending, settleSending } from '../outbox';
-import { backupToCsv, downloadFile, exportBackup, importBackup, parseBackup, summarize, type Backup } from '../backup';
+import { editsHere, flushEdits, isSending, onOutbox, recentReceipts, resolveField, dropMany, heldHere, newClientId, outboxState, pending, settleSending } from '../outbox';
+import { PreviewChanged, previewRestore, backupToCsv, downloadFile, exportBackup, importBackup, parseBackup, summarize, type Backup } from '../backup';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { AiSettings } from './AiSettings';
@@ -74,6 +74,7 @@ export function More({ onAuthChange }: { onAuthChange: () => void }) {
           </div>
         </section>
       ) : <p className="lead">Account: <b>{store.account.email}</b></p>}
+      <DeviceQueue />
       {LINK_GROUPS.map((group) => (
         <div key={group} className="stack" style={{ gap: 6 }}>
           <span className="list-head">{group}</span>
@@ -350,7 +351,7 @@ function BackupSection() {
   const [progress, setProgress] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Backup | null>(null);
-  const [confirmReplace, setConfirmReplace] = useState(false);
+  const [preview, setPreview] = useState<ReturnType<typeof previewRestore> | null>(null);
   // Giorno del telefono, non di Londra: a Bali prima delle 8 il file portava la data di ieri.
   const day = localDay();
 
@@ -374,7 +375,7 @@ function BackupSection() {
     if (!file) return;
     const n = ++picked.current;
     setError(null);
-    setConfirmReplace(false);
+    setPreview(null);
     setPending(null);
     if (fileRef.current) fileRef.current.value = '';
     try {
@@ -392,9 +393,13 @@ function BackupSection() {
     if (mode === 'replace' && held) {
       throw new Error(`${held === 1 ? 'C’è 1 movimento' : `Ci sono ${held} movimenti`} in attesa su questo telefono e non sono nel file: aspetta che partano (avviso in alto) o scartali, poi riprova.`);
     }
-    const r = await importBackup(pending, mode, setProgress);
+    if (mode === 'replace' && !preview) return;
+    const r = await importBackup(pending, mode, setProgress, mode === 'replace' ? preview?.current : undefined).catch(e => {
+      if (e instanceof PreviewChanged) setPreview(previewRestore(pending, e.current));
+      throw e;
+    });
     setPending(null);
-    setConfirmReplace(false);
+    setPreview(null);
     await store.refresh();
     store.toast(mode === 'merge'
       ? `Aggiunti ${r.inserted} elementi, ${r.skipped} già presenti`
@@ -419,14 +424,19 @@ function BackupSection() {
           <span style={{ fontSize: 14, fontWeight: 600 }}>Come vuoi importarlo?</span>
           <button className="btn primary" disabled={busy} onClick={() => doImport('merge')}>Aggiungi ai dati attuali</button>
           <span className="muted" style={{ fontSize: 13 }}>Tiene tutto quello che hai e aggiunge solo ciò che manca. Categorie, conti ed etichette con lo stesso nome vengono riconosciuti, non duplicati.</span>
-          {!confirmReplace ? (
-            <button className="btn" disabled={busy} onClick={() => setConfirmReplace(true)}>Sostituisci i dati attuali…</button>
+          {!preview ? (
+            <button className="btn" disabled={busy} onClick={() => run(async () => {
+              const key = picked.current;
+              const current = await exportBackup(setProgress);
+              if (key === picked.current) setPreview(previewRestore(pending, current));
+            })}>Sostituisci i dati attuali…</button>
           ) : (
             <div className="stack" style={{ gap: 8 }}>
+              <RestoreComparison preview={preview} />
               <span className="error">Il tuo account diventa uguale al backup: tolgo ciò che nel backup non c’è e riscrivo solo ciò che è diverso. Quello che hai aggiunto dopo la data del backup sparisce e i telefoni collegati dopo andranno ricollegati. Se qualcosa va storto, i dati di prima vengono rimessi.</span>
               <div className="row" style={{ gap: 8 }}>
                 <button className="btn grow" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }} disabled={busy} onClick={() => doImport('replace')}>Sì, sostituisci tutto</button>
-                <button className="btn" disabled={busy} onClick={() => setConfirmReplace(false)}>Annulla</button>
+                <button className="btn" disabled={busy} onClick={() => setPreview(null)}>Annulla</button>
               </div>
             </div>
           )}
@@ -714,4 +724,55 @@ function RecoveryCode() {
       ))}
     </div>
   );
+}
+
+function RestoreComparison({ preview }: { preview: ReturnType<typeof previewRestore> }) {
+  const [visible, setVisible] = useState(20);
+  return <div className={`card stack ${useStore().discreet ? 'discreet' : ''}`}>
+    <b>Movimenti prima di sostituire</b>
+    <div>{preview.unchanged} invariati · {preview.modified} modificati · {preview.added} nuovi</div>
+    {([['Rimossi', preview.removed], ['Modificati che escono dal saldo', preview.hidden]] as const).map(([label, rows]) =>
+      (rows === preview.removed || rows.length > 0) && <details key={label} open={rows.length > 0}>
+        <summary>{label} · {rows.length}</summary>
+        {rows.slice(0, visible).map(r => <div className="row between wrap" key={String(r.id)}>
+          <span>{String(r.merchant || r.note || 'Movimento')} · {String(r.occurred_at).slice(0, 10)}{r.deleted_at ? ' · già eliminato' : ''}</span>
+          <b className="money">{formatMoney(Number(r.amount), String(r.currency))}</b>
+        </div>)}
+        {rows.length > visible && <button className="btn" onClick={() => setVisible(visible + 20)}>Mostra altri</button>}
+      </details>)}
+    {!!preview.other.length && <small>Altre rimozioni · {preview.other.map(([label, n]) => label + ' ' + n).join(' · ')}</small>}
+  </div>;
+}
+
+const fieldNames: Record<string, string> = { note: 'Nota', merchant: 'Negozio', labels: 'Etichette', card: 'Carta' };
+
+function DeviceQueue() {
+  const store = useStore();
+  const [, refresh] = useState(0);
+  useEffect(() => onOutbox(() => refresh(n => n + 1)), []);
+  const held = heldHere(), edits = editsHere(), received = recentReceipts();
+  const count = edits.length + held.length;
+  return <details className="card device-queue" open={edits.some(e => e.conflicts) || undefined}>
+    <summary>Questo dispositivo · {count ? count + ' da verificare' : 'Nessun invio in attesa'}</summary>
+    <div className="stack">
+      {held.map(p => <div key={p.client_id} className="row between wrap">
+        <a href={p.rejected ? `#/aggiungi/attesa-${p.client_id}` : `#/m/attesa-${p.client_id}`}>{String(p.json.merchant || 'Movimento')}</a>
+        <b>{p.drop ? 'Eliminazione' : p.rejected ? 'Da correggere' : isSending(p.client_id) ? 'Invio…' : 'In attesa'}</b>
+      </div>)}
+      {edits.map(e => <div key={e.id} className="stack">
+        <a href={`#/m/${encodeURIComponent(e.id)}`}>{Object.keys(e.patch).map(k => fieldNames[k]).join(', ')} · {e.conflicts ? 'Da confrontare' : 'In attesa'}</a>
+        {Object.entries(e.conflicts ?? {}).map(([key, server]) => <div key={key} className="stack">
+          <b>{fieldNames[key]} · quale versione vuoi tenere?</b>
+          {[true, false].map(local => <button key={String(local)} className="btn" onClick={async () => {
+            if (!await resolveField(e, key, local)) { store.toast('La modifica è cambiata, ricontrolla'); return; }
+            // L'ultima scelta può essere «Server» dopo aver tenuto un altro campo del telefono.
+            if (await flushEdits(msg => store.toast(msg))) await store.refresh().catch(() => {});
+          }}>{local ? 'Telefono' : 'Server'} · {String((local ? e.patch[key] : server) || 'Vuoto')}</button>)}
+        </div>)}
+      </div>)}
+      {received.length > 0 && <><b>Ricevuti dal server in questa sessione</b>
+        {received.map((r, i) => <span key={i}>{r.name} · {new Date(r.at).toLocaleTimeString('it-IT')}</span>)}</>}
+      <small className="muted">Le code di Comandi e MacroDroid vanno controllate nelle rispettive app.</small>
+    </div>
+  </details>;
 }

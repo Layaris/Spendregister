@@ -150,6 +150,19 @@ describe('righe provvisorie della copia', () => {
 });
 
 describe('backup e ripristino', () => {
+  it('A4 riesamina il backup se arriva una modifica dopo il confronto', async () => {
+    const { exportBackup, previewRestore, PreviewChanged, importBackup } = await import('../../src/backup');
+    const rows = [{ id: 'tx_1', note: 'A' }, { id: 'tx_2' }, { id: 'tx_3' }];
+    handler = path => ({ status: 200, body: { rows: path.includes('table=transactions') ? rows : [], next: null } });
+    const current = await exportBackup();
+    const file = { ...current, tables: { ...current.tables, transactions: [{ id: 'tx_1', note: 'B' }, { id: 'tx_2' }, { id: 'tx_4' }] } };
+    expect(previewRestore(file, current)).toMatchObject({ added: 1, unchanged: 1, modified: 1, removed: [{ id: 'tx_3' }] });
+    const hidden = { ...file, tables: { ...file.tables, transactions: [{ id: 'tx_1', duplicate_of: 'tx_2' }, { id: 'tx_2' }] } };
+    expect(previewRestore(hidden, current)).toMatchObject({ modified: 1, hidden: [{ id: 'tx_1', note: 'A' }] });
+    rows.push({ id: 'tx_5' });
+    await expect(importBackup(file, 'replace', undefined, current)).rejects.toBeInstanceOf(PreviewChanged);
+    expect(calls.some(c => c.path.includes('/backup/import'))).toBe(false);
+  });
   it('06 · l’esportazione non usa risposte vecchie: con una pagina in errore si ferma', async () => {
     const { exportBackup } = await import('../../src/backup');
     const page = (rows: unknown[]) => ({ status: 200, body: { rows, next: null } });
@@ -247,6 +260,30 @@ describe('backup letto mentre un altro telefono scrive', () => {
 });
 
 describe('modifiche fatte senza rete', () => {
+  it.each([true, false])('A2 il conflitto si ferma, scelgo il testo del telefono = %s', async local => {
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    await ob.queueEdit('tx_x', { note: 'Viaggio', merchant: 'Bar' }, { note: 'A', merchant: null });
+    handler = () => ({ status: 200, body: { conflicts: { note: 'Vacanza' } } });
+    expect(await ob.flushEdits()).toBe(0);
+    expect(ob.editsHere()[0].patch).toEqual({ note: 'Viaggio' });
+    expect(await ob.flushEdits()).toBe(0);
+    expect(calls.filter(c => c.path === '/transactions/tx_x')).toHaveLength(1);
+    const pending = ob.editsHere()[0];
+    ob.setOutboxOwner('usr_b');
+    expect(ob.editsHere()).toHaveLength(0);
+    await ob.resolveField(pending, 'note', true);
+    ob.setOutboxOwner('usr_a');
+    expect(ob.editsHere()[0].conflicts).toEqual({ note: 'Vacanza' });
+    await ob.resolveField(ob.editsHere()[0], 'note', local);
+    handler = () => ({ status: 200, body: { ok: true } });
+    expect(await ob.flushEdits()).toBe(local ? 1 : 0);
+    if (local) expect(calls.at(-1)?.body).toEqual({ note: 'Viaggio', if_unchanged: { note: 'Vacanza' } });
+    expect(ob.editsHere()).toHaveLength(0);
+    expect(ob.recentReceipts()).toHaveLength(local ? 1 : 0);
+    ob.setOutboxOwner('usr_b');
+    expect(ob.recentReceipts()).toHaveLength(0);
+  });
   it('96 · la nota scritta offline resta sul telefono, si rilegge e parte una volta sola', async () => {
     const ob = await import('../../src/outbox');
     ob.setOutboxOwner('usr_a');

@@ -56,7 +56,7 @@ async function change(update: (list: Pending[]) => Pending[]): Promise<boolean> 
 }
 
 export function onOutbox(fn: (n: number) => void) {
-  const onStorage = (event: StorageEvent) => { if (event.key === KEY || event.key === null) fn(pending().length); };
+  const onStorage = (event: StorageEvent) => { if (event.key === KEY || event.key === EDITS || event.key === null) fn(pending().length); };
   listeners.add(fn);
   window.addEventListener('storage', onStorage);
   return () => { listeners.delete(fn); window.removeEventListener('storage', onStorage); };
@@ -68,7 +68,19 @@ export function newClientId(): string {
 
 let owner: string | null = null;
 /** L'account attivo (da /me): le spese in attesa senza proprietario (versioni precedenti) diventano sue. */
-export function setOutboxOwner(id: string | null) { owner = id; }
+// Ricevute temporanee per questa sessione. Alla disconnessione si svuotano anche i nomi.
+const receipts: Array<{ id: string; name: string; at: string }> = [];
+export const recentReceipts = () => receipts.slice();
+function receipt(id: string, name: string, profile: string | null) {
+  if (!profile || profile !== owner) return;
+  receipts.unshift({ id, name, at: new Date().toISOString() });
+  if (receipts.length > 20) receipts.pop();
+  for (const notify of listeners) notify(pending().length);
+}
+export function setOutboxOwner(id: string | null) {
+  if (id !== owner) receipts.length = 0;
+  owner = id;
+}
 export const outboxOwner = () => owner;
 
 export function enqueue(item: Pending) {
@@ -247,6 +259,7 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
       sending.set(item.client_id, new Promise<string | null>((ok) => { settle = ok; }));
       let registered: string | null = null;
       try {
+        const profile = owner;
         const result = await api<SaveResult>('/transactions', { method: 'POST', json: { ...item.json, client_id: item.client_id } });
         registered = result?.id && !result.discarded ? result.id : null;
         // La voce esce dalla coda mentre è ancora «in viaggio», e solo dopo si avvisa chi aspetta la risposta
@@ -254,6 +267,7 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
         // correzione del saldo trovava la spesa fuori da `sending` ma ancora in coda: la contava come ancora sul telefono
         // e rifiutava, anche se il server l'aveva registrata (audit del 10 dic, secondo giro).
         if (!await settleEntry(item.client_id)) break;
+        if (registered) receipt(registered, String(item.json.merchant || 'Movimento'), profile);
         sent++;
       } catch (e) {
         if (!refused(e)) break;
@@ -275,7 +289,7 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
 // ---- Modifiche fatte senza rete nel dettaglio di un movimento (caso 96) ----
 // Restano sul telefono, si vedono riaprendo il movimento e partono una volta sola appena il server risponde.
 const EDITS = 'ledgy-edits';
-export interface PendingEdit { id: string; patch: Record<string, unknown>; owner?: string; at: string;
+export interface PendingEdit { conflicts?: Record<string, unknown>; id: string; patch: Record<string, unknown>; owner?: string; at: string;
   /** Valore che il campo aveva quando la modifica è stata scritta: il server non la applica se nel frattempo è cambiato. */
   base?: Record<string, unknown> }
 
@@ -302,11 +316,11 @@ async function changeEdits(update: (list: PendingEdit[]) => PendingEdit[] | null
 /** Unisce la modifica a quelle già in attesa per lo stesso movimento (l'ultima vince campo per campo). */
 export function queueEdit(id: string, patch: Record<string, unknown>, base?: Record<string, unknown>) {
   return changeEdits((list) => {
-    const old = list.find((e) => e.id === id);
+    const old = list.find((e) => e.id === id && (!e.owner || e.owner === owner));
     // Il valore di partenza resta quello della prima modifica: due correzioni di fila senza rete partono dallo stesso
     // testo che c'era sul server.
-    const next = { id, patch: { ...(old?.patch ?? {}), ...patch }, base: { ...(base ?? {}), ...(old?.base ?? {}) }, owner: old?.owner ?? owner ?? undefined, at: new Date().toISOString() };
-    return [...list.filter((e) => e.id !== id), next];
+    const next = { id, conflicts: old?.conflicts, patch: { ...(old?.patch ?? {}), ...patch }, base: { ...(base ?? {}), ...(old?.base ?? {}) }, owner: old?.owner ?? owner ?? undefined, at: new Date().toISOString() };
+    return [...list.filter((e) => e !== old), next];
   });
 }
 /** Toglie un campo dalla modifica in attesa: il testo è tornato quello del server, non deve partire niente (caso 350). */
@@ -317,7 +331,9 @@ export function dropEditField(id: string, key: string) {
     const patch = { ...old.patch };
     delete patch[key];
     const rest = list.filter((e) => e !== old);
-    return Object.keys(patch).length ? [...rest, { ...old, patch, at: new Date().toISOString() }] : rest;
+    const conflicts = { ...old.conflicts };
+    delete conflicts[key];
+    return Object.keys(patch).length ? [...rest, { ...old, conflicts: Object.keys(conflicts).length ? conflicts : undefined, patch, at: new Date().toISOString() }] : rest;
   });
 }
 export const editFor = (id: string) => pendingEdits().find((e) => e.id === id && (!e.owner || e.owner === owner))?.patch ?? null;
@@ -342,8 +358,10 @@ export function supersededEdits(path: string, json: unknown): (() => Promise<voi
   const old = m && pendingEdits().find((e) => (!e.owner || e.owner === owner) && sameTx(e.id));
   const keys = old ? Object.keys(json as object).filter((k) => k in old.patch) : [];
   if (!old || !keys.length) return null;
+  const profile = owner;
   return async () => {
     for (const k of keys) {
+      if (owner !== profile) break;
       const now = editFor(old.id);
       if (now && k in now && JSON.stringify(now[k]) === JSON.stringify(old.patch[k])) await dropEditField(old.id, k);
     }
@@ -363,20 +381,48 @@ export async function flushEdits(onRejected?: (msg: string) => void): Promise<nu
   // online il valore giusto dello stesso campo, e `supersededEdits` toglie quello vecchio dalla coda. Con l'elenco letto
   // una volta sola il vecchio partiva lo stesso e riscriveva il nome appena corretto (S9, audit del 12 dic di Codex:
   // il cron aggiungeva poi una seconda rata da 45 €).
-  for (const ref of pendingEdits().filter((x) => !x.owner || x.owner === owner).map((x) => ({ id: x.id, at: x.at }))) {
-    const e = pendingEdits().find((x) => x.id === ref.id && x.at === ref.at);
-    if (!e || !Object.keys(e.patch).length) continue;
-    if (dropped.has(e.id)) { await changeEdits((list) => list.filter((x) => x.id !== e.id || x.at !== e.at)); continue; }
+  const profile = owner;
+  for (const ref of editsHere()) {
+    if (owner !== profile) break;
+    const e = pendingEdits().find((x) => x.id === ref.id && x.at === ref.at && x.owner === ref.owner);
+    if (!e || e.conflicts || !Object.keys(e.patch).length) continue;
+    if (dropped.has(e.id)) { await changeEdits((list) => list.filter((x) => x.id !== e.id || x.at !== e.at || x.owner !== e.owner)); continue; }
     // La spesa non è ancora partita: la modifica aspetta lei (caso 235), poi il server la trova dal codice.
     if (waiting.has(e.id)) continue;
     try {
-      await api(`/transactions/${encodeURIComponent(e.id)}`, { method: 'PUT', json: { ...e.patch, ...(e.base && Object.keys(e.base).length ? { if_unchanged: e.base } : {}) } });
+      const result = await api<{ conflicts?: Record<string, unknown> }>(`/transactions/${encodeURIComponent(e.id)}`, { method: 'PUT', json: { ...e.patch, ...(e.base && Object.keys(e.base).length ? { if_unchanged: e.base } : {}) } });
+      if (result?.conflicts) {
+        const conflicts = result.conflicts;
+        const patch = Object.fromEntries(Object.keys(conflicts).map(key => [key, e.patch[key]]));
+        await changeEdits(list => list.map(x => x.id === e.id && x.owner === e.owner && x.at === e.at
+          ? { ...x, conflicts, patch, base: conflicts, at: new Date().toISOString() } : x));
+        onRejected?.('Modifica da confrontare in Altro › Questo dispositivo');
+        continue;
+      }
+      receipt(e.id, 'Modifica', profile);
     } catch (err) {
       if (!refused(err)) break;
       onRejected?.(`Una modifica fatta senza rete non è stata accettata: ${err.message}`);
     }
-    await changeEdits((list) => list.filter((x) => x.id !== e.id || x.at !== e.at));
+    await changeEdits((list) => list.filter((x) => x.id !== e.id || x.at !== e.at || x.owner !== e.owner));
     sent++;
   }
   return sent;
+}
+
+export const editsHere = () => pendingEdits().filter(e => !e.owner || e.owner === owner);
+
+/** Conferma campo per campo, senza scartare una modifica arrivata da un'altra scheda. */
+export function resolveField(edit: PendingEdit, key: string, local: boolean) {
+  return changeEdits(list => {
+    const old = list.find(x => x.id === edit.id && x.at === edit.at && x.owner === edit.owner && (!x.owner || x.owner === owner));
+    if (!old?.conflicts || !(key in old.conflicts)) return null;
+    const conflicts = { ...old.conflicts }, patch = { ...old.patch };
+    delete conflicts[key];
+    if (!local) delete patch[key];
+    const rest = list.filter(x => x !== old);
+    if (Object.keys(patch).length) rest.push({ ...old, at: new Date().toISOString(), patch,
+      conflicts: Object.keys(conflicts).length ? conflicts : undefined });
+    return rest;
+  });
 }

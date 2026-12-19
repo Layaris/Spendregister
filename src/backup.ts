@@ -1,10 +1,10 @@
 // Backup locali: il file si compone e si legge qui nel browser, il server lavora a pagine.
-import { backupProblem, chunksFor, missingRefs, rollbackTarget, runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
+import { RESTORE_ORDER, restorePlan, sameRow, backupProblem, chunksFor, missingRefs, rollbackTarget, runRestore, RestoreNotStarted, TABLE_LABEL, type Post } from '../shared/restore';
 import { api, ApiError } from './api';
 import { localDay } from './util';
 import { outboxOwner, pending, pendingEdits } from './outbox';
 
-export const TABLE_ORDER = ['settings', 'accounts', 'categories', 'labels', 'rules', 'parsers', 'devices', 'transactions', 'transaction_labels', 'captures', 'favorites', 'capture_sources', 'budgets', 'trips', 'trip_items', 'recurring', 'card_settings', 'merchant_aliases'] as const;
+export const TABLE_ORDER = RESTORE_ORDER;
 type Row = Record<string, unknown>;
 
 export interface Backup {
@@ -135,6 +135,29 @@ export function summarize(b: Backup): string {
   return `${t.transactions.length} movimenti, ${t.accounts.length} conti, ${t.categories.length} categorie, ${t.rules.length} regole`;
 }
 
+/** Usiamo lo stesso confronto del ripristino, incluse le chiavi tradotte. Nessuna scrittura in anteprima. */
+export function previewRestore(file: Backup, current: Backup) {
+  // Stesso id non significa che la spesa resterà nel saldo. Un backup può già
+  // contenerla eliminata o contrassegnata come doppione.
+  const hidden: Row[] = [];
+  const p = restorePlan(file, current, (before, after) => {
+    if (!before.deleted_at && !before.duplicate_of && (after.deleted_at || after.duplicate_of)) hidden.push(before);
+  });
+  const txs = current.tables.transactions ?? [];
+  const lost = new Set(p.remove.transactions);
+  const removed = txs.filter(t => lost.has(String(t.id)));
+  const unchanged = p.kept.transactions.length;
+  const modified = txs.length - unchanged - removed.length;
+  return { current, unchanged, modified, removed, hidden, added: p.writes.transactions - modified,
+    other: RESTORE_ORDER.filter(k => k !== 'transactions' && p.deletes[k]).map(k => [TABLE_LABEL[k], p.deletes[k]] as const) };
+}
+
+export class PreviewChanged extends Error {
+  constructor(readonly current: Backup) {
+    super('Il bilancio è cambiato. Nessun dato sostituito. Controlla il confronto aggiornato prima di confermare di nuovo.');
+  }
+}
+
 export interface ImportResult { inserted: number; skipped: number; updated?: number; removed?: number; unchanged?: number }
 
 /** "Aggiungi": manda tutto il backup, il server inserisce solo ciò che manca. */
@@ -168,7 +191,7 @@ const post: Post = (path, json) => api(path, { method: 'POST', json });
  * uguale al backup riscrivendo solo le differenze (shared/restore.ts). In "replace", se qualcosa va storto a metà,
  * rimette i dati di prima (copiati all'inizio); se finisce il limite di scritture di oggi, si riprende domani.
  */
-export async function importBackup(b: Backup, mode: 'merge' | 'replace', onProgress: Progress = () => {}): Promise<ImportResult> {
+export async function importBackup(b: Backup, mode: 'merge' | 'replace', onProgress: Progress = () => {}, reviewed?: Backup): Promise<ImportResult> {
   if (mode === 'merge') return sendAll(b, onProgress);
   // Modifiche o spese ancora sul telefono partirebbero dopo e riscriverebbero quello che il backup ha appena rimesso
   // (caso 245): prima devono arrivare al server.
@@ -179,6 +202,10 @@ export async function importBackup(b: Backup, mode: 'merge' | 'replace', onProgr
   if (waiting) throw new Error(`Import non iniziato, i tuoi dati non sono stati toccati. Ci ${waiting === 1 ? 'è una modifica' : `sono ${waiting} modifiche`} fatte senza rete ancora da inviare: aspetta che il server le riceva, poi riprova.`);
   onProgress('Copia di sicurezza dei dati attuali…');
   const before = await exportBackup(onProgress);
+  if (reviewed && TABLE_ORDER.some(k => {
+    const a = reviewed.tables[k] ?? [], b = before.tables[k] ?? [];
+    return a.length !== b.length || a.some((row, i) => !sameRow(row, b[i]));
+  })) throw new PreviewChanged(before);
   const safety = () => downloadFile(`ledgy-copia-di-sicurezza-${localDay()}.json`, JSON.stringify(before), 'application/json');
   try {
     const r = await runRestore(b, before, post, onProgress, () => exportBackup(() => {}));

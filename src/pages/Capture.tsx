@@ -145,7 +145,7 @@ export function Capture() {
         <section className="card finance-card">
           <h2 className="h2">Dispositivi</h2>
           {!devices.data ? <Loading error={devices.error} /> : !configured ? <p className="muted">Nessun telefono collegato.</p> :
-            <div>{devices.data.items.map((d) => <DeviceEntry key={d.id} device={d} hasShortcut={hasShortcut} renewing={renew === d.id}
+            <div>{[...devices.data.items].sort((a, b) => signalRank[deviceSignal(a)] - signalRank[deviceSignal(b)]).map((d) => <DeviceEntry key={d.id} device={d} hasShortcut={hasShortcut} renewing={renew === d.id}
               onRenew={() => newAddress(d)} onRevoke={() => revoke(d)} />)}</div>}
         </section>
         <section className="card finance-card">
@@ -196,6 +196,8 @@ export function Capture() {
   );
 }
 
+const signalRank = { stale: 0, waiting: 1, ok: 2 };
+
 function DeviceEntry({ device: d, hasShortcut, renewing, onRenew, onRevoke }: {
   device: Device; hasShortcut: boolean; renewing: boolean; onRenew: () => void; onRevoke: () => void;
 }) {
@@ -206,16 +208,17 @@ function DeviceEntry({ device: d, hasShortcut, renewing, onRenew, onRevoke }: {
   return <div className="capture-device">
     <div className="device-heading"><span className="device-icon"><Icon name="phone" size={20} /></span>
       <span><b>{d.name}</b><small>{ios ? `Comandi${d.client_version ? ` v${d.client_version}` : ''}` : 'MacroDroid'}</small></span>
+      <span className={`chip ${signal === 'ok' ? 'pos' : 'warn'}`}>{stale ? 'Da controllare' : waiting ? 'In attesa' : 'Attivo'}</span>
     </div>
     <div className="device-body">
       {waiting ? <><b>In attesa del primo segnale</b><span>{ios ? 'Avvia il comando Ledgy una volta a mano e rispondi «Consenti sempre».' : 'Importa la macro in MacroDroid e attivala.'}</span></>
-        : <span>Ultimo segnale {relativeTime(d.last_seen_at)} · ultima spesa {relativeTime(d.last_capture_at)}</span>}
+        : <div className="signal-times"><span>Ultimo segnale<b>{relativeTime(d.last_seen_at)}</b></span><span>Ultima spesa<b>{relativeTime(d.last_capture_at)}</b></span></div>}
       {stale && <strong className="finance-warning">{ios
         ? 'Nessun segnale da oltre un giorno: avvia il comando Ledgy una volta a mano e rispondi «Consenti sempre» (internet e file della coda); controlla che le automazioni eseguano ancora «Ledgy».'
-        : 'Nessun segnale da oltre un giorno: controlla il risparmio batteria.'}</strong>}
+        : 'Nessun segnale da oltre un giorno. Verifica che MacroDroid possa funzionare in background anche con il risparmio energetico.'}</strong>}
       {ios && d.client_version && Number(d.client_version) < SHORTCUT_VERSION && hasShortcut &&
         <span className="finance-warning">C’è la versione {SHORTCUT_VERSION} del comando: <a href="/ledgy.shortcut" download="Ledgy.shortcut">riscaricalo</a>, poi avvialo una volta a mano e rispondi «Consenti sempre».</span>}
-      <details className="device-manage"><summary>Gestisci dispositivo<span className="disclosure-chevron" aria-hidden="true" /></summary>
+      <details className="device-manage"><summary>{stale ? ios ? 'Controlla Comandi' : 'Controlla MacroDroid' : 'Gestisci dispositivo'}<span className="disclosure-chevron" aria-hidden="true" /></summary>
         <div className="stack">{ios && <QueueFileUpload id={d.id} />}<DeviceLog id={d.id} />
           {renewing && <span className="finance-warning">Il vecchio indirizzo smetterà di funzionare: tocca di nuovo per confermare.</span>}
           <div className="row wrap"><button className="btn small" onClick={onRenew}>{renewing ? 'Conferma' : 'Nuovo indirizzo'}</button>

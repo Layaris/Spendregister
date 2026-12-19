@@ -5,7 +5,8 @@ import { api } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { HowItWorks, ErrorBox, Loading, TopBar, type CardInfo } from '../ui';
-import { eur, formatPercent, localDay, countOf, MONTH_NAMES } from '../util';
+import { parseTypedAmount, roundMilli } from '../../shared/money';
+import { CURRENCIES, displayCurrency, formatMoney, eur, formatPercent, localDay, countOf, MONTH_NAMES } from '../util';
 
 export function Cards() {
   const store = useStore();
@@ -52,6 +53,7 @@ export function Cards() {
         : <button className="iconbtn" aria-label="Come funziona" aria-expanded={help} onClick={() => setHelp(!help)}><Icon name="question" /></button>} />
       {!desktop && help && <p className="lead">{explanation}</p>}
       <ErrorBox error={error ?? err} />
+      {cards.length > 0 && <CompareCards cards={cards} />}
       {!data ? <Loading /> : !cards.length ? (
         <div className="card">
           <b>Nessuna carta ancora</b>
@@ -154,4 +156,59 @@ function CardDetails({ card, desktop, rename, saving }: {
       </div>}
     </>
   );
+}
+
+function CompareCards({ cards }: { cards: CardInfo[] }) {
+  const { discreet } = useStore();
+  const [amount, setAmount] = useState('');
+  const [currency, setCurrency] = useState('IDR');
+  const [compare, setCompare] = useState(displayCurrency);
+  const [show, setShow] = useState(false);
+  const value = parseTypedAmount(amount, currency);
+  const choices = [...new Set([...CURRENCIES, compare, ...cards.flatMap(c => c.fx?.currency ? [c.fx.currency] : [])])];
+  return <details className="card device-queue" onToggle={e => { if (!e.currentTarget.open) setShow(false); }}>
+    <summary>Confronta le carte</summary>
+    <div className="stack">
+      <label>Importo nel negozio<input type={discreet ? 'password' : 'text'} autoComplete="off" className="input" inputMode="decimal" value={amount} onChange={e => { setAmount(e.target.value); setShow(false); }} /></label>
+      <div className="row wrap">
+        <label className="grow">Valuta<select className="input" value={currency} onChange={e => { setCurrency(e.target.value); setShow(false); }}>
+          {choices.map(c => <option key={c}>{c}</option>)}</select></label>
+        <label className="grow">Confronta in<select className="input" value={compare} onChange={e => { setCompare(e.target.value); setShow(false); }}>
+          {choices.map(c => <option key={c}>{c}</option>)}</select></label>
+      </div>
+      <button className="btn" disabled={!value || value <= 0} onClick={() => setShow(true)}>Calcola le stime</button>
+      {show && !!value && <Estimates key={currency + compare} cards={cards} value={value} currency={currency} compare={compare} />}
+    </div>
+  </details>;
+}
+
+function Estimates({ cards, value, currency, compare }: { cards: CardInfo[]; value: number; currency: string; compare: string }) {
+  const store = useStore();
+  type Rate = { eurPerUnit: number | null; date?: string };
+  const source = useApi<Rate>(currency === compare ? null : '/fx?currency=' + currency);
+  const target = useApi<Rate>(currency === compare || compare === 'EUR' ? null : '/fx?currency=' + compare);
+  const from = currency === compare ? 1 : source.data?.eurPerUnit;
+  const to = currency === compare || compare === 'EUR' ? 1 : target.data?.eurPerUnit;
+  if (source.error || target.error || from === null || to === null) return <span>Cambio non disponibile. Riprova quando sei online.</span>;
+  if (!from || !to) return <Loading />;
+  const base = value * 1000 * from / to;
+  const rates = currency !== compare ? [[currency, source.data?.date], [compare, target.data?.date]].filter(([cur]) => cur !== 'EUR') : [];
+  const money = (n: number) => formatMoney(n, compare);
+  const rows = cards.flatMap(c => {
+    if (!c.fx?.currency || (c.fx.currency !== currency && c.fx.markup_bp == null)) return [];
+    const bp = c.fx.currency === currency ? 0 : Math.max(0, c.fx.markup_bp!);
+    return [{ name: c.name, bp, date: c.fx.updated_at, cost: roundMilli(base * (1 + bp / 10000), compare) }];
+  }).sort((a, b) => a.cost - b.cost);
+  return <div className={`stack ${store.discreet ? 'discreet' : ''}`}>
+    {rates.map(([cur, date]) => <small key={cur}>Cambio {cur} · {date ? date.split('-').reverse().join('/') : 'data non disponibile'}</small>)}
+    {rows.length >= 2 && <div className="context-banner">Differenza fra le stime <strong className="money">{money(rows[rows.length - 1].cost - rows[0].cost)}</strong></div>}
+    {rows.map(row => <div key={row.name} className="row between wrap">
+      <div className="stack" style={{ gap: 3 }}><b>{row.name}</b>
+        <small>Ricarico {formatPercent(row.bp / 100)}%{row.date && ' · aggiornato il ' + new Date(row.date).toLocaleDateString('it-IT')}</small>
+        <small className="money">{money(roundMilli(base, compare))} + {money(row.cost - roundMilli(base, compare))}</small>
+      </div><b className="money">{money(row.cost)}</b>
+    </div>)}
+    {cards.length > rows.length && <small>{cards.length - rows.length} senza dati sufficienti. Imposta il cambio da una spesa di riferimento.</small>}
+    <small>Stima al cambio disponibile con il ricarico registrato. Non include costi fissi e non registra spese.</small>
+  </div>;
 }

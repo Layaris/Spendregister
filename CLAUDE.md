@@ -13,6 +13,18 @@ Funzioni scelte, decisioni e note tecniche: [docs/funzioni.md](docs/funzioni.md)
 - APK e IPA, quando ci saranno, si pubblicano su **DMReleases**, come le altre app del proprietario (chiedere i dettagli prima della prima build).
 - Repository pulito: niente build, file generati, screenshot o file temporanei nel repo.
 
+## Quindici proposte approvate il 19 dicembre 2026
+
+- Le scelte dell'ultimo PDF sono 03–06, A1–A4, N1–N3, E3, E4, E6 ed E7. Restano escluse N4, E1, E2, E5 ed E8. Le idee successive richiedono una nuova scelta del proprietario.
+- La nuova migrazione `0032_recurring_skips.sql` aggiunge a `recurring` solo `skipped_dates` facoltativo. Applicarla prima del Worker. Le righe senza eccezioni continuano a funzionare. I backup precedenti restano leggibili. Sincronizzazione, cron, pagina e ripristino devono interpretare lo stesso elenco di date civili.
+- `PUT /recurring/:id/skip` cambia una scadenza futura della registrazione automatica. Una notifica reale resta un pagamento anche nel giorno saltato. Il giorno contrattuale resta quello originale, anche a fine febbraio.
+- `POST /transactions/transfer` scrive la coppia in un'unica operazione D1. Usare solo due conti attivi nella stessa valuta. Un reinvio usa lo stesso `client_id` e ritrova i due lati. La conferma richiede rete. Il giroconto non aumenta la spesa.
+- `GET /stats/explain` ricostruisce il punto di partenza sui conti attivi. Il confronto distingue movimenti futuri, giroconti, cambi e arrotondamenti. La stima delle carte usa la data del cambio disponibile e il ricarico configurato. La calibrazione della carta ora conserva anche il nome inviato creando la spesa.
+- La copia in `shared/local.ts` riusa i totali per conto e valuta fra Home, saldo e dettaglio del saldo. Le modifiche o rimozioni dei movimenti li invalidano. La conversione secondo i cambi correnti e il filtro sui conti archiviati avvengono alla lettura. Le somme per il grafico continuano ad arrotondarsi per coppia di valute.
+- In Altro, la coda è del profilo attivo. Le ricevute recenti restano in memoria e si azzerano al cambio di profilo. La scelta fra valori discordanti precede il reinvio del campo. Le code di Comandi e MacroDroid sono separate.
+- Il confronto di un ripristino usa lo stesso piano di scrittura del ripristino. Un cambio dopo l'anteprima richiede di rivedere i dati prima della sostituzione. Restano le protezioni dalle modifiche concorrenti durante le scritture.
+- Prove mirate in `tests/local-totals.test.ts`, `tests/web/offline.test.ts`, `tests/web/shares.test.ts`, `tests/worker/routes.test.ts` e `tests/e2e/planning.mjs`. Il dettaglio del movimento è un modulo separato incluso nella cache offline da Vite.
+
 ## Interfaccia del 18 dicembre 2026
 
 - Sei schermate condividono `src/detail-layout.css` su desktop e mobile. In Da rivedere si confrontano i due movimenti e si distingue cosa conservare. La conferma in blocco riguarda solo quelli pronti. Carte separa lo storico dal mese e dalla gestione della carta.

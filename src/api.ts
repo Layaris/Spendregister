@@ -201,7 +201,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   if (offline.offline) setOffline({ offline: false, since: null });
   shown?.commit();
   if (!isGet) {
-    if (superseded) await superseded();
+    if (superseded && !data?.conflicts) await superseded();
     // Accesso, uscita, cambio di account: la copia ricomincia da capo. Ogni altra modifica: la copia si aggiorna
     // prima di rispondere, così la schermata che si ridisegna subito dopo vede già il cambiamento.
     if (AUTH_PATHS.includes(path) || path === '/logout') {

@@ -10,7 +10,7 @@ import { isCurrencyCode, roundMilli, toMilli } from '../shared/money';
 import { cardsView, fxFeeEstimate, type CardFx } from '../shared/cardfx';
 export { fxFeeEstimate, type CardFx };
 
-const clean = (v: unknown) => (typeof v !== 'string' ? null : v.trim().slice(0, 60) || null);
+export const cleanCard = (v: unknown) => (typeof v !== 'string' ? null : v.trim().slice(0, 60) || null);
 
 /**
  * Ricorda carta (e conto) per una fonte di notifiche e li applica ai movimenti già arrivati da lì.
@@ -19,7 +19,7 @@ const clean = (v: unknown) => (typeof v !== 'string' ? null : v.trim().slice(0, 
 export async function learnSource(db: D1Database, userId: string, key: string, card: string | null | undefined, account: string | null | undefined, fallbackCard: string | null = null) {
   const old = await db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, key).first<{ card: string | null; account_id: string | null }>();
   // "Nessuna carta" è una scelta e si salva come testo vuoto, diverso da "nessuna impostazione" (caso 64).
-  const nextStored = card !== undefined ? clean(card) ?? '' : old?.card ?? fallbackCard;
+  const nextStored = card !== undefined ? cleanCard(card) ?? '' : old?.card ?? fallbackCard;
   const nextCard = nextStored || null;
   const nextAccount = account !== undefined ? account : old?.account_id ?? null;
   // Notifiche con la stessa chiave: "app|titolo" (una banca con più carte, caso 64), altrimenti app o titolo. Il confronto
@@ -75,9 +75,9 @@ export function renameCardStatements(db: D1Database, u: string, from: string, to
 
 cardsApi.post('/rename', async (c) => {
   const b = await body<{ from?: string; to?: string | null }>(c);
-  const from = clean(b.from);
+  const from = cleanCard(b.from);
   if (!from) return c.json({ error: 'Carta mancante' }, 400);
-  const to = clean(b.to);
+  const to = cleanCard(b.to);
   // Stesso nome: niente da fare (la batch sotto toglierebbe la calibrazione del cambio della carta).
   if (to === from) return c.json({ ok: true, changed: 0 });
   const db = c.env.DB;
@@ -131,6 +131,6 @@ cardsApi.post('/calibrate', async (c) => {
 /** Toglie il ricarico calcolato di una carta. */
 cardsApi.post('/fx/forget', async (c) => {
   const b = await body<{ card?: string }>(c);
-  await c.env.DB.prepare('DELETE FROM card_settings WHERE user_id = ? AND card = ?').bind(uid(c), clean(b.card) ?? '').run();
+  await c.env.DB.prepare('DELETE FROM card_settings WHERE user_id = ? AND card = ?').bind(uid(c), cleanCard(b.card) ?? '').run();
   return c.json({ ok: true });
 });

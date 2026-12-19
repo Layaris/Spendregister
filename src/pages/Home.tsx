@@ -9,7 +9,7 @@ import { outboxOwner } from '../outbox';
 import { confirmTx } from '../optimistic';
 import { ThemePicker } from '../ThemePicker';
 import { CategoryIcon, RowIcon, TxRow } from '../ui';
-import { catLink, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, movementAmount, readStored, countOf, svgPath } from '../util';
+import { addDays, catLink, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, movementAmount, readStored, countOf, svgPath } from '../util';
 import { BudgetBar, budgetTone, type BudgetView } from './Budget';
 import { SuggestionCard, useRecurring } from './Recurring';
 
@@ -391,11 +391,11 @@ export function Home() {
         </div>
         <div className="tiles accounts">
           {store.accounts.map((a) => (
-            <div key={a.id} className="tile" style={a.color ? { '--tile-tint': `${a.color}1f`, '--tile-ink': a.color } as React.CSSProperties : undefined}>
+            <a key={a.id} href={`#/movimenti?account=${encodeURIComponent(a.id)}&from=${period.from}&to=${addDays(period.to, -1)}`} className="tile" style={a.color ? { '--tile-tint': `${a.color}1f`, '--tile-ink': a.color } as React.CSSProperties : undefined}>
               <Icon name={a.type === 'cash' ? 'cash' : a.type === 'card' ? 'card' : a.type === 'bank' ? 'bank' : 'wallet'} size={22} />
               <span>{a.name}</span>
               <b className="money" style={{ fontSize: fitSize(formatMoney(a.balance, a.currency), 16) }}>{formatMoney(a.balance, a.currency)}</b>
-            </div>
+            </a>
           ))}
         </div>
       </div>

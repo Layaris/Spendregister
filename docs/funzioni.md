@@ -2,6 +2,15 @@
 
 Brainstorm concluso il 15 novembre 2026. Il proprietario ha scelto ogni funzione su una pagina di selezione; qui sotto c'è il risultato, con le decisioni e le note tecniche raccolte nella ricerca.
 
+## Selezione del 19 dicembre 2026
+
+- **Home e Movimenti**. Tocca una categoria o un conto per vedere il periodo della Home. Con «Tutto lo storico» togli le date mantenendo il conto o la categoria. La ricerca generale resta separata.
+- **Budget**. Leggi il residuo del mese, l'importo giornaliero e gli sforamenti per categoria. Apri «Dopo gli impegni» per stimare quanto rimane dopo i rinnovi confermati. La stima non modifica il budget.
+- **Abbonamenti e cattura**. Le rate da verificare e i telefoni senza segnali recenti sono in evidenza. Su una rata automatica puoi saltare la prossima data e ripristinarla prima della scadenza. L'operazione vale soltanto per Ledgy.
+- **Aggiungi e modifica**. Un giroconto tra due conti della stessa valuta aggiorna entrambi i saldi insieme. Nel dettaglio di una spesa o entrata puoi dividere per percentuale e riusare le etichette suggerite.
+- **Altro e assistente**. Puoi controllare le modifiche rimaste sul telefono, confrontare note in conflitto e correggere una bozza prima di inviarla. Prima di sostituire il bilancio con un backup puoi vedere cosa sparirà.
+- **Saldo e carte**. In Statistiche puoi ricostruire la variazione del saldo da una data scelta. In Carte puoi confrontare il costo stimato di un acquisto all'estero. La stima è indicativa e non include gli eventuali costi fissi della banca.
+
 ## A che punto siamo (30 novembre 2026)
 
 Web app installabile (PWA) e server su Cloudflare, nel piano gratuito, pubblicati a https://ledgy.tyrigi.workers.dev. Le app Android e iPhone non ci sono ancora. I dettagli tecnici di ogni funzione sono in `CLAUDE.md`.

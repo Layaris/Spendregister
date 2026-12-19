@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, clearCache, getOffline, onOffline, setUnauthorizedHandler } from './api';
 import { clearLocal, sync } from './localcopy';
-import { adoptPending, dropPending, flushEdits, flushOutbox, pendingEdits, onOutbox, outboxState, pending, setOutboxOwner, waitingLabel } from './outbox';
+import { adoptPending, dropPending, flushEdits, flushOutbox, editsHere, pendingEdits, onOutbox, outboxState, pending, setOutboxOwner, waitingLabel } from './outbox';
 import { Loading } from './ui';
 import { Icon } from './icons';
 import { BrandMark } from './Brand';
@@ -22,7 +22,7 @@ import { Review } from './pages/Review';
 const RuleEditor = lazy(() => import('./pages/Rules').then((m) => ({ default: m.RuleEditor })));
 const RulesList = lazy(() => import('./pages/Rules').then((m) => ({ default: m.RulesList })));
 const Stats = lazy(() => import('./pages/Stats').then((m) => ({ default: m.Stats })));
-import { TxDetail } from './pages/TxDetail';
+const TxDetail = lazy(() => import('./pages/TxDetail').then((m) => ({ default: m.TxDetail })));
 const WalletImport = lazy(() => import('./pages/WalletImport').then((m) => ({ default: m.WalletImport })));
 import { Budget } from './pages/Budget';
 const Assistant = lazy(() => import('./pages/Assistant').then((m) => ({ default: m.Assistant })));
@@ -115,8 +115,10 @@ function ConnectionBanner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const { waiting, rejected, others, dropping } = outboxState();
-  const edits = pendingEdits().length;
-  if (!conn.offline && !waiting.length && !rejected.length && !others.length && !edits && !dropping.length) return null;
+  const here = editsHere();
+  const edits = here.filter(e => !e.conflicts).length;
+  const conflicts = here.length - edits;
+  if (!conn.offline && !waiting.length && !rejected.length && !others.length && !edits && !conflicts && !dropping.length) return null;
   const time = conn.since ? new Date(conn.since).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
   return (
     <div className="conn" role="status">
@@ -124,6 +126,7 @@ function ConnectionBanner() {
       <span>
         {conn.offline ? <>Server non raggiungibile{time ? <>: dati del {time}</> : null}.</> : null}
         {waiting.length ? <> {waitingLabel(waiting)}: parte da sola appena il server risponde.</> : conn.offline ? ' Le spese che aggiungi restano sul telefono e partono da sole.' : null}
+        {conflicts > 0 && <a href="#/altro"> Modifiche da confrontare in Questo dispositivo · {conflicts}</a>}
         {edits ? <> {edits === 1 ? '1 modifica in attesa' : `${edits} modifiche in attesa`} di invio.</> : null}
         {dropping.length ? <> {dropping.length === 1 ? '1 eliminazione in attesa' : `${dropping.length} eliminazioni in attesa`}: il server non ha ancora confermato.</> : null}
         {/* Rifiutate dal server (caso 02): restano qui finché non si correggono, con lo stesso codice. */}
@@ -163,7 +166,7 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
   switch (page ?? '') {
     case '': content = <Home />; break;
     // La chiave separa la pagina di una categoria dalla scheda generale: i filtri di quest'ultima restano (caso 21).
-    case 'movimenti': content = <Movements key={a ?? ''} category={a} />; break;
+    case 'movimenti': content = <Movements key={location.hash} category={a} />; break;
     case 'rivedere': content = <Review />; break;
     case 'm': content = a ? <TxDetail id={a} /> : <Movements />; break;
     case 'aggiungi': content = <Add key={a ?? ''} initialKind={a === 'entrata' ? 'income' : 'expense'} draft={a?.startsWith('attesa-') ? a.slice(7) : undefined} />; break;

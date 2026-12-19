@@ -33,3 +33,17 @@ export function balanceSeries(range: { start: string; days: number }, before: nu
   }
   return series;
 }
+
+/** Conti attivi come in Home. La partenza è ricostruita, non è uno
+ * storico dei cambi. Le rettifiche e gli spostamenti restano separati. */
+export interface BalanceDetails {
+  start: number; expense: number; income: number; transfer: number; future: number; missing: number;
+  upcoming: Array<{ id: string; day: string; merchant: string | null; amount: number }>;
+}
+export function balanceDetails(initial: number, booked: number, missing: number): BalanceDetails {
+  return { start: initial + booked, expense: 0, income: 0, transfer: 0, future: 0, missing, upcoming: [] };
+}
+export function addFlow(info: BalanceDetails, group: 'expense' | 'income' | 'transfer' | 'future', amount: number) {
+  info[group] += amount;
+  info.start -= amount;
+}

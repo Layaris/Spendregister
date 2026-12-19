@@ -12,7 +12,7 @@ import { replaceAutoTwin } from './recurring';
 import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type RuleInput } from '../shared/rules';
 import { getEurRate } from './fx';
 import { civilToday, DEFAULT_TIMEZONE, isDay, isInstant, normalizePostedAt } from '../shared/time';
-import { fxFeeEstimate, learnSource, type CardFx } from './cards';
+import { cleanCard, fxFeeEstimate, learnSource, type CardFx } from './cards';
 import { MAX_AMOUNT } from '../shared/money';
 import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, noChoicesSql, placeholders, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
 import { seedCategory } from './seed';
@@ -542,6 +542,7 @@ function checkInput(b: TxInput) {
   if (b.nature != null && !NATURES.includes(b.nature as Nature)) bad('Natura non valida');
   if (b.labels !== undefined && (!Array.isArray(b.labels) || b.labels.some((l) => typeof l !== 'string'))) bad('Etichette non valide');
   if (b.card != null && typeof b.card !== 'string') bad('Testo non valido');
+  if (b.card !== undefined) b.card = cleanCard(b.card);
   // Testi con una lunghezza massima (U26): una nota di megabyte superava il limite di riga di D1 (500, e l'app rimandava).
   b.merchant = optText(b.merchant, 200, 'Negozio');
   b.place = optText(b.place, 200, 'Luogo');
@@ -558,6 +559,53 @@ function checkInput(b: TxInput) {
 export const WIPED_CLIENT = 'app-svuotata|';
 
 const testFailed = new Set<string>();
+// Giroconto manuale. Il vincolo univoco (utente, external_id) e il batch proteggono
+// sia dal doppio tocco sia dalla perdita della risposta dopo aver scritto le due righe.
+transactionsApi.post('/transfer', async (c) => {
+  const db = c.env.DB, u = uid(c);
+  const b = await body<{ from: string; to: string; amount: number; currency: string; occurred_at: string; client_id: string }>(c);
+  if (typeof b.client_id !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(b.client_id)) bad('Codice giroconto non valido');
+  if (!b.from || !b.to || typeof b.from !== 'string' || typeof b.to !== 'string' || b.from === b.to) bad('Scegli due conti diversi');
+  if (typeof b.currency !== 'string' || !isCurrencyCode(b.currency)) bad('Valuta non valida');
+  if (typeof b.occurred_at !== 'string' || !isInstant(b.occurred_at)) bad('Data non valida');
+  const amount = checkAmount(b.amount, b.currency);
+  if (b.amount <= 0 || !Number.isSafeInteger(amount) || amount !== toMilli(b.amount)) bad('Importo non valido nella valuta scelta');
+  const key = 'move:' + b.client_id;
+  const existing = async () => {
+    const rows = (await db.prepare(`SELECT id, account_id, amount, currency, deleted_at FROM transactions
+      WHERE user_id = ? AND external_id IN (?, ?) ORDER BY amount`).bind(u, key, key + ':in').all<TxRow & { deleted_at: string | null }>()).results;
+    if (!rows.length) return null;
+    if (rows.length !== 2 || rows.some(r => r.deleted_at || r.currency !== b.currency)
+        || rows[0].account_id !== b.from || rows[1].account_id !== b.to || rows[0].amount !== -amount || rows[1].amount !== amount)
+      throw new HttpError(409, 'Il giroconto precedente è cambiato. Verifica i movimenti prima di continuare.');
+    return rows[0].id;
+  };
+  const old = await existing();
+  if (old) return c.json({ id: old });
+  const accounts = (await db.prepare('SELECT id, name FROM accounts WHERE user_id = ? AND id IN (?, ?) AND currency = ? AND archived = 0')
+    .bind(u, b.from, b.to, b.currency).all<{ id: string; name: string }>()).results;
+  if (accounts.length !== 2) bad('Servono due conti attivi nella stessa valuta');
+  const when = normalizePostedAt(b.occurred_at, await getTimeZone(db, u));
+  const fx = await convertToEur(db, amount, b.currency, when);
+  const common = { type: 'transfer' as const, currency: b.currency, source: 'manual', transfer_group: newId('tr'),
+    occurred_at: when, amount_eur: fx?.amount_eur ?? 0, fx_rate: fx?.fx_rate ?? null, fx_date: fx?.fx_date ?? null };
+  const guard = { sql: '(SELECT count(*) FROM accounts WHERE user_id = ? AND id IN (?, ?) AND currency = ? AND archived = 0) = 2',
+    binds: [u, b.from, b.to, b.currency] };
+  const legs = await Promise.all([b.from, b.to].map((id, i) => prepareInsert(db, u, { ...common,
+    merchant: (i ? 'Da ' : 'A ') + accounts.find(a => a.id !== id)!.name,
+    amount: i ? amount : -amount, amount_eur: i ? common.amount_eur : -common.amount_eur,
+    external_id: i ? key + ':in' : key, account_id: id }, guard)));
+  try {
+    const written = await db.batch(legs.map(l => l.stmt));
+    if (written.some(r => !r.results.length)) throw new HttpError(409, 'I conti sono cambiati. Riapri il giroconto.');
+  } catch (error) {
+    const id = await existing();
+    if (id) return c.json({ id });
+    throw error;
+  }
+  return c.json({ id: legs[0].id }, 201);
+});
+
 transactionsApi.post('/', async (c) => {
   const b = await body<TxInput>(c);
   checkInput(b);
@@ -650,7 +698,7 @@ transactionsApi.post('/', async (c) => {
     id = await insertTransaction(c.env.DB, userId, {
       ...(ruleArchived ? { status: 'review' as const, review_reason: ARCHIVED_TARGET } : {}),
       type, account_id: b.account_id ?? ruleAccount ?? firstAccount, amount: milli, currency, occurred_at: occurred, merchant_raw: merchantRaw, ...(conv ?? {}),
-      merchant: renamed ?? merchant ?? merchantRaw, note: b.note ?? null, category_id: category, nature, source: 'manual', labels, rule_ids: ruleIds, place: b.place ?? null,
+      merchant: renamed ?? merchant ?? merchantRaw, card: b.card, note: b.note ?? null, category_id: category, nature, source: 'manual', labels, rule_ids: ruleIds, place: b.place ?? null,
       external_id: externalId, ...(ask && !category ? { status: 'review' as const, review_reason: ASK_CATEGORY, review_choices: ask } : {}),
     }, notDropped);
   } catch (e) {
@@ -699,14 +747,21 @@ transactionsApi.put('/:id', async (c) => {
   // Modifica scritta senza rete e partita dopo: vale solo se nessuno ha cambiato quel campo nel frattempo. Il telefono
   // manda il valore che aveva sotto gli occhi quando l'ha scritta, e un campo già cambiato da un'altra scheda (o da un
   // PUT più recente arrivato prima) non si riscrive (audit del 13 dic 2026: la modifica vecchia vinceva sulla nuova).
+  const conflicts: Record<string, unknown> = {};
   if (b.if_unchanged && typeof b.if_unchanged === 'object' && !Array.isArray(b.if_unchanged)) {
     for (const [k, was] of Object.entries(b.if_unchanged as Record<string, unknown>)) {
       if (!['merchant', 'note', 'card'].includes(k) || !(k in b)) continue;
       const now = (row as unknown as Record<string, unknown>)[k] ?? null;
-      if ((was ?? null) !== now) delete (b as Record<string, unknown>)[k];
+      if ((was ?? null) !== now) {
+        const fields = b as Record<string, unknown>;
+        // Con una risposta persa il valore può già essere quello desiderato.
+        if ((fields[k] || null) !== now) conflicts[k] = now;
+        delete fields[k];
+      }
     }
   }
   delete (b as Record<string, unknown>).if_unchanged;
+  if (!Object.keys(b).length) return c.json({ ok: true, ...(Object.keys(conflicts).length ? { conflicts } : {}) });
   checkInput(b);
   await checkOwned(db, 'categories', b.category_id, userId);
   await checkOwned(db, 'accounts', b.account_id, userId);
@@ -895,7 +950,7 @@ transactionsApi.put('/:id', async (c) => {
   // Il movimento stesso prende sempre la carta scelta: senza titolo né app la fonte non si può ricordare, e un titolo con
   // spazi o lettere accentate maiuscole non corrisponde alla chiave in SQL (audit Fable del 9 dic: la scelta spariva).
   if (b.card !== undefined) {
-    await db.prepare('UPDATE transactions SET card = ? WHERE id = ? AND user_id = ?').bind(source ? source.card : b.card?.trim().slice(0, 60) || null, id, userId).run();
+    await db.prepare('UPDATE transactions SET card = ? WHERE id = ? AND user_id = ?').bind(source ? source.card : b.card, id, userId).run();
   }
   const merchant = b.merchant !== undefined ? b.merchant : row.merchant;
   // Categoria cambiata: quante altre spese (o entrate) dello stesso negozio hanno una categoria diversa (caso 116: stesso tipo).
@@ -907,7 +962,7 @@ transactionsApi.put('/:id', async (c) => {
       .bind(userId, merchant, id, type, category).first<{ n: number }>();
     others = r?.n ?? 0;
   }
-  return c.json({ ok: true, others, merchant, source, status, review_reason: reason });
+  return c.json({ ok: true, others, merchant, source, status, review_reason: reason, ...(Object.keys(conflicts).length ? { conflicts } : {}) });
 });
 
 /** Categoria chiesta all'AI (Gemini, poi NanoGPT), con una ricerca sul web del negozio: la propone, la salva l'app. */

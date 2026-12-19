@@ -5,10 +5,12 @@ import { api } from '../api';
 import { newClientId } from '../outbox';
 import { Icon } from '../icons';
 import { useStore } from '../store';
-import { CategorySelect } from '../ui';
+import { parseTypedAmount } from '../../shared/money';
+import { isDay } from '../../shared/time';
+import { AccountOptions, SheetDialog, CategorySelect } from '../ui';
 import { formatDayShort, formatMoney, localDay, readStored } from '../util';
 
-interface Draft { type: 'expense' | 'income'; amount: number; currency: string; merchant: string | null; date: string; time: string | null; note: string | null; category_id: string | null; cid?: string; done?: boolean }
+interface Draft { account_id?: string | null; type: 'expense' | 'income'; amount: number; currency: string; merchant: string | null; date: string; time: string | null; note: string | null; category_id: string | null; cid?: string; done?: boolean }
 interface Msg { role: 'user' | 'assistant'; text?: string; image?: boolean; drafts?: Draft[]; saved?: number; error?: string }
 
 const IDEAS = ['Quanto ho speso questo mese?', 'Dove posso risparmiare?', 'Ristoranti: più o meno del mese scorso?', 'Quali abbonamenti pago?'];
@@ -45,6 +47,7 @@ export function Assistant() {
   const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const recRef = useRef<Recognition | null>(null);
+  const [editing, setEditing] = useState<{ mi: number; di: number } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
 
   useEffect(() => {
@@ -130,7 +133,7 @@ export function Assistant() {
     try {
       for (const d of drafts) {
         if (!d.done) {
-          await api('/transactions', { method: 'POST', json: { type: d.type, amount: d.amount, currency: d.currency, merchant: d.merchant, note: d.note, category_id: d.category_id, occurred_at: `${d.date} ${d.time ?? '12:00'}:00`, client_id: d.cid } });
+          await api('/transactions', { method: 'POST', json: { type: d.type, amount: d.amount, currency: d.currency, merchant: d.merchant, account_id: d.account_id, note: d.note, category_id: d.category_id, occurred_at: `${d.date} ${d.time ?? '12:00'}:00`, client_id: d.cid } });
           // Per codice, non per posizione: le posizioni cambiano se una bozza si toglie.
           setMsgs((all) => all.map((m, i) => (i !== mi ? m : { ...m, drafts: m.drafts!.map((x) => (x.cid === d.cid ? { ...x, done: true } : x)) })));
         }
@@ -148,7 +151,7 @@ export function Assistant() {
   };
 
   return (
-    <div className="stack chat-page" style={{ gap: 12 }}>
+    <div className={`stack chat-page ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
       <div className="row between" style={{ gap: 8 }}>
         <h1 className="page-title" style={{ margin: 0 }}>Assistente</h1>
         {msgs.length > 0 && !confirmClear && (
@@ -175,6 +178,8 @@ export function Assistant() {
           <span className="muted" style={{ fontSize: 13 }}>Usa le tue chiavi di Gemini o NanoGPT (Altro › Intelligenza artificiale). Le foto non si salvano.</span>
         </section>
       )}
+      {editing && <DraftEditor draft={msgs[editing.mi].drafts![editing.di]} close={() => setEditing(null)}
+        apply={patch => { updateDraft(editing.mi, editing.di, patch); setEditing(null); }} />}
       {msgs.map((m, i) => (
         <div key={i} className={`bubble ${m.role}`}>
           {m.image && <span className="row" style={{ gap: 6 }}><Icon name="camera" size={16} />{m.text}</span>}
@@ -191,7 +196,10 @@ export function Assistant() {
                     {!m.saved && !savingSet.has(i) && !d.done && <button className="iconbtn" style={{ width: 30, height: 30 }} aria-label="Togli" onClick={() => updateDraft(i, j, null)}><Icon name="close" size={14} /></button>}
                   </div>
                   <span className="muted" style={{ fontSize: 13 }}>{formatDayShort(d.date)}{d.time ? `, ${d.time}` : ''}{d.note ? ` · ${d.note}` : ''}</span>
-                  {!m.saved && !savingSet.has(i) && !d.done && <CategorySelect value={d.category_id} kind={d.type} onChange={(v) => updateDraft(i, j, { category_id: v })} />}
+                  {!m.saved && !savingSet.has(i) && !d.done && !d.cid && <button className="btn small" onClick={() => setEditing({ mi: i, di: j })}>
+                    Modifica bozza · {store.accounts.find(a => a.id === d.account_id)?.name ?? 'Conto principale'}
+                  </button>}
+                  {!m.saved && !savingSet.has(i) && !d.done && !d.cid && <CategorySelect value={d.category_id} kind={d.type} onChange={(v) => updateDraft(i, j, { category_id: v })} />}
                 </div>
               ))}
               {m.saved ? <span className="chip ok">Salvat{m.saved === 1 ? 'o' : 'i'} ✓</span>
@@ -224,4 +232,26 @@ export function Assistant() {
       </div>
     </div>
   );
+}
+
+function DraftEditor({ draft, apply, close }: { draft: Draft; apply: (d: Partial<Draft>) => void; close: () => void }) {
+  const [value, set] = useState({ ...draft, amount: String(draft.amount).replace('.', ',') });
+  const { discreet } = useStore();
+  const amount = parseTypedAmount(value.amount, draft.currency);
+  return <SheetDialog label="Modifica bozza" onClose={close}>
+    <div className="stack">
+      <h2 className="h2">Modifica bozza</h2>
+      <label>Importo · {draft.currency}<input type={discreet ? 'password' : 'text'} autoComplete="off" className="input" inputMode="decimal" value={value.amount} onChange={e => set({ ...value, amount: e.target.value })} /></label>
+      <label>Conto<select className="input" value={value.account_id ?? ''} onChange={e => set({ ...value, account_id: e.target.value || null })}>
+        <option value="">Conto principale</option><AccountOptions />
+      </select></label>
+      <label>Negozio<input className="input" value={value.merchant ?? ''} onChange={e => set({ ...value, merchant: e.target.value })} /></label>
+      <label>Data<input className="input" type="date" value={value.date} onChange={e => set({ ...value, date: e.target.value })} /></label>
+      <label>Nota<input className="input" value={value.note ?? ''} onChange={e => set({ ...value, note: e.target.value })} /></label>
+      <CategorySelect value={value.category_id} kind={value.type} onChange={category_id => set({ ...value, category_id })} />
+      <button className="btn primary" disabled={!amount || amount <= 0 || !isDay(value.date)}
+        onClick={() => amount && apply({ ...value, amount })}>Aggiorna la bozza</button>
+      <button className="btn" onClick={close}>Annulla</button>
+    </div>
+  </SheetDialog>;
 }
