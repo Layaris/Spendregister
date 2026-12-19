@@ -248,8 +248,17 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   }
 
   // Movimenti: categorie, scelte "chiedimi", conti, regole ed etichette tradotti, poi passano all'account.
+  // Scelte «Chiedimi» e regole applicate sono id dentro un testo: ogni traduzione scorre tutti i movimenti dell'ospite,
+  // e con un centinaio di categorie e di regole iniziali erano più di duecento passate, quasi sempre per niente. Si
+  // leggono una volta i due testi e si traducono solo gli id che ci sono davvero (19 dic 2026: con 2.000 movimenti
+  // l'unione leggeva 1,3 milioni di righe).
+  const texts = (await db.prepare('SELECT rule_ids AS r, review_choices AS c FROM transactions WHERE user_id = ? AND (rule_ids IS NOT NULL OR review_choices IS NOT NULL)')
+    .bind(g).all<{ r: string | null; c: string | null }>()).results;
+  const usedRules = texts.map((t) => t.r ?? '').join('\n');
+  const usedChoices = texts.map((t) => t.c ?? '').join('\n');
   for (const [from, to] of catMap) {
     stmts.push(db.prepare('UPDATE transactions SET category_id = ? WHERE user_id = ? AND category_id = ?').bind(to, g, from));
+    if (!usedChoices.includes(`"${from}"`)) continue;
     stmts.push(db.prepare("UPDATE transactions SET review_choices = replace(review_choices, ?, ?) WHERE user_id = ? AND instr(review_choices, ?) > 0")
       .bind(`"${from}"`, `"${to}"`, g, `"${from}"`));
   }
@@ -261,6 +270,7 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     stmts.push(db.prepare('UPDATE users SET income_plan = ? WHERE id = ? AND income_plan IS NULL').bind(translate(guestPlan), a));
   }
   for (const [from, to] of ruleMap) {
+    if (!usedRules.includes(`"${from}"`)) continue;
     stmts.push(db.prepare('UPDATE transactions SET rule_ids = replace(rule_ids, ?, ?) WHERE user_id = ? AND instr(rule_ids, ?) > 0').bind(`"${from}"`, `"${to}"`, g, `"${from}"`));
   }
   for (const [from, to] of labMap) {
@@ -295,13 +305,16 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   const tailList = [...tails].sort((x, y) => x.length - y.length).slice(0, 8);
   const strip = (col: string, i: number) => `substr(${col}, 1, length(${col}) - length(?${i + 3}))`;
   // Le copie di una riga hanno il suo id più un suffisso per profilo: stanno tutte fra `id~` e `id` + l'ultimo carattere.
-  const copies = (stem: string) => `(x.id >= ${stem} || '~' AND x.id < ${stem} || char(127))`;
+  // Ogni ricerca va per chiave primaria (`+x.user_id` toglie al pianificatore l'indice per utente): con un `OR` solo
+  // sceglieva quello e scorreva tutti i movimenti dell'account per ogni movimento dell'ospite (2.500 × 2.500: 2,2 s).
+  const seek = (cond: string) => `(SELECT x.id FROM transactions x WHERE ${cond} AND +x.user_id = ?1 LIMIT 1)`;
+  const copies = (stem: string) => seek(`x.id >= ${stem} || '~' AND x.id < ${stem} || char(127)`);
   // Il movimento dell'account che è lo stesso di quello dell'ospite: quello da cui l'ospite l'ha preso (id senza i
   // suffissi), un'altra copia della stessa origine (l'account l'ha preso dallo stesso backup, o da un terzo profilo),
   // o la copia che l'account ha preso dall'ospite. Prima valeva solo il primo caso: la stessa rettifica aggiunta nei due
   // profili, o il backup dell'ospite già aggiunto all'account, contavano due volte (audit del 19 dic 2026, S06).
-  const origin = (col: string) => `(SELECT x.id FROM transactions x WHERE x.user_id = ?1 AND (${copies(col)}
-      OR ${tailList.map((_, i) => `(substr(${col}, -length(?${i + 3})) = ?${i + 3} AND (x.id = ${strip(col, i)} OR ${copies(strip(col, i))}))`).join(' OR ')}) ORDER BY length(x.id) LIMIT 1)`;
+  const tailed = (col: string, find: (stem: string) => string) => tailList.map((_, i) => `CASE WHEN substr(${col}, -length(?${i + 3})) = ?${i + 3} THEN ${find(strip(col, i))} END`);
+  const origin = (col: string) => `COALESCE(${[...tailed(col, (stem) => seek(`x.id = ${stem}`)), ...tailed(col, copies), copies(col)].join(',\n      ')})`;
   const fromAccount = (col: string) => `(${origin(col)} IS NOT NULL)`;
   const twinOf = (col: string) => `COALESCE(${origin(col)},
       (SELECT x.id FROM transactions x JOIN transactions h ON h.external_id = x.external_id WHERE h.id = ${col} AND h.user_id = ?2 AND x.user_id = ?1))`;

@@ -254,9 +254,13 @@ async function homeIds(db: D1Database, table: Owned, ids: unknown[], userId: str
   // regole solo le copie dell'id del file stesso: quelle iniziali di due profili hanno la stessa radice senza essere
   // la stessa riga.
   const open = [...stems.keys()].filter((k) => (stems.get(k) ?? []).some((x) => !out.has(x)));
-  for (const part of groupsOf(open, 45)) {
-    const { results } = await db.prepare(`SELECT id FROM ${table} WHERE user_id = ? AND (${part.map(() => '(id >= ? AND id < ?)').join(' OR ')}) ORDER BY id`)
-      .bind(userId, ...part.flatMap((k) => [`${k}~`, `${k}\u007f`])).all<{ id: string }>();
+  for (const part of groupsOf(open)) {
+    // Una ricerca per chiave primaria per ogni radice (l'elenco passa come JSON): con un `OR` di intervalli il
+    // pianificatore scorreva l'intera chiave della tabella, di tutti gli account, a ogni gruppo (5.000 movimenti:
+    // 6,5 ms invece di 0,1, e tutte le righe lette).
+    const { results } = await db.prepare(`SELECT t.id FROM json_each(?2) j CROSS JOIN ${table} t
+        WHERE t.id >= j.value || '~' AND t.id < j.value || char(127) AND +t.user_id = ?1 ORDER BY t.id`)
+      .bind(userId, JSON.stringify(part)).all<{ id: string }>();
     for (const r of results) {
       for (let k = r.id; k.includes('~');) {
         k = k.slice(0, k.lastIndexOf('~'));
