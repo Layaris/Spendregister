@@ -1,6 +1,6 @@
 // Rotte del Worker sopra il D1 in memoria: controlli dei valori mandati dal browser (revisione dell'8 dic 2026, confronto
 // fra quattro audit). Più veloce dell'integrazione: niente wrangler, cambi fissi.
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import worker from '../../worker/index';
 import { drainInbound } from '../../worker/capture';
@@ -2063,5 +2063,84 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
     const prima = await g.db.prepare('SELECT * FROM recurring').all();
     expect((await g.post('/recurring', { merchant: 'palestra cedro', ...richiesta })).status).toBe(stato);
     expect((await g.db.prepare('SELECT * FROM recurring').all()).results).toEqual(prima.results);
+  });
+});
+
+// Audit del 19 dic 2026 (S13, S14, S15, S17): importazione da Wallet rifatta dopo che una riga è stata divisa a mano o
+// spostata. Wallet è finto (le risposte qui sotto), le rotte sono quelle vere.
+describe('Wallet riletto dopo una divisione o uno spostamento (audit del 19 dic 2026)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const base = '/import/wallet/';
+  const token = 'solo-dati-di-prova';
+  /** Un profilo che ha importato da Wallet una spesa da 80 € del 4 novembre sul conto A (B è vuoto). */
+  const importato = async (before: string | null = null) => {
+    const g = await guest();
+    const riga = { id: 'w1', accountId: 'A', amount: { value: -80, currencyCode: 'EUR' }, recordDate: '2026-11-04T10:30:00Z', recordType: 'expense', counterParty: 'Mercato' };
+    const wallet = { records: [riga], balances: { A: -80, B: 0 } as Record<string, number> };
+    vi.stubGlobal('fetch', async (url: URL) => {
+      const fino = url.searchParams.getAll('recordDate').find((x) => x.startsWith('lt.'))?.slice(3);
+      const righe = wallet.records.filter((r) => !fino || r.recordDate.slice(0, 10) < fino);
+      if (url.pathname.endsWith('/records')) return Response.json({ records: righe, total: righe.length });
+      if (url.pathname.endsWith('/accounts')) return Response.json({ accounts: ['A', 'B'].map((id) => ({ id, name: `Wallet ${id}`, currencyCode: 'EUR', accountType: 'Cash', balance: { currentBalance: wallet.balances[id], currencyCode: 'EUR' } })) });
+      return Response.json({ labels: [], categories: [] });
+    });
+    const conti = ['A', 'B'].map((id) => ({ id, name: `Wallet ${id}`, type: 'Cash', currency: 'EUR', target: 'new' }));
+    const avvio = (accounts: unknown = conti) => g.post(`${base}start`, { accounts, labels: [] }).then((r) => r.json);
+    const leggi = (start: any, prima: string | null = before) => g.post(`${base}page`, { token, accounts: start.accounts, offset: 0, categories: {}, before: prima, since: start.started_at }).then((r) => r.json);
+    const start = await avvio();
+    const prima = await leggi(start);
+    expect(prima.imported).toBe(1);
+    const id = (await g.db.prepare("SELECT id FROM transactions WHERE source = 'wallet'").first<{ id: string }>())!.id;
+    const dividi = async () => {
+      expect((await g.post(`/transactions/${id}/split`, { parts: [{ amount: 50 }, { amount: 30 }] })).status).toBe(200);
+      return (await g.db.prepare('SELECT id FROM transactions WHERE split_group = ? AND abs(amount) = 30000').bind(id).first<{ id: string }>())!.id;
+    };
+    /** Rilettura, pulizia e allineamento, come fa la pagina; restituisce conflitti e aperture dei due conti. */
+    const chiudi = async (s: any = start, lette: any[] = [prima]) => {
+      const seconda = await leggi(s);
+      await g.post(`${base}prune`, { keep: seconda.ids, created: [...lette.flatMap((x) => x.created), ...seconda.created], voided: seconda.voided, total: seconda.total });
+      await g.post(`${base}finish`, { token, align: s.accounts, blocked: seconda.conflict_accounts ?? [] });
+      const aperture = await Promise.all(['A', 'B'].map(async (w) => (await g.db.prepare('SELECT initial_balance AS v FROM accounts WHERE id = ?').bind(s.accounts[w]).first<{ v: number }>())!.v));
+      return { conflitti: seconda.conflicts as number, aperture, seconda };
+    };
+    return { g, wallet, riga, start, avvio, leggi, dividi, chiudi };
+  };
+
+  it('la spesa divisa che Wallet sposta su un altro conto non fa allineare nessuno dei due', async () => {
+    const w = await importato();
+    await w.dividi();
+    Object.assign(w.riga, { accountId: 'B' });
+    w.wallet.balances = { A: 0, B: -80 };
+    expect(await w.chiudi()).toMatchObject({ conflitti: 1, aperture: [0, 0] });
+  });
+
+  it('una quota spostata a mano su un altro conto è un conflitto, non un\u2019apertura da correggere', async () => {
+    const w = await importato();
+    const quota = await w.dividi();
+    expect((await w.g.put(`/transactions/${quota}`, { account_id: w.start.accounts.B })).status).toBe(200);
+    expect(await w.chiudi()).toMatchObject({ conflitti: 1, aperture: [0, 0] });
+  });
+
+  it('dopo una divisione la proposta «fino al…» non ferma le spese di Wallet dei giorni dopo', async () => {
+    const w = await importato();
+    await w.chiudi();
+    await w.dividi();
+    w.wallet.records.push({ ...w.riga, id: 'w2', amount: { value: -40, currencyCode: 'EUR' }, recordDate: '2026-11-06T10:30:00Z' });
+    w.wallet.balances.A = -120;
+    const prep = (await w.g.post(`${base}prepare`, { token })).json;
+    const { walletResume } = await import('../../shared/wallet');
+    const scelta = walletResume(prep.ledgy);
+    expect(scelta.filter).toBe(false);
+    const start = await w.avvio(prep.accounts.map((x: any) => ({ ...x, target: x.suggest })));
+    const prima = await w.leggi(start);
+    expect([prima.imported, (await w.chiudi(start, [prima])).aperture]).toEqual([1, [0, 0]]);
+  });
+
+  it('la riga che Wallet sposta oltre il limite «fino al…» non resta accanto alla spesa scritta a mano', async () => {
+    const g0 = await importato('2026-11-05');
+    await g0.g.post('/transactions', { amount: 80, currency: 'EUR', merchant: 'Mercato', occurred_at: '2026-11-05 18:30' });
+    g0.riga.recordDate = '2026-11-05T10:30:00Z';
+    await g0.chiudi();
+    expect((await g0.g.db.prepare('SELECT source FROM transactions WHERE deleted_at IS NULL').all<{ source: string }>()).results.map((r) => r.source)).toEqual(['manual']);
   });
 });
