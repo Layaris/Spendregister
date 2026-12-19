@@ -356,12 +356,16 @@ async function upsertAll(env: Env, db: D1Database, table: string, cols: string[]
     updates.push({ key: r[keyCol], cols: changed.map(([col]) => col), vals: changed.map(([, v]) => v), ...(typeof was === 'string' ? { was } : {}) });
   }
   await checkWrites(env, inserts.length * insertCost(table) + updates.length * updateCost(table), 'Ripristino del backup');
-  const inserted = await insertAll(db, table, cols, inserts, userId);
+  let inserted = await insertAll(db, table, cols, inserts, userId);
   // La versione si ricontrolla nella scrittura stessa: fra la lettura qui sopra e questo batch può passare un PUT.
   const stmts = updates.map((x) => db.prepare(`UPDATE OR IGNORE ${table} SET ${x.cols.map((col) => `${col} = ?`).join(', ')} WHERE user_id = ? AND ${keyCol} = ?${x.was ? ' AND updated_at = ?' : ''} RETURNING 1`)
     .bind(...x.vals, userId, x.key, ...(x.was ? [x.was] : [])));
   let updated = 0;
   updated += await runBatchCount(db, stmts);
+  // Una riga nuova scartata perché il suo nome unico era ancora di una riga che questo stesso blocco ha poi rinominato
+  // (due abbonamenti dopo un'unione dei negozi: «Piscina» non entrava finché l'altra si chiamava ancora così) si
+  // riprova adesso: prima il ripristino finiva «riuscito» con un contratto in meno (audit del 19 dic 2026, S11).
+  if (inserted < inserts.length && updated) inserted += await insertAll(db, table, cols, inserts, userId);
   await addWrites(env, inserted * insertCost(table) + updated * updateCost(table));
   // Chiavi con cui le righe stanno nell'account (dopo un eventuale cambio di id): il browser le tiene alla fine.
   return { inserted, updated, unchanged, skipped: rows.length - inserted - updated - unchanged, keys: rows.map((r) => String(r[keyCol])), ...(changedKeys.length ? { changed: changedKeys } : {}) };

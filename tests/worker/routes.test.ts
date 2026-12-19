@@ -1566,6 +1566,24 @@ describe('«Sostituisci» e una modifica arrivata durante il ripristino (audit d
   });
 });
 
+// Audit del 19 dic 2026 (S11): due abbonamenti nel file; poi uno si chiude e i negozi si uniscono sotto il suo nome, così
+// l'altro contratto ne prende il nome. Rimettendo il file, il contratto chiuso non rientrava (nome ancora occupato
+// nell'istante dell'inserimento) e il ripristino finiva comunque «riuscito».
+describe('«Sostituisci» dopo un\u2019unione dei negozi (audit del 19 dic 2026)', () => {
+  it('tornano tutti e due gli abbonamenti del file', async () => {
+    const g = await guest();
+    for (const [merchant, euro] of [['Palestra', 45], ['Piscina', 25]] as const) {
+      await g.post('/transactions', { amount: euro, currency: 'EUR', merchant, occurred_at: '2026-12-01 09:00' });
+      expect((await g.post('/recurring', { new: true, merchant, amount_eur: euro * 1000, period: 'month', every: 1, auto_add: true, next_date: giorno(8) })).status).toBe(200);
+    }
+    const file = await esporta(g);
+    await g.del(`/recurring/${file.tables.recurring.find((r) => r.merchant === 'Piscina').id}`);
+    expect((await g.post('/merchants/merge', { into: 'Piscina', names: ['Palestra'] })).status).toBe(200);
+    await sostituisci(g, file);
+    expect((await esporta(g)).tables.recurring.map((r) => r.merchant).sort()).toEqual(['Palestra', 'Piscina']);
+  });
+});
+
 describe('unione dei profili: niente copie dei movimenti tornati a casa (audit del 13 dic 2026)', () => {
   // L'ospite nato da un backup dell'account ha gli stessi movimenti con l'id più il suo suffisso. Senza id esterno
   // (una rettifica del saldo, le gambe di un prelievo) o con un id esterno tradotto (la rata registrata da Ledgy,
