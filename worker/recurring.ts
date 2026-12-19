@@ -373,7 +373,9 @@ export async function runRecurring(env: Env): Promise<number> {
         const near = await paymentsNear(db, r.user_id, shiftDay(due, -w), shiftDay(due, w + 1), r.id);
         const following = nextDate(due, r.period, every, domFor(r.last_date, due, r.period, r.day));
         // Un pagamento dallo stesso negozio ma da un altro conto è un altro pagamento: la rata del suo conto resta (caso 288).
-        if (near.some((t) => sameMerchant(t.merchant, r.merchant) && !otherName(t.merchant) && similarAmount(t, r, SAME_PAYMENT) && sameAccount(t) && notRejected(t))) {
+        const code = `rec:${r.id}:${due}`;
+        const paid = (t: (typeof near)[number]) => t.external_id !== code && sameMerchant(t.merchant, r.merchant) && !otherName(t.merchant) && similarAmount(t, r, SAME_PAYMENT) && sameAccount(t) && notRejected(t);
+        if (near.some(paid)) {
           // Già pagata (con un nome un po' diverso): questo giro è fatto, la prossima si conta da qui.
           await db.prepare('UPDATE recurring SET last_date = ?, updated_at = ? WHERE id = ?').bind(following, nowIso(), r.id).run();
         } else {
@@ -388,10 +390,19 @@ export async function runRecurring(env: Env): Promise<number> {
               type: 'expense', account_id: (await activeAccount(db, r.user_id, r.account_id)) ?? (await defaultAccountId(db, r.user_id)), amount: -Math.abs(original ? r.amount! : r.amount_eur), currency: original ? r.currency! : 'EUR',
               // Con la natura della sua categoria, come le spese scritte a mano o catturate (U31).
               occurred_at: normalizePostedAt(`${due} 09:00`, tz), merchant: r.merchant, merchant_raw: r.merchant, category_id: r.category_id, nature: await defaultNature(db, r.user_id, r.category_id),
-              note: 'Registrata da sola (spesa ricorrente)', source: 'recurring', external_id: `rec:${r.id}:${due}`, status: 'confirmed',
+              note: 'Registrata da sola (spesa ricorrente)', source: 'recurring', external_id: code, status: 'confirmed',
               ...(r.account_id && !(await activeAccount(db, r.user_id, r.account_id)) ? { status: 'review' as const, review_reason: 'Il conto della spesa ricorrente è archiviato: controlla il conto' } : {}),
             });
             created++;
+            // La notifica della banca può arrivare fra il controllo qui sopra e la scrittura: lei non ha trovato la rata
+            // da sostituire e la rata non ha trovato lei. Chi scrive per secondo ricontrolla: qui si toglie la rata,
+            // dall'altra parte `replaceAutoTwin` (audit del 19 dic 2026, C2: due uscite da 45 € per la stessa rata).
+            if ((await paymentsNear(db, r.user_id, shiftDay(due, -w), shiftDay(due, w + 1), r.id)).some(paid)) {
+              const now = nowIso();
+              await db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ?, note = ? WHERE user_id = ? AND external_id = ? AND deleted_at IS NULL')
+                .bind(now, now, REPLACED_NOTE, r.user_id, code).run();
+              created--;
+            }
           } catch (e) {
             // Già registrata (stesso external_id): il giro è fatto. Qualunque altro errore (database non disponibile):
             // la data non avanza, la rata si riprova al prossimo giro invece di saltare il mese (caso 191).

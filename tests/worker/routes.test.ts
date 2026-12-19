@@ -1761,6 +1761,31 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
     return new LocalDb({ cursor, extras, tables } as any);
   };
 
+  // Audit del 19 dic 2026 (C2): la notifica della banca arriva dopo che il cron ha cercato i pagamenti vicini e prima
+  // che scriva la rata. Nessuno dei due vedeva l'altro e restavano due uscite da 45 € per la stessa rata.
+  it('la spesa vera arrivata fra il controllo del cron e la scrittura della rata resta l\u2019unica', async () => {
+    const g = await guest();
+    await contratto(g);
+    const prepare = g.db.prepare.bind(g.db);
+    let arrivata = false;
+    g.db.prepare = (sql: string) => {
+      const stmt = prepare(sql);
+      if (arrivata || !sql.includes('SELECT 1 FROM recurring o')) return stmt;
+      const bind = stmt.bind.bind(stmt);
+      stmt.bind = (...args: unknown[]) => {
+        const b = bind(...args), all = b.all.bind(b);
+        b.all = (async () => { const letto = await all(); if (!arrivata) { arrivata = true; await paga(g, OGGI); } return letto; }) as typeof b.all;
+        return b;
+      };
+      return stmt;
+    };
+    await cron(g);
+    g.db.prepare = prepare;
+    expect(arrivata).toBe(true);
+    await cron(g);
+    expect(await netto(g)).toBe(-45_000);
+  });
+
   // R1 (regressione della correzione del 18 dic): completando il gruppo, una quota da 21 € spostata a oggi portava con
   // sé tutti i 45 € della settimana prima, e la rata di oggi risultava già pagata. Il pagamento vale nel giorno della sua
   // parte originale: la rata di oggi si registra (una volta sola, anche con due giri del cron).
