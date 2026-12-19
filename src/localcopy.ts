@@ -5,7 +5,7 @@
 import { LOCAL_TABLES, LocalDb, type LocalSnapshot, type Row, type SyncExtras, type SyncResponse } from '../shared/local';
 import { heldHere } from './outbox';
 import { provisionalRows } from './pendingRows';
-import { missingRefs } from '../shared/restore';
+import { missingRefs } from '../shared/refs';
 import type { HomeAppearance } from './api';
 import type { Change } from './optimistic';
 

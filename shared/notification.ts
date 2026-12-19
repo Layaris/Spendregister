@@ -487,8 +487,9 @@ const WALLET_NAME: Record<string, string> = { weixin: 'WeChat', wechat: 'WeChat'
 /** Pagamento a un codice QR personale ("QRCode3262", "QR Code-DAo3x3"): il nome non c'è, il codice è del venditore. */
 const QR_CODE = /^(?:qr\s*-?\s*code|qrcode|qr)[\s:_-]*([a-z0-9]{3,})?$/i;
 
-/** Nome di un pagamento a un QR personale di WeChat o Alipay ("WeChat QR DAo3x3"): niente categoria da indovinare. */
-export const isQrMerchant = (name: string | null | undefined) => !!name && /^(WeChat|Alipay) QR\b/.test(name);
+// `isQrMerchant` sta in shared/merchants.ts: la usa anche la copia sul telefono, che non deve portarsi dietro tutta
+// la lettura delle notifiche nel JavaScript dell'avvio (19 dic 2026). Chi la importava da qui la trova ancora.
+export { isQrMerchant } from './merchants';
 
 /** Nome pulito: "Grab* A-A359GUFW36UCAV" diventa "Grab", "GOJEK RECURRING NON3DS" diventa "Gojek". */
 export function cleanMerchantName(raw: string | null | undefined): string | null {

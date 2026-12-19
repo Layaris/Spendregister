@@ -318,11 +318,11 @@ export function groupOccurrences(list: Array<Occurrence & { group: string }>): O
   // all'abbonamento e il cron ne registrava la rata una seconda volta (audit del 18 dic 2026: 90 € invece di 45).
   // Senza importo originale il confronto cade sugli euro, che sono giusti.
   const mixed = new Set<string>();
-  const cur = new Map<string, string | undefined>();
   for (const o of list) {
     const prev = by.get(o.group);
-    if (!prev) { by.set(o.group, { ...head(o), amount_eur: o.amount_eur, amount: o.amount, fx_missing: o.fx_missing }); cur.set(o.group, o.currency); } else {
-      if (cur.get(o.group) !== o.currency) mixed.add(o.group);
+    if (!prev) by.set(o.group, { ...head(o), amount_eur: o.amount_eur, amount: o.amount, fx_missing: o.fx_missing }); else {
+      // Finche' le quote hanno tutte la stessa valuta, quella del pagamento e' la loro: basta confrontare con lei.
+      if (prev.currency !== o.currency) mixed.add(o.group);
       const better = prev.id !== o.group && (o.id === o.group || prev.id == null || (o.id != null && o.id < prev.id));
       by.set(o.group, { ...prev, ...(better ? head(o) : {}), amount_eur: prev.amount_eur + o.amount_eur, amount: (prev.amount ?? 0) + (o.amount ?? 0), fx_missing: Math.max(prev.fx_missing ?? 0, o.fx_missing ?? 0) });
     }

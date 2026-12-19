@@ -1,8 +1,11 @@
-import { isQrMerchant } from './notification';
 import { stripMarks } from './text';
+
 // Negozi con nomi diversi: la stessa catena arriva come "STARBUCKS SEMINYAK", "Starbucks Coffee", "PT Starbucks".
 // merchantKey toglie quello che cambia (maiuscole, accenti, numeri del punto vendita, sigle societarie);
 // suggestMerges propone i gruppi da unire, che l'utente conferma uno per uno.
+
+/** Nome di un pagamento a un QR personale di WeChat o Alipay ("WeChat QR DAo3x3"): niente categoria da indovinare. */
+export const isQrMerchant = (name: string | null | undefined) => !!name && /^(WeChat|Alipay) QR\b/.test(name);
 
 const LEGAL = new Set(['pt', 'cv', 'tbk', 'ud', 'srl', 'snc', 'sas', 'ltd', 'llc', 'inc', 'co', 'corp', 'gmbh', 'ag', 'bv', 'sa', 'sdn', 'bhd', 'pte', 'plc', 'the', 'store', 'shop', 'toko']);
 
