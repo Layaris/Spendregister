@@ -374,7 +374,7 @@ export async function runRecurring(env: Env): Promise<number> {
         const following = nextDate(due, r.period, every, domFor(r.last_date, due, r.period, r.day));
         // Un pagamento dallo stesso negozio ma da un altro conto è un altro pagamento: la rata del suo conto resta (caso 288).
         const code = `rec:${r.id}:${due}`;
-        const paid = (t: (typeof near)[number]) => t.external_id !== code && sameMerchant(t.merchant, r.merchant) && !otherName(t.merchant) && similarAmount(t, r, SAME_PAYMENT) && sameAccount(t) && notRejected(t);
+        const paid = (t: (typeof near)[number]) => sameMerchant(t.merchant, r.merchant) && !otherName(t.merchant) && similarAmount(t, r, SAME_PAYMENT) && sameAccount(t) && notRejected(t);
         if (near.some(paid)) {
           // Già pagata (con un nome un po' diverso): questo giro è fatto, la prossima si conta da qui.
           await db.prepare('UPDATE recurring SET last_date = ?, updated_at = ? WHERE id = ?').bind(following, nowIso(), r.id).run();
@@ -385,7 +385,7 @@ export async function runRecurring(env: Env): Promise<number> {
             if (env.TEST_DB_DOWN && r.merchant.includes(env.TEST_DB_DOWN) && !r.account_id) throw new Error('D1_ERROR: scrittura finta fallita');
             // Senza cambio la rata resta da rivedere (insertTransaction, caso 76). Una rata è sempre una spesa: un importo
             // positivo (backup scritto a mano) non diventa un accredito (audit del 10 dic, D14).
-            await insertTransaction(db, r.user_id, {
+            const rataId = await insertTransaction(db, r.user_id, {
               // Conto della rata archiviato: va sul conto principale, da rivedere (caso 236).
               type: 'expense', account_id: (await activeAccount(db, r.user_id, r.account_id)) ?? (await defaultAccountId(db, r.user_id)), amount: -Math.abs(original ? r.amount! : r.amount_eur), currency: original ? r.currency! : 'EUR',
               // Con la natura della sua categoria, come le spese scritte a mano o catturate (U31).
@@ -397,7 +397,7 @@ export async function runRecurring(env: Env): Promise<number> {
             // La notifica della banca può arrivare fra il controllo qui sopra e la scrittura: lei non ha trovato la rata
             // da sostituire e la rata non ha trovato lei. Chi scrive per secondo ricontrolla: qui si toglie la rata,
             // dall'altra parte `replaceAutoTwin` (audit del 19 dic 2026, C2: due uscite da 45 € per la stessa rata).
-            if ((await paymentsNear(db, r.user_id, shiftDay(due, -w), shiftDay(due, w + 1), r.id)).some(paid)) {
+            if ((await paymentsNear(db, r.user_id, shiftDay(due, -w), shiftDay(due, w + 1), r.id)).some((t) => t.id !== rataId && paid(t))) {
               const now = nowIso();
               await db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ?, note = ? WHERE user_id = ? AND external_id = ? AND deleted_at IS NULL')
                 .bind(now, now, REPLACED_NOTE, r.user_id, code).run();
