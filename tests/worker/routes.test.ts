@@ -2179,6 +2179,16 @@ describe('Wallet riletto dopo una divisione o uno spostamento (audit del 19 dic 
     return { g, wallet, riga, start, avvio, leggi, dividi, chiudi };
   };
 
+  it('allineare di nuovo saldi già uguali non riscrive le aperture', async () => {
+    const w = await importato();
+    const voci = async () => (await w.g.db.prepare("SELECT COUNT(*) AS n FROM sync_log WHERE tbl = 'accounts'").first<{ n: number }>())!.n;
+    const allinea = () => w.g.post(`${base}finish`, { token, align: w.start.accounts }).then((r) => r.json.aligned);
+    expect(await allinea()).toBe(2);
+    const prima = await voci();
+    expect(await allinea()).toBe(2);
+    expect(await voci()).toBe(prima);
+  });
+
   it('la spesa divisa che Wallet sposta su un altro conto non fa allineare nessuno dei due', async () => {
     const w = await importato();
     await w.dividi();

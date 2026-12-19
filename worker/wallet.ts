@@ -595,7 +595,9 @@ walletApi.post('/finish', async (c) => {
     if (gap) { incomplete.set(ourId, gap); continue; }
     const ours = await accountBalance(db, ourId, u, now);
     if (!ours) continue;
-    await db.prepare('UPDATE accounts SET initial_balance = ? WHERE id = ? AND user_id = ?').bind(ours.initial + target - ours.balance, ourId, u).run();
+    // Un saldo già uguale non si riscrive: ogni UPDATE lascia una voce nel registro di sincronizzazione e fa dire al
+    // controllo del backup che l'account è cambiato, anche se l'apertura è la stessa.
+    if (target !== ours.balance) await db.prepare('UPDATE accounts SET initial_balance = ? WHERE id = ? AND user_id = ?').bind(ours.initial + target - ours.balance, ourId, u).run();
     aligned++;
   }
   const pendingIds = [...new Set([...blocked.keys(), ...missing.keys(), ...incomplete.keys(), ...conflicts.keys()])];
