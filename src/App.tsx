@@ -162,9 +162,8 @@ function ConnectionBanner() {
 
 /** I pezzi delle pagine caricate a parte, scaricati appena l'app è in piedi: senza rete devono esserci già. */
 function prefetchPages() {
-  void import('./pages/Stats'); void import('./pages/More'); void import('./pages/Capture'); void import('./pages/Categories');
-  void import('./pages/Cards'); void import('./pages/Merchants'); void import('./pages/Rules'); void import('./pages/Assistant');
-  void import('./pages/WalletImport'); void import('./pages/TxDetail');
+  // Un pezzo che non arriva (senza rete) si richiede di nuovo quando la pagina si apre: qui l'errore non serve.
+  for (const p of [import('./pages/Stats'), import('./pages/More'), import('./pages/Capture'), import('./pages/Categories'), import('./pages/Cards'), import('./pages/Merchants'), import('./pages/Rules'), import('./pages/Assistant'), import('./pages/WalletImport'), import('./pages/TxDetail')]) p.catch(() => {});
 }
 
 function Shell({ onAuthChange }: { onAuthChange: () => void }) {
