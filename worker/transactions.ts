@@ -699,11 +699,15 @@ transactionsApi.put('/:id', async (c) => {
   // Modifica scritta senza rete e partita dopo: vale solo se nessuno ha cambiato quel campo nel frattempo. Il telefono
   // manda il valore che aveva sotto gli occhi quando l'ha scritta, e un campo già cambiato da un'altra scheda (o da un
   // PUT più recente arrivato prima) non si riscrive (audit del 13 dic 2026: la modifica vecchia vinceva sulla nuova).
+  // Lo stesso confronto si ripete dentro la scrittura (`unchanged`): un PUT dell'altro dispositivo arrivato fra questa
+  // lettura e il batch non si sovrascrive (audit del 19 dic 2026, C5).
+  const unchanged = new Map<string, unknown>();
   if (b.if_unchanged && typeof b.if_unchanged === 'object' && !Array.isArray(b.if_unchanged)) {
     for (const [k, was] of Object.entries(b.if_unchanged as Record<string, unknown>)) {
       if (!['merchant', 'note', 'card'].includes(k) || !(k in b)) continue;
       const now = (row as unknown as Record<string, unknown>)[k] ?? null;
       if ((was ?? null) !== now) delete (b as Record<string, unknown>)[k];
+      else unchanged.set(k, now);
     }
   }
   delete (b as Record<string, unknown>).if_unchanged;
@@ -787,8 +791,11 @@ transactionsApi.put('/:id', async (c) => {
     }
     if (row.amount < 0 && !b.account_id && !reasons.includes(PICK_SOURCE)) { reasons.push(PICK_SOURCE); status = 'review'; }
   }
-  if (b.merchant !== undefined) set('merchant', b.merchant);
-  if (b.note !== undefined) set('note', b.note);
+  for (const k of ['merchant', 'note'] as const) {
+    if (b[k] === undefined) continue;
+    if (!unchanged.has(k)) set(k, b[k]);
+    else { sets.push(`${k} = CASE WHEN ${k} IS ? THEN ? ELSE ${k} END`); vals.push(unchanged.get(k), b[k]); }
+  }
   if (b.place !== undefined) set('place', b.place);
   if (b.country !== undefined) {
     if (b.country !== null && !isCountryCode(b.country)) bad('Paese non valido');
@@ -894,8 +901,17 @@ transactionsApi.put('/:id', async (c) => {
   }
   // Il movimento stesso prende sempre la carta scelta: senza titolo né app la fonte non si può ricordare, e un titolo con
   // spazi o lettere accentate maiuscole non corrisponde alla chiave in SQL (audit Fable del 9 dic: la scelta spariva).
+  const card = source ? source.card : b.card?.trim().slice(0, 60) || null;
   if (b.card !== undefined) {
-    await db.prepare('UPDATE transactions SET card = ? WHERE id = ? AND user_id = ?').bind(source ? source.card : b.card?.trim().slice(0, 60) || null, id, userId).run();
+    await db.prepare(`UPDATE transactions SET card = ? WHERE id = ? AND user_id = ?${unchanged.has('card') ? ' AND card IS ?' : ''}`)
+      .bind(card, id, userId, ...(unchanged.has('card') ? [unchanged.get('card')] : [])).run();
+  }
+  // Campi che l'altro dispositivo ha cambiato proprio durante questa scrittura: restano i suoi, e la risposta lo dice.
+  const conflicts: Record<string, unknown> = {};
+  if (unchanged.size) {
+    const saved = await db.prepare('SELECT merchant, note, card FROM transactions WHERE id = ? AND user_id = ?').bind(id, userId).first<Record<string, string | null>>();
+    const wanted: Record<string, unknown> = { merchant: b.merchant, note: b.note, card };
+    for (const k of unchanged.keys()) if (saved && (saved[k] ?? null) !== (wanted[k] ?? null)) conflicts[k] = saved[k];
   }
   const merchant = b.merchant !== undefined ? b.merchant : row.merchant;
   // Categoria cambiata: quante altre spese (o entrate) dello stesso negozio hanno una categoria diversa (caso 116: stesso tipo).
@@ -907,7 +923,7 @@ transactionsApi.put('/:id', async (c) => {
       .bind(userId, merchant, id, type, category).first<{ n: number }>();
     others = r?.n ?? 0;
   }
-  return c.json({ ok: true, others, merchant, source, status, review_reason: reason });
+  return c.json({ ok: true, others, merchant: 'merchant' in conflicts ? conflicts.merchant : merchant, source, status, review_reason: reason, ...(Object.keys(conflicts).length ? { conflicts } : {}) });
 });
 
 /** Categoria chiesta all'AI (Gemini, poi NanoGPT), con una ricerca sul web del negozio: la propone, la salva l'app. */

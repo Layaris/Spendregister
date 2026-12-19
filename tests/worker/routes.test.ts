@@ -832,6 +832,24 @@ describe('modifica vecchia e modifica recente sullo stesso campo (audit del 13 d
     expect((await g.put(`/transactions/${tx.id}`, { merchant: 'Seconda in attesa', if_unchanged: { merchant: 'Palestra Cedro' } })).status).toBe(200);
     expect((await g.get(`/transactions/${tx.id}`)).json.merchant).toBe(atteso);
   });
+
+  // Audit del 19 dic 2026 (C5): il confronto si faceva solo sulla riga letta, quindi la modifica dell'altro dispositivo
+  // arrivata fra quella lettura e la scrittura veniva sovrascritta da quella vecchia.
+  it.each(['merchant', 'note', 'card'] as const)('%s cambiato dall\u2019altro dispositivo durante la scrittura: resta il suo', async (campo) => {
+    const g = await guest();
+    const tx = (await g.post('/transactions', { amount: 11, currency: 'EUR', merchant: 'Base', note: 'Base', card: 'Base', occurred_at: '2026-12-01 09:00' })).json;
+    // Il valore che il telefono aveva sotto gli occhi (la carta di una spesa scritta a mano parte vuota).
+    const visto = (await g.db.prepare(`SELECT ${campo} AS v FROM transactions WHERE id = ?`).bind(tx.id).first<{ v: string | null }>())!.v;
+    const batch = g.db.batch.bind(g.db);
+    let prima = true;
+    g.db.batch = (async (items: D1PreparedStatement[]) => {
+      if (prima) { prima = false; expect((await g.put(`/transactions/${tx.id}`, { [campo]: 'Computer' })).status).toBe(200); }
+      return batch(items);
+    }) as typeof g.db.batch;
+    const r = await g.put(`/transactions/${tx.id}`, { [campo]: 'Telefono', if_unchanged: { [campo]: visto } });
+    g.db.batch = batch;
+    expect([r.json.conflicts, await g.db.prepare(`SELECT ${campo} AS v FROM transactions WHERE id = ?`).bind(tx.id).first()]).toEqual([{ [campo]: 'Computer' }, { v: 'Computer' }]);
+  });
 });
 
 describe('spesa eliminata dalla riga provvisoria senza la risposta del server (audit del 10 dic: D03)', () => {
