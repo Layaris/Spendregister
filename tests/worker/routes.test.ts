@@ -2008,9 +2008,11 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
     await paga(g, giorno(-3));
     await paga(g, OGGI, { type: 'income', amount: 60 });
     await paga(g, giorno(1), { amount: 25 });
+    // Una spesa senza cambio di prima della data scelta: il saldo di partenza è incompleto e va detto (19 dic, N1).
+    await paga(g, giorno(-3), { amount: 90, currency: 'XAF', merchant: 'Mercato' });
     const path = `/stats/explain?date=${giorno(-1)}&today=${OGGI}`;
     const info = (await g.get(path)).json;
-    expect(info).toMatchObject({ start: -45_000, income: 60_000, expense: 0, future: -25_000, transfer: 0, missing: 0 });
+    expect(info).toMatchObject({ start: -45_000, income: 60_000, expense: 0, future: -25_000, transfer: 0, missing: 1 });
     expect(info.upcoming).toHaveLength(1);
     expect((await copia(g)).get(path)).toEqual(info);
   });

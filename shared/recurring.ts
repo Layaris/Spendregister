@@ -228,6 +228,15 @@ export function skippedDates(value: string | null | undefined): string[] {
   return [...new Set(stringList(value).filter(isDay))].sort();
 }
 
+/**
+ * Conti da cui un pagamento può essere quello di questo abbonamento: il suo; per uno che registra Ledgy anche il conto
+ * principale, dove la rata finisce quando il suo conto manca o è archiviato. Nessun conto = qualunque. Una regola sola
+ * per la pagina Abbonamenti e per il residuo del Budget (audit del 19 dic 2026, E7).
+ */
+export function paymentAccounts(r: { auto_add?: number | boolean | null; account_id?: string | null }, defaultAccount: string | null, archived: Set<string>): Set<string> {
+  return new Set((r.auto_add ? [r.account_id && !archived.has(r.account_id) ? r.account_id : defaultAccount, r.account_id] : [r.account_id]).filter((x): x is string => !!x));
+}
+
 export function afterSkips(due: string | null, plan: Pick<SavedRecurring, 'period' | 'every' | 'day' | 'last_date' | 'skipped_dates'>) {
   if (!due || !plan.skipped_dates) return due;
   const skips = new Set(skippedDates(plan.skipped_dates));
@@ -266,7 +275,7 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
     // cercano lì, altrimenti la spesa vera non la paga e si conta due volte (S2, audit del 12 dic di Codex).
     // Col conto archiviato valgono tutti e due: il principale, dove la rata finisce, e quello di prima, dove il
     // pagamento può essere arrivato prima dell'archiviazione (audit del 13 dic: 90 € invece di 45).
-    const accs = new Set((r.auto_add ? [r.account_id && !archived.has(r.account_id) ? r.account_id : defaultAccount, r.account_id] : [r.account_id]).filter((x): x is string => !!x));
+    const accs = paymentAccounts(r, defaultAccount, archived);
     const no = new Set(parseIds(r.rejected_tx));
     const own = (mineByName.get(lowerKey(r.merchant)) ?? []).filter((o) => similarAmount(o, r, paymentTolerance(r))
       && (!accs.size || !o.account_id || accs.has(o.account_id)) && !no.has(o.id ?? ''));

@@ -240,6 +240,8 @@ export class LocalDb {
           const totals = accounts.get(id);
           if (totals) for (const value of totals.values()) info.start += value.eur;
         }
+        // Senza cambio prima della data: il saldo di partenza è incompleto anche lui (come il server, N1).
+        for (const t of this.rows('transactions')) if (t.occurred_at < from && live(t) && active.has(t.account_id) && fxMissingRow(t)) info.missing++;
         for (const t of this.period(from, null)) {
           if (!live(t) || !active.has(t.account_id)) continue;
           if (fxMissingRow(t)) info.missing++;

@@ -8,7 +8,7 @@ import { perDay, type BudgetView } from '../../shared/budget';
 import { api, type Tx } from '../api';
 import { useRecurring, type Confirmed } from './Recurring';
 import { fxMissing } from '../../shared/review';
-import { domFor, groupOccurrences, lowerKey, matchWindowDays, nextDate, paymentTolerance, similarAmount } from '../../shared/recurring';
+import { domFor, groupOccurrences, lowerKey, matchWindowDays, nextDate, paymentAccounts, paymentTolerance, similarAmount } from '../../shared/recurring';
 import { daysBetween, shiftDay } from '../../shared/time';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
@@ -184,7 +184,8 @@ function Slice({ id, name, amount, spent, left, pct, onOpen, open, children, foo
 
 /** La scadenza viene dalla vista condivisa, già al netto dei pagamenti riconosciuti fino a oggi.
  * Gli acquisti con data futura sono già fra le spese del budget. Li abbiniamo una sola volta. */
-export function commitments(confirmed: Confirmed[], future: Tx[], from: string, to: string) {
+export function commitments(confirmed: Confirmed[], future: Tx[], from: string, to: string, mainAccount: string | null = null, archived: string[] = []) {
+  const off = new Set(archived);
   const rows = [];
   const payments = groupOccurrences(future.filter(t => !t.duplicate_of && t.type === 'expense').map(t => ({
     id: t.id, group: t.split_group ?? t.id, day: t.occurred_at.slice(0, 10), merchant: t.merchant ?? '',
@@ -193,6 +194,7 @@ export function commitments(confirmed: Confirmed[], future: Tx[], from: string, 
   })));
   const used = new Set<typeof payments[number]>();
   for (const c of confirmed) {
+    const accs = paymentAccounts(c, mainAccount, off);
     let day = c.next_date;
     // Una rata arretrata non elimina le successive. Parti dalla prima data utile.
     for (let i = 0; day && day < from && i < 600; i++) day = nextDate(day, c.period, c.every, domFor(null, day, c.period, c.day));
@@ -201,7 +203,7 @@ export function commitments(confirmed: Confirmed[], future: Tx[], from: string, 
       day = nextDate(date, c.period, c.every, domFor(null, date, c.period, c.day));
       if (c.skipped?.includes(date)) continue;
       const paid = payments.find(t => !used.has(t) &&
-        lowerKey(t.merchant) === lowerKey(c.merchant) && (!c.account_id || t.account_id === c.account_id) &&
+        lowerKey(t.merchant) === lowerKey(c.merchant) && (!accs.size || !t.account_id || accs.has(t.account_id)) &&
         Math.abs(daysBetween(t.day, date)) <= matchWindowDays(c.period, c.every) &&
         similarAmount(t, { ...c, amount: c.amount ?? null, currency: c.currency ?? null }, paymentTolerance(c)));
       if (paid) used.add(paid);
@@ -212,6 +214,7 @@ export function commitments(confirmed: Confirmed[], future: Tx[], from: string, 
 }
 
 function AfterBills({ left, days, to }: { left: number; days: number; to: string }) {
+  const store = useStore();
   const today = localDay();
   const r = useRecurring();
   const tomorrow = shiftDay(today, 1);
@@ -220,7 +223,7 @@ function AfterBills({ left, days, to }: { left: number; days: number; to: string
   if (!r.data || (tomorrow < to && !future.data)) return <Loading />;
   const booked = tomorrow < to ? future.data?.items ?? [] : [];
   if (booked.length >= 500) return <span>Troppi movimenti futuri per una stima affidabile.</span>;
-  const rows = commitments(r.data.confirmed, booked, today, to);
+  const rows = commitments(r.data.confirmed, booked, today, to, store.accounts[0]?.id ?? null, (store.archived_accounts ?? []).map(a => a.id));
   const reserved = rows.reduce((sum, row) => sum + row.amount, 0);
   return <div className="stack" style={{ gap: 8 }}>
     {rows.map(row => <div key={row.id + row.date} className="row between"><span>{row.name} · {row.date.slice(8)} del mese</span><b className="money">{eur(row.amount)}</b></div>)}

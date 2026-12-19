@@ -77,3 +77,17 @@ it('E7 una rata futura divisa pesa una volta sola. Si escludono quella saltata e
   const rows = commitments([plan], [other, payment], '2026-12-07', '2027-01-01');
   expect(rows.map(r => [r.date, r.amount])).toEqual([['2026-12-26', 45000]]);
 });
+
+// Audit del 19 dic 2026 (E7): il pagamento vale per la rata con la regola della pagina Abbonamenti. Senza conto la rata
+// è sul principale e un pagamento da un altro conto non la paga; col conto archiviato vale quello sul principale.
+it.each([
+  ['rata sul principale, pagamento da un altro conto', null, 'altro', 1],
+  ['conto della rata archiviato, pagamento sul principale', 'vecchio', 'main', 0],
+  ['conto della rata archiviato, pagamento senza conto', 'vecchio', null, 0],
+])('E7 %s', (_nome, account_id, paidFrom, left) => {
+  const plan = { id: 'p', merchant: 'Gym', period: 'month', every: 1, next_date: '2026-12-23', amount_eur: 45000,
+    currency: 'EUR', amount: 45000, auto_add: true, account_id } as Confirmed;
+  const payment = { id: 'x', merchant: 'Gym', type: 'expense', currency: 'EUR', amount: -45000, amount_eur: -45000,
+    occurred_at: '2026-12-23T10:30', account_id: paidFrom } as Tx;
+  expect(commitments([plan], [payment], '2026-12-19', '2027-01-01', 'main', ['vecchio'])).toHaveLength(left);
+});

@@ -88,7 +88,7 @@ statsApi.get('/explain', async c => {
   const from = shiftDay(date, 1), tomorrow = shiftDay(today, 1);
   const active = 'user_id = ?1 AND account_id IN (SELECT id FROM accounts WHERE user_id = ?1 AND archived = 0)';
   const live = active + ' AND deleted_at IS NULL AND duplicate_of IS NULL';
-  const [initial, booked, groups, future] = await db.batch<Record<string, string | number | null>>([
+  const [initial, booked, groups, future, before] = await db.batch<Record<string, string | number | null>>([
     db.prepare('SELECT currency, initial_balance FROM accounts WHERE user_id = ? AND archived = 0 AND initial_balance <> 0').bind(u),
     db.prepare(`SELECT SUM(amount_eur) AS total FROM account_totals WHERE ${active}`).bind(u),
     db.prepare(`SELECT CASE WHEN occurred_at >= ?3 THEN 'future' ELSE type END AS kind,
@@ -96,6 +96,9 @@ statsApi.get('/explain', async c => {
       FROM transactions WHERE ${live} AND occurred_at >= ?2 GROUP BY 1`).bind(u, from, tomorrow),
     db.prepare(`SELECT id, substr(occurred_at,1,10) AS day, merchant, amount_eur AS amount FROM transactions
       WHERE ${live} AND occurred_at >= ?2 ORDER BY occurred_at, id LIMIT 12`).bind(u, tomorrow),
+    // Anche un movimento senza cambio di prima della data lascia incompleto il saldo di partenza: senza contarlo
+    // l'avviso spariva spostando la data dopo di lui (audit del 19 dic 2026, N1).
+    db.prepare(`SELECT COUNT(*) AS missing FROM transactions WHERE ${live} AND occurred_at < ?2 AND ${fxMissingSql()}`).bind(u, from),
   ]);
   const info = balanceDetails(0, Number(booked.results[0]?.total ?? 0), 0);
   const rates = new Map<string, number | null>();
@@ -106,6 +109,7 @@ statsApi.get('/explain', async c => {
     if (rate) info.start += Math.round(Number(row.initial_balance) * rate);
     else info.missing++;
   }
+  info.missing += Number(before.results[0]?.missing ?? 0);
   for (const row of groups.results) {
     addFlow(info, row.kind as Parameters<typeof addFlow>[1], Number(row.total));
     info.missing += Number(row.missing);
