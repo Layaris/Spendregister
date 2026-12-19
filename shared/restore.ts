@@ -146,6 +146,12 @@ export interface RestorePlan {
   same: number;
   /** Chiavi di quelle righe uguali, per tabella. */
   kept: Record<string, string[]>;
+  /**
+   * Movimenti attuali che il piano cambia o toglie, con la versione (`updated_at`) letta per il confronto: il server
+   * tocca solo quelli rimasti a quella versione (audit del 19 dic 2026, S02/S03: la correzione fatta da un altro
+   * dispositivo durante il ripristino veniva sovrascritta o cancellata senza dirlo).
+   */
+  seen: Record<string, string>;
 }
 
 /**
@@ -177,7 +183,8 @@ function translatorFor(current: BackupLike): (k: string) => string {
 
 /** Confronta il backup con i dati attuali dell'account (esportati nello stesso formato). */
 export function restorePlan(backup: BackupLike, current: BackupLike): RestorePlan {
-  const plan: RestorePlan = { send: {}, remove: {}, writes: {}, deletes: {}, same: 0, kept: {} };
+  const plan: RestorePlan = { send: {}, remove: {}, writes: {}, deletes: {}, same: 0, kept: {}, seen: {} };
+  const see = (table: string, k: string, r: Row | undefined) => { if (table === 'transactions' && r && typeof r.updated_at === 'string') plan.seen[k] = r.updated_at; };
   const tr = translatorFor(current);
   const key = (table: string, r: Row) => { const k = rowKey(table, r); return keyText(Array.isArray(k) ? [tr(k[0]), tr(k[1])] : tr(k)); };
   for (const table of RESTORE_ORDER) {
@@ -191,9 +198,10 @@ export function restorePlan(backup: BackupLike, current: BackupLike): RestorePla
       const k = key(table, r);
       keep.add(k);
       const old = now.get(k);
-      if (old && sameRow(old, r)) { plan.same++; plan.kept[table].push(k); } else send.push(r);
+      if (old && sameRow(old, r)) { plan.same++; plan.kept[table].push(k); } else { send.push(r); see(table, k, old); }
     }
     const gone = (current.tables[table] ?? []).filter((r) => !keep.has(keyText(rowKey(table, r))));
+    for (const r of gone) see(table, keyText(rowKey(table, r)), r);
     plan.send[table] = table === 'categories' ? [...send].sort((x, y) => (x.parent_id ? 1 : 0) - (y.parent_id ? 1 : 0)) : send;
     plan.remove[table] = removalOrder(table, gone).map((r) => rowKey(table, r));
     plan.writes[table] = send.length;
@@ -207,7 +215,9 @@ function removalOrder(table: string, rows: Row[]): Row[] {
   return table === 'categories' ? [...rows].sort((x, y) => (y.parent_id ? 1 : 0) - (x.parent_id ? 1 : 0)) : rows;
 }
 
-export interface RestoreResult { inserted: number; updated: number; removed: number; unchanged: number; parts: boolean }
+export interface RestoreResult { inserted: number; updated: number; removed: number; unchanged: number; parts: boolean;
+  /** Movimenti che un altro dispositivo ha cambiato durante il ripristino: restano com'erano. */
+  changed: number }
 
 /** Il server non ha accettato l'inizio: niente è stato toccato. */
 export class RestoreNotStarted extends Error {}
@@ -233,11 +243,15 @@ export async function runRestore(backup: BackupLike, current: BackupLike, post: 
   } catch (e) {
     throw new RestoreNotStarted((e as Error).message);
   }
-  const out: RestoreResult = { inserted: 0, updated: 0, removed: 0, unchanged: plan.same, parts: !!begin.parts };
+  const out: RestoreResult = { inserted: 0, updated: 0, removed: 0, unchanged: plan.same, parts: !!begin.parts, changed: 0 };
+  const changed = new Set<string>();
+  const seenFor = (table: string) => (table === 'transactions' && Object.keys(plan.seen).length ? { seen: plan.seen } : {});
   if (out.parts) onProgress('Ripristino grande: più di quanto Cloudflare concede gratis in un giorno. Oggi ne faccio una parte, il resto domani…');
   const remove = async (table: string, keys: Key[]) => {
     for (let i = 0; i < keys.length; i += BLOCK) {
-      out.removed += (await post<{ removed: number }>('/backup/import/remove', { table, keys: keys.slice(i, i + BLOCK) })).removed;
+      const r = await post<{ removed: number; changed?: string[] }>('/backup/import/remove', { table, keys: keys.slice(i, i + BLOCK), ...seenFor(table) });
+      out.removed += r.removed;
+      for (const k of r.changed ?? []) changed.add(k);
       onProgress(`Tolgo ${TABLE_LABEL[table]} che nel backup non ci sono: ${Math.min(i + BLOCK, keys.length)} di ${keys.length}`);
     }
   };
@@ -248,7 +262,8 @@ export async function runRestore(backup: BackupLike, current: BackupLike, post: 
   for (const table of RESTORE_ORDER) {
     const rows = table === 'settings' ? backup.tables.settings ?? [] : plan.send[table] ?? [];
     for (let i = 0; i < rows.length; i += BLOCK) {
-      const r = await post<{ inserted: number; updated?: number; unchanged?: number; keys?: string[] }>('/backup/import/chunk', { mode: 'restore', table, rows: rows.slice(i, i + BLOCK), maps: {} });
+      const r = await post<{ inserted: number; updated?: number; unchanged?: number; keys?: string[]; changed?: string[] }>('/backup/import/chunk', { mode: 'restore', table, rows: rows.slice(i, i + BLOCK), maps: {}, ...seenFor(table) });
+      for (const k of r.changed ?? []) changed.add(k);
       for (const k of r.keys ?? []) kept[table]?.add(k);
       if (table !== 'settings') {
         out.inserted += r.inserted;
@@ -266,10 +281,14 @@ export async function runRestore(backup: BackupLike, current: BackupLike, post: 
   if (reread && !out.parts) {
     onProgress('Controllo che i movimenti siano quelli del backup…');
     const gaps = restoreGaps(backup, await reread(), current);
+    // I movimenti lasciati com'erano perché cambiati altrove non sono un ripristino incompleto.
+    gaps.missing = gaps.missing.filter((k) => !changed.has(k));
+    gaps.extra = gaps.extra.filter((k) => !changed.has(k));
     if (gaps.missing.length || gaps.extra.length) {
       throw new Error(`Ripristino incompleto: ${gaps.missing.length} movimenti del backup mancano e ${gaps.extra.length} non dovrebbero esserci`);
     }
   }
+  out.changed = changed.size;
   return out;
 }
 

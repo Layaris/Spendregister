@@ -331,7 +331,7 @@ async function insertAll(db: D1Database, table: string, cols: string[], rows: Ro
  * se è diversa aggiorna solo le colonne cambiate (meno indici riscritti), se è uguale non scrive niente. UPDATE OR
  * IGNORE: un nome o un codice unico già usato da un'altra riga salta la riga invece di far fallire il blocco.
  */
-async function upsertAll(env: Env, db: D1Database, table: string, cols: string[], rows: Row[], userId: string) {
+async function upsertAll(env: Env, db: D1Database, table: string, cols: string[], rows: Row[], userId: string, seen: Record<string, unknown> = {}) {
   const keyCol = KEY_COLUMN[table] ?? 'id';
   const keys = [...new Set(rows.map((r) => r[keyCol]).filter((k): k is string => typeof k === 'string' && k.length > 0))];
   const existing = new Map<string, Row>();
@@ -341,31 +341,40 @@ async function upsertAll(env: Env, db: D1Database, table: string, cols: string[]
     for (const r of results) existing.set(r._k, r);
   }
   const inserts: Row[] = [];
-  const updates: Array<{ key: unknown; cols: string[]; vals: unknown[] }> = [];
+  const updates: Array<{ key: unknown; cols: string[]; vals: unknown[]; was?: string }> = [];
   let unchanged = 0;
+  // Movimenti cambiati da un altro dispositivo dopo il confronto fatto dal browser: restano com'erano (S02).
+  const changedKeys: string[] = [];
   for (const r of rows) {
     const old = existing.get(String(r[keyCol]));
     if (!old) { inserts.push(r); continue; }
+    const was = seen[String(r[keyCol])];
+    if (typeof was === 'string' && old.updated_at !== was) { changedKeys.push(String(r[keyCol])); continue; }
     const vals = pick(r, cols);
     const changed = cols.map((col, i) => [col, vals[i]] as const).filter(([col, v]) => col !== keyCol && !sameValue(old[col], v));
     if (!changed.length) { unchanged++; continue; }
-    updates.push({ key: r[keyCol], cols: changed.map(([col]) => col), vals: changed.map(([, v]) => v) });
+    updates.push({ key: r[keyCol], cols: changed.map(([col]) => col), vals: changed.map(([, v]) => v), ...(typeof was === 'string' ? { was } : {}) });
   }
   await checkWrites(env, inserts.length * insertCost(table) + updates.length * updateCost(table), 'Ripristino del backup');
   const inserted = await insertAll(db, table, cols, inserts, userId);
-  const stmts = updates.map((x) => db.prepare(`UPDATE OR IGNORE ${table} SET ${x.cols.map((col) => `${col} = ?`).join(', ')} WHERE user_id = ? AND ${keyCol} = ? RETURNING 1`).bind(...x.vals, userId, x.key));
+  // La versione si ricontrolla nella scrittura stessa: fra la lettura qui sopra e questo batch può passare un PUT.
+  const stmts = updates.map((x) => db.prepare(`UPDATE OR IGNORE ${table} SET ${x.cols.map((col) => `${col} = ?`).join(', ')} WHERE user_id = ? AND ${keyCol} = ?${x.was ? ' AND updated_at = ?' : ''} RETURNING 1`)
+    .bind(...x.vals, userId, x.key, ...(x.was ? [x.was] : [])));
   let updated = 0;
   updated += await runBatchCount(db, stmts);
   await addWrites(env, inserted * insertCost(table) + updated * updateCost(table));
   // Chiavi con cui le righe stanno nell'account (dopo un eventuale cambio di id): il browser le tiene alla fine.
-  return { inserted, updated, unchanged, skipped: rows.length - inserted - updated - unchanged, keys: rows.map((r) => String(r[keyCol])) };
+  return { inserted, updated, unchanged, skipped: rows.length - inserted - updated - unchanged, keys: rows.map((r) => String(r[keyCol])), ...(changedKeys.length ? { changed: changedKeys } : {}) };
 }
+
+/** Le versioni mandate dal browser (`id → updated_at`): solo un oggetto di testi, altrimenti niente. */
+const seenOf = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
 
 /** Tabelle da cui il ripristino può togliere righe (quelle che nel backup non ci sono). */
 const REMOVABLE = new Set([...ACCOUNT_DATA, 'transaction_labels']);
 
 /** Toglie righe dell'account per chiave, con quelle che dipendono da loro. */
-async function removeRows(db: D1Database, table: string, keys: Array<string | [string, string]>, u: string): Promise<number> {
+async function removeRows(db: D1Database, table: string, keys: Array<string | [string, string]>, u: string, seen: Record<string, unknown> = {}, changed: string[] = []): Promise<number> {
   const run = async (stmts: D1PreparedStatement[]) => {
     let n = 0;
     n += await runBatchCount(db, stmts);
@@ -384,11 +393,23 @@ async function removeRows(db: D1Database, table: string, keys: Array<string | [s
     const first: D1PreparedStatement[] = [];
     let del: D1PreparedStatement;
     if (table === 'transactions') {
+      // Solo i movimenti rimasti alla versione che il browser ha confrontato: uno corretto nel frattempo da un altro
+      // dispositivo resta, con etichette e viaggi (S03). La versione si guarda nella stessa istruzione che cancella.
+      const was = JSON.stringify(Object.fromEntries(part.filter((k) => typeof seen[k] === 'string').map((k) => [k, seen[k]])));
+      const still = 'NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE j.key = transactions.id AND j.value <> transactions.updated_at)';
       first.push(
-        db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ? AND id IN (${q}))`).bind(u, ...part),
-        db.prepare(`DELETE FROM trip_items WHERE user_id = ? AND transaction_id IN (${q})`).bind(u, ...part),
+        db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ? AND id IN (${q}) AND ${still})`).bind(u, ...part, was),
+        db.prepare(`DELETE FROM trip_items WHERE user_id = ? AND transaction_id IN (SELECT id FROM transactions WHERE user_id = ? AND id IN (${q}) AND ${still})`).bind(u, u, ...part, was),
       );
-    } else if (table === 'labels') {
+      const res = await db.batch([...first, db.prepare(`DELETE FROM transactions WHERE user_id = ? AND id IN (${q}) AND ${still} RETURNING 1`).bind(u, ...part, was)]);
+      const n = res[first.length].results?.length ?? 0;
+      removed += n;
+      if (n < part.length && was !== '{}') {
+        changed.push(...(await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND id IN (${q})`).bind(u, ...part).all<{ id: string }>()).results.map((r) => r.id));
+      }
+      continue;
+    }
+    if (table === 'labels') {
       first.push(db.prepare(`DELETE FROM transaction_labels WHERE label_id IN (SELECT id FROM labels WHERE user_id = ? AND id IN (${q}))`).bind(u, ...part));
     } else if (table === 'trips') {
       first.push(db.prepare(`DELETE FROM trip_items WHERE user_id = ? AND trip_id IN (${q})`).bind(u, ...part));
@@ -416,9 +437,11 @@ async function removeRows(db: D1Database, table: string, keys: Array<string | [s
 
 /** "Sostituisci" a differenze: toglie le righe dell'account che nel backup non ci sono (a blocchi guidati dal browser). */
 backupApi.post('/import/remove', async (c) => {
-  const b = await body<{ table?: string; keys?: unknown[] }>(c);
+  const b = await body<{ table?: string; keys?: unknown[]; seen?: unknown }>(c);
   const table = String(b.table ?? '');
   if (!REMOVABLE.has(table)) bad('Tabella sconosciuta');
+  const seen = seenOf(b.seen);
+  const changed: string[] = [];
   if (!Array.isArray(b.keys)) bad('Chiavi mancanti');
   if (b.keys.length > 500) bad('Massimo 500 chiavi per blocco');
   const keys: Array<string | [string, string]> = PAIR_KEY[table]
@@ -426,14 +449,14 @@ backupApi.post('/import/remove', async (c) => {
     : b.keys.filter((k): k is string => typeof k === 'string' && k.length > 0);
   if (!keys.length) return c.json({ removed: 0 });
   await checkWrites(c.env, keys.length * removeCost(table), 'Ripristino del backup');
-  const removed = await removeRows(c.env.DB, table, keys, uid(c));
+  const removed = await removeRows(c.env.DB, table, keys, uid(c), seen, changed);
   // Ricevute tolte dal ripristino: anche la loro prenotazione, così la stessa ricevuta reinviata si registra (caso 305).
   // Non gli scarti di uno svuotamento: non sono ricevute (audit del 10 dic, D27).
   if (table === 'captures' && removed) {
     await c.env.DB.prepare('DELETE FROM capture_claims WHERE user_id = ?1 AND instr(hash, ?2) != 1 AND NOT EXISTS (SELECT 1 FROM captures k WHERE k.user_id = ?1 AND k.hash = capture_claims.hash)').bind(uid(c), WIPED_CLIENT).run();
   }
   await addWrites(c.env, removed * removeCost(table));
-  return c.json({ removed });
+  return c.json({ removed, ...(changed.length ? { changed } : {}) });
 });
 
 /** Un blocco di righe di una tabella. In "aggiungi" restituisce come sono stati abbinati gli id per nome. */
@@ -455,7 +478,7 @@ backupApi.post('/import/chunk', async (c) => {
 });
 
 async function importChunk(c: AppContext): Promise<Response> {
-  const b = await body<{ mode?: 'merge' | 'restore'; table?: string; rows?: Row[]; maps?: Maps }>(c);
+  const b = await body<{ mode?: 'merge' | 'restore'; table?: string; rows?: Row[]; maps?: Maps; seen?: unknown }>(c);
   const table = b.table ?? '';
   const cols = TABLES[table];
   if (!cols) bad('Tabella sconosciuta');
@@ -826,7 +849,7 @@ async function importChunk(c: AppContext): Promise<Response> {
 
   // Le righe che puntano a categorie o conti mancanti perdono il riferimento invece di far fallire il blocco.
   if (table === 'transactions' || table === 'favorites' || table === 'capture_sources') out = await keepRefs(db, u, out);
-  if (restore) return c.json(await upsertAll(c.env, db, table, cols, out, u));
+  if (restore) return c.json(await upsertAll(c.env, db, table, cols, out, u, table === 'transactions' ? seenOf(b.seen) : {}));
   const inserted = await insertAll(db, table, cols, out, u);
   // «Aggiungi» con una ricevuta che l'account ha già (stessa impronta, movimento diverso): la copia è un possibile
   // doppione, come alla cattura (caso 329).

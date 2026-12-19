@@ -135,7 +135,9 @@ export function summarize(b: Backup): string {
   return `${t.transactions.length} movimenti, ${t.accounts.length} conti, ${t.categories.length} categorie, ${t.rules.length} regole`;
 }
 
-export interface ImportResult { inserted: number; skipped: number; updated?: number; removed?: number; unchanged?: number }
+export interface ImportResult { inserted: number; skipped: number; updated?: number; removed?: number; unchanged?: number;
+  /** «Sostituisci»: movimenti cambiati da un altro dispositivo durante il ripristino, lasciati com'erano. */
+  changed?: number }
 
 /** "Aggiungi": manda tutto il backup, il server inserisce solo ciò che manca. */
 async function sendAll(b: Backup, onProgress: Progress): Promise<ImportResult> {
@@ -182,7 +184,7 @@ export async function importBackup(b: Backup, mode: 'merge' | 'replace', onProgr
   const safety = () => downloadFile(`ledgy-copia-di-sicurezza-${localDay()}.json`, JSON.stringify(before), 'application/json');
   try {
     const r = await runRestore(b, before, post, onProgress, () => exportBackup(() => {}));
-    return { inserted: r.inserted, skipped: 0, updated: r.updated, removed: r.removed, unchanged: r.unchanged };
+    return { inserted: r.inserted, skipped: 0, updated: r.updated, removed: r.removed, unchanged: r.unchanged, changed: r.changed };
   } catch (err) {
     // Rifiutato all'inizio: non è stato toccato niente, non c'è niente da rimettere.
     if (err instanceof RestoreNotStarted) throw new Error(`Import non iniziato, i tuoi dati non sono stati toccati. ${err.message}`);

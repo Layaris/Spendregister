@@ -1536,6 +1536,32 @@ describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
   });
 });
 
+// Audit del 19 dic 2026 (S02, S03): «Sostituisci» confronta il file con i dati letti all'inizio; una correzione arrivata
+// da un altro dispositivo dopo quella lettura veniva sovrascritta (o la spesa cancellata) senza dirlo.
+describe('«Sostituisci» e una modifica arrivata durante il ripristino (audit del 19 dic 2026)', () => {
+  it.each([
+    ['che il file riporterebbe a 10 €', true, '/backup/import/chunk'],
+    ['che il file toglierebbe', false, '/backup/import/remove'],
+  ])('la spesa %s, corretta nel frattempo a 73 €, resta a 73 €', async (_n, nelFile, passo) => {
+    const g = await guest();
+    const paga = (amount: number) => g.post('/transactions', { amount, currency: 'EUR', merchant: 'Bar', occurred_at: '2026-12-01 09:00' });
+    const prima = nelFile ? (await paga(10)).json.id as string : null;
+    const file = await esporta(g);
+    const id = prima ?? (await paga(20)).json.id as string;
+    if (prima) await g.put(`/transactions/${id}`, { amount: 20 });
+    const { runRestore } = await import('../../shared/restore');
+    let fatto = false;
+    const post = async (path: string, json: any) => {
+      if (!fatto && path === passo && json.table === 'transactions') { fatto = true; expect((await g.put(`/transactions/${id}`, { amount: 73 })).status).toBe(200); }
+      const r = await g.post(path, json);
+      if (r.status >= 300) throw new Error(`${r.status} ${JSON.stringify(r.json)}`);
+      return r.json;
+    };
+    const esito = await runRestore(file, await esporta(g), post as never, () => {}, () => esporta(g));
+    expect([fatto, esito.changed, (await g.get(`/transactions/${id}`)).json.amount]).toEqual([true, 1, -73_000]);
+  });
+});
+
 describe('unione dei profili: niente copie dei movimenti tornati a casa (audit del 13 dic 2026)', () => {
   // L'ospite nato da un backup dell'account ha gli stessi movimenti con l'id più il suo suffisso. Senza id esterno
   // (una rettifica del saldo, le gambe di un prelievo) o con un id esterno tradotto (la rata registrata da Ledgy,
