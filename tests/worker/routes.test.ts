@@ -69,6 +69,16 @@ const sostituisci = async (g: Guest, file: Awaited<ReturnType<typeof esporta>>) 
   return runRestore(file, await esporta(g), post as never);
 };
 
+/** «Aggiungi»: le righe di un altro profilo dello stesso database entrano in questo, tabella per tabella. */
+const aggiungiDa = async (g: Guest, da: { user: string }, tabelle = ['accounts', 'recurring', 'transactions']) => {
+  await g.post('/backup/import/begin', { mode: 'merge', format: 'ledgy', version: 1 });
+  const maps: Record<string, Record<string, string>> = {};
+  for (const t of tabelle) {
+    const r = await g.post('/backup/import/chunk', { mode: 'merge', table: t, rows: await tableRows(g.db, t, da.user), maps });
+    if (r.json?.map) maps[t] = r.json.map;
+  }
+};
+
 describe('valori del browser: 400 invece di dati sbagliati (confronto fra quattro audit)', () => {
   // U18: importo solo numero finito, positivo e sotto il tetto dei conti; U04: data illeggibile o impossibile.
   it.each([
@@ -1561,6 +1571,30 @@ describe('unione dei profili: niente copie dei movimenti tornati a casa (audit d
     expect(await B.saldo(conto.name)).toBe(493_000);
   });
 
+  // Audit del 19 dic 2026 (S05, S06, S33, S34): la stessa riga arrivata per due strade ha due id diversi (`X~B` nel
+  // profilo B, `X~C` nel profilo C, `X` nel file di A) e contava come due movimenti.
+  it.each([
+    ['C aggiunge anche il file di B', 'aggiungi'],
+    ['B entra in C con «Unisci»', 'unisci'],
+    ['B entra in C e poi C rimette il file di A con «Sostituisci»', 'sostituisci'],
+  ])('la stessa rettifica presa da A in due profili, poi %s: conta una volta', async (_n, modo) => {
+    const db = memoryD1();
+    const [A, B, C] = [await guest(db), await guest(db), await guest(db)];
+    const login = { email: 'c@test.it', password: 'password123' };
+    await C.post('/register', login);
+    const conto = (await A.get('/bootstrap')).json.accounts[0].name as string;
+    expect((await A.post(`/accounts/${A.account}/adjust`, { balance: 70, currency: 'EUR' })).status).toBe(200);
+    const fileDiA = await esporta(A);
+    await aggiungiDa(B, A);
+    if (modo !== 'sostituisci') await aggiungiDa(C, A);
+    if (modo === 'aggiungi') await aggiungiDa(C, B);
+    else expect((await B.post('/login', { ...login, choice: 'merge' })).status).toBe(200);
+    const dopo = modo === 'aggiungi' ? C : B;
+    if (modo === 'sostituisci') await sostituisci(dopo, fileDiA);
+    const vive = await db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE user_id = ? AND source = 'adjustment' AND deleted_at IS NULL").bind(C.user).first<{ n: number }>();
+    expect([vive!.n, await dopo.saldo(conto)]).toEqual([1, 70_000]);
+  });
+
   it('il prelievo resta un giroconto con due sole gambe', async () => {
     const db = memoryD1();
     const A = await guest(db);
@@ -1853,6 +1887,24 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
     expect(arrivata).toBe(true);
     await cron(g);
     expect(await netto(g)).toBe(-45_000);
+  });
+
+  // S23, S25: il contratto copiato in un altro profilo prima della scadenza; il cron registra la rata in tutti e poi i
+  // profili si riuniscono. Il codice della rata porta l'id del contratto, che in ogni profilo è diverso.
+  it.each([['B entra in A con «Unisci»', true], ['C aggiunge il file di B', false]])('la stessa rata registrata dal cron in due profili, poi %s: resta una rata', async (_n, unisci) => {
+    const db = memoryD1();
+    const [A, B, C] = [await guest(db), await guest(db), await guest(db)];
+    const login = { email: 'a@test.it', password: 'password123' };
+    await A.post('/register', login);
+    const conto = (await A.get('/bootstrap')).json.accounts[0].name as string;
+    await contratto(A);
+    await aggiungiDa(B, A);
+    if (!unisci) await aggiungiDa(C, A);
+    await cron(A);
+    expect(await B.saldo(conto)).toBe(-45_000);
+    if (unisci) expect((await B.post('/login', { ...login, choice: 'merge' })).status).toBe(200);
+    else await aggiungiDa(C, B);
+    expect(await (unisci ? B : C).saldo(conto)).toBe(-45_000);
   });
 
   // R1 (regressione della correzione del 18 dic): completando il gruppo, una quota da 21 € spostata a oggi portava con

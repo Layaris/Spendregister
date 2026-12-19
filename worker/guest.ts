@@ -99,7 +99,7 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   }
 
   const all = <T>(sql: string, id: string) => db.prepare(sql).bind(id).all<T>().then((r) => r.results);
-  const [gCats, aCats, gAcc, aAcc, gLab, aLab, gRules, aRules, plans] = await Promise.all([
+  const [gCats, aCats, gAcc, aAcc, gLab, aLab, gRules, aRules, plans, gRec, aRec] = await Promise.all([
     all<Cat>('SELECT id, name, parent_id, kind FROM categories WHERE user_id = ? ORDER BY parent_id IS NOT NULL', g),
     all<Cat>('SELECT id, name, parent_id, kind FROM categories WHERE user_id = ?', a),
     all<Named>('SELECT id, name, currency, archived, initial_balance, external_id FROM accounts WHERE user_id = ?', g),
@@ -109,6 +109,8 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     all<RuleRow>('SELECT id, definition FROM rules WHERE user_id = ?', g),
     all<RuleRow>('SELECT id, definition FROM rules WHERE user_id = ?', a),
     db.prepare('SELECT id, income_plan FROM users WHERE id IN (?, ?)').bind(g, a).all<{ id: string; income_plan: string | null }>().then((r) => r.results),
+    all<{ id: string; merchant: string }>('SELECT id, merchant FROM recurring WHERE user_id = ?', g),
+    all<{ id: string; merchant: string }>('SELECT id, merchant FROM recurring WHERE user_id = ?', a),
   ]);
   const norm = (s: string) => s.trim().toLowerCase();
   const stmts: D1PreparedStatement[] = [];
@@ -264,6 +266,17 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   for (const [from, to] of labMap) {
     stmts.push(db.prepare('UPDATE OR IGNORE transaction_labels SET label_id = ? WHERE label_id = ?').bind(to, from));
   }
+  // Abbonamento che l'account ha già (stesso negozio: quello dell'ospite non passa): le rate che l'ospite ha registrato
+  // da solo prendono il codice del contratto dell'account, così la rata della stessa scadenza già presente lì si
+  // riconosce come lo stesso movimento e le altre non restano appese a un contratto che sparisce (audit del 19 dic
+  // 2026, S23: il cron aveva lavorato nei due profili e l'unione contava −90 € invece di −45).
+  for (const r of gRec) {
+    const mine = aRec.find((x) => x.merchant === r.merchant);
+    if (mine && mine.id !== r.id) {
+      stmts.push(db.prepare('UPDATE OR IGNORE transactions SET external_id = ?1 || substr(external_id, length(?2) + 1) WHERE user_id = ?3 AND instr(external_id, ?2) = 1')
+        .bind(`rec:${mine.id}:`, `rec:${r.id}:`, g));
+    }
+  }
   // Un movimento con lo stesso id esterno (es. importato due volte da Wallet) resta all'ospite e si cancella.
   // Movimento che l'account ha già (stesso id esterno): etichette e viaggi dell'ospite passano al movimento dell'account
   // (caso 201: l'etichetta spariva e il viaggio passava da 70 € a zero).
@@ -281,11 +294,17 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   // Dal piu' corto: l'origine piu' vicina. Al massimo otto, per non allungare le istruzioni oltre i parametri di D1.
   const tailList = [...tails].sort((x, y) => x.length - y.length).slice(0, 8);
   const strip = (col: string, i: number) => `substr(${col}, 1, length(${col}) - length(?${i + 3}))`;
-  const cameFrom = (col: string, i: number) => `(substr(${col}, -length(?${i + 3})) = ?${i + 3} AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.id = ${strip(col, i)}))`;
-  const origin = (col: string) => `(CASE ${tailList.map((_, i) => `WHEN ${cameFrom(col, i)} THEN ${strip(col, i)}`).join(' ')} END)`;
-  const fromAccount = (col: string) => `(${tailList.map((_, i) => cameFrom(col, i)).join(' OR ')})`;
-  const twinOf = (col: string) => `(CASE WHEN ${fromAccount(col)} THEN ${origin(col)} ELSE
-      (SELECT x.id FROM transactions x JOIN transactions h ON h.external_id = x.external_id WHERE h.id = ${col} AND h.user_id = ?2 AND x.user_id = ?1) END)`;
+  // Le copie di una riga hanno il suo id più un suffisso per profilo: stanno tutte fra `id~` e `id` + l'ultimo carattere.
+  const copies = (stem: string) => `(x.id >= ${stem} || '~' AND x.id < ${stem} || char(127))`;
+  // Il movimento dell'account che è lo stesso di quello dell'ospite: quello da cui l'ospite l'ha preso (id senza i
+  // suffissi), un'altra copia della stessa origine (l'account l'ha preso dallo stesso backup, o da un terzo profilo),
+  // o la copia che l'account ha preso dall'ospite. Prima valeva solo il primo caso: la stessa rettifica aggiunta nei due
+  // profili, o il backup dell'ospite già aggiunto all'account, contavano due volte (audit del 19 dic 2026, S06).
+  const origin = (col: string) => `(SELECT x.id FROM transactions x WHERE x.user_id = ?1 AND (${copies(col)}
+      OR ${tailList.map((_, i) => `(substr(${col}, -length(?${i + 3})) = ?${i + 3} AND (x.id = ${strip(col, i)} OR ${copies(strip(col, i))}))`).join(' OR ')}) ORDER BY length(x.id) LIMIT 1)`;
+  const fromAccount = (col: string) => `(${origin(col)} IS NOT NULL)`;
+  const twinOf = (col: string) => `COALESCE(${origin(col)},
+      (SELECT x.id FROM transactions x JOIN transactions h ON h.external_id = x.external_id WHERE h.id = ${col} AND h.user_id = ?2 AND x.user_id = ?1))`;
   const dupes = `(SELECT h.id FROM transactions h WHERE h.user_id = ?2 AND (${fromAccount('h.id')}
     OR (h.external_id IS NOT NULL AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.external_id = h.external_id))))`;
   stmts.push(db.prepare(`INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ${twinOf('tl.transaction_id')}, tl.label_id FROM transaction_labels tl WHERE tl.transaction_id IN ${dupes}`).bind(a, g, ...tailList));

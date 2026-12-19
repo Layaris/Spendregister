@@ -215,6 +215,9 @@ async function foreignIds(db: D1Database, table: Owned, ids: unknown[], userId: 
   return out;
 }
 
+/** Tabelle con righe iniziali uguali in ogni profilo (`cat_food~<profilo>`): lì la radice dell'id non dice che è la stessa riga. */
+const SEEDED = new Set<string>(['accounts', 'categories', 'rules']);
+
 /**
  * Righe di questo account tornate a casa: il backup di A finisce in B («Aggiungi»: gli id diventano `X~B`), il backup
  * di B torna in A e `X~B` sembrava una riga di un altro account, quindi diventava `X~B~A`, cioè una riga nuova con gli
@@ -223,13 +226,19 @@ async function foreignIds(db: D1Database, table: Owned, ids: unknown[], userId: 
  */
 async function homeIds(db: D1Database, table: Owned, ids: unknown[], userId: string): Promise<Map<string, string>> {
   const want = new Map<string, string[]>();
+  // Radici da cui cercare una copia di questo account con dei suffissi in più (vedi sotto).
+  const stems = new Map<string, string[]>();
+  const push = (m: Map<string, string[]>, k: string, x: string) => m.set(k, [...(m.get(k) ?? []), x]);
   for (const x of ids) {
-    if (typeof x !== 'string' || !x.includes('~')) continue;
+    if (typeof x !== 'string' || !x) continue;
+    push(want, x, x);
+    push(stems, x, x);
     let p = x;
     for (let i = 0; i < 3 && p.includes('~'); i++) {
       p = p.slice(0, p.lastIndexOf('~'));
       if (!p) break;
-      want.set(p, [...(want.get(p) ?? []), x]);
+      push(want, p, x);
+      if (!SEEDED.has(table)) push(stems, p, x);
     }
   }
   const out = new Map<string, string>();
@@ -237,6 +246,23 @@ async function homeIds(db: D1Database, table: Owned, ids: unknown[], userId: str
     const { results } = await db.prepare(`SELECT id FROM ${table} WHERE user_id = ? AND id IN (${placeholders(part)})`).bind(userId, ...part).all<{ id: string }>();
     // Il prefisso più lungo vince: `X~B~C` tornato in A dopo due giri si riconosce comunque.
     for (const r of results) for (const x of want.get(r.id) ?? []) if ((out.get(x) ?? '').length < r.id.length) out.set(x, r.id);
+  }
+  // La stessa riga arrivata qui per un'altra strada: il file porta `X` (o `X~B`) e l'account ha `X~C`, perché l'ha
+  // presa da un altro profilo o è entrato in un profilo che l'aveva (audit del 19 dic 2026, S05/S33: la stessa
+  // rettifica entrava due volte, e «Sostituisci» scriveva `X~account` accanto a `X~ospite`). Le copie di una riga
+  // hanno l'id della riga più un suffisso per profilo: si cercano per intervallo sulla chiave. Per conti, categorie e
+  // regole solo le copie dell'id del file stesso: quelle iniziali di due profili hanno la stessa radice senza essere
+  // la stessa riga.
+  const open = [...stems.keys()].filter((k) => (stems.get(k) ?? []).some((x) => !out.has(x)));
+  for (const part of groupsOf(open, 45)) {
+    const { results } = await db.prepare(`SELECT id FROM ${table} WHERE user_id = ? AND (${part.map(() => '(id >= ? AND id < ?)').join(' OR ')}) ORDER BY id`)
+      .bind(userId, ...part.flatMap((k) => [`${k}~`, `${k}\u007f`])).all<{ id: string }>();
+    for (const r of results) {
+      for (let k = r.id; k.includes('~');) {
+        k = k.slice(0, k.lastIndexOf('~'));
+        for (const x of stems.get(k) ?? []) if (!out.has(x)) out.set(x, r.id);
+      }
+    }
   }
   return out;
 }
