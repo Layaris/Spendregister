@@ -7,6 +7,7 @@ import { stringList } from '../shared/text';
 import { mergeMerchants } from './merchants';
 import { civilToday, daysBetween, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
 import { bad, body, fxMissingSql, groupsOf, HttpError, newId, notFound, nowIso, optText, placeholders, text, uid, type AppEnv, type Env } from './lib';
+import { canonicalMerchant } from './merchants';
 import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, liveTx, reasonList, SOLVED_BY_CATEGORY, splitStatements } from './transactions';
 import { isCurrencyCode, MAX_MILLI, roundMilli } from '../shared/money';
 
@@ -91,7 +92,11 @@ recurringApi.post('/', async (c) => {
   const u = uid(c);
   // Dal browser arriva solo testo: un oggetto o un elenco diventavano «[object Object]» salvato (audit del 12 dic
   // 2026, terzo giro), invece di un 400 come dappertutto.
+  // Il nome passa dai nomi uniti, come quello di una spesa: un abbonamento scritto col nome della ricevuta («Edera
+  // Gestioni», già unito a «Palestra Cedro») non riconosceva i suoi pagamenti, salvati col nome scelto, e la rata si
+  // registrava accanto alla spesa vera (G90-12, 19 dic 2026: −90 € invece di −45).
   let merchant = text(b.merchant, 200, 'Negozio mancante');
+  merchant = (await canonicalMerchant(db, u, merchant)) ?? merchant;
   if (!b.period || !PERIODS.includes(b.period)) bad('Ogni quanto?');
   const every = everyOf(b.every);
   if (!every) bad('Ogni quanto?');

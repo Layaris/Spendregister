@@ -1958,6 +1958,26 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
     return new LocalDb({ cursor, extras, tables } as any);
   };
 
+  // Audit di Codex del 19 dic 2026 (G90-12): lo stesso negozio con due nomi. L'abbonamento scritto col nome già unito,
+  // o il pagamento rinominato da una regola verso un nome già unito, non si riconoscevano e la rata contava due volte.
+  it.each([
+    ['abbonamento scritto col nome della ricevuta, già unito', false],
+    ['pagamento rinominato da una regola verso il nome unito', true],
+  ])('due nomi dello stesso negozio, %s: una rata sola', async (_nome, regola) => {
+    const g = await guest();
+    const [scelto, ricevuta, lungo] = ['Palestra Cedro', 'Edera Gestioni', 'Edera Gestioni Est'];
+    if (regola) {
+      await g.post('/rules', { name: 'Nome breve', definition: { conditions: [{ field: 'merchant', op: 'contains', value: lungo }], actions: { merchant: ricevuta } } });
+      await contratto(g, { merchant: ricevuta });
+    }
+    for (const merchant of [scelto, ricevuta]) await g.post('/transactions', { merchant, amount: 10, currency: 'EUR', occurred_at: `${giorno(-60)} 10:00` });
+    expect((await g.post('/merchants/merge', { into: scelto, names: [scelto, ricevuta] })).status).toBe(200);
+    if (!regola) await contratto(g, { merchant: ricevuta });
+    await paga(g, OGGI, { merchant: regola ? lungo : ricevuta });
+    await cron(g); await cron(g);
+    expect(await netto(g)).toBe(-65_000);
+  });
+
   // Audit del 19 dic 2026 (C2): la notifica della banca arriva dopo che il cron ha cercato i pagamenti vicini e prima
   // che scriva la rata. Nessuno dei due vedeva l'altro e restavano due uscite da 45 € per la stessa rata.
   it('la spesa vera arrivata fra il controllo del cron e la scrittura della rata resta l\u2019unica', async () => {

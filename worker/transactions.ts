@@ -213,9 +213,13 @@ export async function classify(db: D1Database, userId: string, input: RuleInput,
   const all = rules ?? await loadRules(db, userId);
   const hard = evaluateRules(all.filter((r) => !r.definition.soft), input);
   const soft = evaluateRules(all.filter((r) => r.definition.soft), { ...input, merchant: hard.merchant ?? input.merchant });
-  const finalMerchant = hard.merchant ?? soft.merchant ?? input.merchant;
+  // Il nome scritto da una regola passa dai nomi uniti come quello della notifica: «Edera Gestioni Est» → regola →
+  // «Edera Gestioni» → unito a «Palestra Cedro». Senza questo il pagamento restava col nome di mezzo, l'abbonamento
+  // (spostato dall'unione) non lo riconosceva e la rata si registrava una seconda volta (G90-12b, 19 dic 2026).
+  const renamed = hard.merchant ?? soft.merchant ?? null;
+  const finalMerchant = renamed ? await canonicalMerchant(db, userId, renamed) : input.merchant;
   const out: Classified = {
-    merchant: finalMerchant ?? null, user_merchant: hard.merchant ?? null, category_id: null, via: null, nature: hard.nature ?? null, labels: [...hard.labels], ask: hard.ask ?? null,
+    merchant: finalMerchant ?? null, user_merchant: hard.merchant ? finalMerchant ?? null : null, category_id: null, via: null, nature: hard.nature ?? null, labels: [...hard.labels], ask: hard.ask ?? null,
     account_id: hard.account_id ?? null, ignore: hard.ignore, review: hard.review, matched: [...hard.matched],
   };
   if (soft.merchant && !hard.merchant) out.matched.push(...soft.matched.filter((id) => !out.matched.includes(id)));
