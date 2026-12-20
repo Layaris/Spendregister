@@ -1678,6 +1678,31 @@ describe('«Sostituisci» e una modifica arrivata durante il ripristino (audit d
     const esito = await runRestore(file, await esporta(g), post as never, () => {}, () => esporta(g));
     expect([fatto, esito.changed, (await g.get(`/transactions/${id}`)).json.amount]).toEqual([true, 1, -73_000]);
   });
+
+  // Rischio rimasto dal 19 dic, chiuso il 20: la stessa protezione per le altre righe che si cambiano a mano e hanno
+  // una versione (regole, abbonamenti, budget). Prima il budget corretto durante il ripristino tornava a 100 € o spariva.
+  it.each([
+    ['che il file riporterebbe a 100 €', true, '/backup/import/chunk'],
+    ['che il file toglierebbe', false, '/backup/import/remove'],
+  ])('il budget %s, corretto nel frattempo a 73 €, resta a 73 €', async (_n, nelFile, passo) => {
+    const g = await guest();
+    const cat = g.expense[0];
+    const budget = (amount: number) => g.put('/budgets', { category_id: cat, amount });
+    if (nelFile) await budget(100_000);
+    const file = await esporta(g);
+    await budget(200_000);
+    const { runRestore } = await import('../../shared/restore');
+    let fatto = false;
+    const post = async (path: string, json: any) => {
+      if (!fatto && path === passo && json.table === 'budgets') { fatto = true; await new Promise((ok) => setTimeout(ok, 3)); expect((await budget(73_000)).status).toBe(200); }
+      const r = await g.post(path, json);
+      if (r.status >= 300) throw new Error(`${r.status} ${JSON.stringify(r.json)}`);
+      return r.json;
+    };
+    const esito = await runRestore(file, await esporta(g), post as never, () => {}, () => esporta(g));
+    const ora = (await g.db.prepare('SELECT amount FROM budgets WHERE user_id = ? AND category_id = ?').bind(g.user, cat).first<{ amount: number }>())?.amount;
+    expect([fatto, esito.changed, ora]).toEqual([true, 1, 73_000]);
+  });
 });
 
 // Audit del 19 dic 2026 (S11): due abbonamenti nel file; poi uno si chiude e i negozi si uniscono sotto il suo nome, così

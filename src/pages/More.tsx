@@ -406,7 +406,7 @@ function BackupSection() {
     store.toast(mode === 'merge'
       ? `Aggiunti ${r.inserted} elementi, ${r.skipped} già presenti`
       : `Backup ripristinato: ${r.inserted} aggiunti, ${r.updated ?? 0} aggiornati, ${r.removed ?? 0} tolti, ${r.unchanged ?? 0} erano già uguali`
-        + (r.changed ? `. ${countOf(r.changed, 'movimento cambiato', 'movimenti cambiati')} nel frattempo da un altro dispositivo: ${r.changed === 1 ? 'è rimasto com’era' : 'sono rimasti com’erano'}` : ''));
+        + (r.changed ? `. ${countOf(r.changed, 'riga cambiata', 'righe cambiate')} nel frattempo da un altro dispositivo (movimenti, regole, abbonamenti o budget): ${r.changed === 1 ? 'è rimasta com’era' : 'sono rimaste com’erano'}` : ''));
   });
 
   return (
