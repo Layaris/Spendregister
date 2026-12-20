@@ -12,10 +12,10 @@ import { categoryFromKeywords } from '../shared/keywords';
 import { getEurRate } from './fx';
 import { bad, body, getTimeZone, groupsOf, HttpError, newId, nowIso, placeholders, uid, utcToday, type AppContext, type AppEnv, type Env } from './lib';
 import { seedId } from './seed';
-import { convertToEur, FX_MISSING, reasonList } from './transactions';
+import { convertToEur, FX_MISSING, orphanReason, reasonList } from './transactions';
 import { WALLET_CHANGED } from '../shared/review';
 import { accountBalance, incompleteBalance } from './catalog';
-import { addWrites, checkWrites, ROWS_PER_TX, ROWS_PER_TX_UPDATE } from './quota';
+import { addWrites, checkWrites, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 
 export const walletApi = new Hono<AppEnv>();
 
@@ -511,14 +511,27 @@ walletApi.post('/prune', async (c) => {
     for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND split_group IN (${placeholders(part)})`)
       .bind(u, ...part).all<{ id: string }>()).results) ids.push(r.id);
   }
-  for (const part of groupsOf([...new Set(ids)])) {
+  const gone = [...new Set(ids)];
+  // Come le altre operazioni grandi: con le righe del giorno finite si ferma prima di togliere qualcosa (E2, PR 19
+  // ripresa il 20 dic 2026: la pulizia cancellava senza contare, anche migliaia di movimenti).
+  if (gone.length) await checkWrites(c.env, gone.length * ROWS_PER_TX_DELETE, "Pulizia dell'import da Wallet");
+  const now = nowIso();
+  let changed = 0;
+  for (const part of groupsOf(gone)) {
     const res = await db.batch([
-      db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (${placeholders(part)})`).bind(...part),
-      db.prepare(`DELETE FROM trip_items WHERE transaction_id IN (${placeholders(part)})`).bind(...part),
+      db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (${placeholders(part)}) RETURNING 1`).bind(...part),
+      db.prepare(`DELETE FROM trip_items WHERE transaction_id IN (${placeholders(part)}) RETURNING 1`).bind(...part),
       db.prepare(`DELETE FROM transactions WHERE user_id = ? AND id IN (${placeholders(part)}) RETURNING 1`).bind(u, ...part),
+      // Il movimento tolto era l'originale di un possibile doppione: la copia resta da rivedere come spesa a sé, come
+      // quando si elimina l'originale a mano (caso 105). Prima puntava a un movimento che non c'era più.
+      db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = ${orphanReason()}, updated_at = ?
+                  WHERE user_id = ? AND deleted_at IS NULL AND duplicate_of IN (${placeholders(part)}) RETURNING 1`).bind(now, u, ...part),
+      db.prepare(`UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id IN (${placeholders(part)}) RETURNING 1`).bind(u, ...part),
     ]);
     removed += res[2]?.results?.length ?? 0;
+    changed += [0, 1, 3, 4].reduce((n, i) => n + (res[i]?.results?.length ?? 0), 0);
   }
+  await addWrites(c.env, removed * ROWS_PER_TX_DELETE + changed * ROWS_PER_ROW_CHANGE);
   return c.json({ removed });
 });
 

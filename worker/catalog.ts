@@ -11,7 +11,7 @@ import { getEurRate } from './fx';
 import { upgradeCatalog } from './seed';
 import { addWrites, checkWrites } from './quota';
 import { bad, body, getTimeZone, groupsOf, HttpError, newId, notFound, nowIso, optText, parseJson, placeholders, runBatch, runBatchCount, text, uid, utcToday, type AppEnv } from './lib';
-import { checkOwned, convertToEur, defaultNature, insertTransaction, loadRules, reasonList, ruleInputFromTx, SOLVED_BY_CATEGORY, usableCategory, type TxRow } from './transactions';
+import { checkOwned, convertToEur, defaultNature, insertTransaction, loadRules, reasonList, RULE_REVIEW, ruleInputFromTx, SOLVED_BY_CATEGORY, usableCategory, type TxRow } from './transactions';
 import { foldSearch, foldSql, foldsLikeSql, stringList } from '../shared/text';
 import { zonedIso } from '../shared/time';
 
@@ -704,7 +704,7 @@ async function historyPage(db: D1Database, userId: string, def: RuleDefinition, 
     .bind(userId, after, ...pre.args, PAGE)
     .all<TxRow & { _rowid: number; cap_text: string | null; cap_app: string | null }>();
   const rule = { id: ruleId, name: 'anteprima', enabled: true, priority: 0, definition: def };
-  const changes: Array<{ id: string; from: string | null; to: string | null; nature?: string | null }> = [];
+  const changes: Array<{ id: string; from: string | null; to: string | null; nature?: string | null; review?: boolean }> = [];
   let matched = 0;
   const usable = new Map<string, boolean>();
   const natures = new Map<string, string | null>();
@@ -726,7 +726,7 @@ async function historyPage(db: D1Database, userId: string, def: RuleDefinition, 
     // natura della categoria nuova, come nella modifica di un movimento (U33: restava quella della categoria di prima).
     if (r.category_id !== t.category_id || (r.nature && r.nature !== t.nature)) {
       if (!r.nature && r.category_id !== t.category_id && !natures.has(r.category_id)) natures.set(r.category_id, await defaultNature(db, userId, r.category_id));
-      changes.push({ id: t.id, from: t.category_id, to: r.category_id, nature: r.nature ?? (r.category_id !== t.category_id ? natures.get(r.category_id) ?? null : undefined) });
+      changes.push({ id: t.id, from: t.category_id, to: r.category_id, nature: r.nature ?? (r.category_id !== t.category_id ? natures.get(r.category_id) ?? null : undefined), review: r.review });
     }
   }
   const next = results.length === PAGE ? results[results.length - 1]._rowid : null;
@@ -752,23 +752,29 @@ catalogApi.post('/rules/:id/apply', async (c) => {
   const now = nowIso();
   await checkWrites(c.env, changes.length * 6, 'Regola sullo storico');
   // Ogni riga si riscrive solo se è ancora quella letta: non divisa nel frattempo (le quote restano come le ha scelte
-  // l'utente) e con la categoria di prima (G90-3); si contano le righe cambiate davvero. Una categoria assegnata chiude la
-  // scelta di «Chiedimi» rimasta in sospeso, come toccando uno dei pulsanti (G90-10).
+  // l'utente) e con la categoria di prima (G90-3); si contano le righe cambiate davvero. Una categoria assegnata a una
+  // spesa da rivedere vale come sceglierla a mano: chiude la scelta di «Chiedimi» (G90-10) e toglie solo i motivi che la
+  // categoria risolve; restano cambio, doppione, separatore, conto e la richiesta «da controllare» della regola. Prima
+  // lo faceva solo con «Chiedimi», e una spesa con «Categoria da scegliere» restava da rivedere già categorizzata (C3,
+  // PR 19 ripresa il 20 dic 2026). Le spese già confermate restano confermate anche con una regola «da controllare».
   const assigned = changes.filter((ch) => ch.to).map((ch) => ch.id);
   const pending = (await Promise.all(groupsOf(assigned).map(async (ids) =>
-    (await c.env.DB.prepare(`SELECT id, review_reason, duplicate_of FROM transactions WHERE user_id = ? AND id IN (${placeholders(ids)}) AND review_choices IS NOT NULL`)
+    (await c.env.DB.prepare(`SELECT id, review_reason, duplicate_of FROM transactions WHERE user_id = ? AND id IN (${placeholders(ids)}) AND status = 'review'`)
       .bind(uid(c), ...ids).all<{ id: string; review_reason: string | null; duplicate_of: string | null }>()).results))).flat();
   const open = new Map(pending.map((t) => [t.id, t]));
   const changed = await runBatchCount(c.env.DB, changes.map((ch) => {
     const t = ch.to ? open.get(ch.id) : undefined;
     const left = t ? reasonList(t.review_reason).filter((r) => !SOLVED_BY_CATEGORY(r)) : [];
+    if (t && ch.review && !left.includes(RULE_REVIEW)) left.push(RULE_REVIEW);
+    // Stato e motivi si cambiano solo se sono ancora quelli letti: una conferma arrivata nel frattempo resta.
+    const still = "status = 'review' AND review_reason IS ?";
     // `nature: null` (categoria nuova senza natura) toglie quella di prima; non indicata la lascia.
     return c.env.DB.prepare(`UPDATE transactions SET category_id = COALESCE(?, category_id), nature = CASE WHEN ? THEN ? ELSE nature END,
-          review_choices = CASE WHEN ? THEN NULL ELSE review_choices END, review_reason = CASE WHEN ? THEN ? ELSE review_reason END,
-          status = CASE WHEN ? THEN ? ELSE status END, updated_at = ?
+          review_choices = CASE WHEN ? THEN NULL ELSE review_choices END, review_reason = CASE WHEN ? AND ${still} THEN ? ELSE review_reason END,
+          status = CASE WHEN ? AND ${still} THEN ? ELSE status END, updated_at = ?
         WHERE id = ? AND user_id = ? AND split_group IS NULL AND deleted_at IS NULL AND category_id IS ? RETURNING 1`)
-      .bind(ch.to, ch.nature !== undefined ? 1 : 0, ch.nature ?? null, ch.to ? 1 : 0, t ? 1 : 0, left.join(' · ') || null,
-        t ? 1 : 0, left.length || t?.duplicate_of ? 'review' : 'confirmed', now, ch.id, uid(c), ch.from);
+      .bind(ch.to, ch.nature !== undefined ? 1 : 0, ch.nature ?? null, ch.to ? 1 : 0, t ? 1 : 0, t?.review_reason ?? null, left.join(' · ') || null,
+        t ? 1 : 0, t?.review_reason ?? null, left.length || t?.duplicate_of ? 'review' : 'confirmed', now, ch.id, uid(c), ch.from);
   }));
   await addWrites(c.env, changed * 6);
   return c.json({ changed, next });

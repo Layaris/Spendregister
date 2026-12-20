@@ -1,6 +1,6 @@
 // Spese ricorrenti: proposte dallo storico (shared/recurring.ts), confermate o scartate dall'utente.
 import { Hono } from 'hono';
-import { afterSkips, skippedDates, domFor, firstDue, groupOccurrences, halfPeriodDays, lowerKey, matchWindowDays, nextDate, paymentsUntil, paymentTolerance, recurringView, REPLACED_DAYS, REPLACED_NOTE, SAME_PAYMENT,
+import { afterSkips, chosenDay, skippedDates, domFor, firstDue, groupOccurrences, halfPeriodDays, lowerKey, matchWindowDays, nextDate, paymentsDay, paymentsUntil, paymentTolerance, recurringView, REPLACED_DAYS, REPLACED_NOTE, SAME_PAYMENT,
   similarAmount, type Occurrence, type Period, type ReplacedCopy, type SavedRecurring } from '../shared/recurring';
 import { sameMerchant } from '../shared/merchants';
 import { stringList } from '../shared/text';
@@ -17,6 +17,17 @@ import { isCurrencyCode, MAX_MILLI, roundMilli } from '../shared/money';
  */
 const milli = (v: unknown) => {
   if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > MAX_MILLI) bad('Importo non valido');
+  return v;
+};
+
+/**
+ * Giorno del mese mandato dall'app insieme alla data (`day`): la data proposta dopo un pagamento del 31 è l'ultimo giorno
+ * di un mese più corto, e senza il giorno il server salvava 28 (B1, PR 19 ripresa il 20 dic 2026). Solo un intero da 1 a
+ * 31: un altro valore è 400, mai salvato com'è. Se poi corrisponde alla data lo decide `chosenDay`.
+ */
+const wantedDay = (v: unknown): number | null => {
+  if (v == null) return null;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > 31) bad('Giorno non valido');
   return v;
 };
 
@@ -87,7 +98,7 @@ const everyOf = (v: unknown) => { const n = Math.round(Number(v ?? 1)); return n
  */
 recurringApi.post('/', async (c) => {
   const b = await body<{ new?: boolean; merchant?: string; period?: Period; every?: number; amount_eur?: number; category_id?: string | null; status?: 'confirmed' | 'dismissed'; next_date?: string;
-    auto_add?: boolean; account_id?: string | null; amount?: number | null; currency?: string | null }>(c);
+    day?: number | null; auto_add?: boolean; account_id?: string | null; amount?: number | null; currency?: string | null }>(c);
   const db = c.env.DB;
   const u = uid(c);
   // Dal browser arriva solo testo: un oggetto o un elenco diventavano «[object Object]» salvato (audit del 12 dic
@@ -105,6 +116,9 @@ recurringApi.post('/', async (c) => {
     .find((r) => r.merchant.trim().toLocaleLowerCase() === merchant.toLocaleLowerCase());
   if (existing) merchant = existing.merchant;
   const anchor = isDay(b.next_date) ? b.next_date : null;
+  // Il giorno del mese che la data rappresenta (pagato il 31, proposto il 28 febbraio: resta il 31); senza, quello della data.
+  const wanted = wantedDay(b.day);
+  const day = anchor ? chosenDay(anchor, wanted) : null;
   const status = b.status === 'dismissed' ? 'dismissed' : 'confirmed';
   // Un contratto già confermato non si sovrascrive da qui, mai: si modifica con PUT (prezzo, frequenza, data, conto) e
   // si chiude con DELETE. «Aggiungi» lo rifiutava già (caso 251: due utenze dello stesso fornitore, restava solo la
@@ -156,14 +170,14 @@ recurringApi.post('/', async (c) => {
   const accountGiven = accountId !== undefined || account !== null;
   const now = nowIso();
   const saved = await db.prepare(`INSERT INTO recurring (id, user_id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, created_at, updated_at, day)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(substr(?9, 9, 2) AS INTEGER))
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (user_id, merchant) DO UPDATE SET category_id = excluded.category_id, amount_eur = excluded.amount_eur, period = excluded.period, every = excluded.every,
         status = excluded.status, last_date = COALESCE(excluded.last_date, recurring.last_date), day = COALESCE(excluded.day, recurring.day), auto_add = excluded.auto_add,
         account_id = CASE WHEN ? THEN excluded.account_id ELSE recurring.account_id END, amount = COALESCE(excluded.amount, recurring.amount),
         currency = COALESCE(excluded.currency, recurring.currency), updated_at = excluded.updated_at, skipped_dates = NULL
       WHERE recurring.status <> 'confirmed'
       RETURNING 1`)
-    .bind(newId('rec'), u, merchant, cat, -Math.abs(amount), b.period, every, status, anchor, auto, account, original, original ? currency : null, now, now, accountGiven ? 1 : 0).all();
+    .bind(newId('rec'), u, merchant, cat, -Math.abs(amount), b.period, every, status, anchor, auto, account, original, original ? currency : null, now, now, day, accountGiven ? 1 : 0).all();
   // Due richieste simultanee con lo stesso nome: il controllo sopra non le vede, la scrittura sì. La seconda non
   // sovrascrive il primo contratto (caso 317), riceve lo stesso messaggio del caso 251.
   if (!saved.results.length) {
@@ -174,9 +188,11 @@ recurringApi.post('/', async (c) => {
 
 /** Aggiorna l'importo (es. prezzo cambiato), la frequenza, la data, il conto o come si paga. */
 recurringApi.put('/:id', async (c) => {
-  const b = await body<{ amount_eur?: number; amount?: number | null; currency?: string | null; period?: Period; every?: number; auto_add?: boolean; account_id?: string | null; next_date?: string }>(c);
+  const b = await body<{ amount_eur?: number; amount?: number | null; currency?: string | null; period?: Period; every?: number; auto_add?: boolean; account_id?: string | null; next_date?: string;
+    day?: number | null }>(c);
   const sets: string[] = [];
   const args: unknown[] = [];
+  const wanted = wantedDay(b.day);
   if (b.auto_add != null) { sets.push('auto_add = ?'); args.push(b.auto_add ? 1 : 0); }
   // "Conto principale" è una scelta: azzera il conto scelto prima (caso 70).
   const accountId = optText(b.account_id, 120, 'Conto');
@@ -186,8 +202,10 @@ recurringApi.put('/:id', async (c) => {
   }
   if (b.next_date != null) {
     if (!isDay(b.next_date)) bad('Data non valida');
-    // Il giorno scelto resta quello anche nei mesi più corti (caso 192).
-    sets.push('last_date = ?', 'day = ?'); args.push(b.next_date, Number(b.next_date.slice(8, 10)));
+    // Il giorno scelto resta quello anche nei mesi più corti (caso 192). Una data che il pannello mostrava e nessuno ha
+    // toccato (il 28 febbraio di un abbonamento del 31) arriva con il suo giorno: salvare il pannello a febbraio lo
+    // portava a 28 per sempre (B1).
+    sets.push('last_date = ?', 'day = ?'); args.push(b.next_date, chosenDay(b.next_date, wanted));
   }
   // Prezzo cambiato: importo in euro e, se c'è, quello originale con la sua valuta (caso 67). Zero non è un prezzo (caso 77).
   if (b.amount_eur != null) {
@@ -263,7 +281,8 @@ recurringApi.get('/of/:merchant', async (c) => {
   if (!r) return c.json({ item: null });
   const today = civilToday(c.req.query('today'));
   const view = await nextChargeOf(c.env.DB, uid(c), r, today);
-  return c.json({ item: { id: r.id, period: r.period, every: r.every, status: r.status, auto_add: !!r.auto_add, account_id: r.account_id, last_date: r.last_date, next_date: view.next_date } });
+  // `day`: il giorno del mese dell'abbonamento, che il pannello rimanda con la data se nessuno la tocca (B1).
+  return c.json({ item: { id: r.id, period: r.period, every: r.every, status: r.status, auto_add: !!r.auto_add, account_id: r.account_id, last_date: r.last_date, next_date: view.next_date, day: view.day ?? null } });
 });
 
 /**
@@ -398,6 +417,16 @@ export async function runRecurring(env: Env): Promise<number> {
         .bind(r.user_id, r.merchant, today).all<Occurrence & { group: string }>();
       const own = paymentsUntil(await withSplitParts(db, r.user_id, mine), today).filter((o) => similarAmount(o, r, SAME_PAYMENT) && sameAccount(o) && notRejected(o));
       const lastDay = own.length ? own[own.length - 1].day : null;
+      // Confermato senza data e senza giorno: il giorno del mese è quello dei pagamenti veri (`paymentsDay`, come nella
+      // pagina), non della rata che Ledgy sta per scrivere. Si salva una volta, così resta anche quando le rate sono
+      // l'unico riferimento (B1, PR 19 ripresa il 20 dic 2026).
+      if (r.day == null && !r.last_date && r.period !== 'week') {
+        const day = paymentsDay(own);
+        if (day != null) {
+          await db.prepare('UPDATE recurring SET day = ?, updated_at = ? WHERE id = ? AND user_id = ? AND day IS NULL').bind(day, nowIso(), r.id, r.user_id).run();
+          r.day = day;
+        }
+      }
       let due = afterSkips(firstDue(r.period, every, lastDay, r.last_date, r.day), r);
       // Al massimo 3 giri arretrati (es. server fermo): non si riempie lo storico di colpo.
       for (let i = 0; i < 3 && due && due <= today; i++) {

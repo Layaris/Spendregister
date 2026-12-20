@@ -4,6 +4,7 @@ import { bankReference, isLikelyDuplicate, sha256Hex } from '../shared/dedupe';
 import { foldSearch } from '../shared/text';
 import { formatMoney, isCurrencyCode, MAX_AMOUNT, roundMilli, toMilli } from '../shared/money';
 import { canonicalMerchant } from './merchants';
+import { sameMerchant } from '../shared/merchants';
 import { parseMacroBody } from '../shared/macrodroid';
 import { QUEUE_SEPARATOR, splitShortcutQueue } from '../shared/shortcutQueue';
 import { budgetPush } from './push';
@@ -263,6 +264,13 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
 /** Valuta e importo con segno: ciò che distingue due avvisi con lo stesso riferimento della banca. */
 const keyOf = (p: { currency: string; direction: string; amount: number }) => `${p.currency}|${p.direction === 'income' ? '' : '-'}${toMilli(p.amount)}`;
 const shop = (m: string | null) => (m ? foldSearch(m).replace(/\s+/g, ' ').trim() : '');
+/**
+ * Lo stesso negozio scritto in due modi dalla notifica e dall'SMS della stessa banca: accenti, trattini, sigle o il
+ * quartiere in più («Café Batu-Bolong» e «CAFE BATU BOLONG», «WARUNG MADE» e «WARUNG MADE UBUD»). Con lo stesso
+ * riferimento e lo stesso importo restano una ricevuta sola (D5, PR 19 ripresa il 20 dic 2026); due negozi davvero
+ * diversi no (T1, D04), con il criterio di `sameMerchant`: una parola generica da sola («Warung») non basta.
+ */
+const sameShopName = (a: string, b: string) => a === b || sameMerchant(a, b);
 
 /**
  * Le chiavi della variante che questa ricevuta ha di per sé, senza confronto con la notifica di prima: la chiave di
@@ -318,14 +326,14 @@ async function bankVariant(db: D1Database, userId: string, seen: SeenCapture,
     const milli = roundMilli(toMilli(now.amount), now.currency) * (now.direction === 'income' ? 1 : -1);
     if (tx.currency !== now.currency || tx.amount !== milli) return withShop(key);
     const was = shop(tx.merchant_raw ?? tx.merchant);
-    return was && b && was !== b ? `${key}|${b}` : null;
+    return was && b && !sameShopName(was, b) ? `${key}|${b}` : null;
   }
   if (keyOf(before) !== keyOf(plain)) return withShop(key);
   // Stesso importo ma un altro negozio: due banche che riusano lo stesso numero per due acquisti (audit del 10 dic, D04:
   // 35 € in cartoleria e 35 € in farmacia diventavano uno). La stessa ricevuta inoltrata da due telefoni ha lo stesso
   // testo e lo stesso negozio (casi 212, 223); senza negozio letto non si può dire, e resta una.
   const a = shop(before.merchant);
-  return a && b && a !== b ? `${key}|${b}` : null;
+  return a && b && !sameShopName(a, b) ? `${key}|${b}` : null;
 }
 
 /** Notifica già ricevuta con la stessa impronta: testo, app e titolo com'erano quando è arrivata. */
