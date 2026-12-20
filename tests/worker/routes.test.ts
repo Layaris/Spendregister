@@ -1283,6 +1283,52 @@ describe('coda delle notifiche: nessuna spesa persa (audit del 13 dic 2026)', ()
     expect([await g.coda(), await g.soldi()]).toEqual([0, -9_000]);
   });
 
+  // Rischio rimasto dal 19 dic, verificato il 20: il Worker che registra viene interrotto (limite di CPU, istanza
+  // spenta) e non esegue né l'annullamento né la fine del segno «in corso». Per 60 secondi chi riprova tiene la sua
+  // copia; dopo, la spesa deve esistere una volta sola, ovunque sia caduta l'interruzione.
+  // Interrotto prima del movimento o dopo la ricevuta andava già bene (provato il 20 dic); fra i due il movimento restava
+  // senza ricevuta e, passato il minuto, il reinvio ne scriveva un secondo: −18 € invece di −9.
+  it('Worker interrotto fra il movimento e la ricevuta: dopo il minuto di attesa la spesa c’è una volta sola', async () => {
+    const punto = /INSERT INTO captures \(id, user_id/;
+    const g = await conTelefono();
+    const h = (await g.db.prepare('SELECT token_hash h FROM devices LIMIT 1').first<{ h: string }>())!.h;
+    await g.db.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) VALUES (?, ?, ?, ?)')
+      .bind(h, 'application/json', JSON.stringify({ text: 'Hai pagato 9,00 EUR presso Negozio Lento', title: 'Banca' }), new Date().toISOString()).run();
+    let fermo!: () => void;
+    const inPausa = new Promise<void>(r => { fermo = r; });
+    const prepare = g.db.prepare.bind(g.db);
+    let prima = true;
+    g.db.prepare = (sql: string) => {
+      const stmt = prepare(sql) as any;
+      if (!prima || !punto.test(sql)) return stmt;
+      const bind = stmt.bind.bind(stmt);
+      stmt.bind = (...args: unknown[]) => {
+        const b = bind(...args);
+        if (prima) {
+          prima = false;
+          // Mai una risposta: il Worker non c'è più.
+          const mai = () => { fermo(); return new Promise<never>(() => {}); };
+          b.run = mai; b.all = mai; b.first = mai;
+        }
+        return b;
+      };
+      return stmt;
+    };
+    void drainInbound(env(g.db), ctx as never);
+    await inPausa;
+    g.db.prepare = prepare;
+    // Subito: un altro giro non la dà per fatta e non la registra due volte.
+    await drainInbound(env(g.db), ctx as never);
+    expect(await g.coda()).toBe(1);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 61_000);
+      for (let i = 0; i < 3; i++) await drainInbound(env(g.db), ctx as never);
+      const attivi = (await g.db.prepare('SELECT COUNT(*) n FROM transactions WHERE deleted_at IS NULL').first<{ n: number }>())!.n;
+      expect([await g.coda(), await g.soldi(), attivi]).toEqual([0, -9_000, 1]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('un giro lento non cancella la notifica che ha ereditato il suo numero', async () => {
     const g = await conTelefono();
     const row = await g.db.prepare('SELECT token_hash h FROM devices LIMIT 1').first<{ h: string }>();

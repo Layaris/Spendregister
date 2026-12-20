@@ -84,17 +84,35 @@ export interface CaptureResult {
  * parti (audit del 19 dic 2026, C1b). Il segno scade da solo: un'elaborazione non dura un minuto.
  */
 const BUSY_MS = 60_000;
-const busyKey = (captureId: string) => `busy|${captureId}`;
-const setBusy = (db: D1Database, userId: string, captureId: string, now: string) =>
-  db.prepare('INSERT OR REPLACE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?)').bind(userId, busyKey(captureId), now).run();
+// Il segno porta anche la prenotazione per cui lavora (`busy|<notifica>|<impronta>`): se il Worker viene interrotto fra
+// la scrittura del movimento e quella della ricevuta, chi riprende quella prenotazione dopo il minuto sa quale tentativo
+// è rimasto a metà e ne toglie il movimento prima di registrarla di nuovo (20 dic 2026: la spesa contava due volte).
+const busyKey = (captureId: string, claimHash = '') => `busy|${captureId}|${claimHash}`;
+const busyRange = (captureId: string) => [`busy|${captureId}|`, `busy|${captureId}|~`];
+const setBusy = (db: D1Database, userId: string, captureId: string, now: string, claimHash = '') =>
+  db.prepare('INSERT OR REPLACE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?)').bind(userId, busyKey(captureId, claimHash), now).run();
 /** Fine dell'elaborazione, riuscita o annullata: da qui la ricevuta (se c'è) è definitiva. */
 export const releaseCapture = (db: D1Database, userId: string, captureId: string) =>
-  db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, busyKey(captureId)).run().catch(() => {});
+  db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash >= ? AND hash < ?').bind(userId, ...busyRange(captureId)).run().catch(() => {});
+/**
+ * Tentativi rimasti a metà per questa prenotazione (segno più vecchio di un minuto, nessuna ricevuta scritta): si toglie
+ * ciò che avevano scritto, come avrebbe fatto il loro annullamento.
+ */
+async function undoDead(db: D1Database, userId: string, claimHash: string, before: string) {
+  const dead = (await db.prepare(`SELECT hash, created_at FROM capture_claims WHERE user_id = ? AND hash >= 'busy|' AND hash < 'busy}' AND created_at < ? AND substr(hash, ?) = ?`)
+    .bind(userId, before, -(claimHash.length + 1), `|${claimHash}`).all<{ hash: string; created_at: string }>()).results;
+  for (const d of dead) {
+    const captureId = d.hash.split('|')[1];
+    const written = await db.prepare('SELECT 1 FROM captures WHERE id = ? AND user_id = ?').bind(captureId, userId).first();
+    if (!written) await undoAttempt(db, userId, captureId, d.created_at, false);
+    await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, d.hash).run();
+  }
+}
 /** «Già registrata» vale solo se chi l'ha registrata ha finito: altrimenti è ancora in corso. */
 async function settled(db: D1Database, userId: string, r: CaptureResult): Promise<CaptureResult> {
   if (r.in_flight) return r;
-  const busy = await db.prepare('SELECT 1 FROM capture_claims WHERE user_id = ? AND hash = ? AND created_at >= ?')
-    .bind(userId, busyKey(r.capture_id), new Date(Date.now() - BUSY_MS).toISOString()).first();
+  const busy = await db.prepare('SELECT 1 FROM capture_claims WHERE user_id = ? AND hash >= ? AND hash < ? AND created_at >= ?')
+    .bind(userId, ...busyRange(r.capture_id), new Date(Date.now() - BUSY_MS).toISOString()).first();
   return busy ? { ...r, in_flight: true } : r;
 }
 
@@ -140,6 +158,14 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
     // ripristino o i 90 giorni della pulizia notturna la prenotazione non c'è più ma la ricevuta sì, e senza il codice del
     // telefono il controllo dopo guarda solo 30 minuti (audit del 10 dic, D18: 31 € addebitati due volte). Vale come
     // prenotata: stessa ricevuta = doppione, altrimenti la variante come sotto.
+    /** Prenotazione senza notifica da più di un minuto: si libera, si toglie ciò che il tentativo morto aveva scritto, si riprende. */
+    const takeStale = async (h: string) => {
+      const old = new Date(Date.now() - BUSY_MS).toISOString();
+      const freed = await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ? AND created_at < ? RETURNING 1').bind(userId, h, old).all();
+      if (!freed.results.length) return { results: [] };
+      await undoDead(db, userId, h, old);
+      return take(h);
+    };
     const [took, known] = await Promise.all([take(hash), seenOf(hash)]);
     let got = known ? { results: [] } : took;
     // Prenotazione riuscita, ma questa ricevuta può essere già registrata sotto la chiave della sua variante: la
@@ -162,11 +188,7 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
       // Prenotazione rimasta senza la sua notifica (es. dopo «Sostituisci» col backup di prima): non è un doppione, la
       // ricevuta si registra (caso 305). Solo se la prenotazione ha più di un minuto: una consegna contemporanea ancora
       // in corso non ha ancora scritto la notifica.
-      if (!seen) {
-        const old = new Date(Date.now() - 60_000).toISOString();
-        const freed = await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ? AND created_at < ? RETURNING 1').bind(userId, hash, old).all();
-        if (freed.results.length) got = await take(hash);
-      }
+      if (!seen) got = await takeStale(hash);
       // Stesso riferimento della banca ma non lo stesso pagamento: l'avviso «in attesa» o «rifiutato» seguito dalla
       // ricevuta contabilizzata (caso 308), o due banche che usano lo stesso numero locale per acquisti diversi (caso
       // 309). Vale la seconda prenotazione per riferimento, valuta e importo: la stessa ricevuta reinviata resta una.
@@ -195,7 +217,12 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
             if (old && old.text === text) twin = old;
           }
           got = twin ? { results: [] } : await take(hash);
-          if (!got.results.length) seen = twin ?? await seenOf(hash);
+          if (!got.results.length) {
+            seen = twin ?? await seenOf(hash);
+            // Anche la prenotazione di una variante può essere rimasta senza notifica (tentativo interrotto): restava
+            // «in corso» per sempre e la riga non usciva mai dalla coda.
+            if (!seen) got = await takeStale(hash);
+          }
         }
       }
       // Senza notifica salvata la prima consegna è ancora in corso (e può fallire): il comando v8 non toglie la spesa dal
@@ -221,7 +248,7 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   try {
     // Il segno «in corso» si mette prima che la ricevuta diventi visibile; lo toglie chi chiama, quando ha finito
     // tutto ciò che può ancora annullarla (`releaseCapture`), o qui sotto se l'elaborazione fallisce.
-    if (!existingCaptureId) await setBusy(db, userId, captureId, received);
+    if (!existingCaptureId) await setBusy(db, userId, captureId, received, claim ? hash : '');
     return await processClaimed(db, userId, deviceId, p, text, hint, ref, hash, captureId, received, existingCaptureId, opts);
   } catch (e) {
     // Elaborazione fallita a metà: si toglie ciò che questo tentativo ha scritto, così il reinvio (dalla coda del server o
