@@ -233,6 +233,17 @@ export function sameAccountAs<T extends { id: string; external_id?: unknown }>(r
 }
 
 /**
+ * Due conti che vengono da due conti di Wallet diversi (ognuno ha un codice `wallet:`, nessuno in comune): non sono lo
+ * stesso conto nemmeno con lo stesso nome e la stessa valuta. Per nome si univano in uno solo, che prendeva tutti e due
+ * i codici e le due aperture (20 dic 2026: due «Contanti viaggio» da 100 € e 300 € diventavano un conto da 400 €).
+ */
+export function otherWallet(a: { external_id?: unknown }, b: { external_id?: unknown } | undefined): boolean {
+  const wa = codesOf(a.external_id).filter((c) => c.startsWith('wallet:'));
+  const wb = new Set(codesOf(b?.external_id).filter((c) => c.startsWith('wallet:')));
+  return wa.length > 0 && wb.size > 0 && !wa.some((c) => wb.has(c));
+}
+
+/**
  * Pagine dei movimenti lungo l'indice per utente e data (`tx_user_occurred`), riprendendo da (data, rowid): la lettura
  * tocca solo le righe della pagina, senza bisogno di un indice nuovo (quindi senza righe scritte in più per movimento).
  * Il segno di pagina è «<rowid>.<data in esadecimale>» e l'app lo rimanda com'è; un numero semplice vale «da capo»

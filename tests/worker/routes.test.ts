@@ -1529,6 +1529,26 @@ describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
     expect(((await B.get('/bootstrap')).json.accounts as { name: string; balance: number }[]).filter((x) => x.balance).map((x) => [x.name, x.balance])).toEqual([['Banca Cedro', 420_000]]);
   });
 
+  // Rischio rimasto dal 19 dic, verificato il 20: due conti di Wallet diversi che si chiamano allo stesso modo (codici
+  // diversi) non sono lo stesso conto. Per nome si univano, e l'account restava con un conto solo che era tutti e due.
+  it.each([['con «Aggiungi»', 'file'], ['entrando nell’account', 'unione']])('due conti di Wallet diversi con lo stesso nome, %s: restano due conti', async (_n, modo) => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', { email: 'a@test.it', password: 'password123' });
+    const metti = async (g: Awaited<ReturnType<typeof guest>>, codice: string, apertura: number) => {
+      const acc = (await g.post('/accounts', { name: 'Contanti viaggio', currency: 'EUR', initial_balance: apertura })).json;
+      await db.prepare('UPDATE accounts SET external_id = ? WHERE id = ?').bind(`wallet:${codice}`, acc.id).run();
+    };
+    await metti(A, 'uno', 100);
+    const B = await guest(db);
+    await metti(B, 'due', 300);
+    if (modo === 'file') await aggiungi(A, { accounts: await tableRows(db, 'accounts', B.user), transactions: [] });
+    else expect((await B.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
+    const chi = modo === 'file' ? A : B;
+    const conti = ((await chi.get('/bootstrap')).json.accounts as { name: string; balance: number }[]).filter((x) => x.name === 'Contanti viaggio').map((x) => x.balance).sort((x, y) => x - y);
+    expect(conti).toEqual([100_000, 300_000]);
+  });
+
   // Audit del 19 dic 2026: il backup dell'account ripristinato in un secondo profilo, riesportato da lì e ripristinato
   // in un terzo ha gli id con due suffissi (`acc~secondo~terzo`). L'unione ne toglieva uno solo, non ritrovava il conto
   // di partenza e contava apertura e spese un'altra volta (173 € invece di 83, anche senza rinominare niente).

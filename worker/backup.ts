@@ -14,7 +14,7 @@ import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
 import { isCurrencyCode, MAX_MILLI } from '../shared/money';
 import { stringList } from '../shared/text';
-import { bad, body, codesOf, groupsOf, markKey, marksToKeep, openingToAdd, sameAccountAs, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { bad, body, codesOf, groupsOf, markKey, marksToKeep, openingToAdd, otherWallet, sameAccountAs, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc, WIPED_CLIENT } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
@@ -620,7 +620,7 @@ async function importChunk(c: AppContext): Promise<Response> {
       // l'apertura intera (audit del 19 dic 2026: 290 € diventavano 390 €).
       const coded = merge && table === 'accounts'
         ? sameAccountAs({ id: original, external_id: r.external_id }, existing.filter((e) => String(e.parent_id ?? '') === parent))?.id : undefined;
-      const found = byId.has(id) ? id : coded ?? (named && !(table === 'accounts' && claimed.has(named)) ? named : undefined);
+      const found = byId.has(id) ? id : coded ?? (named && !(table === 'accounts' && (claimed.has(named) || otherWallet(r, byIdRow.get(named)))) ? named : undefined);
       if (found) {
         // Il conto del file sparisce dentro un conto omonimo dell'account: il suo saldo iniziale va sommato, se no
         // quei soldi non tornano più da nessuna parte (G4, audit del 12 dic di Codex: l'apertura da 100 € spariva e il

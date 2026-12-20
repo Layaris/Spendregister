@@ -1,7 +1,7 @@
 // Uso senza account: chi apre l'app riceve un account "ospite" (senza email) e può usarla subito,
 // anche con la cattura dal telefono. Quando entra in un account esistente sceglie cosa fare dei dati.
 import { markReceiptTwins } from './capture';
-import { marksToKeep, openingToAdd, runBatch, sameAccountAs } from './lib';
+import { marksToKeep, openingToAdd, otherWallet, runBatch, sameAccountAs } from './lib';
 
 export type LoginChoice = 'account' | 'merge' | 'replace';
 export type RegisterChoice = 'keep' | 'fresh';
@@ -187,8 +187,9 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
       // secondo conto con la sua apertura intera (audit del 19 dic 2026: 420 € diventavano 920 €). Quanta apertura
       // sommare lo decide `openingToAdd`, che legge gli stessi codici.
       const viaCode = table === 'accounts' ? sameAccountAs(r, aRows.filter((x) => !x.currency || !r.currency || x.currency === r.currency))?.id : undefined;
-      const found = (sameOrigin ? same : null) ?? viaCode
-        ?? (r.archived ? archivedNames.get(nameKey(r)) ?? names.get(nameKey(r)) : names.get(nameKey(r)));
+      const named = r.archived ? archivedNames.get(nameKey(r)) ?? names.get(nameKey(r)) : names.get(nameKey(r));
+      // Per nome mai due conti di Wallet diversi (`otherWallet`).
+      const found = (sameOrigin ? same : null) ?? viaCode ?? (named && !(table === 'accounts' && otherWallet(r, aById.get(named))) ? named : undefined);
       const target = found && !(table === 'accounts' && taken.has(found)) ? found : undefined;
       if (target) {
         map.set(r.id, target); taken.add(target);
