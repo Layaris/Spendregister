@@ -28,8 +28,8 @@ export async function checkAudit196(browser, base, storageState) {
     // R7 (20 dic 2026) · arrivato il cambio di valuta, il «90» scritto in euro è ancora nel campo: non parte come 90 Rp.
     await page.evaluate(() => window.dispatchEvent(new Event('online'))); // la copia chiede subito i cambi al server
     await page.getByLabel(/Saldo vero oggi, in IDR/).waitFor();
-    await page.getByRole('button', { name: 'Correggi' }).click();
-    await page.getByText(/riscrivi il saldo in IDR/).waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await page.getByLabel(/Saldo vero oggi, in IDR/).inputValue(), '', 'R7: il campo si svuota quando il conto cambia valuta');
     const adj2 = (await get('/api/transactions?limit=200')).items.filter((t) => t.source === 'adjustment' && t.account_id === acc);
     assert.equal(adj2.length, 0, 'R7: il saldo scritto in euro non diventa una correzione in rupie');
 

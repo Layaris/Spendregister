@@ -156,6 +156,12 @@ function Accounts() {
       return false;
     }
   };
+  // Il conto aperto ha cambiato valuta (qui o da un altro dispositivo) mentre nel campo c'era un saldo scritto in quella
+  // di prima: il campo si svuota, così 1.800.000 Rp non restano lì pronti a partire come euro (R7).
+  const openCurrency = store.accounts.find((x) => x.id === open)?.currency;
+  useEffect(() => {
+    if (openCurrency && edit.targetCur && edit.targetCur !== openCurrency) setEdit((e) => ({ ...e, target: '', targetCur: '' }));
+  }, [openCurrency, edit.targetCur]);
   const toggle = (id: string) => {
     const a = store.accounts.find((x) => x.id === id)!;
     setOpen(open === id ? null : id);
