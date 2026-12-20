@@ -22,7 +22,8 @@ export function memoryD1(withMigrations = true): D1Database {
       return stmt(sql, a);
     },
     first: async <T>() => (db.prepare(sql).get(...(args as never[])) ?? null) as T | null,
-    all: async <T>() => {
+    all: async <T>() => stmt(sql, args).allSync<T>(),
+    allSync: <T>() => {
       // `changes()` è il conto dell'ultima istruzione che ha scritto, non di questa: dopo una SELECT restituiva il
       // numero di una scrittura di prima, dove D1 dà 0, e un codice che legge `meta.changes` da una lettura passava le
       // prove e sbagliava in produzione. La differenza di `total_changes()` conta solo ciò che ha scritto questa.
@@ -34,5 +35,17 @@ export function memoryD1(withMigrations = true): D1Database {
     run: async () => ({ success: true, meta: { changes: Number(db.prepare(sql).run(...(args as never[])).changes) } }),
   });
   return { prepare: (sql: string) => stmt(sql), // Come D1: ogni istruzione del batch restituisce anche le sue righe (`RETURNING`), non solo il conto dei cambi.
-    batch: async (list: Array<{ all: () => Promise<unknown> }>) => Promise.all(list.map((s) => s.all())) } as unknown as D1Database;
+    // E come D1 il batch è una transazione sola: se un'istruzione fallisce le altre non restano scritte. Prima ognuna
+    // andava per conto suo, e un batch annullato a metà lasciava nelle prove dati che in produzione non ci sarebbero.
+    batch: async (list: Array<{ allSync: () => unknown }>) => {
+      db.exec('BEGIN');
+      try {
+        const out = list.map((s) => s.allSync());
+        db.exec('COMMIT');
+        return out;
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+    } } as unknown as D1Database;
 }

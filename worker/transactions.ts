@@ -1139,15 +1139,19 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   const userId = uid(c);
   const row = await db.prepare('SELECT split_group FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(c.req.param('id'), userId).first<{ split_group: string | null }>();
   if (!row?.split_group) bad('Questa spesa non è divisa');
-  const parts = (await db.prepare(`SELECT id, amount, amount_eur, account_id, type, currency, fx_rate, fx_date, occurred_at, updated_at FROM transactions
+  const parts = (await db.prepare(`SELECT id, amount, amount_eur, account_id, type, currency, fx_rate, fx_date, occurred_at, occurred_utc, updated_at FROM transactions
       WHERE user_id = ? AND split_group = ? AND deleted_at IS NULL ORDER BY created_at, id`)
     .bind(userId, row.split_group).all<{ id: string; amount: number; amount_eur: number; account_id: string | null; type: string; currency: string; fx_rate: number | null;
-      fx_date: string | null; occurred_at: string; updated_at: string }>()).results;
+      fx_date: string | null; occurred_at: string; occurred_utc: string; updated_at: string }>()).results;
   // Parti su conti o di tipi diversi: riunirle sposterebbe soldi tra i saldi o cambierebbe spese in entrate (caso 16).
   if (new Set(parts.map((p) => p.account_id ?? '')).size > 1) bad('Le parti sono su conti diversi: riportale sullo stesso conto prima di riunirle');
   if (new Set(parts.map((p) => p.type)).size > 1 || new Set(parts.map((p) => p.currency)).size > 1) bad('Le parti hanno tipi o valute diverse: correggile prima di riunirle');
   // Parti in giorni diversi: riunirle sposterebbe una spesa in un altro mese (caso 171).
   if (new Set(parts.map((p) => p.occurred_at.slice(0, 10))).size > 1) bad('Le parti hanno date diverse: riportale allo stesso giorno prima di riunirle');
+  // Stesso giorno ma a cavallo di adesso (una quota alle 9, una alle 19, sono le 12): la spesa riunita prende l'ora di una
+  // sola e il saldo di adesso, che non conta i movimenti futuri, cambierebbe (O3).
+  const nowUtc = new Date().toISOString();
+  if (new Set(parts.map((p) => p.occurred_utc > nowUtc)).size > 1) bad('Una parte ha un’ora futura e un’altra no: dai loro la stessa ora prima di riunirle');
   // Parti messe in viaggi diversi (o una sì e una no): riunirle cambierebbe la spesa del viaggio (caso 220).
   // Le parti si cercano con una sottoquery, non con l'elenco dei loro id: dividendo più volte una parte il gruppo cresce
   // oltre i 100 valori che D1 accetta per istruzione e «Riunisci» rispondeva 500 (audit del 12 dic 2026, secondo giro).
@@ -1180,7 +1184,12 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   const abort = abortUnlessChanged(db);
   // L'addebito della carta scritto su una parte valeva per quella parte: sulla spesa riunita (o su una parte tolta) non è
   // più un campione valido, come quando si cambia l'importo (caso 347). Il ricarico stimato resta.
+  // Una quota messa in un viaggio (o tolta) da un altro dispositivo dopo il controllo sopra: le voci di viaggio del gruppo
+  // non sono più quelle lette e la riunione si annulla, come per una parte cambiata (O2).
+  const tripRows = trips.reduce((n, r) => n + r.t.split(',').length, 0);
   const stmts = [
+    db.prepare(`SELECT CASE WHEN (SELECT COUNT(*) FROM trip_items WHERE user_id = ? AND transaction_id IN (${inGroup})) = ? THEN 1 ELSE abs(-9223372036854775808) END`)
+      .bind(userId, userId, row.split_group, tripRows),
     // Prima delle modifiche: dopo, nessuna riga ha più questo `split_group` e la sottoquery non troverebbe niente.
     db.prepare(`UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id IN (${inGroup})`).bind(userId, userId, row.split_group),
     // La copia di una ricevuta (possibile doppione) legata a una quota che ora sparisce passa alla spesa riunita:

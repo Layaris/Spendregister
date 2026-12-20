@@ -192,6 +192,11 @@ catalogApi.post('/accounts/:id/adjust', async (c) => {
   }
   const totals = await db.prepare('SELECT COALESCE(SUM(amount), 0) AS a, COALESCE(SUM(amount_eur), 0) AS e, COALESCE(SUM(n), 0) AS n FROM account_totals WHERE user_id = ? AND account_id = ?')
     .bind(u, accountId).first<{ a: number; e: number; n: number }>();
+  // I movimenti futuri non contano nel saldo di adesso e non cambiano i totali del conto: una spesa spostata nel futuro da
+  // un altro dispositivo fra la lettura e la scrittura sfuggiva al controllo sotto e la correzione valeva doppio (O1).
+  const futureSql = `SELECT COALESCE(SUM(amount), 0) || '|' || COALESCE(SUM(amount_eur), 0) || '|' || COUNT(*) FROM transactions INDEXED BY tx_user_time
+      WHERE user_id = ? AND occurred_utc > ? AND account_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL`;
+  const future = await db.prepare(`${futureSql.replace('SELECT', 'SELECT (').replace(' FROM', ') AS f FROM')}`).bind(u, nowUtc, accountId).first<{ f: string }>();
   const now = await accountBalance(db, accountId, u, nowUtc);
   if (!now) notFound('Conto non trovato');
   // Il saldo scritto è nella valuta che l'app mostrava: se un altro dispositivo l'ha cambiata nel frattempo, 90 € non
@@ -215,8 +220,10 @@ catalogApi.post('/accounts/:id/adjust', async (c) => {
       sql: `(SELECT currency || '|' || initial_balance FROM accounts WHERE id = ? AND user_id = ?) = ?
         AND (SELECT COALESCE(SUM(amount), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?
         AND (SELECT COALESCE(SUM(amount_eur), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?
-        AND (SELECT COALESCE(SUM(n), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?`,
-      binds: [accountId, u, `${now.currency}|${now.initial}`, u, accountId, totals?.a ?? 0, u, accountId, totals?.e ?? 0, u, accountId, totals?.n ?? 0],
+        AND (SELECT COALESCE(SUM(n), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?
+        AND (${futureSql}) = ?`,
+      binds: [accountId, u, `${now.currency}|${now.initial}`, u, accountId, totals?.a ?? 0, u, accountId, totals?.e ?? 0, u, accountId, totals?.n ?? 0,
+        u, nowUtc, accountId, future?.f ?? '0|0|0'],
     });
   } catch (e) {
     if (e instanceof HttpError && e.status === 409) throw new HttpError(409, 'Il saldo è cambiato nel frattempo (un altro dispositivo): ricontrolla e riprova');
@@ -274,8 +281,12 @@ catalogApi.put('/accounts/:id', async (c) => {
   const money = currency !== a.currency || initial !== a.initial_balance;
   if (money) { set('currency', currency); set('initial_balance', initial); }
   if (!sets.length) return c.json({ ok: true, currency, initial_balance: initial });
-  const done = await db.prepare(`UPDATE accounts SET ${sets.join(', ')} WHERE id = ? AND user_id = ?${money ? ' AND currency = ? AND initial_balance = ?' : ''} RETURNING 1`)
-    .bind(...vals, id, u, ...(money ? [a.currency, a.initial_balance] : [])).all();
+  // Cambio di valuta: il controllo dei movimenti senza cambio si ripete dentro la scrittura, per la spesa arrivata fra la
+  // lettura sopra e questa riga (R8).
+  const swap = currency !== a.currency;
+  const done = await db.prepare(`UPDATE accounts SET ${sets.join(', ')} WHERE id = ? AND user_id = ?${money ? ' AND currency = ? AND initial_balance = ?' : ''}${swap
+      ? ` AND NOT EXISTS (SELECT 1 FROM transactions INDEXED BY tx_account WHERE account_id = ? AND user_id = ? AND deleted_at IS NULL AND currency <> ? AND fx_rate IS NULL AND amount_eur = 0 AND amount <> 0)` : ''} RETURNING 1`)
+    .bind(...vals, id, u, ...(money ? [a.currency, a.initial_balance] : []), ...(swap ? [id, u, currency] : [])).all();
   if (!done.results.length) throw new HttpError(409, 'Il conto è cambiato nel frattempo: riaprilo e riprova');
   return c.json({ ok: true, currency, initial_balance: initial });
 });

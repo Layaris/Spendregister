@@ -92,6 +92,8 @@ describe('valori del browser: 400 invece di dati sbagliati (confronto fra quattr
     ['U04 ora 24', { amount: 5, occurred_at: '2026-11-02 24:00:00' }],
     ['U04 testo', { amount: 5, occurred_at: 'boh' }],
     ['U04 giorno impossibile', { amount: 5, occurred_at: '2026-02-31T10:00' }],
+    // R9 (20 dic 2026): un fuso che non esiste diventava «adesso», una spesa di novembre contata a dicembre.
+    ['R9 fuso che non esiste', { amount: 5, occurred_at: '2026-11-30T23:55:00+15:00' }],
   ])('POST /transactions · %s', async (_n, extra) => {
     const g = await guest();
     const r = await g.post('/transactions', { currency: 'EUR', merchant: 'Bar', ...extra });
@@ -2352,5 +2354,70 @@ describe('categorie e regole (audit del 20 dic 2026)', () => {
     await g.post('/rules', { name: 'Almeno 10 euro', definition: { conditions: [{ field: 'amount_eur', op: 'gte', value: 10 }], actions: { category_id: g.expense[1] } } });
     const tx = (await g.post('/transactions', { amount: 20, currency: 'EUR' })).json.id;
     expect((await g.get(`/transactions/${tx}`)).json.category_id).toBe(g.expense[1]);
+  });
+});
+
+describe('conti e spese divise con un altro dispositivo in mezzo (audit del 20 dic 2026)', () => {
+  /** Esegue `altro` subito prima della prima istruzione che corrisponde: l'altro dispositivo arriva fra lettura e scrittura. */
+  const primaDi = (db: D1Database, match: RegExp, altro: () => Promise<unknown>) => {
+    const prepare = db.prepare.bind(db);
+    db.prepare = ((sql: string) => {
+      const st = prepare(sql) as any;
+      if (!match.test(sql)) return st;
+      const bind = st.bind.bind(st);
+      st.bind = (...args: unknown[]) => {
+        const b = bind(...args);
+        const all = b.all.bind(b);
+        b.all = async () => { db.prepare = prepare; await altro(); return all(); };
+        return b;
+      };
+      return st;
+    }) as typeof db.prepare;
+  };
+  const conto = async (g: Guest, currency = 'EUR') => (await g.post('/accounts', { name: `Prova ${currency}`, currency, initial_balance: 0 })).json.id as string;
+  const ora = (ore: number) => new Date(Date.now() + ore * 3600_000).toISOString();
+
+  // O1: una spesa spostata nel futuro esce dal saldo di adesso senza cambiare i totali del conto, e la correzione valeva doppio.
+  // R8: una spesa senza cambio arrivata durante il cambio di valuta spariva dal saldo.
+  it.each([
+    ['correzione del saldo mentre una spesa passa nel futuro', 'saldo'],
+    ['cambio di valuta mentre arriva una spesa senza cambio', 'valuta'],
+  ])('%s: 409, niente scritto', async (_nome, caso) => {
+    const g = await guest();
+    const acc = await conto(g, caso === 'saldo' ? 'EUR' : 'CHF');
+    if (caso === 'saldo') {
+      const tx = (await g.post('/transactions', { amount: 20, currency: 'EUR', account_id: acc, merchant: 'Prova', occurred_at: ora(-48) })).json.id;
+      primaDi(g.db, /INSERT INTO transactions /, () => g.put(`/transactions/${tx}`, { occurred_at: ora(48) }));
+      expect((await g.post(`/accounts/${acc}/adjust`, { balance: 170, currency: 'EUR' })).status).toBe(409);
+      expect((await g.get(`/transactions?account=${acc}`)).json.items.map((t: any) => t.source)).toEqual(['manual']);
+    } else {
+      primaDi(g.db, /UPDATE accounts SET currency/, () => g.post('/transactions', { amount: 500, currency: 'CHF', account_id: acc, merchant: 'Prova', occurred_at: ora(-48) }));
+      expect((await g.put(`/accounts/${acc}`, { currency: 'EUR' })).status).toBe(409);
+      expect((await g.get('/bootstrap')).json.accounts.find((a: any) => a.id === acc)).toMatchObject({ currency: 'CHF', balance: -500_000 });
+    }
+  });
+
+  // O3: riunite, le due quote prendono l'ora di una sola e il saldo di adesso cambia. O2: la quota messa in viaggio spariva.
+  it.each([
+    ['una quota prima di adesso e una dopo, nello stesso giorno', 'ora', 400],
+    ['una quota messa in un viaggio durante la riunione', 'viaggio', 409],
+  ])('«Riunisci» con %s si ferma', async (_nome, caso, stato) => {
+    const g = await guest();
+    const acc = await conto(g);
+    // Mezzogiorno di oggi in un fuso scelto apposta: le 9 e le 19 dello stesso giorno stanno a cavallo di adesso a ogni ora.
+    const scarto = 12 - new Date().getUTCHours();
+    const giornoQui = new Date(Date.now() + scarto * 3600_000).toISOString().slice(0, 10);
+    const alle = (hh: string) => `${giornoQui}T${hh}:00:00${scarto < 0 ? '-' : '+'}${String(Math.abs(scarto)).padStart(2, '0')}:00`;
+    const tx = (await g.post('/transactions', { amount: 100, currency: 'EUR', account_id: acc, merchant: 'Prova', category_id: g.expense[0], occurred_at: alle('09') })).json.id;
+    const ids = (await g.post(`/transactions/${tx}/split`, { parts: [{ amount: 60, category_id: g.expense[0] }, { amount: 40, category_id: g.expense[0] }] })).json.ids as string[];
+    const altra = ids.find((x) => x !== tx)!;
+    if (caso === 'ora') expect((await g.put(`/transactions/${altra}`, { occurred_at: alle('19') })).status).toBe(200);
+    else {
+      const trip = (await g.post('/trips', { name: 'Prova', start_date: giorno(-40), end_date: giorno(-38) })).json.id;
+      const vero = g.db.batch.bind(g.db);
+      g.db.batch = async (list) => { g.db.batch = vero; expect((await g.put(`/trips/of/${altra}`, { trip_id: trip })).status).toBe(200); return vero(list); };
+    }
+    expect((await g.post(`/transactions/${tx}/unsplit`, {})).status).toBe(stato);
+    expect((await g.get(`/transactions?account=${acc}`)).json.items).toHaveLength(2);
   });
 });

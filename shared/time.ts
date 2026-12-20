@@ -42,6 +42,9 @@ export function isInstant(s: unknown): s is string {
   if (typeof s !== 'string') return false;
   const m = s.trim().match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i);
   if (!m || !isDay(m[1]) || +(m[2] ?? 0) > 23 || +(m[3] ?? 0) > 59 || +(m[4] ?? 0) > 59) return false;
+  // Un fuso che non esiste («+15:00»): chi normalizza la data lo scartava e metteva l'ora di adesso al posto di un errore (R9).
+  const z = (m[5] ?? '').replace(':', '');
+  if (z.length === 5 && (+z.slice(1, 3) > 14 || +z.slice(3) > 59)) return false;
   return Number.isFinite(Date.parse(s.trim()));
 }
 

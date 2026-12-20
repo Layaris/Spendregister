@@ -17,6 +17,8 @@ let paths: string[];
 /** La risposta alla prossima scrittura resta ferma finché la prova non la lascia andare. */
 let hold: { release: () => void } | null;
 let answer: (path: string, method: string, body: any) => { status: number; body: unknown };
+/** La sincronizzazione non arriva al server (rete caduta dopo una risposta). */
+let syncDown: boolean;
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const tick = () => new Promise((ok) => setTimeout(ok, 0));
@@ -28,6 +30,7 @@ beforeEach(() => {
   cursor = 5;
   paths = [];
   hold = null;
+  syncDown = false;
   answer = () => ({ status: 200, body: { ok: true } });
   const mem = new Map<string, string>();
   const storage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => { mem.set(k, v); }, removeItem: (k: string) => { mem.delete(k); } };
@@ -50,6 +53,7 @@ beforeEach(() => {
     }
     if (path.startsWith('/sync?since=0')) return json(200, { ...base, cursor, reset: true, changes: {}, removed: {} });
     if (path.startsWith('/sync')) {
+      if (syncDown) return json(503, { error: 'giù' });
       const out = changed;
       changed = [];
       if (out.length) cursor++;
@@ -219,6 +223,55 @@ describe('spesa nuova da Aggiungi, mostrata subito (saveNow)', () => {
     if (status !== 401) expect(!!s.row('attesa-c2')).toBe(stays);
     if (status === 400) expect(ob.outboxState().rejected.map((p) => p.rejected)).toEqual(['Categoria non valida']);
     if (status === 503) expect(ob.outboxState().waiting.map((p) => p.client_id)).toEqual(['c2']);
+  });
+});
+
+describe('la coda e ciò che si vede (audit del 20 dic 2026)', () => {
+  const spesa = (id: string) => ({ client_id: id, at: '2026-12-08T02:00:00Z', json: { type: 'expense', amount: 7, currency: 'EUR', merchant: 'Gelato', category_id: 'cat_food', account_id: 'acc_1', note: null, occurred_at: '2026-12-08T10:00:00+08:00' } });
+  const saldo = 1_000_000 - 45_000;
+
+  // B1: il server ha registrato la spesa ma la rete cade prima della sincronizzazione. La voce usciva dalla coda e la riga
+  // provvisoria con lei: saldo ed elenco tornavano a prima della spesa finché la rete non tornava.
+  it('registrata dal server ma non ancora nella copia: resta nel saldo, fuori dalla coda, e poi si conta una volta', async () => {
+    const s = await start();
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    answer = (_p, _m, body) => {
+      const real = tx('tx_new', -7_000, { merchant: 'Gelato', external_id: `app:${body.client_id}` });
+      rows.push(real); changed.push(real); syncDown = true;
+      return { status: 201, body: { id: 'tx_new' } };
+    };
+    await ob.saveNow(spesa('c1'));
+    expect(await ob.whenSent('c1')).toBe('tx_new');
+    expect([ob.pending().length, s.balance(), !!s.row('attesa-c1')]).toEqual([0, saldo - 7_000, true]);
+    syncDown = false;
+    await s.lc.sync();
+    expect([ob.sentHere().length, s.balance(), !!s.row('attesa-c1'), !!s.row('tx_new')]).toEqual([0, saldo - 7_000, false, true]);
+  });
+
+  // B3: un 200 col corpo tagliato non è né un salvataggio né uno scarto; la voce usciva dalla coda con «bilancio svuotato».
+  it('risposta 200 senza id né scarto: la spesa resta in coda e riparte con lo stesso codice', async () => {
+    const s = await start();
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    const seen: string[] = [];
+    answer = () => ({ status: 200, body: {} });
+    await ob.saveNow(spesa('c3'), { saved: () => seen.push('saved'), waiting: () => seen.push('waiting') });
+    expect(await ob.whenSent('c3')).toBeNull();
+    expect([seen, ob.outboxState().waiting.map((p) => p.client_id), !!s.row('attesa-c3')]).toEqual([['waiting'], ['c3'], true]);
+  });
+
+  // B2: «Scarta» toglieva la voce e avvisava solo la barra in alto; la Home restava col saldo di prima fino alla ricarica.
+  it('una voce tolta dalla coda fa ridisegnare le schermate', async () => {
+    const s = await start();
+    const ob = await import('../../src/outbox');
+    ob.setOutboxOwner('usr_a');
+    await ob.enqueue(spesa('c4'));
+    let drawn = 0;
+    const off = s.lc.onLocalChange(() => { drawn++; });
+    await ob.dropPending('c4');
+    off();
+    expect([drawn > 0, s.balance()]).toEqual([true, saldo]);
   });
 });
 

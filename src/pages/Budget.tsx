@@ -35,17 +35,28 @@ export function BudgetBar({ spent, amount, dayPct, height = 10 }: { spent: numbe
   );
 }
 
+/**
+ * Il budget scritto nel campo, in millesimi di euro, o il messaggio da mostrare. Un importo che in euro vale meno di un
+ * millesimo (5 Rp) arrivava al server come 0, che vuol dire «togli il budget» (R2, 20 dic 2026).
+ */
+export function typedBudget(text: string, unit: { currency: string; perEur: number }): number | string {
+  const v = parseBudgetInput(text, unit.currency);
+  if (typeof v === 'string') return v;
+  const milli = unitToEur(Math.round(v * 1000), unit);
+  return milli > 0 ? milli : 'Importo troppo piccolo: in euro vale meno di un millesimo';
+}
+
 function AmountEditor({ label, initial, onSave, onRemove }: { label: string; initial: number | null; onSave: (milliEur: number) => Promise<void>; onRemove?: () => Promise<void> }) {
   const [unit] = useState(draftUnit);
   const [initialText] = useState(() => initial == null ? '' : (Math.round(initial * unit.perEur) / 1000).toFixed(currencyDecimals(unit.currency)).replace('.', ','));
   const [text, setText] = useState(initialText);
   const [error, setError] = useState<string | null>(null);
   const save = async () => {
-    const v = parseBudgetInput(text, unit.currency);
-    if (typeof v === 'string') { setError(v); return; }
-    setError(null);
     // Il cambio e i decimali visibili possono arrotondare: salvare la stessa cifra conserva i millesimi originali.
-    await onSave(initial != null && text === initialText ? initial : unitToEur(Math.round(v * 1000), unit));
+    const milli = initial != null && text === initialText ? initial : typedBudget(text, unit);
+    if (typeof milli === 'string') { setError(milli); return; }
+    setError(null);
+    await onSave(milli);
   };
   return (
     <div className="stack" style={{ gap: 8 }}>
@@ -355,6 +366,7 @@ export function Budget() {
                     onOpen={() => setEditing(editing === c.category_id ? null : c.category_id)}
                     foot={<span style={{ fontSize: 13, color: c.left < 0 ? 'var(--neg)' : 'var(--muted)' }}>
                       {c.left < 0 ? `${eur(-c.left)} oltre il budget dell'anno` : `Restano ${eur(c.left)} fino a dicembre`} · da gennaio a {monthName(month)}
+                      {c.missing ? ` · residuo parziale: ${countOf(c.missing, 'spesa', 'spese')} senza cambio non ${c.missing === 1 ? 'è contata' : 'sono contate'}` : ''}
                     </span>}>
                     {editing === c.category_id && <AmountEditor label={`Budget annuale per ${store.catName(c.category_id)}`} initial={c.amount} onSave={(a) => put(c.category_id, a, undefined, { period: 'year' })} onRemove={() => put(c.category_id, null)} />}
                   </Slice>

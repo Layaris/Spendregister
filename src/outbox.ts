@@ -17,6 +17,8 @@ export interface Pending {
   client_id: string; json: Record<string, unknown>; at: string; owner?: string; rejected?: string; rate?: number | null;
   /** Eliminata dalla riga provvisoria senza sapere se il server l'aveva registrata: parte una DELETE, non il POST (D03). */
   drop?: boolean;
+  /** Solo nell'elenco delle spese registrate ma non ancora nella copia (`SENT`): id del movimento e quando il server ha risposto. */
+  done?: string; doneAt?: number;
 }
 
 const listeners = new Set<(n: number) => void>();
@@ -53,8 +55,59 @@ async function change(update: (list: Pending[]) => Pending[]): Promise<boolean> 
     // Due schede possono aggiungere o rimuovere una voce mentre una richiesta è in viaggio.
     if (navigator.locks) await navigator.locks.request(KEY, write);
     else write();
+    // Le righe provvisorie della copia vengono dalla coda: chi la cambia fa ridisegnare anche le schermate, non solo
+    // l'avviso in alto. «Scarta» svuotava la coda e la Home restava col saldo di prima fino alla ricarica (B2).
+    localChanged();
     return true;
   } catch { return false; }
+}
+
+// ---- Spese registrate dal server e non ancora nella copia (B1, 20 dic 2026) ----
+// Il server ha risposto con l'id, ma la sincronizzazione che porta la riga vera non è riuscita (rete caduta subito
+// dopo): la voce esce dalla coda (non deve ripartire né bloccare niente) e passa qui, così la riga provvisoria resta e
+// saldo ed elenco non tornano indietro, anche riaprendo l'app senza rete. Si toglie quando una sincronizzazione partita
+// dopo la risposta è riuscita: la riga vera è arrivata, oppure non esiste più (svuotamento).
+const SENT = 'ledgy-sent';
+export const SENT_KEY = SENT;
+function readSent(): Pending[] {
+  try { const v = JSON.parse(localStorage.getItem(SENT) ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+function writeSent(list: Pending[]) {
+  try { if (list.length) localStorage.setItem(SENT, JSON.stringify(list)); else localStorage.removeItem(SENT); } catch { /* spazio pieno: resta il comportamento di prima */ }
+}
+/** Le spese di questo account registrate dal server che la copia non ha ancora. */
+export const sentHere = (me = owner): Pending[] => readSent().filter((p) => !p.owner || p.owner === me);
+/** Id vero di una di quelle spese (la copia non lo sa ancora). */
+const sentIds = new Map<string, string>();
+function keepSent(clientId: string, realId: string) {
+  const item = pending().find((p) => p.client_id === clientId);
+  if (!item || item.drop) return;
+  sentIds.set(clientId, realId);
+  writeSent([...readSent().filter((p) => p.client_id !== clientId), { ...item, done: realId, doneAt: Date.now() }]);
+}
+/** Una sincronizzazione cominciata a `startedAt` è riuscita: le spese registrate prima sono nella copia (o non esistono più). */
+export function settleSent(startedAt: number): boolean {
+  const all = readSent();
+  if (!all.length) return false;
+  // Resta solo ciò che il server ha registrato da quando questa sincronizzazione è partita e che la copia ancora non ha.
+  const left = all.filter((p) => (!p.owner || p.owner === owner) && (p.doneAt ?? 0) >= startedAt && !confirmedIdFor(p.client_id));
+  if (left.length === all.length) return false;
+  writeSent(left);
+  return true;
+}
+/** Id del movimento registrato per una spesa di quell'elenco, o null. */
+export const sentIdFor = (clientId: string): string | null => {
+  const id = sentIds.get(clientId) ?? readSent().find((p) => p.client_id === clientId)?.done;
+  return typeof id === 'string' && id ? id : null;
+};
+/**
+ * La risposta di `POST /transactions` dice qualcosa solo con un id o con `discarded`: un 200 col corpo tagliato o con una
+ * pagina al posto del JSON non è né un salvataggio né uno scarto. Prima valeva come «bilancio svuotato» e la voce usciva
+ * dalla coda, anche con la spesa registrata (B3); ora resta in coda e riparte con lo stesso codice (il server non duplica).
+ */
+function understood(result: SaveResult | null | undefined): SaveResult {
+  if (result && typeof result === 'object' && ((typeof result.id === 'string' && result.id) || result.discarded === true)) return result;
+  throw new ApiError(599, 'Risposta del server non leggibile');
 }
 
 export function onOutbox(fn: (n: number) => void) {
@@ -121,6 +174,15 @@ export function heldHere(list = pending(), me = owner) {
  * finché la DELETE non arriva al server. Se il server l'aveva rifiutata non l'ha: basta toglierla dalla coda.
  */
 export async function markDropped(clientId: string) {
+  // Registrata dal server ma non ancora nella copia (B1): torna in coda come eliminazione, così la riga provvisoria
+  // sparisce subito e la DELETE parte anche se adesso il server non risponde.
+  const sent = readSent().find((p) => p.client_id === clientId);
+  if (sent) {
+    if (sent.done) sentIds.set(clientId, sent.done);
+    writeSent(readSent().filter((p) => p.client_id !== clientId));
+    const { done: _d, doneAt: _a, ...item } = sent;
+    return change((list) => [...list.filter((p) => p.client_id !== clientId), { ...item, drop: true }]);
+  }
   if (await change((list) => list.flatMap((p) => (p.client_id !== clientId ? [p] : p.rejected ? [] : [{ ...p, drop: true }])))) return true;
   // Memoria piena: segnare la voce la allunga e non si scrive, toglierla la accorcia. Lasciata com'era ripartirebbe col
   // prossimo invio della coda: la spesa appena eliminata arriverebbe al server (audit del 10 dic, secondo giro).
@@ -182,9 +244,11 @@ export async function saveNow(item: Pending, hooks: SaveHooks = {}): Promise<boo
     try {
       // Non `background`: la risposta arriva solo dopo la sincronizzazione (al massimo 4 s), così la riga vera è già
       // nella copia quando quella provvisoria si toglie (provisionalRows la nasconde da quel momento: niente doppioni).
-      const result = await api<SaveResult>('/transactions', { method: 'POST', json: { ...item.json, client_id: id } });
+      const result = understood(await api<SaveResult>('/transactions', { method: 'POST', json: { ...item.json, client_id: id } }));
       // Sincronizzazione più lenta di 4 secondi: si aspetta ancora, altrimenti la spesa sparirebbe per un momento.
       if (result.id && !result.discarded && !confirmedIdFor(id)) await sync().catch(() => {});
+      // Ancora niente (rete caduta dopo la risposta): la riga provvisoria resta finché la copia non ha quella vera.
+      if (result.id && !result.discarded && !confirmedIdFor(id)) keepSent(id, result.id);
       await settleEntry(id);
       localChanged();
       hooks.saved?.(result);
@@ -215,7 +279,7 @@ export async function saveNow(item: Pending, hooks: SaveHooks = {}): Promise<boo
 /** La spesa è ancora in viaggio verso il server (salvata da Aggiungi un attimo fa). */
 export const isSending = (clientId: string) => sending.has(clientId);
 /** Aspetta la risposta del server per una spesa in viaggio: id del movimento registrato, o null. */
-export const whenSent = (clientId: string) => sending.get(clientId) ?? Promise.resolve(confirmedIdFor(clientId));
+export const whenSent = (clientId: string) => sending.get(clientId) ?? Promise.resolve(confirmedIdFor(clientId) ?? sentIdFor(clientId));
 
 let flushing = false;
 /**
@@ -249,8 +313,9 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
       sending.set(item.client_id, new Promise<string | null>((ok) => { settle = ok; }));
       let registered: string | null = null;
       try {
-        const result = await api<SaveResult>('/transactions', { method: 'POST', json: { ...item.json, client_id: item.client_id } });
-        registered = result?.id && !result.discarded ? result.id : null;
+        const result = understood(await api<SaveResult>('/transactions', { method: 'POST', json: { ...item.json, client_id: item.client_id } }));
+        registered = result.id && !result.discarded ? result.id : null;
+        if (registered && !confirmedIdFor(item.client_id)) keepSent(item.client_id, registered);
         // La voce esce dalla coda mentre è ancora «in viaggio», e solo dopo si avvisa chi aspetta la risposta
         // (`settleSending`). Prima l'ordine era al contrario: col blocco fra schede la coda si riscrive un giro dopo, e la
         // correzione del saldo trovava la spesa fuori da `sending` ma ancora in coda: la contava come ancora sul telefono

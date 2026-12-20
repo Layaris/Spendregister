@@ -25,6 +25,12 @@ export async function checkAudit196(browser, base, storageState) {
     const adj = (await get('/api/transactions?limit=200')).items.filter((t) => t.source === 'adjustment' && t.account_id === acc);
     assert.equal(adj.length, 0, '225: nessuna correzione nella valuta vecchia');
     assert.ok(await page.getByText(/Il conto ora è in IDR/).isVisible(), '225: messaggio con la valuta nuova');
+    // R7 (20 dic 2026) · arrivato il cambio di valuta, il «90» scritto in euro è ancora nel campo: non parte come 90 Rp.
+    await page.getByLabel(/Saldo vero oggi, in IDR/).waitFor();
+    await page.getByRole('button', { name: 'Correggi' }).click();
+    await page.getByText(/riscrivi il saldo in IDR/).waitFor();
+    const adj2 = (await get('/api/transactions?limit=200')).items.filter((t) => t.source === 'adjustment' && t.account_id === acc);
+    assert.equal(adj2.length, 0, 'R7: il saldo scritto in euro non diventa una correzione in rupie');
 
     // 222 · budget del mese: «1,234» e «-100» non si salvano.
     const month = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(new Date()).slice(0, 7);

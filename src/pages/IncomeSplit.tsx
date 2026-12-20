@@ -328,8 +328,9 @@ function GroupSheet({ v, id, onClose }: { v: IncomeView; id: GroupId | 'none' | 
   const cats: CatAmount[] = id === 'none' ? s.unmapped.cats : id === 'out' ? s.out.cats : l!.cats;
   const a = l?.alloc;
   const alloc = id === 'save' || id === 'inv';
-  // Le spese fatte dentro un conto di destinazione (acquisti nel broker) non contano: l'elenco le lascia fuori (D09).
-  const destinations = Object.keys(v.plan.accounts).join(' ');
+  // Le spese fatte dentro un conto della stessa quota (acquisti nel broker) non contano: l'elenco le lascia fuori (D09).
+  // Solo quelli: una spesa pagata dal conto dell'altra quota conta qui, e con tutti i conti scelti l'elenco la perdeva (R4).
+  const destinations = Object.keys(v.plan.accounts).filter((k) => v.plan.accounts[k] === id).join(' ');
   const catLabel = (c: string | null) => {
     if (!c) return 'Senza categoria';
     const p = store.parentOf(c);

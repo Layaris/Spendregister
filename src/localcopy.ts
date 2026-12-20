@@ -3,7 +3,7 @@
 // Aggiornamento: GET /api/sync?since=<cursore> porta solo le righe cambiate (all'apertura, quando l'app torna in primo
 // piano, ogni minuto e dopo ogni modifica). La prima volta, o se la copia è troppo vecchia, si riscarica tutto a pagine.
 import { LOCAL_TABLES, LocalDb, type LocalSnapshot, type Row, type SyncExtras, type SyncResponse } from '../shared/local';
-import { heldHere, OUTBOX_KEY } from './outbox';
+import { heldHere, OUTBOX_KEY, SENT_KEY, sentHere, settleSent } from './outbox';
 import { provisionalRows } from './pendingRows';
 import { missingRefs } from '../shared/refs';
 import type { HomeAppearance } from './api';
@@ -250,7 +250,8 @@ function withPending(): LocalDb | null {
   if (!db) return null;
   // Solo le spese di questo account: entrando con un altro account quelle rimaste in coda del primo finivano nella sua
   // copia, e si vedevano in Movimenti, nel saldo, in Statistiche e nel Budget (audit del 12 dic 2026).
-  const queue = heldHere();
+  // Più le spese che il server ha registrato ma che la copia non ha ancora (B1): la riga provvisoria resta fino a lì.
+  const queue = [...heldHere(), ...sentHere()];
   if (!queue.length && !touches.length) { pendingDb = null; pendingKey = ''; return db; }
   // Prima si guarda se copia, ritocchi e coda sono quelli dell'ultima volta, e solo se no si rifanno le righe
   // provvisorie: farle vuol dire scorrere tutti i movimenti per sapere quali spese sono già arrivate, e succedeva a
@@ -315,6 +316,7 @@ async function downloadAll(first: SyncResponse): Promise<LocalDb> {
 
 async function runSync(): Promise<void> {
   lastSync = Date.now();
+  const startedAt = lastSync;
   const mine = gen;
   const seq = ++syncSeq;
   const appearanceAtStart = appearanceVersion;
@@ -355,7 +357,10 @@ async function runSync(): Promise<void> {
     for (let i = touches.length - 1; i >= 0; i--) if (touches[i].settled != null && touches[i].settled! < seq) { touches.splice(i, 1); changed = true; }
     lastOk = new Date().toISOString();
     status(true);
-    if (changed) { save(); emit(); }
+    // Le spese registrate prima che questa sincronizzazione partisse ora sono nella copia: via la riga provvisoria.
+    const settled = settleSent(startedAt);
+    if (changed) save();
+    if (changed || settled) emit();
   } catch (e) {
     // 401: sessione finita, ci pensa api() (l'app riparte). Rete o server giù: si resta sulla copia.
     if ((e as { status?: number }).status !== 401) status(false);
@@ -395,7 +400,7 @@ export async function startLocal(): Promise<void> {
   // Un'altra scheda ha cambiato la coda delle spese in attesa (anche senza rete): le letture di qui la contano già,
   // ma nessuno diceva alle schermate di rifarsi, e il saldo restava quello di prima accanto all'avviso «1 spesa in
   // attesa» (audit del 19 dic 2026, C6).
-  if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === OUTBOX_KEY || e.key === null) emit(); });
+  if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === OUTBOX_KEY || e.key === SENT_KEY || e.key === null) emit(); });
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void sync(); else tidy(); });
     setInterval(() => { if (document.visibilityState === 'visible') void sync(); }, 60_000);
