@@ -1061,9 +1061,11 @@ transactionsApi.post('/:id/split', async (c) => {
   if (!Array.isArray(parts) || parts.some((p) => !p || typeof p !== 'object')) bad('Parti non valide');
   for (const p of parts) p.category_id = optText(p.category_id, 120, 'Categoria') ?? null;
   const amounts = parts.map((p) => roundMilli(toMilli(typeof p.amount === 'string' ? Number(p.amount.replace(',', '.')) : p.amount ?? 0), row.currency));
-  for (const p of parts) await checkOwned(db, 'categories', p.category_id ?? null, userId);
+  // Ogni categoria si controlla una volta, non una per quota (dieci quote nella stessa categoria: 30 letture, ora 3).
+  const chosen = [...new Set(parts.map((p) => p.category_id ?? null))];
+  for (const cat of chosen) await checkOwned(db, 'categories', cat, userId);
   // Ogni parte nel tipo del movimento: una quota di spesa in «Stipendio» era confermata così (U06).
-  for (const p of parts) await checkKind(db, userId, p.category_id, row.type);
+  for (const cat of chosen) await checkKind(db, userId, cat, row.type);
   const ids = await splitTransaction(db, userId, row, parts.map((p, i) => ({ amount: amounts[i], category_id: p.category_id ?? null })));
   return c.json({ ids, split_group: row.split_group ?? row.id });
 });
@@ -1093,7 +1095,12 @@ export async function splitStatements(db: D1Database, userId: string, row: TxRow
   const amounts = parts.map((p) => p.amount);
   if (amounts.some((a) => !Number.isFinite(a) || a <= 0)) bad('Ogni parte deve avere un importo');
   if (amounts.reduce((a, x) => a + x, 0) !== Math.abs(row.amount)) bad('La somma delle parti deve essere uguale alla spesa');
-  const natures = await Promise.all(parts.map((p) => defaultNature(db, userId, p.category_id ?? null)));
+  const natureOf = new Map<string | null, Promise<string | null>>();
+  const natures = await Promise.all(parts.map((p) => {
+    const cat = p.category_id ?? null;
+    if (!natureOf.has(cat)) natureOf.set(cat, defaultNature(db, userId, cat));
+    return natureOf.get(cat)!;
+  }));
   // Euro in proporzione, in centesimi interi che sommano al totale e non cambiano mai segno (caso 56).
   const eurs = shareCents(row.amount_eur, amounts);
   const group = row.split_group ?? row.id;
