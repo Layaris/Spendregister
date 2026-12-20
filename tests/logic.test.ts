@@ -1601,3 +1601,11 @@ describe('direzione e stato dei pagamenti (audit del 13 dic 2026)', () => {
     expect([r?.direction, r?.amount]).toEqual(['expense', 95]);
   });
 });
+
+// Rischio verificato il 20 dic 2026: due conti di Wallet con lo stesso nome non si propongono sullo stesso conto di Ledgy.
+it('importazione da Wallet: per nome si propone solo un conto non ancora legato a un altro conto di Wallet', async () => {
+  const { suggestAccount } = await import('../shared/wallet');
+  const ours = [{ id: 'a1', name: 'Contanti', currency: 'EUR', external_id: 'wallet:w1 bk:x:5' }, { id: 'a2', name: 'Banca', currency: 'EUR', external_id: 'app:c1' }];
+  const w = (id: string, name: string, currency = 'EUR') => suggestAccount({ id, name, currency }, ours);
+  expect([w('w1', 'Altro nome'), w('w2', 'Contanti'), w('w3', 'banca '), w('w4', 'Banca', 'IDR')]).toEqual(['a1', 'new', 'a2', 'new']);
+});

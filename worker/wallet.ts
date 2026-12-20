@@ -5,7 +5,7 @@
 import { Hono } from 'hono';
 import { isDay, isInstant, shiftDay, zonedIso } from '../shared/time';
 import {
-  skipWalletRecord, walletAmounts, walletCategoryCandidates,
+  skipWalletRecord, suggestAccount, walletAmounts, walletCategoryCandidates,
   type WalletAccount, type WalletCategory, type WalletLabel, type WalletRecord,
 } from '../shared/wallet';
 import { categoryFromKeywords } from '../shared/keywords';
@@ -121,10 +121,9 @@ walletApi.post('/prepare', async (c) => {
       accounts: accounts.map((a) => ({
         id: a.id, name: a.name, currency: (a.currencyCode ?? a.balance?.currencyCode ?? 'EUR').toUpperCase(), type: a.accountType ?? 'General',
         archived: !!a.archived, balance: a.balance?.currentBalance ?? null,
-        // Un conto con lo stesso nome si propone solo se ha anche la stessa valuta.
+        // Un conto con lo stesso nome si propone solo se ha anche la stessa valuta e non è già di un altro conto di Wallet.
         // Un conto può raccogliere più conti di Wallet: i codici stanno uno dopo l'altro, separati da spazi (caso 294).
-        suggest: ours.results.find((o) => (o.external_id ?? '').split(' ').includes(`wallet:${a.id}`))?.id
-          ?? ours.results.find((o) => lower(o.name) === lower(a.name) && o.currency === (a.currencyCode ?? a.balance?.currencyCode ?? 'EUR').toUpperCase())?.id ?? 'new',
+        suggest: suggestAccount({ id: a.id, name: a.name, currency: (a.currencyCode ?? a.balance?.currencyCode ?? 'EUR').toUpperCase() }, ours.results),
       })),
       categories: categories.map((w) => ({
         id: w.id, name: w.name, parent: w.parentName ?? null, group: w.group?.name ?? null,
