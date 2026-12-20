@@ -2271,3 +2271,86 @@ describe('Wallet riletto dopo una divisione o uno spostamento (audit del 19 dic 
     expect((await g0.g.db.prepare('SELECT source FROM transactions WHERE deleted_at IS NULL').all<{ source: string }>()).results.map((r) => r.source)).toEqual(['manual']);
   });
 });
+
+describe('categorie e regole (audit del 20 dic 2026)', () => {
+  const regola = (g: Guest, name: string, definition: unknown) => g.post('/rules', { name, definition });
+  const negozio = (value: string, actions: unknown, bands?: unknown) => ({ conditions: [{ field: 'merchant', op: 'contains', value }], actions, ...(bands ? { bands } : {}) });
+  const nuova = async (g: Guest, name: string) => (await g.post('/categories', { name, kind: 'expense' })).json.id as string;
+  const budgetDi = async (g: Guest, id: string) => (await g.get(`/budgets?month=${OGGI.slice(0, 7)}&today=${OGGI}`)).json.categories.find((c: any) => c.category_id === id)?.amount;
+
+  // La somma dei budget si leggeva prima di scrivere e l'aggiunta stava in un blocco diverso dalla cancellazione: 60 € + 35 €
+  // diventavano 155 € (G90-1).
+  it.each([
+    ['un errore di D1 fra due blocchi e un secondo tentativo', 'riprova'],
+    ['due richieste insieme', 'insieme'],
+  ])('eliminare una categoria con un budget, %s: il budget si somma una volta', async (_nome, caso) => {
+    const g = await guest();
+    // Categorie nuove: nessuna regola iniziale le nomina, quindi l'aggiunta al budget era l'istruzione 50 e la cancellazione la 51.
+    const [a, b] = [await nuova(g, 'Centro di prova'), await nuova(g, 'Sport di prova')];
+    await g.put('/budgets', { category_id: a, amount: 60000 });
+    await g.put('/budgets', { category_id: b, amount: 35000 });
+    const vero = g.db.batch.bind(g.db);
+    let giri = 0;
+    if (caso === 'riprova') {
+      for (let i = 0; i < 46; i++) await regola(g, `Regola ${i}`, negozio(`Negozio ${i}`, { category_id: a }));
+      g.db.batch = async (list) => { if (++giri === 2) throw new Error('D1_ERROR: prova'); return vero(list); };
+      expect((await g.del(`/categories/${a}?into=${b}`)).status).toBe(500);
+    } else {
+      g.db.batch = async (list) => { g.db.batch = vero; await g.del(`/categories/${a}?into=${b}`); return vero(list); };
+    }
+    const r = await g.del(`/categories/${a}?into=${b}`);
+    g.db.batch = vero;
+    expect(caso === 'riprova' ? r.status : 200).toBe(200);
+    expect(await budgetDi(g, b)).toBe(95000);
+  });
+
+  it('una regola riscritta dall’eliminazione di una categoria cambia versione: «Applica al passato» di prima risponde 409 (G90-2)', async () => {
+    const g = await guest();
+    const [a, b, c] = g.expense;
+    const tx = (await g.post('/transactions', { merchant: 'Cervo', category_id: c, amount: 20, currency: 'EUR' })).json.id;
+    const r = (await regola(g, 'Cervo', negozio('Cervo', { category_id: a }))).json;
+    await g.db.prepare('UPDATE rules SET updated_at = ? WHERE id = ?').bind('2026-01-01T00:00:00.000Z', r.id).run();
+    await g.del(`/categories/${a}?into=${b}`);
+    expect((await g.post(`/rules/${r.id}/apply`, { version: '2026-01-01T00:00:00.000Z' })).status).toBe(409);
+    expect((await g.get(`/transactions/${tx}`)).json.category_id).toBe(c);
+  });
+
+  it('l’unica scelta rimasta di «Chiedimi» è una categoria spenta: non si assegna (G90-16)', async () => {
+    const g = await guest();
+    const [a, b] = [await nuova(g, 'Centro di prova'), await nuova(g, 'Sport di prova')];
+    await regola(g, 'Scelta', negozio('Cervo', {}, [{ min: 0, actions: { ask: [a, b] } }]));
+    const tx = (await g.post('/transactions', { merchant: 'Cervo', amount: 12, currency: 'EUR' })).json.id;
+    await g.post(`/categories/${b}/enabled`, { enabled: false });
+    await g.del(`/categories/${a}`);
+    expect((await g.get(`/transactions/${tx}`)).json).toMatchObject({ category_id: null, status: 'review' });
+  });
+
+  // G90-3: una spesa divisa fra la lettura e la scrittura teneva la categoria della regola su una quota; G90-10: la
+  // categoria assegnata lasciava aperta la scelta di «Chiedimi», e «Conferma i pronti» non la confermava mai.
+  it('«Applica al passato»: una spesa divisa nel frattempo resta com’è e la scelta in sospeso si chiude', async () => {
+    const g = await guest();
+    const [a, b, c] = g.expense;
+    const divisa = (await g.post('/transactions', { merchant: 'Cervo', category_id: c, amount: 20, currency: 'EUR' })).json.id;
+    await regola(g, 'Da scegliere', negozio('Lince', {}, [{ min: 0, actions: { ask: [a, b] } }]));
+    const sospesa = (await g.post('/transactions', { merchant: 'Lince', amount: 20, currency: 'EUR' })).json.id;
+    expect((await g.get(`/transactions/${sospesa}`)).json.review_choices).toEqual([a, b]);
+    const r = (await g.post('/rules', { name: 'Sposta', priority: 1, definition: { conditions: [{ field: 'currency', op: 'equals', value: 'EUR' }], actions: { category_id: a } } })).json;
+    const vero = g.db.batch.bind(g.db);
+    let quote: string[] = [];
+    g.db.batch = async (list) => {
+      g.db.batch = vero;
+      quote = (await g.post(`/transactions/${divisa}/split`, { parts: [{ amount: 8, category_id: b }, { amount: 12, category_id: c }] })).json.ids;
+      return vero(list);
+    };
+    expect((await g.post(`/rules/${r.id}/apply`, {})).json.changed).toBe(1);
+    expect(await Promise.all(quote.map(async (id) => (await g.get(`/transactions/${id}`)).json.category_id))).toEqual([b, c]);
+    expect((await g.get(`/transactions/${sospesa}`)).json).toMatchObject({ category_id: a, review_choices: [], status: 'confirmed' });
+  });
+
+  it('una regola sull’importo vale anche per una spesa scritta senza negozio (G90-8)', async () => {
+    const g = await guest();
+    await g.post('/rules', { name: 'Almeno 10 euro', definition: { conditions: [{ field: 'amount_eur', op: 'gte', value: 10 }], actions: { category_id: g.expense[1] } } });
+    const tx = (await g.post('/transactions', { amount: 20, currency: 'EUR' })).json.id;
+    expect((await g.get(`/transactions/${tx}`)).json.category_id).toBe(g.expense[1]);
+  });
+});

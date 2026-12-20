@@ -619,8 +619,9 @@ transactionsApi.post('/', async (c) => {
   let ask: string[] | null = null;
   let ruleAccount: string | null = null;
   // Anche con la categoria scelta a mano valgono le altre azioni delle regole (nome, etichette, conto): la scelta vince
-  // solo sulla categoria (caso 183).
-  if (merchant) {
+  // solo sulla categoria (caso 183). Anche senza negozio: una regola può guardare importo, valuta, conto o giorno, e
+  // l'anteprima della regola la contava già fra le spese trovate (G90-8); storico e parole chiave senza nome non trovano nulla.
+  {
     const chosen = category;
     const r = await classify(db, userId, { merchant, merchant_raw: merchantRaw, text: null, app: null, card: b.card ?? null, currency, account_id: b.account_id ?? null, amount_eur: (conv?.amount_eur ?? 0) / 1000, amount_known: currency === 'EUR' || !!conv, occurred_at: occurred, source: 'manual' }, type === 'income' ? 'income' : 'expense', [], rules ?? undefined);
     category = chosen ?? r.category_id;
