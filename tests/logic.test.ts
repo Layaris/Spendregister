@@ -1557,6 +1557,13 @@ describe('direzione e stato dei pagamenti (audit del 13 dic 2026)', () => {
     ['soldi mandati da un’altra persona', 'Banca Demo', 'Marco ti ha inviato 95,00 EUR.', 'income', 95],
     // Chi manda può anche essere la banca che restituisce i soldi: la parola «rimborso» tiene l'entrata.
     ['rimborso mandato dalla banca', 'Banca Demo', 'Abbiamo inviato il rimborso di 95,00 EUR sul tuo conto.', 'income', 95],
+    // Audit di Codex del 19 dic 2026 (G90-13, 4, 5): il saldo scritto come frase non è la spesa; l'importo del
+    // pagamento originale non è quello del rimborso; le istruzioni sul rimborso non rendono entrata l'acquisto.
+    ['saldo detto a parole prima della spesa', 'Revolut', 'Il tuo saldo è di 1.000,00 EUR dopo il pagamento di 85,00 EUR a Farmacia Luna.', 'expense', 85],
+    ['rimborso parziale con l’importo originale', 'Revolut', 'Hai ricevuto un rimborso parziale di 12,00 EUR da Farmacia Luna. Pagamento originale: 85,00 EUR.', 'income', 12],
+    ['rimborso parziale, in cinese', '微信支付', '微信支付退款到账通知：退款金额¥4.00，原支付金额¥19.80，商户：瑞幸咖啡', 'income', 4],
+    ['acquisto con le istruzioni per il rimborso', 'Revolut', 'Hai pagato 85,00 EUR a Farmacia Luna. Per richiedere un rimborso, contatta il negozio.', 'expense', 85],
+    ['acquisto con le istruzioni, in cinese', '微信支付', '支付成功，实付金额19.80元。若需退款，请联系商家。', 'expense', 19.8],
   ])('%s', (_nome, title, text, direction, amount) => {
     const r = read(title, text);
     expect([r?.direction, r?.amount]).toEqual([direction, amount]);
@@ -1568,6 +1575,14 @@ describe('direzione e stato dei pagamenti (audit del 13 dic 2026)', () => {
     // Lo stesso annuncio detto dalla parte di chi riceve, e in cinese «预计 1-3 个工作日到账» (18 dic 2026).
     ['accredito futuro visto da chi riceve', 'Riceverai un rimborso di 95,00 EUR entro 5 giorni.'],
     ['accredito futuro cinese', '商家已同意退款，28.50 CNY 预计1-3个工作日到账。'],
+    // Audit di Codex del 19 dic 2026 (G90-13b, 6, 14, 15): solo un saldo, una richiesta, un'operazione non autorizzata.
+    ['solo il saldo, detto a parole', 'Il tuo saldo è di 1.000,00 EUR.'],
+    ['richiesta di autorizzare', 'Vuoi autorizzare il pagamento di 85,00 EUR a Farmacia Luna?'],
+    ['richiesta di autorizzare, in cinese', '请确认向瑞幸咖啡支付¥19.80'],
+    ['pagamento non autorizzato', 'Pagamento di 85,00 EUR non autorizzato presso Farmacia Luna.'],
+    ['la banca non ha autorizzato', 'La tua banca non ha autorizzato il pagamento di 85,00 EUR presso Farmacia Luna. Nessun importo addebitato.'],
+    ['rimborso soltanto richiesto', 'Hai richiesto un rimborso di 85,00 EUR a Farmacia Luna.'],
+    ['accredito futuro con l’importo prima', 'Riceverai 85,00 EUR per il rimborso da Farmacia Luna.'],
   ])('%s non è un movimento', (_nome, text) => {
     expect(read('Carta', text)).toBeNull();
   });
