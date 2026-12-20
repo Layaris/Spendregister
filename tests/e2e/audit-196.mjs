@@ -26,6 +26,7 @@ export async function checkAudit196(browser, base, storageState) {
     assert.equal(adj.length, 0, '225: nessuna correzione nella valuta vecchia');
     assert.ok(await page.getByText(/Il conto ora è in IDR/).isVisible(), '225: messaggio con la valuta nuova');
     // R7 (20 dic 2026) · arrivato il cambio di valuta, il «90» scritto in euro è ancora nel campo: non parte come 90 Rp.
+    await page.evaluate(() => window.dispatchEvent(new Event('online'))); // la copia chiede subito i cambi al server
     await page.getByLabel(/Saldo vero oggi, in IDR/).waitFor();
     await page.getByRole('button', { name: 'Correggi' }).click();
     await page.getByText(/riscrivi il saldo in IDR/).waitFor();
