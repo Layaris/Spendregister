@@ -406,6 +406,7 @@ transactionsApi.get('/', async (c) => {
   if ((q.from && !isDay(q.from)) || (q.to && !isDay(q.to))) bad('Data non valida');
   if (q.from) { where.push('t.occurred_at >= ?'); args.push(q.from); }
   if (q.to) { where.push('t.occurred_at < ?'); args.push(q.to); }
+  if (q.counted==='1') where.push('t.duplicate_of IS NULL AND (t.amount_eur<0 OR (t.amount_eur=0 AND t.fx_rate IS NOT NULL AND t.amount<0))');
   if (q.status) { where.push('t.status = ?'); args.push(q.status); }
   if (q.account) { where.push('t.account_id = ?'); args.push(q.account); }
   // Conti esclusi (separati da spazi): dalla Ripartizione del reddito, le spese fatte dentro un conto di destinazione non
@@ -1306,10 +1307,25 @@ transactionsApi.post('/:id/confirm', async (c) => {
   const id = c.req.param('id');
   const db = c.env.DB;
   const u = uid(c);
-  const b = await body<{ category_id?: string | null }>(c).catch(() => ({} as { category_id?: string | null }));
+  type Confirmation = { category_id?: string | null; review?: { amount: number; currency: string; occurred_at: string } };
+  const b = await body<Confirmation>(c).catch(() => ({}) as Confirmation);
   b.category_id = optText(b.category_id, 120, 'Categoria');
   const row = await liveTx(db, u, id);
   if (!row) notFound();
+  if (b.review) {
+    if (
+      row.amount !== b.review.amount ||
+      row.currency !== b.review.currency ||
+      row.occurred_at !== b.review.occurred_at ||
+      row.duplicate_of ||
+      row.split_group ||
+      row.type !== 'expense' ||
+      !b.category_id
+    )
+      throw new HttpError(409, 'Spesa cambiata. Ricontrolla la giornata.');
+    if (row.category_id === b.category_id) return c.json({ ok: true, status: row.status });
+    if (row.category_id || row.status !== 'review') throw new HttpError(409, 'Spesa già classificata.');
+  }
   await checkOwned(db, 'categories', b.category_id, u);
   const category = b.category_id ?? row.category_id;
   // Un'entrata prende solo categorie di entrata e una spesa solo di spesa (caso 107).
@@ -1337,9 +1353,9 @@ transactionsApi.post('/:id/confirm', async (c) => {
   const done = await db
     .prepare(`UPDATE transactions SET status = ?, category_id = ?, nature = ?, review_reason = ?, review_choices = NULL,
               amount_eur = COALESCE(?, amount_eur), fx_rate = COALESCE(?, fx_rate), fx_date = COALESCE(?, fx_date), updated_at = ? WHERE id = ? AND user_id = ?
-              AND deleted_at IS NULL AND amount = ? AND currency = ? AND type = ? AND occurred_at = ? RETURNING 1`)
+              AND deleted_at IS NULL AND amount = ? AND currency = ? AND type = ? AND occurred_at = ? AND updated_at = ? RETURNING 1`)
     .bind(status, category, nature, reasons.join(' · ') || null, fx?.amount_eur ?? null, fx?.fx_rate ?? null, fx?.fx_date ?? null, nowIso(), id, u,
-      row.amount, row.currency, row.type, row.occurred_at)
+      row.amount, row.currency, row.type, row.occurred_at, row.updated_at)
     .all();
   if (!done.results.length) throw new HttpError(409, 'Il movimento è cambiato nel frattempo: riaprilo e riprova');
   return c.json({ ok: true, status, review_reason: reasons.join(' · ') || null });

@@ -1624,6 +1624,20 @@ describe('assistente AI', () => {
     const r = (await c.post('/api/assistant', { mode: 'parse', text: 'taxi 50k ieri', today: '2026-11-17' })).json;
     expect(r.drafts).toEqual([{ type: 'expense', amount: 50000, currency: 'IDR', merchant: 'Taxi', date: '2026-11-16', time: null, note: null, category_id: own.cat_transport_taxi }]);
   });
+  it.each(['day', 'receipt'])('anteprima %s senza scritture, anche con dati da completare', async (mode) => {
+    await c.put('/api/ai', { gemini_key: 'gemini-ok' });
+    const req = mode === 'day' ? { text: 'Taxi 18 e aggiungi 6 per acqua' } : { image: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==' };
+    const count = async () => (await c.get('/api/transactions?limit=50')).json.items.length;
+    const before = await count();
+    const r = await c.post('/api/assistant', { mode, currency: 'CNY', ...req });
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject(mode === 'day' ? {
+      lines: [{ amount: 18, add: false, currency: 'CNY' }, { amount: 6, add: true, time: null, category_id: null }],
+    } : {
+      lines: [{ amount: 98, eligible: true }, { amount: null, merchant: 'Shampoo', eligible: false }], discount: 25,
+    });
+    expect(await count()).toBe(before);
+  });
   it('uno scontrino o uno screenshot: righe pulite, date nel futuro e categorie inventate scartate', async () => {
     expect((await c.post('/api/assistant', { mode: 'image', image: 'data:text/plain;base64,AAAA', today: '2026-11-17' })).status).toBe(400);
     const r = (await c.post('/api/assistant', { mode: 'image', image: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==', today: '2026-11-17' })).json;

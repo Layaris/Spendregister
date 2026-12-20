@@ -1,3 +1,4 @@
+import { Receipt } from './Receipt';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { TripRowForTx } from './Trips';
 import { RecurringRowForTx } from './Recurring';
@@ -526,6 +527,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   const store = useStore();
   const kind = t.amount < 0 ? 'expense' : 'income';
   const words = splitWords(kind);
+  const [receipt,setReceipt] = useState(false);
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<Array<{ amount: string; category_id: string | null }>>([]);
   const [err, setErr] = useState<string | null>(null);
@@ -551,6 +553,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
   }, [open]);
   const start = () => {
     scroll.current = window.scrollY;
+    setReceipt(false);
     setManual(false); setPercent(false); setAlternative(null);
     setPick(null);
     setRows([{ amount: splitAmountText(t.amount), category_id: t.category_id }, { amount: '', category_id: null }]);
@@ -677,7 +680,13 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
         <button className="iconbtn" aria-label="Indietro" onClick={cancel} disabled={saving}><Icon name="back" /></button>
         <h1 ref={heading} tabIndex={-1}>{title}</h1>
       </div>
-      <div className="ux-grid ux-divide">
+      {kind==='expense' && <button disabled={saving} className="btn" onClick={()=>setReceipt(!receipt)}><Icon name="camera" size={17}/>{receipt?'Torna alle quote':'Dividi per articoli'}</button>}
+      {receipt && <Receipt t={t} apply={parts=>{
+        setRows(parts.map(p=>({...p,amount:splitAmountText(p.amount)})));
+        setPercent(false);setManual(true);setAlternative(null);setErr(null);setReceipt(false);
+        window.scrollTo(0,0);
+      }}/>}
+      <div className="ux-grid ux-divide" style={receipt?{display:'none'}:undefined}>
         <section className="card finance-card ux-receipt">
           <div className="ux-shop">
             <span className="ux-cat"><Icon name="store" /></span>

@@ -102,7 +102,7 @@ type TripChoices = Map<string, 'in' | 'out'>;
 
 function tripInfo(trip: Row) {
   const { id, name, place, start_date, end_date } = trip;
-  return { id, name, place, start_date, end_date, country: trip.country ?? null };
+  return { id, name, place, start_date, end_date, stages: trip.stages ?? null, country: trip.country ?? null };
 }
 
 export class LocalDb {
@@ -220,7 +220,7 @@ export class LocalDb {
       case '/bootstrap': return this.bootstrap();
       // Date illeggibili: risponde il server con 400, come fa per /stats e /stats/fees (audit dell'8 dic sera, A4 e A12).
       case '/transactions': return (q.from && !isDay(q.from)) || (q.to && !isDay(q.to)) ? undefined : this.transactions(q);
-      case '/stats': return isDay(q.from) && isDay(q.to) ? this.stats(q.from, q.to, q.currency, civilToday(q.today, now), q.country) : undefined;
+      case '/stats': return isDay(q.from) && isDay(q.to) ? this.stats(q.from, q.to, q.currency, civilToday(q.today, now), q.country, q.links==='1') : undefined;
       case '/stats/explain': {
         const today = civilToday(q.today, now);
         if (!isDay(q.date) || q.date > today) return undefined;
@@ -419,6 +419,7 @@ export class LocalDb {
     const rows = (ready ?? (q.from ? this.period(q.from, q.to || null) : this.rows('transactions'))).filter((t) => {
       if (t.deleted_at != null) return false;
       if (q.to && !(t.occurred_at < q.to)) return false;
+      if (q.counted==='1' && (t.duplicate_of!=null || !(t.amount_eur<0 || (t.amount_eur===0 && t.fx_rate!=null && t.amount<0)))) return false;
       if (q.status && t.status !== q.status) return false;
       if (q.account && t.account_id !== q.account) return false;
       if (notAcc && t.account_id != null && notAcc.has(t.account_id)) return false;
@@ -479,7 +480,7 @@ export class LocalDb {
   }
 
   // ---- /stats (worker/stats.ts) ----
-  stats(from: string, to: string, currency: string | undefined, today: string, country?: string) {
+  stats(from: string, to: string, currency: string | undefined, today: string, country?: string, includeLinks=false) {
     const cur = isCurrencyCode(currency) ? currency! : null;
     const [prevFrom, prevTo] = previousPeriod(from, to);
     const inCountry = isCountryCode(country) ? this.inCountry(country, prevFrom, to) : null;
@@ -501,7 +502,7 @@ export class LocalDb {
       g.total += t.amount_eur; g.count += 1; groups.set(k, g);
     }
     const gl = [...groups.values()].sort((a, b) => cmpNull(a.category_id, b.category_id) || cmpNull(a.nature, b.nature) || cmpNull(a.card, b.card) || a.sign - b.sign);
-    const { totals, by_category, by_subcategory, income_by_category, by_nature, by_card } = statsSums(gl, parentOf);
+    const { totals, by_category, by_subcategory, income_by_category, by_nature, by_card, links } = statsSums(gl, parentOf,includeLinks);
     const daily = new Map<string, { day: string; spent: number; income: number; must: number; need: number; want: number }>();
     for (const t of rows) {
       const day = t.occurred_at.slice(0, 10);
@@ -527,7 +528,7 @@ export class LocalDb {
       days: { total: totalDays, elapsed },
       by_category, by_subcategory, income_by_category, by_nature,
       by_merchant: [...merch].map(([merchant, v]) => ({ merchant, ...v })).sort((a, b) => b.total - a.total || cmp(a.merchant, b.merchant)).slice(0, 10),
-      by_card,
+      by_card, links,
       daily: dailyRows,
     };
   }
@@ -815,6 +816,7 @@ export class LocalDb {
     let duplicates = 0;
     let income = 0;
     let spent = 0;
+    const stageDays = new Map<string,{day:string; currency:string; amount:number; eur:number; missing:number}>();
     const byCat = new Map<string | null, { category_id: string | null; total: number; count: number }>();
     const byCur = new Map<string, { currency: string; amount: number; eur: number; missing: number; pending: number }>();
 
@@ -834,6 +836,14 @@ export class LocalDb {
       if (t.type === 'income') income += t.amount_eur;
       if (t.type !== 'expense') continue;
       spent -= t.amount_eur;
+      if (trip.stages) {
+        const day = t.occurred_at.slice(0,10), key = day+t.currency;
+        const row = stageDays.get(key) ?? {day,currency:t.currency,amount:0,eur:0,missing:0};
+        row.amount -= t.amount;
+        row.eur -= t.amount_eur;
+        if (fxMissingRow(t)) row.missing++;
+        stageDays.set(key,row);
+      }
       const cat = byCat.get(t.category_id) ?? { category_id: t.category_id, total: 0, count: 0 };
       cat.total -= t.amount_eur;
       cat.count++;
@@ -850,7 +860,7 @@ export class LocalDb {
     const normalDays = historyDays(first, trip.start_date, 90);
     const by_currency = [...byCur.values()].sort((a, b) => b.eur - a.eur || cmp(a.currency, b.currency));
     return {
-      ...tripInfo(trip), days, count, spent: spent || 0, income: income || 0,
+      ...tripInfo(trip), stage_days:trip.stages ? [...stageDays.values()].sort((a,b)=>cmp(a.day+a.currency,b.day+b.currency)) : undefined, days, count, spent: spent || 0, income: income || 0,
       per_day: Math.round((spent || 0) / days), normal_per_day: normal && normalDays ? Math.round(normal / normalDays) : null,
       by_category: [...byCat.values()].sort((a, b) => b.total - a.total || cmpNull(a.category_id, b.category_id)), by_currency,
       duplicates, missing: by_currency.reduce((a, r) => a + r.missing, 0),

@@ -51,6 +51,14 @@ function fakeAi(): Server {
       const month = data.mesi.find((m: { mese: string }) => m.mese === data.oggi.slice(0, 7));
       return `Questo mese hai speso ${month?.spese ?? 0} ${data.valuta}. Domanda: ${prompt.split('DOMANDA: ')[1]}`;
     }
+    if (prompt.startsWith('LEGGI_SCONTRINO') && image) {
+      return JSON.stringify({ discount: 25, transactions: [
+        { merchant: 'Riso', amount: 98 }, { merchant: 'Shampoo', amount: null, eligible: false },
+      ] });
+    }
+    if (prompt.startsWith('LEGGI_GIORNATA') && !image) {
+      return JSON.stringify({ transactions: [{ amount: 18 }, { amount: 6, new: true, time: '25:10', category_id: 'inventata' }] });
+    }
     if (prompt.startsWith('ESTRAI_MOVIMENTI')) {
       const cat = (name: string) => prompt.split('\n').find((l) => /^cat_/.test(l) && l.endsWith(name))?.split(':')[0] ?? null;
       if (image) return '```json\n{"transactions": [{"type": "expense", "amount": "185.000", "currency": "idr", "merchant": "Pepito Canggu", "date": "2026-11-16", "time": "18:42", "category_id": "' + cat('Spesa e supermercato') + '"}, {"type": "expense", "amount": 0, "merchant": "vuoto"}, {"type": "income", "amount": 20, "currency": "EUR", "merchant": "Rimborso", "date": "2099-01-01", "category_id": "inventata"}]}\n```';

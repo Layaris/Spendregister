@@ -2,6 +2,18 @@
 
 Brainstorm concluso il 15 novembre 2026. Il proprietario ha scelto ogni funzione su una pagina di selezione; qui sotto c'è il risultato, con le decisioni e le note tecniche raccolte nella ricerca.
 
+## Scelte del 20 dicembre 2026
+
+- **P02 · Da rivedere**. Puoi continuare a scegliere una categoria a mano. Con «Scrivi una frase» o «Racconta a voce» descrivi più spese dello stesso giorno. Senza rete la frase resta nella scheda del browser. Verifica gli abbinamenti, scegli l’orario se ci sono due importi uguali e indica il conto per le nuove spese. Se la conferma si interrompe, riprova le righe rimaste dalla stessa schermata.
+- **P05 · Movimento › Dividi in più categorie › Dividi per articoli**. Scrivi i prezzi o scegli la foto da inviare al servizio AI configurato. Togli la spunta «Scontabile» dai prodotti esclusi dal buono. Controlla le quote per categoria e conferma la divisione solo quando il totale coincide con il pagamento originale.
+- **P08 · Viaggi › Tappe del viaggio**. Assegna date, valuta e conto a ogni tappa. Modificare una data cambia il riepilogo della tappa e conserva valuta e conto dei singoli acquisti. Le spese del viaggio fuori dalle tappe vanno nei costi comuni. Il suggerimento appare all’apertura di «Nuova spesa» e rimane modificabile.
+- **P10 · Cattura automatica › Lettori per banca**. Tocca l’importo pagato, l’eventuale saldo e il nome del negozio nel testo. Prova un secondo avviso della stessa fonte prima di salvare. Il modello manuale resta disponibile.
+- **V01 · Altro**. Cerca per nome o funzione, ad esempio «tema», «backup» o il nome del conto. Da computer gli strumenti sono a sinistra e il pannello scelto a destra.
+- **V02 · Movimenti**. Con «Vista» passi dai dettagli alla lista compatta. Il registro mostra ora, conto, categoria e importo originale accanto al controvalore. I filtri aggiornano il netto del giorno.
+- **V03 · Aggiungi**. Il conto si modifica sotto l’importo. «Preferiti» apre la raccolta. «Salva anche nei preferiti» aggiunge alla raccolta la spesa che stai registrando.
+- **V04 B · Home**. Confronta la percentuale del budget speso con i giorni trascorsi nel mese. Le barre di entrate e uscite usano la stessa scala. I conti in valuta mostrano anche il controvalore quando c’è un cambio disponibile.
+- **V05 · Statistiche › Spese**. Tocca una colonna del grafico per vedere i pagamenti del periodo. Scegli una categoria per leggere il totale e poi una carta per filtrare le righe. Nella categoria il 100% corrisponde solo alle spese di quella categoria. «Carte e categorie» mostra le stesse spese da entrambi i punti di vista.
+
 ## Selezione del 19 dicembre 2026
 
 - **Home e Movimenti**. Tocca una categoria o un conto per vedere il periodo della Home. Con «Tutto lo storico» togli le date mantenendo il conto o la categoria. La ricerca generale resta separata.

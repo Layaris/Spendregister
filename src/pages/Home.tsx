@@ -9,7 +9,7 @@ import { outboxOwner } from '../outbox';
 import { confirmTx } from '../optimistic';
 import { ThemePicker } from '../ThemePicker';
 import { CategoryIcon, RowIcon, TxRow } from '../ui';
-import { addDays, catLink, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, movementAmount, readStored, countOf, partialTotalNote, svgPath } from '../util';
+import { addDays, catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, movementAmount, readStored, countOf, partialTotalNote, svgPath } from '../util';
 import { BudgetBar, budgetTone, type BudgetView } from './Budget';
 import { SuggestionCard, useRecurring } from './Recurring';
 
@@ -187,29 +187,21 @@ export function Home() {
               <div className="ctitle"><BudgetWallet /><h2 className="h2">Budget mensile</h2></div>
               <Icon name="next" size={18} />
             </div>
-            <div className="bud-body">
-              <div className="grow stack" style={{ gap: 8, minWidth: 0 }}>
-                <span className="money" style={{ font: `700 ${fitSize(eur(bud.spent), 27)}px var(--f-display)` }}>{eur(bud.spent)}</span>
-                <span className="muted" style={{ fontSize: 14 }}>spesi su <span className="num money">{eur(bud.amount)}</span></span>
-                <span className={`chip ${bud.left < 0 ? 'warn' : 'ok'}`} style={{ alignSelf: 'flex-start' }}>
-                  <span className="num money">{eur(Math.abs(bud.left))}</span> {bud.left < 0 ? 'oltre il budget' : 'disponibili'}
-                </span>
-                <BudgetBar spent={bud.spent} amount={bud.amount} dayPct={dayPct} />
-                {bud.left > 0 && dayPct != null && (
-                  <span className="muted" style={{ fontSize: 13 }}>Puoi spendere <b className="num money" style={{ color: 'var(--ink)' }}>{eur(bud.per_day)}</b> al giorno fino a fine mese</span>
-                )}
-                {/* Senza riporto il tetto è già scritto sopra («spesi su 2.200,00 €»): resta solo il giorno del mese
-                    (audit grafico del 12 dic 2026). Col riporto la riga serve: dice base e riporto di questo mese. */}
-                <span className="budget-caption">
-                  <Icon name="calendar" size={15} />
-                  {bud.rollover ? (
-                    <span>Questo mese: <b className="num money" style={{ color: 'var(--ink)' }}>{eur(bud.amount)}</b>{bud.rollover.carried !== 0 ? ` (${eur(bud.rollover.base)} ${bud.rollover.carried > 0 ? '+' : '−'} ${eur(Math.abs(bud.rollover.carried))} riportati)` : ''}</span>
-                  ) : null}
-                  {s && dayPct != null ? <span>Giorno {s.days.elapsed} di {s.days.total}</span> : null}
-                </span>
-              </div>
-              {ring(pct, budgetTone(pct), `${pct}%`, 'usato')}
+            <div className="ld-budget">
+              {stat(bud.left<0?'Oltre il budget':'Disponibili',eur(Math.abs(bud.left)),bud.left<0?'var(--neg)':'var(--pos)')}
+              {bud.left>0 && dayPct != null && stat(`Al giorno fino al ${s?.days.total}`,eur(bud.per_day),'var(--accent-deep)')}
             </div>
+            <div className="ld-pace">
+              <div className="row between"><span>Spesi <b className="money">{eur(bud.spent)}</b> su <b className="money">{eur(bud.amount)}</b></span>
+                {bud.amount>0 && !store.discreet && <b>{pct}%</b>}</div>
+              {bud.amount>0 && !store.discreet && <div className="bar"><div style={{width:`${Math.min(100,Math.max(0,100*bud.spent/bud.amount))}%`,background:pct>=80?budgetTone(pct):'var(--accent)'}}/></div>}
+            </div>
+            {s && dayPct!=null && <div className="ld-pace">
+              <div className="row between"><span>Giorno {s.days.elapsed} di {s.days.total}</span><b>{Math.round(dayPct)}%</b></div>
+              <div className="bar"><div style={{width:`${dayPct}%`,background:'var(--muted)'}}/></div>
+            </div>}
+            {!!bud.rollover?.carried && <small className="muted money">Base {eur(bud.rollover.base)} · Riporto {eur(bud.rollover.carried,true)}</small>}
+            {!!(budget.data?.missing_fx || bud.base_missing || bud.rollover?.missing_before) && <small className="neg">Residuo parziale · cambi mancanti</small>}
           </a>
         );
       }
@@ -380,21 +372,23 @@ export function Home() {
         <a href="#/rivedere" style={{ fontSize: 14, fontWeight: 600, textDecoration: 'none' }}>Rivedi {store.review_count === 1 ? 'il movimento' : `tutti e ${store.review_count}`}</a>
       </section>
     ) : null,
-    // Titolo fuori dalla scheda e riquadri col colore del conto (tavola 01, approvata l'11 dic 2026).
+    // Saldo nativo accanto al controvalore. Il totale resta disponibile anche con il grafico nascosto.
     accounts: store.accounts.length > 0 ? (
-      <div className="stack" style={{ gap: 8 }}>
-        <div className="row between" style={{ padding: '0 4px' }}>
+      <div className="card ld-accounts">
+        <div className="row between" >
           <h2 className="h2" style={{ margin: 0 }}>Conti</h2>
-          <a href="#/altro" className="row" style={{ gap: 4, textDecoration: 'none', color: 'var(--muted)', fontSize: 14 }}>
-            Totale <b className={`num money ${total < 0 ? 'neg' : ''}`} style={{ color: total < 0 ? undefined : 'var(--ink)', fontSize: fitSize(eur(total), 16) }}>{eur(total)}</b><Icon name="next" size={16} />
+          <a href="#/altro/conti" className="row" style={{ gap: 4, textDecoration: 'none', color: 'var(--muted)', fontSize: 14 }}>
+            {!on('balance') && <>Totale <b className={`num money ${total < 0 ? 'neg' : ''}`} style={{ color: total < 0 ? undefined : 'var(--ink)', fontSize: fitSize(eur(total), 16) }}>{eur(total)}</b></>}{on('balance') && 'Vedi tutti'}<Icon name="next" size={16} />
           </a>
         </div>
-        <div className="tiles accounts">
+        {!on('balance') && partialTotalNote(store.accounts) && <small className="muted">{partialTotalNote(store.accounts)}</small>}
+        <div className="accounts ld-account-list">
           {store.accounts.map((a) => (
             <a key={a.id} href={`#/movimenti?account=${encodeURIComponent(a.id)}&from=${period.from}&to=${addDays(period.to, -1)}`} className="tile" style={a.color ? { '--tile-tint': `${a.color}1f`, '--tile-ink': a.color } as React.CSSProperties : undefined}>
               <Icon name={a.type === 'cash' ? 'cash' : a.type === 'card' ? 'card' : a.type === 'bank' ? 'bank' : 'wallet'} size={22} />
-              <span>{a.name}</span>
-              <b className="money" style={{ fontSize: fitSize(formatMoney(a.balance, a.currency), 16) }}>{formatMoney(a.balance, a.currency)}</b>
+              <span className="grow">{a.name}</span>
+              {a.currency!==displayCurrency() && <small className="money">{formatMoney(a.balance,a.currency)}</small>}
+              <b className="money">{a.currency===displayCurrency()?formatMoney(a.balance,a.currency):a.balance_eur==null?'Senza cambio':eur(a.balance_eur)}</b>
             </a>
           ))}
         </div>
@@ -407,7 +401,7 @@ export function Home() {
         {([['Entrate', s.income, 'var(--income-bar)'], ['Uscite', s.spent, 'var(--out)']] as Array<[string, number, string]>).map(([label, v, color]) => (
           <div key={label} className="iorow">
             <span>{label}</span>
-            <div className="bar"><div style={{ width: `${Math.max(2, (v / Math.max(s.income, s.spent, 1)) * 100)}%`, background: color }} /></div>
+            <div className="bar" style={{visibility:store.discreet?'hidden':undefined}}><div style={{ width: `${Math.max(0, (v / Math.max(s.income, s.spent, 1)) * 100)}%`, background: color }} /></div>
             <b className="num money" style={{ fontSize: fitSize(eur(v), 15) }}>{eur(v)}</b>
           </div>
         ))}

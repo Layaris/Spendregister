@@ -13,6 +13,17 @@ Funzioni scelte, decisioni e note tecniche: [docs/funzioni.md](docs/funzioni.md)
 - APK e IPA, quando ci saranno, si pubblicano su **DMReleases**, come le altre app del proprietario (chiedere i dettagli prima della prima build).
 - Repository pulito: niente build, file generati, screenshot o file temporanei nel repo.
 
+## Nove interventi scelti il 20 dicembre 2026
+
+Il ramo `codex/ledgy-p02-p10-v01-v05` riparte da `claude/audit-50m-pr23` (`15538b8`). Include le quindici proposte precedenti e le relative correzioni. Controllare la base prima dell’integrazione. La migrazione additiva `0033_trip_stages.sql` va applicata prima del nuovo Worker. Un viaggio senza tappe conserva il comportamento precedente. Servono conferme separate del proprietario per merge e pubblicazione.
+
+- **P02 e P05**. `DayReview` e `Receipt` usano `/assistant` su richiesta. La voce e le immagini condividono `src/assistantMedia.ts` con l’Assistente. La risposta propone solo righe. `src/reviewMath.ts` abbina importi e ripartisce il buono in millesimi. Per una nuova spesa mantenere lo stesso `client_id` durante il reinvio. La conferma di una riga esistente controlla data, importo, valuta, categoria e versione. Le conferme avvengono riga per riga. Un’interruzione può lasciare una parte della giornata già salvata.
+- **P08**. `shared/stages.ts` convalida date e sovrapposizioni. La colonna `trips.stages` contiene al massimo 40 tappe. `PUT /trips/:id/stages` confronta il valore atteso. Sincronizzazione, copia locale, backup e unione devono mantenere le associazioni con i conti. `localStage` consulta solo i viaggi nella copia locale all’apertura di una nuova spesa. Senza copia o con due tappe attive si mantengono le scelte abituali.
+- **P10**. I modelli guidati (`VISUAL` in `shared/notification.ts`) sono distinti dai manuali anche nel backup. Valgono per la fonte esatta e solo per messaggi successivi. Con una fonte guidata un formato sconosciuto rimane fra le notifiche da controllare. La prova di un esempio non scrive sul registro.
+- **V01–V05**. Altro con ricerca, Movimenti con vista dettagliata o compatta, conto nel riquadro dell’importo, Home B e Statistiche con dettaglio. `src/finance-views.css` usa le variabili degli otto temi. `/stats?links=1` calcola i collegamenti carta/categoria dagli stessi gruppi dei totali. `counted=1` limita l’elenco delle spese ai pagamenti conteggiati. Tenere allineati Worker e copia locale.
+
+Le scelte aperte negli audit precedenti, comprese fasce Grab e ricariche GoPay, restano invariate. Le prove usano dati sintetici e fornitori AI simulati. Per una verifica su telefono reale restano da provare microfono, fotocamera, collegamento al fornitore scelto e notifiche native.
+
 ## Quindici proposte approvate il 19 dicembre 2026
 
 - Le scelte dell'ultimo PDF sono 03–06, A1–A4, N1–N3, E3, E4, E6 ed E7. Restano escluse N4, E1, E2, E5 ed E8. Le idee successive richiedono una nuova scelta del proprietario.

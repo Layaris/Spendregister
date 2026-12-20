@@ -1,3 +1,4 @@
+import { readStages } from '../shared/stages';
 // Backup locali dell'account: export a pagine e import a blocchi.
 // Il piano gratuito di Cloudflare concede 10 ms di CPU per richiesta: il file si compone e si
 // legge nel browser, il server lavora su pochi righi alla volta.
@@ -48,7 +49,7 @@ export const TABLES: Record<string, string[]> = {
   favorites: ['id', 'name', 'type', 'amount', 'currency', 'merchant', 'category_id', 'account_id', 'note', 'position', 'created_at'],
   capture_sources: ['key', 'card', 'account_id', 'updated_at'],
   budgets: ['category_id', 'amount', 'percent', 'rollover_from', 'rollover_carry', 'rollover_past', 'period', 'updated_at'],
-  trips: ['id', 'name', 'place', 'start_date', 'end_date', 'country', 'created_at'],
+  trips: ['id', 'name', 'place', 'start_date', 'end_date', 'country', 'stages', 'created_at'],
   trip_items: ['trip_id', 'transaction_id', 'mode'],
   recurring: ['id', 'merchant', 'category_id', 'amount_eur', 'period', 'every', 'status', 'last_date', 'auto_add', 'account_id', 'amount', 'currency', 'day', 'created_at', 'updated_at', 'rejected_tx', 'skipped_dates'],
   card_settings: ['card', 'currency', 'markup_bp', 'sample_tx_id', 'sample_charged', 'updated_at'],
@@ -819,7 +820,15 @@ async function importChunk(c: AppContext): Promise<Response> {
       .filter((r) => r.category_id === '*' || cats.has(String(r.category_id)));
   } else if (table === 'trips') {
     const id = await translator(db, 'trips', rows.map((r) => r.id), u);
-    out = rows.map((r) => ({ ...r, id: id(r.id), country: isCountryCode(r.country) ? r.country : null, created_at: r.created_at ?? nowIso() }));
+    const lists = rows.map((r) => readStages(r.stages, String(r.start_date), String(r.end_date)));
+    const acc = await accTr(lists.flatMap((list) => list.map((s) => s.account_id)));
+    out = rows.map((r, i) => ({
+      ...r,
+      id: id(r.id),
+      stages: lists[i].length ? JSON.stringify(lists[i].map((s) => ({ ...s, account_id: acc(s.account_id) ?? null }))) : null,
+      country: isCountryCode(r.country) ? r.country : null,
+      created_at: r.created_at ?? nowIso(),
+    }));
   } else if (table === 'recurring') {
     const id = await translator(db, 'recurring', rows.map((r) => r.id), u);
     const cat = await catTr(rows.map((r) => r.category_id));

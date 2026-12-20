@@ -38,19 +38,27 @@ const byId = (a: string | null, b: string | null) => {
  * Totali e ripartizioni di /stats. I gruppi arrivano già nello stesso ordine dai due lati (il GROUP BY del server e
  * l'ordinamento della copia), perché la somma di numeri a virgola dipende dall'ordine.
  */
-export function statsSums(groups: StatsGroup[], parentOf: Map<string, string>) {
+export function statsSums(groups: StatsGroup[], parentOf: Map<string, string>, includeLinks=false) {
   const totals = { spent: 0, income: 0, count: 0 };
   const catSum = new Map<string | null, Sum>();
   const subSum = new Map<string | null, Sum>();
   const incomeSum = new Map<string | null, Sum>();
   const natureSum = new Map<string | null, Sum>();
+  const links = new Map<string|null,Map<string|null,Sum>>();
   const cardSum = new Map<string | null, Sum>();
   for (const g of groups) {
     totals.count += g.count;
     if (g.sign < 0) {
       const spent = -g.total;
       totals.spent += spent;
-      add(catSum, g.category_id ? parentOf.get(g.category_id) ?? null : null, spent, g.count);
+      const id = g.category_id ? parentOf.get(g.category_id) ?? null : null;
+      add(catSum, id, spent, g.count);
+      // Solo per Statistiche, sugli stessi gruppi: nessuna seconda lettura dei movimenti.
+      if (includeLinks) {
+        const group = links.get(id) ?? new Map<string | null, Sum>();
+        add(group, g.card, spent, g.count);
+        links.set(id, group);
+      }
       add(subSum, g.category_id, spent, g.count);
       add(natureSum, g.nature, spent, g.count);
       add(cardSum, g.card, spent, g.count);
@@ -65,6 +73,8 @@ export function statsSums(groups: StatsGroup[], parentOf: Map<string, string>) {
     by_subcategory: [...subSum].map(([category_id, v]) => ({ category_id, parent_id: category_id ? parentOf.get(category_id) ?? null : null, ...v })).sort(byDesc),
     income_by_category: [...incomeSum].map(([category_id, v]) => ({ category_id, ...v })).sort(byDesc),
     by_nature: [...natureSum].map(([nature, v]) => ({ nature, total: v.total })),
+    links: includeLinks ? [...links].flatMap(([category_id,cards])=>
+      [...cards].map(([card,v])=>({category_id,card,...v}))).sort(byDesc) : undefined,
     by_card: [...cardSum].map(([card, v]) => ({ card, ...v })).sort(byDesc),
   };
 }

@@ -2,6 +2,7 @@
 // risposte del server), così si aprono subito e funzionano anche senza rete; il server resta l'archivio vero.
 // Aggiornamento: GET /api/sync?since=<cursore> porta solo le righe cambiate (all'apertura, quando l'app torna in primo
 // piano, ogni minuto e dopo ogni modifica). La prima volta, o se la copia è troppo vecchia, si riscarica tutto a pagine.
+import { readStages, stageFor, type Stage } from '../shared/stages';
 import { LOCAL_TABLES, LocalDb, type LocalSnapshot, type Row, type SyncExtras, type SyncResponse } from '../shared/local';
 import { heldHere, OUTBOX_KEY, SENT_KEY, sentHere, settleSent } from './outbox';
 import { provisionalRows } from './pendingRows';
@@ -269,6 +270,18 @@ function withPending(): LocalDb | null {
     for (const t of touches) { try { t.change.apply(pendingDb.tables.transactions, pendingDb.tables.categories); } catch { /* resta la riga della copia */ } }
   }
   return pendingDb ?? db;
+}
+
+/** Legge solo i viaggi attivi. Aprire Aggiungi non deve calcolare le spese di tutti i viaggi. */
+export function localStage(day: string) {
+  const stages: Stage[] = [];
+  if (!db) return undefined;
+  for (const trip of db.tables.trips.values()) {
+    if (trip.stages && trip.start_date <= day && day <= trip.end_date) {
+      stages.push(...readStages(trip.stages, trip.start_date, trip.end_date));
+    }
+  }
+  return stageFor(stages, day);
 }
 
 /** Id del movimento confermato di una spesa partita dal telefono (`external_id = app:<client_id>`), se la copia lo ha. */

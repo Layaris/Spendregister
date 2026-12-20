@@ -1,3 +1,4 @@
+import { localStage } from '../localcopy';
 import { useEffect, useMemo, useState } from 'react';
 import { parseTypedAmount, currencyDecimals, fromMilli, roundMilli, toMilli } from '../../shared/money';
 import { movedOccurredAt } from '../../shared/time';
@@ -8,7 +9,7 @@ import { Icon } from '../icons';
 import { back, go } from '../router';
 import { useApi, useStore } from '../store';
 import { AccountOptions, CategoryIcon, CategorySheet, ErrorBox, SheetDialog } from '../ui';
-import { CURRENCIES, displayCurrency, eur, formatMoney, formatWhen, localIso } from '../util';
+import { CURRENCIES, displayCurrency, eur, formatMoney, formatWhen, localDay, localIso } from '../util';
 
 type Kind = 'expense' | 'income';
 interface Favorite { id: string; name: string; type: Kind; amount: number | null; currency: string; merchant: string | null; category_id: string | null; account_id: string | null; note: string | null }
@@ -27,14 +28,21 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
   const [pad, setPad] = useState(true);
   const favs = useApi<{ items: Favorite[] }>('/favorites');
   const [digits, setDigits] = useState(held ? String(hj.amount ?? '').replace('.', ',') : '');
+  // Foto dei suggerimenti all'apertura. Non sostituire mai un conto scelto o una bozza durante la sincronizzazione.
+  const [stage] = useState(() => {
+    if (held || initialKind !== 'expense') return;
+    const found = localStage(localDay());
+    return found && (!found.account_id || store.accounts.some(a=>a.id===found.account_id)) ? found : undefined;
+  });
   const [currency, setCurrency] = useState(() => {
+    if (stage) return stage.currency;
     if (held && hj.currency) return String(hj.currency);
     try { return localStorage.getItem('ledgy-currency') ?? 'IDR'; } catch { return 'IDR'; }
   });
   const [merchant, setMerchant] = useState(String(hj.merchant ?? ''));
   // Una categoria tolta nel frattempo non si ripropone: va scelta di nuovo.
   const [category, setCategory] = useState<string | null>(() => (hj.category_id && store.cat(String(hj.category_id)) ? String(hj.category_id) : null));
-  const [account, setAccount] = useState<string>(hj.account_id && store.accounts.some((a) => a.id === hj.account_id) ? String(hj.account_id) : '');
+  const [account, setAccount] = useState<string>(hj.account_id && store.accounts.some((a) => a.id === hj.account_id) ? String(hj.account_id) : stage?.account_id ?? '');
   const [when, setWhen] = useState(() => (hj.occurred_at ? String(hj.occurred_at).slice(0, 16) : localIso().slice(0, 16)));
   const [more, setMore] = useState(false);
   const [rate, setRate] = useState<number | null>(null);
@@ -50,7 +58,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     api<{ eurPerUnit: number | null }>(`/fx?currency=${currency}`)
       .then((r) => { if (active) setRate(r.eurPerUnit); })
       .catch(() => {});
-    try { localStorage.setItem('ledgy-currency', currency); } catch { /* ignora */ }
+    if (!stage) try { localStorage.setItem('ledgy-currency', currency); } catch { /* ignora */ }
     return () => { active = false; };
   }, [currency]);
 
@@ -254,7 +262,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
         <button className="iconbtn" aria-label="Chiudi" onClick={() => back('/')}><Icon name="close" /></button>
         <h1>{kind === 'expense' ? 'Nuova spesa' : 'Nuova entrata'}</h1>
         {/* Si apre sempre per usare i preferiti, non nella modalità cancellazione lasciata aperta (caso 122). */}
-        <button className="iconbtn" aria-label="Preferiti" onClick={openFavs}><Icon name="star" size={19} /></button>
+        <button className="btn small ld-favs" aria-label="Preferiti" onClick={openFavs}><Icon name="star" size={17} />Preferiti</button>
       </header>
 
       <div className="seg movement-kind" role="group" aria-label="Tipo di movimento">
@@ -274,29 +282,27 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
           </select>
         </label>
         <button className="amount-edit" onClick={() => setPad(true)} aria-label="Scrivi l'importo">
-          <span className={`amount hero-amount ${amount ? (kind === 'expense' ? 'neg' : 'pos') : ''}`} aria-live="polite">{amount ? (kind === 'expense' ? '−' : '+') : ''}{display}</span>
+          <span className={`amount hero-amount ${amount ? (kind === 'expense' ? 'neg' : 'pos') : ''}`} style={{'--digits':display.length+1} as React.CSSProperties} aria-live="polite">{amount ? (kind === 'expense' ? '−' : '+') : ''}{display}</span>
         </button>
         {currency !== displayCurrency() && preview && <span className="amount-preview num">≈ {preview} al tasso di oggi</span>}
+        <label className="lrow ld-account">
+          <span className="lrow-ic"><Icon name="bank" size={18} /></span>
+          <span className="lrow-label">{stage ? stage.name : 'Conto'}</span>
+          <span className="lrow-value set">{acc ? `${acc.name} · ${acc.currency}` : 'Nessuno'}</span>
+          <Icon name="next" size={18} />
+          <select className="overlay" aria-label="Conto" value={account} onChange={(e) => setAccount(e.target.value)}>
+            <AccountOptions />
+          </select>
+        </label>
       </div>
 
       <div className="list add-fields">
-        <label className="lrow note">
-          <span className="lrow-ic"><Icon name="note" size={18} /></span>
-          <span className="lrow-label">Descrizione</span>
-          <textarea className="lrow-input" rows={1} placeholder="Aggiungi una nota" aria-label="Descrizione" value={note}
-            onChange={(e) => setNote(e.target.value)} onFocus={hidePad} />
-        </label>
         <button className="lrow" onClick={() => setMore(true)}>
           {cat ? <CategoryIcon id={category} size={32} /> : <span className="lrow-ic"><Icon name="stats" size={18} /></span>}
           <span className="lrow-label">Categoria</span>
           <span className={`lrow-value ${cat ? 'set' : 'accent'}`}>{cat ? cat.name : 'Scegli'}</span>
           <Icon name="next" size={18} />
         </button>
-        <label className="lrow">
-          <span className="lrow-ic"><Icon name="store" size={18} /></span>
-          <span className="lrow-label">Negozio</span>
-          <input className="lrow-input" placeholder="Negozio o persona" value={merchant} onChange={(e) => setMerchant(e.target.value)} onFocus={hidePad} />
-        </label>
       </div>
       {quickCats.length > 0 && (
         <div className="pills">
@@ -309,13 +315,15 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
 
       <div className="list add-fields">
         <label className="lrow">
-          <span className="lrow-ic"><Icon name="bank" size={18} /></span>
-          <span className="lrow-label">Conto</span>
-          <span className="lrow-value set">{acc ? `${acc.name} · ${acc.currency}` : 'Nessuno'}</span>
-          <Icon name="next" size={18} />
-          <select className="overlay" aria-label="Conto" value={account} onChange={(e) => setAccount(e.target.value)}>
-            <AccountOptions />
-          </select>
+          <span className="lrow-ic"><Icon name="store" size={18} /></span>
+          <span className="lrow-label">Negozio</span>
+          <input className="lrow-input" placeholder="Negozio o persona" value={merchant} onChange={(e) => setMerchant(e.target.value)} onFocus={hidePad} />
+        </label>
+        <label className="lrow note">
+          <span className="lrow-ic"><Icon name="note" size={18} /></span>
+          <span className="lrow-label">Descrizione</span>
+          <textarea className="lrow-input" rows={1} placeholder="Aggiungi una nota" aria-label="Descrizione" value={note}
+            onChange={(e) => setNote(e.target.value)} onFocus={hidePad} />
         </label>
         <label className="lrow">
           <span className="lrow-ic"><Icon name="calendar" size={18} /></span>
@@ -339,10 +347,10 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
               <button onClick={() => press(',')} aria-label="Virgola dei decimali" disabled={!precision}>,</button>
               {['7', '8', '9'].map((k) => <button key={k} onClick={() => press(k)}>{k}</button>)}
               <button className="fn" onClick={() => press('000')}>000</button>
-              <button className="fn star" aria-pressed={star} aria-label="Salva anche nei preferiti" onClick={() => setStar(!star)}><Icon name="star" size={22} /></button>
-              <button onClick={() => press('0')}>0</button>
+              <button style={{gridColumn:"span 2"}} onClick={()=>press('0')}>0</button>
               <button className="save" disabled={!amount || busy} onClick={save}>{saveLabel}</button>
             </div>
+            <button className="ld-check" aria-label="Salva anche nei preferiti" aria-pressed={star} onClick={()=>setStar(!star)}><span>{star && <Icon name="check" size={14}/>}</span>Salva anche nei preferiti</button>
           </div>
         </div>
       ) : (

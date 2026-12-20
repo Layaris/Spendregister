@@ -29,7 +29,7 @@ import { Home } from './pages/Home';
 import { Login } from './pages/Login';
 const More = lazy(() => import('./pages/More').then((m) => ({ default: m.More })).catch(stale));
 import { Movements } from './pages/Movements';
-import { Review } from './pages/Review';
+const Review = lazy(() => import('./pages/Review').then((m) => ({ default: m.Review })).catch(stale));
 const RuleEditor = lazy(() => import('./pages/Rules').then((m) => ({ default: m.RuleEditor })).catch(stale));
 const RulesList = lazy(() => import('./pages/Rules').then((m) => ({ default: m.RulesList })).catch(stale));
 const Stats = lazy(() => import('./pages/Stats').then((m) => ({ default: m.Stats })).catch(stale));
@@ -163,7 +163,7 @@ function ConnectionBanner() {
 /** I pezzi delle pagine caricate a parte, scaricati appena l'app è in piedi: senza rete devono esserci già. */
 function prefetchPages() {
   // Un pezzo che non arriva (senza rete) si richiede di nuovo quando la pagina si apre: qui l'errore non serve.
-  for (const p of [import('./pages/Stats'), import('./pages/More'), import('./pages/Capture'), import('./pages/Categories'), import('./pages/Cards'), import('./pages/Merchants'), import('./pages/Rules'), import('./pages/Assistant'), import('./pages/WalletImport'), import('./pages/TxDetail')]) p.catch(() => {});
+  for (const p of [import('./pages/Stats'), import('./pages/Review'), import('./pages/More'), import('./pages/Capture'), import('./pages/Categories'), import('./pages/Cards'), import('./pages/Merchants'), import('./pages/Rules'), import('./pages/Assistant'), import('./pages/WalletImport'), import('./pages/TxDetail')]) p.catch(() => {});
 }
 
 function Shell({ onAuthChange }: { onAuthChange: () => void }) {

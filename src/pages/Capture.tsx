@@ -1,3 +1,4 @@
+import { VisualReader } from './VisualReader';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { suggestPattern } from '../../shared/notification';
 import { api } from '../api';
@@ -187,7 +188,7 @@ export function Capture() {
           extra={<button className="btn ghost" style={{ alignSelf: 'center' }} onClick={() => {
             const c = cardFor;
             setCardFor(null);
-            setDraft({ app: (c.title ?? c.app ?? '').replace(/^[^\p{L}\d]+/u, '').trim(), sample: c.text, pattern: suggestPattern(c.text) ?? '', key: Date.now() });
+            setDraft({ app: (c.app || c.title || '').trim(), sample: c.text, pattern: suggestPattern(c.text) ?? '', key: Date.now() });
           }}>Formato strano? Crea un lettore per questa notifica</button>} />
       )}
 
@@ -321,6 +322,8 @@ interface Draft { app: string; sample: string; pattern: string; key: number }
 
 function Parsers({ list, reload, draft }: { list: Parser[] | null; reload: () => void; draft: Draft | null }) {
   const store = useStore();
+  const [guided,setGuided] = useState(true);
+  const [saving,setSaving] = useState(false);
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ name: '', app: '', pattern: '', default_currency: '', sample: '' });
   const [result, setResult] = useState<string | null>(null);
@@ -333,7 +336,8 @@ function Parsers({ list, reload, draft }: { list: Parser[] | null; reload: () =>
   useEffect(() => {
     if (!draft) return;
     setForm({ name: '', app: draft.app, pattern: draft.pattern, default_currency: '', sample: draft.sample });
-    setResult(draft.pattern ? null : 'Ledgy non riesce a proporre un modello per questa notifica: scrivilo a mano.');
+    setResult(null);
+    setGuided(true);
     setError(null);
     setOpen(true);
     setTimeout(() => { formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); nameRef.current?.focus(); }, 50);
@@ -356,17 +360,21 @@ function Parsers({ list, reload, draft }: { list: Parser[] | null; reload: () =>
       setError((e as Error).message);
     }
   };
-  const save = async () => {
+  const save = async (pattern = form.pattern) => {
+    if (saving) return;
+    setSaving(true);
     setError(null);
     try {
-      const r = await api<{ applied: number }>('/capture/parsers', { method: 'POST', json: { ...form, default_currency: form.default_currency || null } });
+      const r = await api<{ applied: number }>('/capture/parsers', { method: 'POST', json: { ...form, pattern, default_currency: form.default_currency || null } });
       store.toast(r.applied ? `Lettore salvato: ${r.applied} ${r.applied === 1 ? 'spesa già arrivata ora porta' : 'spese già arrivate ora portano'} ${form.name}` : 'Lettore salvato');
       await store.refresh();
       setOpen(false);
+      setResult(null);
+      setForm({ name: '', app: '', pattern: '', default_currency: '', sample: '' });
       reload();
     } catch (e) {
       setError((e as Error).message);
-    }
+    } finally { setSaving(false); }
   };
   const remove = async (p: Parser) => {
     await api(`/capture/parsers/${p.id}`, { method: 'DELETE' });
@@ -391,13 +399,16 @@ function Parsers({ list, reload, draft }: { list: Parser[] | null; reload: () =>
           <label className="field"><span>Nome della carta o banca</span><input ref={nameRef} className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Es. Xplace, Jago" /></label>
           <label className="field"><span>Titolo della notifica (iPhone) o app (Android)</span><input className="input" value={form.app} onChange={(e) => setForm({ ...form, app: e.target.value })} placeholder="com.jago.digitalBanking" /></label>
           <label className="field"><span>Notifica di esempio</span><textarea className="input" value={form.sample} onChange={(e) => setForm({ ...form, sample: e.target.value })} /></label>
+          <button className="btn small" onClick={()=>{setGuided(!guided);setResult(null);setError(null);}}>{guided?'Usa modello manuale':'Usa lettore guidato'}</button>
+          {guided ? <VisualReader key={form.sample} app={form.app.trim()} sample={form.sample.trim()} disabled={!form.app.trim() || !form.name.trim() || saving} onSave={save}/> : <>
           <label className="field"><span>Modello (regex con i gruppi amount, currency, merchant)</span><input className="input mono" value={form.pattern} onChange={(e) => setForm({ ...form, pattern: e.target.value })} placeholder="Pembayaran (?<amount>[\d.]+) ke (?<merchant>.+?) berhasil" /></label>
           <label className="field"><span>Valuta se non indicata (facoltativa)</span><input className="input" value={form.default_currency} placeholder="Es. IDR" onChange={(e) => setForm({ ...form, default_currency: e.target.value.toUpperCase() })} /></label>
           {result && <div className="raw">{result}</div>}
+          </>}
           <ErrorBox error={error} />
           <div className="row" style={{ gap: 8 }}>
-            <button className="btn" onClick={test} disabled={!form.pattern || !form.sample}>Prova</button>
-            <button className="btn primary grow" onClick={save} disabled={!form.name || !form.app || !form.pattern}>Salva lettore</button>
+            {!guided && <><button className="btn" onClick={test} disabled={!form.pattern || !form.sample}>Prova</button>
+            <button className="btn primary grow" onClick={()=>save()} disabled={saving || !form.name || !form.app || !form.pattern}>Salva lettore</button></>}
             <button className="btn" onClick={() => setOpen(false)}>Annulla</button>
           </div>
         </div>

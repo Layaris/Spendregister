@@ -1,3 +1,4 @@
+import { DayReview } from './DayReview';
 import { useState } from 'react';
 import { api, localDetail, type Tx } from '../api';
 import { confirmTx, deleteTx, keepTx, mergeTx } from '../optimistic';
@@ -41,6 +42,7 @@ export function Review() {
       <TopBar heading title="Da rivedere" backTo="/" right={items.length > 0 &&
         <span className="ux-tally">{countOf(total, 'movimento', 'movimenti')}</span>} />
       <ErrorBox error={error ?? list.error} />
+      <DayReview items={decisions} reload={list.reload}/>
       {!list.data ? <Loading /> : !items.length ? <p className="lead">Niente da rivedere.</p> : <>
         {total > items.length && <p className="lead">Qui vedi i primi {items.length} movimenti su {total}.</p>}
         <div className="ux-tabs">

@@ -8,7 +8,7 @@ import { parseMacroBody } from '../shared/macrodroid';
 import { QUEUE_SEPARATOR, splitShortcutQueue } from '../shared/shortcutQueue';
 import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
-import { cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
+import { VISUAL, cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
 import { hasZoneOffset, normalizePostedAt } from '../shared/time';
 import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, isoInDays, placeholders, newId, notFound, nowIso, optText, randomToken, runBatchCount, text, uid, type AppEnv, type Env } from './lib';
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
@@ -1211,6 +1211,7 @@ captureAdminApi.post('/parsers', async (c) => {
     .prepare('INSERT INTO parsers (id, user_id, name, app, pattern, flags, direction, default_currency, sample, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .bind(id, uid(c), f.name, f.app, f.pattern, f.flags ?? 'i', f.direction ?? 'expense', f.default_currency ?? null, f.sample ?? null, b.enabled === false ? 0 : 1, nowIso())
     .run();
+  if (f.pattern.startsWith(VISUAL)) return c.json({ id, applied: 0 }, 201);
   // Le spese già arrivate da quella fonte e senza carta prendono il nome del lettore.
   const applied = await c.env.DB
     .prepare(`UPDATE transactions SET card = ? WHERE user_id = ? AND card IS NULL AND capture_id IN (

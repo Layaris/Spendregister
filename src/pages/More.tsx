@@ -5,7 +5,7 @@ import { api, clearCache, pushEndpoint } from '../api';
 import { editsHere, flushEdits, isSending, onOutbox, recentReceipts, resolveField, dropMany, heldHere, newClientId, outboxState, pending, settleSending } from '../outbox';
 import { PreviewChanged, previewRestore, backupToCsv, downloadFile, exportBackup, importBackup, parseBackup, summarize, type Backup } from '../backup';
 import { Icon } from '../icons';
-import { useApi, useStore } from '../store';
+import { useApi, useStore, THEMES, resolvedTheme } from '../store';
 import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
 import { ErrorBox, Loading, RowIcon, Toggle } from '../ui';
@@ -30,7 +30,6 @@ const LINKS: Array<[string, string, string, string, string]> = [
   ['Strumenti', '#/regole', 'rules', 'Regole', 'Categoria in base a merchant, importo, ora'],
   ['Strumenti', '#/assistente', 'sparkle', 'Assistente AI', 'Domande sulle spese, scontrini, screenshot'],
 ];
-const LINK_GROUPS = [...new Set(LINKS.map(([g]) => g))];
 interface Device { name: string; created_at?: string | null; last_seen_at: string | null; last_capture_at: string | null }
 
 /** Stato della cattura (era nella Home): telefoni collegati, segnale, ultima spesa. */
@@ -61,50 +60,157 @@ export function More({ onAuthChange }: { onAuthChange: () => void }) {
     clearCache();
     onAuthChange();
   };
-  return (
-    <div className="stack" style={{ gap: 14 }}>
-      <h1 className="page-title">Altro</h1>
-      {guest ? (
+  const [query, setQuery] = useState('');
+  const [section, setSection] = useState(location.hash === '#/altro/conti' ? 'conti' : 'settings');
+  useEffect(() => {
+    if (location.hash === '#/altro/conti') document.getElementById('ld-conti')?.scrollIntoView({ block: 'start' });
+  }, []);
+  const { settings } = store;
+  const theme = THEMES.find(([k]) => k === resolvedTheme(settings.theme))?.[1];
+  const zone = TIMEZONES.find(([id]) => id === settings.timezone)?.[1] ?? settings.timezone;
+  const controls = [
+    {
+      id: 'settings',
+      name: 'Impostazioni',
+      icon: 'gear',
+      tags: `tema colore valuta fuso orario categorie budget password recupero ${theme} ${zone} ${settings.display_currency}`,
+      body: <SettingsSection />,
+    },
+    {
+      id: 'conti',
+      name: `Conti · ${store.accounts.length}`,
+      icon: 'wallet',
+      tags: 'saldo correggi banca portafoglio ' + store.accounts.map((a) => a.name).join(' '),
+      body: <Accounts />,
+    },
+    { id: 'backup', name: 'Backup e dati', icon: 'download', tags: 'importa esporta ripristino ripristina csv json', body: <BackupSection /> },
+    { id: 'alerts', name: 'Notifiche', icon: 'bell', tags: 'push avvisi', body: <NotificationsSection /> },
+    { id: 'functions', name: 'Funzioni', icon: 'filters', tags: 'opzioni visibilità', body: <FeaturesSection /> },
+    { id: 'ai', name: 'Configura AI', icon: 'sparkle', tags: 'chiavi gemini nanogpt assistente intelligenza artificiale', body: <AiSettings /> },
+    {
+      id: 'access',
+      name: 'Account e accesso',
+      icon: 'user',
+      tags: 'profilo entra esci registrati elimina account',
+      body: guest ? (
         <section className="card">
           <h2 className="h2">Stai usando Ledgy senza account</h2>
-          <p className="muted" style={{ margin: 0, fontSize: 14 }}>I dati restano legati a questo browser. Crea un account per non perderli e ritrovarli su ogni dispositivo, oppure entra in quello che hai già.</p>
-          <div className="row" style={{ gap: 8 }}>
-            <a className="btn primary grow" href="#/account/crea">Crea account</a>
-            <a className="btn grow" href="#/account">Entra</a>
+          <p className="muted">I dati restano legati a questo browser. Crea un account per ritrovarli su ogni dispositivo.</p>
+          <div className="row wrap">
+            <a className="btn primary grow" href="#/account/crea">
+              Crea account
+            </a>
+            <a className="btn grow" href="#/account">
+              Entra
+            </a>
           </div>
         </section>
-      ) : <p className="lead">Account: <b>{store.account.email}</b></p>}
-      <DeviceQueue />
-      {LINK_GROUPS.map((group) => (
-        <div key={group} className="stack" style={{ gap: 6 }}>
-          <span className="list-head">{group}</span>
-          <div className="list">
-            {LINKS.filter(([g]) => g === group).map(([, href, icon, title, text]) => (
-              <a key={href} href={href} className="lrow">
-                <span className="lrow-ic" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name={icon} size={18} /></span>
-                <span className="grow stack" style={{ gap: 0, minWidth: 0 }}><span style={{ fontWeight: 600 }}>{title}</span>{href === '#/cattura' && capture
-                    ? <span className="row" style={{ gap: 6, fontSize: 13, alignItems: 'baseline' }}><span className={`dot ${capture.warn ? 'warn' : ''}`} style={{ flexShrink: 0, transform: 'translateY(-1px)' }} /><span className="muted">{capture.text}</span></span>
-                    : <span className="muted" style={{ fontSize: 13 }}>{text}</span>}</span>
-                {href === '#/rivedere' && store.review_count > 0 && <span className="chip warn">{store.review_count}</span>}
-                <Icon name="next" size={18} />
-              </a>
-            ))}
-          </div>
+      ) : (
+        <>
+          <b>{store.account.email}</b>
+          <button className="btn" onClick={logout}>
+            Esci
+          </button>
+          <DeleteAccount onDone={onAuthChange} />
+        </>
+      ),
+    },
+    { id: 'wipe', name: 'Svuota il bilancio', icon: 'trash', tags: 'elimina movimenti', body: <WipeBalance /> },
+  ];
+  const match = (text: string) =>
+    query
+      .toLowerCase()
+      .trim()
+      .split(/\s+/)
+      .every((word) => text.toLowerCase().includes(word));
+  const links = LINKS.filter(([, , , name, text]) => match(name + ' ' + text));
+  const filtered = controls.filter((x) => match(x.name + ' ' + x.tags));
+  const active = filtered.find((x) => x.id === section) ?? filtered[0];
+  const show = (id: string) => {
+    setSection(id);
+    setQuery('');
+    requestAnimationFrame(() => document.getElementById('ld-' + id)?.scrollIntoView({ block: 'start' }));
+  };
+  return (
+    <div className="ld-more stack">
+      <div className="ld-search row between">
+        <h1 className="page-title">Altro</h1>
+        <input
+          type="search"
+          className="input"
+          aria-label="Cerca tra strumenti e impostazioni"
+          placeholder="Cerca tra strumenti e impostazioni"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </div>
+      <div className="ld-panes">
+        <div className="stack ld-directory">
+          <button className="ld-profile row between" onClick={() => show('access')}>
+            <span>{store.account.email || 'Profilo ospite'}</span>
+            <b>Account ›</b>
+          </button>
+          <DeviceQueue />
+          {!query && (
+            <button className="ld-hero row ld-short" onClick={() => show('settings')}>
+              <Icon name="gear" size={25} />
+              <span className="grow">
+                <b>Impostazioni</b>
+                <small>
+                  {theme} · {settings.display_currency} · {zone}
+                </small>
+              </span>
+              <Icon name="next" />
+            </button>
+          )}
+          {!!links.length && (
+            <div className={'ld-tools' + (query ? ' search' : '')}>
+              {links.map(([, href, icon, title]) => (
+                <a key={href} className="row" href={href}>
+                  <Icon name={icon} size={18} />
+                  <span>
+                    <span>{title}</span>
+                    {href === '#/rivedere' && store.review_count > 0 && ` · ${store.review_count}`}
+                    {href === '#/cattura' && capture && <small className="muted">{capture.text}</small>}
+                  </span>
+                </a>
+              ))}
+            </div>
+          )}
+          {!!filtered.length && (
+            <div className={'card ld-menu' + (query ? ' search' : '')}>
+              {filtered.map((x) => (
+                <button key={x.id} className="row" data-panel={x.id} aria-pressed={active?.id === x.id} onClick={() => show(x.id)}>
+                  <Icon name={x.icon} size={18} />
+                  <span className="grow">{x.name}</span>
+                  <Icon name="next" size={15} />
+                </button>
+              ))}
+            </div>
+          )}
+          {!links.length && !filtered.length && <p className="muted">Nessuna voce trovata.</p>}
+          {!guest && !settings.recovery_created_at && (
+            <button className="btn" onClick={() => show('settings')}>
+              Codice di recupero da creare ›
+            </button>
+          )}
         </div>
-      ))}
-      <Accounts />
-      <BackupSection />
-      <WipeBalance />
-      <AiSettings />
-      <NotificationsSection />
-      <FeaturesSection />
-      <SettingsSection />
-      {!guest && <button className="btn" onClick={logout}>Esci</button>}
-      {!guest && <DeleteAccount onDone={onAuthChange} />}
+        <div className="stack ld-panels">
+          {controls.map((x) => (
+            <div
+              key={x.id}
+              id={'ld-' + x.id}
+              className="stack"
+              style={{ order: active?.id === x.id ? -1 : 0, display: filtered.includes(x) ? undefined : 'none' }}
+            >
+              {x.body}
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
-
 /** Elimina l'account e tutti i suoi dati, con la password come conferma. */
 function DeleteAccount({ onDone }: { onDone: () => void }) {
   const [open, setOpen] = useState(false);

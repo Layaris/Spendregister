@@ -27,33 +27,39 @@ export function Money({ milli, currency = 'EUR', sign, className }: { milli: num
 }
 
 /** `sub`: pagamento di un abbonamento (pagina Abbonamenti): un'icona accanto al nome. Le rate registrate da Ledgy lo sono sempre. */
-export function TxRow({ t, inMovements = false, sub = false }: { t: Tx; inMovements?: boolean; sub?: boolean }) {
-  const { catName } = useStore();
+export function TxRow({ t, inMovements = false, detailed = false, sub = false }: { t: Tx; detailed?: boolean; inMovements?: boolean; sub?: boolean }) {
+  const {catName,accounts,archived_accounts} = useStore();
+  const account = detailed && (accounts.find(a=>a.id===t.account_id) ?? archived_accounts?.find(a=>a.id===t.account_id))?.name;
+  const time = t.occurred_at.slice(11,16);
   // Nella valuta di visualizzazione si mostra l'importo originale (niente cambio avanti e indietro); le altre valute sotto.
   const size = inMovements ? 38 : 40;
   const foreign = t.currency !== displayCurrency();
   const missingRate = missingExchangeRate(t);
   return (
     <a href={`#/m/${t.id}`} className="txrow" data-expense={t.type === 'expense' && t.amount < 0}>
+      {detailed && <time className="ld-time">{time}</time>}
       {t.type === 'transfer'
         ? <div className="ic" style={{ width: size, height: size, background: 'var(--blue-soft)', color: 'var(--blue-ink)' }}><Icon name={t.source === 'adjustment' ? 'wallet' : 'transfer'} size={22} /></div>
         : <CategoryIcon id={t.category_id} size={size} />}
       <div className="grow stack tx-description" style={{ gap: 3 }}>
-        <span style={{ fontWeight: 600 }}>
-          {t.merchant ?? t.note ?? (t.type === 'transfer' ? (t.amount > 0 ? 'Trasferimento in entrata' : 'Trasferimento in uscita') : catName(t.category_id))}
+        <span className="ld-title" style={{ fontWeight: 600 }}>
+          <span>{t.merchant ?? t.note ?? (t.type === 'transfer' ? (t.amount > 0 ? 'Trasferimento in entrata' : 'Trasferimento in uscita') : catName(t.category_id))}</span>
+          {detailed && <time>{time}</time>}
           {(sub || t.source === 'recurring') && t.type === 'expense' && (
             <span style={{ display: 'inline-flex', marginLeft: 5, verticalAlign: '-2px', color: 'var(--muted)' }}>
               <Icon name="repeat" size={14} label={t.source === 'recurring' ? 'Abbonamento registrato da Ledgy' : 'Abbonamento'} />
             </span>
           )}
         </span>
-        <span className="muted" style={{ fontSize: 13 }}>{t.source === 'adjustment' ? 'Non conta come spesa né come entrata' : t.type === 'transfer' ? 'Trasferimento tra conti' : catName(t.category_id)}</span>
+        <span className="muted ld-cat" style={{ fontSize: 13 }}>{account && <b>{account} · </b>}{t.source === 'adjustment' ? 'Non conta come spesa né come entrata' : t.type === 'transfer' ? 'Trasferimento tra conti' : catName(t.category_id)}</span>
         {t.status === 'review' ? (
           <span className="chip warn">Da rivedere</span>
         ) : t.source === 'capture' ? (
           <span className="chip ok"><Icon name="bolt" size={12} />Auto{t.card ? ` · ${t.card}` : ''}</span>
         ) : null}
       </div>
+      {detailed && <><span className="ld-acc">{account || '—'}</span>
+        <span className="ld-native money">{foreign ? formatMoney(t.amount,t.currency) : '—'}</span></>}
       <div className="amt">
         <span className="num money" style={{ fontWeight: 600, color: t.amount > 0 ? 'var(--pos)' : undefined }}>{movementAmount(t)}</span>
         {missingRate && <span className="muted" style={{ fontSize: 12 }}>Cambio assente</span>}

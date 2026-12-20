@@ -1,3 +1,4 @@
+import { TripStages, type StageTrip } from './TripStages';
 // Viaggi: luogo e date. Le spese restano nelle loro categorie; qui si vede quanto è costato il viaggio.
 import { useState } from 'react';
 import { COUNTRY_CHOICES, countryInfo, guessCountry } from '../../shared/countries';
@@ -11,7 +12,7 @@ import { HowItWorks, CategoryIcon, ErrorBox, Loading, TopBar } from '../ui';
 import { countOf, eur, displayCurrency, formatDayShort, formatMoney, localDay, tripPerDay } from '../util';
 
 interface TripRow { id: string; name: string; place: string | null; start_date: string; end_date: string; spent: number; missing?: number; country?: string | null }
-interface TripView extends TripRow {
+interface TripView extends TripRow, StageTrip {
   days: number; count: number; income: number; per_day: number; normal_per_day: number | null;
   by_category: Array<{ category_id: string | null; total: number; count: number }>;
   by_currency: Array<{ currency: string; amount: number; eur: number; missing?: number; pending?: number }>;
@@ -179,6 +180,7 @@ export function TripDetail({ id }: { id: string }) {
           </div>
         </div>
       </section>
+      <TripStages key={id} trip={t} reload={v.reload} />
       <div className="ux-grid ux-tripbody">
         {t.by_category.length > 0 && (
           <section className="card finance-card ux-cats">

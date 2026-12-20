@@ -183,6 +183,7 @@ await bankNotice.locator('summary').click();
 await bankNotice.getByRole('button', { name: 'Carta della notifica: Banca E2E' }).click();
 await page.click('button:has-text("Formato strano? Crea un lettore")');
 await page.waitForSelector('input[placeholder="Es. Xplace, Jago"]');
+await page.getByRole('button', { name: 'Usa modello manuale' }).click();
 check((await page.inputValue('input.mono')).includes('(?<amount>') && (await page.inputValue('textarea.input')).length > 10, 'il lettore da una notifica arriva già compilato');
 await page.fill('input[placeholder="Es. Xplace, Jago"]', 'Carta E2E');
 await page.click('button:text-is("Prova")');
@@ -351,13 +352,13 @@ const sumEur = (await api('/api/bootstrap')).accounts.reduce((t, a) => t + (a.ba
 const conti = (await page.textContent('h2:has-text("Conti") >> xpath=../..')).replace(/\s/g, '');
 check(conti.includes((Math.abs(sumEur) / 1000).toFixed(2).replace('.', ',')), 'il totale dei conti è la somma dei conti');
 check(!(await page.isVisible('text=Cattura attiva')) && !(await page.isVisible('text=Collega un telefono')), 'lo stato della cattura non è più in Home');
-// Budget mensile (tavola 01, approvata l'11 dic 2026): speso, disponibili, anello della quota usata e quanto al giorno.
+// Budget mensile (tavola 01, approvata l'11 dic 2026): speso, disponibili, confronto fra quota usata e giorno del mese e quanto al giorno.
 await api('/api/budgets', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ category_id: '*', amount: 5_000_000 }) });
 await page.reload();
 await page.waitForSelector('.hero-card >> text=disponibili');
-check(await page.isVisible('.hero-card >> text=Budget mensile') && await page.isVisible('.hero-card >> text=spesi su')
-  && await page.isVisible('.hero-card .budget-ring >> text=usato') && await page.isVisible('.hero-card >> text=Puoi spendere'),
-  'con il budget il riquadro mostra speso, disponibili, anello e quanto al giorno');
+check(await page.isVisible('.hero-card >> text=Budget mensile') && await page.isVisible('.hero-card >> text=Spesi')
+  && await page.locator('.hero-card .ld-pace .bar').count() === 2 && await page.isVisible('.hero-card >> text=Al giorno fino al'),
+  'con il budget il riquadro mostra speso, disponibili, ritmo e quanto al giorno');
 // Periodo della Home: tocco sul nome → anno, da inizio anno, date a scelta.
 await page.click('.periodpill-label');
 await page.click('[aria-label="Seleziona periodo"] button:has-text("Quest’anno")');
@@ -403,11 +404,14 @@ check(true, 'movimenti e budget: pagine, fusi, ricerche sovrapposte, tastiera, v
 const accountsBefore = (await api('/api/bootstrap')).accounts.length;
 const txBefore = (await api('/api/transactions?limit=500')).items.length;
 await page.goto(`${BASE}/#/altro`);
-await page.click('button:has-text("Svuota il bilancio")');
+await page.locator('.ld-menu [data-panel="wipe"]').click();
+check(!await page.isVisible('[role=alertdialog]'), 'aprire la sezione dei dati non avvia lo svuotamento');
+const wipe = page.locator('#ld-wipe').getByRole('button', { name: 'Svuota il bilancio' });
+await wipe.click();
 await page.waitForSelector('[role=alertdialog] >> text=Sei sicuro');
 await page.click('[role=alertdialog] button:has-text("Annulla")');
 check((await api('/api/transactions?limit=500')).items.length === txBefore, '"Annulla" non cancella niente');
-await page.click('button:has-text("Svuota il bilancio")');
+await wipe.click();
 await page.click('[role=alertdialog] button:has-text("Sì, svuota")');
 await page.waitForSelector('text=Bilancio svuotato');
 const boot = await api('/api/bootstrap');

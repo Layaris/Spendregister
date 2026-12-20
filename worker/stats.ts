@@ -64,7 +64,7 @@ statsApi.get('/', async (c) => {
   ]);
   const parentOf = new Map(cats.results.map((c) => [c.id, c.parent_id ?? c.id]));
   // Le somme stanno in shared/stats.ts: la copia sul telefono le rifà con le stesse righe (shared/local.ts).
-  const { totals, by_category, by_subcategory, income_by_category, by_nature, by_card } = statsSums(groups.results, parentOf);
+  const { totals, by_category, by_subcategory, income_by_category, by_nature, by_card, links } = statsSums(groups.results, parentOf,c.req.query('links')==='1');
 
   // Previsione a fine periodo: media giornaliera finora, proiettata sui giorni rimanenti.
   const today = civilToday(c.req.query('today'));
@@ -76,7 +76,7 @@ statsApi.get('/', async (c) => {
     forecast, spent_to_date, planned, missing_fx: missing?.n ?? 0,
     missing_fx_by_type: { expense: missing?.e ?? 0, income: (missing?.n ?? 0) - (missing?.e ?? 0) }, days: { total: totalDays, elapsed },
     by_category, by_subcategory, income_by_category,
-    by_nature, by_merchant: byMerchant.results, by_card, daily: daily.results,
+    by_nature, by_merchant: byMerchant.results, by_card, links, daily: daily.results,
   });
 });
 

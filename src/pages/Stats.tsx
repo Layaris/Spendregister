@@ -1,3 +1,4 @@
+import { Spending } from './Spending';
 // Statistiche come in Wallet: schede riassuntive (Saldo, Spesa, Flusso di cassa, Previsioni, Entrate),
 // ognuna con il suo dettaglio, e il periodo scelto in basso uguale per tutte.
 import type { BalanceDetails } from '../../shared/balance';
@@ -11,9 +12,8 @@ import { shiftDay } from '../../shared/time';
 import { useApi, useStore } from '../store';
 import { HowItWorks, ErrorBox, Loading, TopBar, TxRow } from '../ui';
 import { IncomePage, IncomeTile, PlanEditor } from './IncomeSplit';
-import { bucketize, catLink, displayCurrency, eur, eurRound, formatMoney, formatPercent, localDay, NATURE_LABEL, pct, periodOf, periodChange, countOf, svgPath, formatDayShort } from '../util';
+import { bucketize, catLink, displayCurrency, eur, eurRound, formatMoney, formatPercent, localDay, periodOf, periodChange, countOf, svgPath, formatDayShort } from '../util';
 
-const NATURE_COLOR: Record<string, string> = { must: '#D9483B', need: '#F09A2E', want: '#2BB673', none: '#A9B6C7' };
 const GREY = '#A9B6C7';
 
 type View = 'spese' | 'flusso' | 'entrate' | 'saldo';
@@ -23,7 +23,7 @@ function useStatsData() {
   const spec = usePeriodSpec();
   const period = periodOf(spec);
   const today = localDay();
-  const stats = useApi<StatsData>(`/stats?from=${period.from}&to=${period.to}&today=${today}`, [store.review_count]);
+  const stats = useApi<StatsData>(`/stats?from=${period.from}&to=${period.to}&today=${today}&links=1`, [store.review_count]);
   const balance = useApi<{ series: Array<{ day: string; balance: number }> }>(`/stats/balance?from=${period.from}&to=${period.to}&today=${today}`, [store.review_count]);
   return { store, period, s: stats.data, error: stats.error ?? balance.error, series: balance.data?.series };
 }
@@ -79,7 +79,8 @@ function Overview({ view }: { view: View }) {
       <ErrorBox error={error} />
       {!s ? <Loading /> : (
         <>
-          {tab === 'spese' ? <Spending s={s} label={period.label} /> : tab === 'entrate' ? <Income s={s} />
+          {tab === 'spese' ? <Spending key={s.from+s.to} s={s} label={period.label} warning={pendingText(s,'expense')}
+            delta={<Delta now={s.spent} before={s.previous.spent} up="bad"/>} /> : tab === 'entrate' ? <Income s={s} />
             : tab === 'flusso' ? <Cashflow s={s} /> : <><Balance series={series} label={period.label} /><ExplainBalance /></>}
           {/* Il confronto col periodo prima stava nel riquadro del flusso: resta subito sotto i suoi numeri. */}
           {tab === 'flusso' && prevFlow !== 0 && (
@@ -147,123 +148,6 @@ export { catLink };
 
 
 // ---- Dettagli ----
-
-function Spending({ s, label }: { s: StatsData; label?: string }) {
-  const store = useStore();
-  const [open, setOpen] = useState<string | null>(null);
-  const { buckets } = bucketize(s.from, s.to, s.daily, ['must', 'need', 'want', 'spent']);
-  const max = Math.max(1, ...buckets.map((b) => b.spent));
-  // Giorno con più spese del periodo: la tavola lo mette sotto l'istogramma.
-  const top = s.daily.reduce<{ day: string; spent: number } | null>((a, d) => (d.spent > (a?.spent ?? 0) ? { day: d.day, spent: d.spent } : a), null);
-  return (
-    <>
-      <section className="card">
-        <div className="row between">
-          <span className="stack" style={{ gap: 2 }}>
-            <span style={{ fontWeight: 700, fontSize: 15 }}>{label ? `Spesa totale · ${label}` : 'Spesa'}</span>
-            <span className="big money neg" style={{ fontSize: 28 }}>{eur(s.spent)}</span>
-          </span>
-          <Delta now={s.spent} before={s.previous.spent} up="bad" />
-        </div>
-        {/* Periodo senza spese: un riquadro vuoto e una legenda di zeri non dicono niente (audit del 12 dic 2026). */}
-        {(s.spent !== 0 || s.missing_fx > 0) && <>
-        {/* I colori delle barre sono le nature (Devo/Ho bisogno/Voglio), quelli della scheda sotto sono le categorie:
-            due sistemi di colori diversi nella stessa pagina si leggevano come uno solo. La didascalia lo dice
-            (audit grafico del 12 dic 2026). */}
-        <span className="muted" style={{ fontSize: 14 }}>Spesa per giorno <span style={{ opacity: .75 }}>· per natura</span></span>
-        <StackedBars buckets={buckets.map((b) => ({ label: b.label, parts: [
-          { value: b.must, color: NATURE_COLOR.must }, { value: b.need, color: NATURE_COLOR.need }, { value: b.want, color: NATURE_COLOR.want },
-          { value: Math.max(0, b.spent - b.must - b.need - b.want), color: NATURE_COLOR.none },
-        ] }))} max={max} />
-        <div className="row wrap" style={{ gap: 14, fontSize: 13 }}>
-          {(['must', 'need', 'want'] as const).map((n) => <Legend key={n} color={NATURE_COLOR[n]} label={`${NATURE_LABEL[n]} ${eur(s.by_nature.find((x) => x.nature === n)?.total ?? 0)}`} />)}
-          {/* Il grigio delle barre: spese senza natura, con il loro totale (caso 149). */}
-          {(() => { const none = s.by_nature.filter((x) => !x.nature).reduce((a, x) => a + x.total, 0); return none > 0 ? <Legend color={NATURE_COLOR.none} label={`Natura non assegnata ${eur(none)}`} /> : null; })()}
-        </div>
-        </>}
-        {top && top.spent > 0 && (
-          <span className="muted" style={{ fontSize: 14 }}>Giorno con più spese <b className="num money" style={{ color: 'var(--ink)' }}>{formatDayShort(top.day)} · {eur(top.spent)}</b></span>
-        )}
-      </section>
-      <section className="card">
-        <div className="row between">
-          <span style={{ fontWeight: 700, fontSize: 15 }}>Per categoria</span>
-          <span className="muted" style={{ fontSize: 13 }}>Quota delle spese</span>
-        </div>
-        {/* Quanto pesa ogni categoria sul totale, in una barra sola (tavola 03). */}
-        {s.by_category.length > 1 && s.spent > 0 && (
-          <div className="stack-bar" aria-hidden="true">
-            {s.by_category.filter((c) => c.total > 0).map((c) => (
-              <i key={c.category_id ?? 'none'} style={{ flex: c.total, background: store.cat(c.category_id)?.color ?? GREY }} />
-            ))}
-          </div>
-        )}
-        {/* Spese senza cambio non sono «nessuna spesa» (caso 155). */}
-        {s.by_category.length === 0 && <p className="empty" style={{ padding: 8 }}>{pendingText(s, 'expense') ?? 'Nessuna spesa in questo periodo.'}</p>}
-        {s.by_category.length > 0 && pendingText(s, 'expense') && <p className="muted" style={{ margin: 0 }}>{pendingText(s, 'expense')}</p>}
-        {s.by_category.map((c) => {
-          const id = c.category_id ?? 'none';
-          const subs = s.by_subcategory.filter((x) => (x.parent_id ?? 'none') === id && x.category_id !== c.category_id);
-          // Spese messe direttamente sul gruppo: una riga a parte, così le figlie più questa fanno il totale (caso 148).
-          const direct = subs.length ? s.by_subcategory.find((x) => x.category_id === c.category_id && c.category_id) : undefined;
-          return (
-            <div key={id} className="stack" style={{ gap: 8 }}>
-              <button onClick={() => (subs.length ? setOpen(open === id ? null : id) : go(catLink(c.category_id, s.from, s.to, 'expense')))}
-                className="stack" style={{ gap: 6, background: 'none', border: 0, padding: 0, textAlign: 'left', cursor: 'pointer', color: 'inherit' }}>
-                <span className="row between" style={{ fontSize: 16, fontWeight: 600, gap: 10 }}>
-                  <span className="row grow" style={{ gap: 7, minWidth: 0 }}>
-                    <i className="dot" style={{ width: 9, height: 9, borderRadius: '50%', flex: 'none', background: store.cat(c.category_id)?.color ?? GREY }} />
-                    <span style={{ minWidth: 0 }}>{store.catName(c.category_id)}{subs.length > 0 && <span className="muted" style={{ fontWeight: 400 }}> {open === id ? '▴' : '▾'}</span>}</span>
-                  </span>
-                  <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{pct(c.total, s.spent)}%</span>
-                  <span className="num money">{eur(c.total)}</span>
-                </span>
-              </button>
-              {open === id && direct && (
-                <a href={`#${catLink(c.category_id, s.from, s.to, 'expense', true)}`} className="row between" style={{ fontSize: 15, paddingLeft: 12, textDecoration: 'none', color: 'inherit' }}>
-                  <span>{store.catName(c.category_id)} senza sottocategoria <span className="muted">· {direct.count}</span></span>
-                  <span className="num money">{eur(direct.total)}</span>
-                </a>
-              )}
-              {open === id && subs.map((x) => (
-                <a key={x.category_id ?? 'n'} href={`#${catLink(x.category_id, s.from, s.to, 'expense')}`} className="row between" style={{ fontSize: 15, paddingLeft: 12, textDecoration: 'none', color: 'inherit' }}>
-                  <span>{store.catName(x.category_id)} <span className="muted">· {x.count}</span></span>
-                  <span className="num money">{eur(x.total)}</span>
-                </a>
-              ))}
-            </div>
-          );
-        })}
-      </section>
-      {s.by_card.some((x) => x.card) && (
-        <section className="card" id="per-carta">
-          <div className="row between"><span className="label">Per carta</span><a href="#/carte" style={{ fontSize: 14, textDecoration: 'none' }}>Carte</a></div>
-          <span className="muted" style={{ fontSize: 13, marginTop: -6 }}>Le stesse spese del totale, divise per carta: non si sommano.</span>
-          {s.by_card.map((x) => (
-            <div key={x.card ?? 'none'} className="stack" style={{ gap: 6 }}>
-              <span className="row between" style={{ fontSize: 16, fontWeight: 600 }}>
-                <span>{x.card ?? <span className="muted" style={{ fontWeight: 400 }}>Senza carta</span>}</span>
-                <span className="num money">{eur(x.total)} <span className="muted" style={{ fontWeight: 400, fontSize: 14 }}>· {pct(x.total, s.spent)}%</span></span>
-              </span>
-              <span className="bar" style={{ height: 10, borderRadius: 5 }}><span style={{ display: 'block', height: '100%', borderRadius: 5, width: `${pct(x.total, s.spent)}%`, background: x.card ? 'var(--accent)' : GREY }} /></span>
-            </div>
-          ))}
-        </section>
-      )}
-      {s.by_merchant.length > 0 && (
-        <section className="card">
-          <span className="label">Dove spendi di più</span>
-          {s.by_merchant.slice(0, 8).map((m) => (
-            <div key={m.merchant} className="row between" style={{ fontSize: 15 }}>
-              <span>{m.merchant} <span className="muted">· {m.count}</span></span>
-              <b className="num money">{eur(m.total)}</b>
-            </div>
-          ))}
-        </section>
-      )}
-    </>
-  );
-}
 
 function Cashflow({ s }: { s: StatsData }) {
   const flow = s.income - s.spent;
@@ -444,26 +328,6 @@ function Line({ values, first, last }: { values: number[]; first: string; last: 
         <path d={line} fill="none" stroke="var(--accent)" strokeWidth={2.5} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
       </svg>
       <div className="row between muted" style={{ fontSize: 12 }}><span>{formatDayShort(first)}</span><span>{last === localDay() ? 'oggi' : formatDayShort(last)}</span></div>
-    </div>
-  );
-}
-
-/** Barre impilate per gruppo (giorno, settimana o mese), con poche etichette per non affollare. */
-function StackedBars({ buckets, max }: { buckets: Array<{ label: string; parts: Array<{ value: number; color: string }> }>; max: number }) {
-  const step = Math.ceil(buckets.length / 6);
-  return (
-    <div className="stack" style={{ gap: 4 }}>
-      <div style={{ display: 'flex', alignItems: 'flex-end', gap: buckets.length > 20 ? 2 : 4, height: 120 }} aria-hidden="true">
-        {buckets.map((b, i) => (
-          <div key={i} style={{ flex: 1, display: 'flex', flexDirection: 'column-reverse', height: '100%', minWidth: 0 }}>
-            {b.parts.map((p, j) => p.value > 0 && <div key={j} style={{ height: `${(p.value / max) * 100}%`, background: p.color, borderRadius: 2 }} />)}
-          </div>
-        ))}
-      </div>
-      <div style={{ display: 'flex', gap: buckets.length > 20 ? 2 : 4 }} className="muted">
-        {/* L'ultima etichetta sforava il bordo della scheda: si appoggia a destra (audit grafico del 12 dic 2026). */}
-        {buckets.map((b, i) => <span key={i} style={{ flex: 1, minWidth: 0, fontSize: 11, textAlign: edge(i, step, buckets.length), whiteSpace: 'nowrap', overflow: 'visible' }}>{i % step === 0 ? b.label : ''}</span>)}
-      </div>
     </div>
   );
 }

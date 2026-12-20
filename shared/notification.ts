@@ -282,6 +282,8 @@ function cleanMerchant(m: unknown): string | null {
   return s.length >= 2 ? s.slice(0, 120) : null;
 }
 
+const BALANCE_PREFIX = /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|limit|limite|余额|余額|可用额度|剩余额度)(?:\s+(?:anda|kamu|is|now|akhir|tersedia|sekarang|attuale|residuo|ora|low|rendah|menipis|basso|è(?: di| pari a)?|ammonta a|adalah|sebesar|of|was))*\s*[:：]?\s*[^\d\s]{0,4}\s*$/i;
+
 /** Lettura generica: trova la prima coppia valuta + importo e un possibile esercente. */
 export function parseGeneric(text: string, defaultCurrency?: string | null): ParsedPayment | null {
   // Una parola di rifiuto o di attesa in un'altra frase («… berhasil. Jika transaksi gagal, dana akan dikembalikan»,
@@ -340,7 +342,7 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   const before = (i: number) => text.slice(Math.max(0, i - 40), i + (text.slice(i).match(/^[^\d]*/)?.[0].length ?? 0));
   // Anche in cinese: «当前余额：800.00 CNY» è il saldo, non il prezzo (caso 310).
   // Anche «Saldo Anda Rp …», «Your balance is EUR …» (U03): solo parole brevi note fra «saldo» e l'importo.
-  const isBalance = (i: number) => /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|limit|limite|余额|余額|可用额度|剩余额度)(?:\s+(?:anda|kamu|is|now|akhir|tersedia|sekarang|attuale|residuo|ora|low|rendah|menipis|basso|è(?: di| pari a)?|ammonta a|adalah|sebesar|of|was))*\s*[:：]?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
+  const isBalance = (i: number) => BALANCE_PREFIX.test(before(i));
   // La commissione scritta prima del pagamento («Biaya admin Rp 6.500 untuk transfer Rp 500.000») non è l'importo (U12):
   // vale solo se c'è un altro importo, come il cashback.
   // «Minimal transaksi Rp 100.000 untuk promo»: è la soglia di una promozione, non la spesa, e la sua frase contiene
@@ -432,12 +434,20 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
 export function parseWithParser(p: ParserDef, text: string): ParsedPayment | null {
   let re: RegExp;
   try {
-    re = new RegExp(p.pattern, p.flags.includes('i') ? 'i' : '');
+    const indices = p.pattern.startsWith(VISUAL) ? 'd' : '';
+    re = new RegExp(p.pattern, indices + (p.flags.includes('i') ? 'i' : ''));
   } catch {
     return null;
   }
   const m = text.match(re);
   if (!m?.groups?.amount) return null;
+  if (p.pattern.startsWith(VISUAL)) {
+    // Anche in caso di selezione invertita, un saldo esplicito non diventa una spesa.
+    const start = m.indices?.groups?.amount?.[0];
+    if (start == null || BALANCE_PREFIX.test(text.slice(Math.max(0, start - 40), start))) return null;
+    // Evita che un secondo addebito finisca dentro il nome variabile del negozio.
+    if (m.groups.merchant && paymentSpans(m.groups.merchant).length) return null;
+  }
   const currency = (m.groups.currency && currencyFromToken(m.groups.currency)) || p.default_currency;
   if (!currency) return null;
   const parsed = parseAmount(m.groups.amount, currency);
@@ -494,6 +504,18 @@ function readNotification(
   parsers: ParserDef[],
 ): ParsedPayment | null {
   const full = [input.title, input.text].filter(Boolean).join('\n');
+  // Lettore guidato: solo la fonte esatta. Un formato nuovo resta fra gli avvisi non riconosciuti.
+  const same = (value?: string | null) => value?.trim().toLowerCase();
+  const guided = parsers.filter(p => p.pattern.startsWith(VISUAL) && same(p.app) === same(input.app || input.title));
+  if (guided.length) {
+    if (isNotPayment(full) || /\b(?:autorizzare|autorizzi|confermi|approvare|approve|authorize)\b/i.test(full)) return null;
+    for (const p of guided) {
+      const parsed = parseWithParser(p, input.text.trim());
+      if (parsed && !parsed.ambiguous) return parsed;
+    }
+    return null;
+  }
+  parsers = parsers.filter(p => !p.pattern.startsWith(VISUAL));
   // Un pagamento rifiutato non diventa spesa nemmeno con un lettore salvato o la lettura del telefono (casi 110, 217):
   // decide solo la lettura generica, che guarda la frase dell'importo.
   if (isNotPayment(full)) return parseGeneric(full);
@@ -551,14 +573,10 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Testo fisso del modello: caratteri speciali protetti, numeri e spazi resi generici. */
 const literal = (s: string) => escapeRe(s).replace(/\d+/g, '\\d+').replace(/\s+/g, '\\s+');
 
-/**
- * Propone il modello di un lettore per una notifica: importo, valuta e negozio come gruppi, il resto come
- * testo fisso vicino. Restituisce null se il modello proposto non rilegge la notifica stessa.
- */
-export function suggestPattern(text: string): string | null {
+export type PaymentSpan = { start: number; end: number; parts: Array<[number, number, 'amount' | 'currency']> };
+export function paymentSpans(text: string): PaymentSpan[] {
   const re = (src: RegExp) => new RegExp(src.source, 'gd');
-  type Hit = { start: number; end: number; parts: Array<[number, number, 'amount' | 'currency']> };
-  const hits: Hit[] = [];
+  const hits: PaymentSpan[] = [];
   for (const m of text.matchAll(re(PREFIX_RE))) {
     const [c, n] = [m.indices![1]!, m.indices![2]!];
     if (currencyFromToken(m[1]) && parseAmount(m[2].trim(), currencyFromToken(m[1])!)?.value) hits.push({ start: c[0], end: n[1], parts: [[c[0], c[1], 'currency'], [n[0], n[1], 'amount']] });
@@ -568,6 +586,38 @@ export function suggestPattern(text: string): string | null {
     if (currencyFromToken(m[2]) && parseAmount(m[1].trim(), currencyFromToken(m[2])!)?.value) hits.push({ start: n[0], end: c[1], parts: [[n[0], n[1], 'amount'], [c[0], c[1], 'currency']] });
   }
   hits.sort((a, b) => a.start - b.start);
+  return hits.filter((h,i) => !i || h.start >= hits[i-1].end);
+}
+
+// Il prefisso distingue i modelli guidati anche dopo esportazione, senza cambiare i lettori manuali.
+export const VISUAL = '^(?<visual>)';
+export function visualPattern(text: string, amount: PaymentSpan, balance: PaymentSpan | null, shop: [number, number] | null): string {
+  const fields: Array<[number, number, string]> = [];
+  for (const hit of [amount, balance]) {
+    if (!hit) continue;
+    for (const [a, b, key] of hit.parts) {
+      const body = key === 'amount' ? NUMBER : escapeRe(text.slice(a, b));
+      fields.push([a, b, hit === amount ? `(?<${key}>${body})` : `(?:${body})`]);
+    }
+  }
+  if (shop) fields.push([shop[0], shop[1], '(?<merchant>[^\\r\\n]{1,120}?)']);
+  let pos = 0,
+    pattern = VISUAL;
+  for (const [a, b, re] of fields.sort((x, y) => x[0] - y[0])) {
+    if (a < pos || b <= a || b > text.length) return '';
+    pattern += escapeRe(text.slice(pos, a)) + re;
+    pos = b;
+  }
+  return pattern + escapeRe(text.slice(pos)) + '$';
+}
+
+/**
+ * Propone il modello di un lettore per una notifica: importo, valuta e negozio come gruppi, il resto come
+ * testo fisso vicino. Restituisce null se il modello proposto non rilegge la notifica stessa.
+ */
+export function suggestPattern(text: string): string | null {
+  type Hit = PaymentSpan;
+  const hits = paymentSpans(text);
   const hit = hits[0];
   if (!hit) return null;
   const expected = parseGeneric(text);

@@ -1,8 +1,9 @@
+import { readStages } from '../shared/stages';
 // Viaggi: luogo e date. Le spese restano nelle loro categorie; il viaggio è una vista sulle spese di quei giorni,
 // più quelle aggiunte a mano (es. il volo comprato prima) e meno quelle tolte (es. l'affitto di casa).
 import { Hono } from 'hono';
 import { createOnce } from './catalog';
-import { bad, body, fxMissingSql, newId, notFound, optText, text, uid, type AppEnv } from './lib';
+import { HttpError, bad, body, fxMissingSql, newId, notFound, optText, text, uid, type AppEnv } from './lib';
 import { isCountryCode } from '../shared/countries';
 import { daysBetween, historyDays, isDay, shiftDay } from '../shared/time';
 
@@ -42,7 +43,7 @@ tripsApi.get('/', async (c) => {
         WHERE tr.user_id = ?1 AND i.trip_id = tr.id AND i.user_id = tr.user_id AND i.mode = 'in'
           AND t.id = i.transaction_id AND t.user_id = tr.user_id AND ${live}
     ), sums AS (SELECT trip, -SUM(eur) AS spent, SUM(missing) AS missing FROM member GROUP BY trip)
-    SELECT tr.id, tr.name, tr.place, tr.start_date, tr.end_date, tr.country, COALESCE(s.spent, 0) AS spent, COALESCE(s.missing, 0) AS missing
+    SELECT tr.id, tr.name, tr.place, tr.start_date, tr.end_date, tr.country, tr.stages, COALESCE(s.spent, 0) AS spent, COALESCE(s.missing, 0) AS missing
     FROM trips tr LEFT JOIN sums s ON s.trip = tr.id WHERE tr.user_id = ?1 ORDER BY tr.start_date DESC`).bind(uid(c)).all();
   return c.json({ items: results });
 });
@@ -56,11 +57,45 @@ tripsApi.post('/', async (c) => {
   return c.json({ id: r.id, ...(r.repeated ? { repeated: true } : {}) });
 });
 
+tripsApi.put('/:id/stages', async (c) => {
+  const { stages, expected } = await body<{ stages: unknown; expected: string | null }>(c);
+  const db = c.env.DB,
+    u = uid(c),
+    id = c.req.param('id');
+  const trip = await db
+    .prepare('SELECT start_date,end_date FROM trips WHERE id=? AND user_id=?')
+    .bind(id, u)
+    .first<{ start_date: string; end_date: string }>();
+  if (!trip) notFound('Viaggio non trovato');
+  if (!Array.isArray(stages) || stages.length > 40 || !(expected === null || typeof expected === 'string')) bad('Tappe non valide');
+  const list = readStages(JSON.stringify(stages), trip.start_date, trip.end_date);
+  if (list.length !== stages.length) bad('Controlla nomi, valute e date. Le tappe non possono sovrapporsi o uscire dal viaggio.');
+  const accounts = [...new Set(list.flatMap((s) => (s.account_id ? [s.account_id] : [])))];
+  if (accounts.length) {
+    const n = await db
+      .prepare(`SELECT count(*) AS n FROM accounts WHERE user_id=? AND archived=0 AND id IN (${accounts.map(() => '?').join(',')})`)
+      .bind(u, ...accounts)
+      .first<{ n: number }>();
+    if (n?.n !== accounts.length) bad('Conto non disponibile. Scegli un conto attivo.');
+  }
+  const raw = list.length ? JSON.stringify(list) : null;
+  const r = await db
+    .prepare('UPDATE trips SET stages=? WHERE id=? AND user_id=? AND start_date=? AND end_date=? AND (stages IS ? OR stages IS ?)')
+    .bind(raw, id, u, trip.start_date, trip.end_date, expected, raw)
+    .run();
+  if (!r.meta.changes) throw new HttpError(409, 'Viaggio cambiato. Riapri le tappe e riprova.');
+  return c.json({ ok: true });
+});
+
 tripsApi.put('/:id', async (c) => {
   const v = check(await body(c));
+  const old = await c.env.DB.prepare('SELECT stages FROM trips WHERE id=? AND user_id=?')
+    .bind(c.req.param('id'),uid(c)).first<{stages:string|null}>();
+  if (!old) notFound('Viaggio non trovato');
+  if (old.stages && !readStages(old.stages,v.start,v.end).length) bad('Modifica prima le tappe che escono dalle nuove date.');
   // Senza `country` nella richiesta (app di prima) il paese resta quello di prima.
-  const r = await c.env.DB.prepare(`UPDATE trips SET name = ?, place = ?, start_date = ?, end_date = ?${v.country !== undefined ? ', country = ?' : ''} WHERE id = ? AND user_id = ?`)
-    .bind(v.name, v.place, v.start, v.end, ...(v.country !== undefined ? [v.country] : []), c.req.param('id'), uid(c)).run();
+  const r = await c.env.DB.prepare(`UPDATE trips SET name = ?, place = ?, start_date = ?, end_date = ?${v.country !== undefined ? ', country = ?' : ''} WHERE id = ? AND user_id = ? AND stages IS ?`)
+    .bind(v.name, v.place, v.start, v.end, ...(v.country !== undefined ? [v.country] : []), c.req.param('id'), uid(c),old.stages).run();
   if (!r.meta.changes) notFound('Viaggio non trovato');
   return c.json({ ok: true });
 });
@@ -81,8 +116,8 @@ tripsApi.get('/:id', async (c) => {
   const db = c.env.DB;
   const id = c.req.param('id');
   const u = uid(c);
-  const trip = await db.prepare('SELECT id, name, place, start_date, end_date, country FROM trips WHERE id = ? AND user_id = ?').bind(id, u)
-    .first<{ id: string; name: string; place: string | null; start_date: string; end_date: string; country: string | null }>();
+  const trip = await db.prepare('SELECT id, name, place, start_date, end_date, country, stages FROM trips WHERE id = ? AND user_id = ?').bind(id, u)
+    .first<{ id: string; name: string; place: string | null; start_date: string; end_date: string; stages: string | null; country: string | null }>();
   if (!trip) notFound('Viaggio non trovato');
   const where = `${BASE} AND ${IN_TRIP}`;
   const days = daysBetween(trip.start_date, trip.end_date) + 1;
@@ -107,8 +142,12 @@ tripsApi.get('/:id', async (c) => {
   ]);
   const normalDays = historyDays(first?.first, trip.start_date, 90);
   const spent = tot?.spent ?? 0;
+  const stage_days = trip.stages ? (await db.prepare(`SELECT substr(t.occurred_at,1,10) AS day,t.currency,
+    -SUM(t.amount) AS amount,-SUM(t.amount_eur) AS eur,SUM(${fxMissingSql('t')}) AS missing
+    FROM transactions t WHERE ${where} AND t.type='expense' GROUP BY day,t.currency ORDER BY day,t.currency`)
+    .bind(id,u).all()).results : undefined;
   return c.json({
-    ...trip, days, count: tot?.count ?? 0, spent, income: tot?.income ?? 0, per_day: Math.round(spent / days),
+    ...trip, stage_days, days, count: tot?.count ?? 0, spent, income: tot?.income ?? 0, per_day: Math.round(spent / days),
     normal_per_day: normal?.spent && normalDays ? Math.round(normal.spent / normalDays) : null,
     by_category: byCat.results, by_currency: byCur.results, duplicates: dups?.n ?? 0, missing: byCur.results.reduce((a, r) => a + r.missing, 0),
   });

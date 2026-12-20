@@ -13,7 +13,7 @@ import { addDays, displayCurrency, eur, formatDayShort, formatMoney, formatWhen,
 const PAGE = 60;
 
 /** Filtri dei movimenti: tutti facoltativi. Importi scritti nella valuta di visualizzazione. */
-export interface Filters { exact?: string;
+export interface Filters { exact?: string; counted?: string;
   /** Conti esclusi, separati da spazi (dalla Ripartizione del reddito: le spese fatte dentro un conto di destinazione). */
   notacc?: string; type?: string; from?: string; to?: string; category?: string; account?: string; card?: string; label?: string; min?: string; max?: string; trip?: string; currency?: string;
   /** Paese dove eri (da Statistiche › Paesi): vale solo con un periodo, per non ricalcolare tutto lo storico. */
@@ -34,7 +34,9 @@ function hashFilters(): Filters {
   const type = ['expense', 'income', 'transfer'].includes(q.get('type') ?? '') ? q.get('type')! : undefined;
   const exact = q.get('exact') === '1' ? '1' : undefined;
   const notacc = q.get('notacc')?.trim() || undefined;
-  return Object.fromEntries(Object.entries({ from: day('from'), to: day('to'), type, exact, notacc, account: q.get('account') || undefined }).filter(([, v]) => v)) as Filters;
+  return Object.fromEntries(Object.entries({ from: day('from'), to: day('to'), type, exact, notacc,
+    counted: type === 'expense' && q.get('counted') === '1' ? '1' : undefined,
+    card: q.get('card') || undefined, account: q.get('account') || undefined }).filter(([, v]) => v)) as Filters;
 }
 
 function readSaved(): Filters {
@@ -59,6 +61,7 @@ function movementQuery(search: string, filters: Filters) {
   // Netto, totali e filtro per importo nella valuta in cui si vedono le righe (caso 35).
   if (displayCurrency() !== 'EUR') { params.set('dcur', displayCurrency()); params.set('today', localDay()); }
   if (search) params.set('q', search);
+  if (filters.type === 'expense' && filters.counted) params.set('counted','1');
   for (const key of ['type', 'from', 'category', 'exact', 'account', 'notacc', 'card', 'label', 'trip', 'currency'] as const) {
     if (filters[key]) params.set(key, filters[key]!);
   }
@@ -87,6 +90,7 @@ export function Movements({ category }: { category?: string }) {
   const [filters, setFilters] = useState<Filters>(() => resume?.filters ?? (category || listKey.includes('?') ? hashFilters() : readSaved()));
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Tx[] | null>(null);
+  const [details,setDetails] = useState(()=>readStored('local','ledgy-movement-details',true));
   const [summary, setSummary] = useState<Summary | null>(null);
   const [base, setBase] = useState('EUR');
   const [more, setMore] = useState(false);
@@ -174,6 +178,7 @@ export function Movements({ category }: { category?: string }) {
   if (filters.from || filters.to) chips.push(['period', periodChip(filters.from, filters.to)]);
   if (filters.category) chips.push(['category', filters.category === '-' ? 'Senza categoria' : store.catName(filters.category)]);
   if (filters.account) chips.push(['account', store.accounts.find((a) => a.id === filters.account)?.name ?? 'Conto']);
+  if (filters.type === 'expense' && filters.counted) chips.push(['counted', 'Incluse nelle statistiche']);
   if (filters.notacc) chips.push(['notacc', 'Non dai conti messi via']);
   if (filters.card) chips.push(['card', filters.card === '-' ? 'Senza carta' : filters.card]);
   if (filters.label) chips.push(['label', store.labels.find((l) => l.id === filters.label)?.name ?? 'Etichetta']);
@@ -186,6 +191,7 @@ export function Movements({ category }: { category?: string }) {
     const next = { ...filters };
     // Senza periodo il paese si toglie anche lui: andrebbe ricalcolato su tutto lo storico.
     if (k === 'period') { delete next.from; delete next.to; delete next.country; } else if (k === 'amount') { delete next.min; delete next.max; } else delete next[k as keyof Filters];
+    if (next.type !== 'expense') delete next.counted;
     setFilters(next);
   };
   const scoped = (category || filters.account) && (filters.from || filters.to);
@@ -194,8 +200,13 @@ export function Movements({ category }: { category?: string }) {
   const money = (x: number) => (base !== 'EUR' && base === displayCurrency() ? formatMoney(x, base) : eur(x));
 
   return (
-    <div className={`stack movements-page ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
-      <h1 className="page-title">{category === '-' ? 'Senza categoria' : category ? store.catName(category) : 'Movimenti'}</h1>
+    <div className={`stack movements-page ${details?'ld-detailed':''} ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
+      <div className="row between"><h1 className="page-title">{category === '-' ? 'Senza categoria' : category ? store.catName(category) : 'Movimenti'}</h1>
+        <button className="btn small" aria-pressed={details} onClick={()=>{
+          setDetails(!details);
+          try {localStorage.setItem('ledgy-movement-details',JSON.stringify(!details));} catch { /* solo questa sessione */ }
+        }}><Icon name="list" size={16}/>Vista · {details?'Dettagli':'Elenco'}</button>
+      </div>
       {scoped && (
         <section className="context-banner row between wrap">
           <div className="stack" style={{ gap: 3 }}>
@@ -238,6 +249,9 @@ export function Movements({ category }: { category?: string }) {
       {/* Dalla prima pagina, per tutto il filtro (caso 25: prima dipendeva dalle righe caricate). */}
       {summary?.missing_fx ? <p className="muted" style={{ margin: 0 }}>Totali parziali: {countOf(summary.missing_fx, 'movimento', 'movimenti')} senza cambio non {summary.missing_fx === 1 ? 'è contato' : 'sono contati'}.</p> : null}
       <ErrorBox error={error} />
+      {details && !!items?.length && <div className="ld-columns" aria-hidden="true">
+        <span>Ora</span><span>Negozio</span><span>Categoria</span><span>Conto</span><span>Originale</span><span>In {displayCurrency()}</span>
+      </div>}
       {!items ? (error ? <button className="btn" onClick={() => load()}>Riprova</button> : <Loading />) : !items.length ? <p className="empty">Nessun movimento trovato.</p> : days.map((day) => (
         <section key={day} className="movement-day">
           <header className="row between">
@@ -247,13 +261,13 @@ export function Movements({ category }: { category?: string }) {
             <span>Netto <strong className="num money" style={{ color: (net[day] ?? 0) > 0 ? 'var(--pos)' : (net[day] ?? 0) < 0 ? 'var(--neg)' : undefined }}>{money(net[day] ?? 0)}</strong></span>
           </header>
           <div className="movement-list">
-            {byDay.get(day)!.map((t) => <TxRow key={t.id} t={t} inMovements sub={isSub(t)} />)}
+            {byDay.get(day)!.map((t) => <TxRow key={t.id} t={t} inMovements detailed={details} sub={isSub(t)} />)}
           </div>
         </section>
       ))}
       {more && <button className="btn" disabled={busy} onClick={() => load(visibleCount.current)}>{busy ? 'Caricamento…' : 'Carica altri'}</button>}
       {open && <FilterSheet value={filters} lockCategory={!!category} cards={cards.data?.items.map((c) => c.name) ?? []} trips={trips.data?.items ?? []}
-        onClose={() => setOpen(false)} onApply={(v) => { setFilters(v); setOpen(false); }} />}
+        onClose={() => setOpen(false)} onApply={(v) => { if (v.type !== 'expense') delete v.counted; setFilters(v); setOpen(false); }} />}
     </div>
   );
 }

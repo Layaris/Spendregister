@@ -6,6 +6,7 @@ import './finance-layout.css';
 import './detail-layout.css';
 import './themes.css';
 import './planning.css';
+import './finance-views.css';
 import { startLocal } from './localcopy';
 import { watchViewport } from './viewport';
 

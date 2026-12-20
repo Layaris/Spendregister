@@ -2632,3 +2632,51 @@ describe('conti e spese divise con un altro dispositivo in mezzo (audit del 20 d
     expect((await g.get(`/transactions?account=${acc}`)).json.items).toHaveLength(2);
   });
 });
+
+it('Tappe del viaggio: conserva le date, il conto e la versione anche nel backup', async () => {
+  const g = await guest();
+  const trip = { name: 'Due tappe', start_date: giorno(-6), end_date: giorno(1) };
+  const id = (await g.post('/trips', trip)).json.id;
+  const stage = { name: 'Bali', start: giorno(-4), end: giorno(0), currency: 'IDR', account_id: g.account };
+  const path = `/trips/${id}`;
+  const put = (stages: unknown[]) => g.put(path + '/stages', { stages, expected: null });
+  expect((await put([stage, stage])).status).toBe(400);
+  expect((await put([{ ...stage, account_id: 'sconosciuto' }])).status).toBe(400);
+  expect((await put([stage])).status).toBe(200);
+  expect((await put([])).status).toBe(409);
+  expect((await g.put(path, { ...trip, start_date: giorno(-2) })).status).toBe(400);
+  expect(JSON.parse((await g.get(path)).json.stages)).toEqual([stage]);
+  const backup = await esporta(g);
+  expect(JSON.parse(backup.tables.trips[0].stages)).toEqual([stage]);
+  await g.put(path + '/stages', { stages: [], expected: backup.tables.trips[0].stages });
+  await sostituisci(g, backup);
+  expect(JSON.parse((await g.get(path)).json.stages)).toEqual([stage]);
+  const b = await guest(g.db);
+  await aggiungiDa(b, g, ['accounts', 'trips']);
+  const imported = (await esporta(b)).tables;
+  const [copy] = JSON.parse(imported.trips[0].stages);
+  expect(copy.account_id).not.toBe(g.account);
+  expect(imported.accounts.some((a) => a.id === copy.account_id)).toBe(true);
+});
+
+it('Statistiche: la somma delle carte e dei contanti torna sul gruppo, fuori i doppioni', async () => {
+  const g = await guest();
+  for (const [i, card] of ['Wise', null, 'Wise'].entries()) {
+    const r = await g.post('/transactions', {
+      amount: 10 + i,
+      currency: 'EUR',
+      category_id: g.expense[0],
+      merchant: 'Test ' + i,
+      card,
+      occurred_at: giorno(0) + ' 09:00:00',
+    });
+    if (i === 2) await g.db.prepare('UPDATE transactions SET duplicate_of=? WHERE id=?').bind('altra', r.json.id).run();
+  }
+  const period = `from=${giorno(-1)}&to=${giorno(1)}`;
+  const s = (await g.get('/stats?links=1&' + period)).json;
+  expect(s.links).toEqual([
+    { category_id: s.by_category[0].category_id, card: null, total: 11000, count: 1 },
+    { category_id: s.by_category[0].category_id, card: 'Wise', total: 10000, count: 1 },
+  ]);
+  expect((await g.get('/transactions?counted=1&type=expense&' + period)).json.items).toHaveLength(2);
+});

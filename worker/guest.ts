@@ -1,3 +1,4 @@
+import { readStages } from '../shared/stages';
 // Uso senza account: chi apre l'app riceve un account "ospite" (senza email) e può usarla subito,
 // anche con la cattura dal telefono. Quando entra in un account esistente sceglie cosa fare dei dati.
 import { markReceiptTwins } from './capture';
@@ -348,6 +349,20 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     stmts.push(db.prepare('UPDATE recurring SET category_id = ? WHERE user_id = ? AND category_id = ?').bind(to, g, from));
   }
   for (const t of ['budgets', 'recurring']) stmts.push(db.prepare(`UPDATE OR IGNORE ${t} SET user_id = ? WHERE user_id = ?`).bind(a, g));
+  if (accMap.size) {
+    const trips = await db
+      .prepare('SELECT id,stages,start_date,end_date FROM trips WHERE user_id=? AND stages IS NOT NULL')
+      .bind(g)
+      .all<{ id: string; stages: string; start_date: string; end_date: string }>();
+    for (const tr of trips.results) {
+      const stages = readStages(tr.stages, tr.start_date, tr.end_date);
+      if (!stages.some((s) => s.account_id && accMap.has(s.account_id))) continue;
+      for (const s of stages) if (s.account_id) s.account_id = accMap.get(s.account_id) ?? s.account_id;
+      stmts.push(
+        db.prepare('UPDATE trips SET stages=? WHERE id=? AND user_id=? AND stages=?').bind(JSON.stringify(stages), tr.id, g, tr.stages)
+      );
+    }
+  }
   for (const t of ['trips', 'trip_items']) stmts.push(move(t));
   // Ricarichi delle carte e nomi uniti dei negozi: se l'account ne ha già uno uguale vince quello dell'account.
   for (const t of ['card_settings', 'merchant_aliases']) stmts.push(db.prepare(`UPDATE OR IGNORE ${t} SET user_id = ? WHERE user_id = ?`).bind(a, g));

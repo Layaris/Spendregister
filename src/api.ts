@@ -73,7 +73,7 @@ export function clearCache() {
     for (const k of Object.keys(localStorage)) if (k.startsWith(CACHE)) localStorage.removeItem(k);
   } catch { /* niente */ }
   // La conversazione con l'Assistente e le sue bozze sono del profilo che esce (caso 160).
-  try { sessionStorage.removeItem('ledgy-chat'); } catch { /* niente */ }
+  try { sessionStorage.removeItem('ledgy-chat'); sessionStorage.removeItem('ledgy-review-text'); } catch { /* niente */ }
 }
 
 /** Stato della connessione col server: `since` è l'ora dei dati mostrati quando il server non risponde. */
@@ -292,6 +292,7 @@ export interface Stats {
   by_category: Array<{ category_id: string | null; total: number; count: number }>;
   by_subcategory: Array<{ category_id: string | null; parent_id: string | null; total: number; count: number }>;
   income_by_category: Array<{ category_id: string | null; total: number; count: number }>;
+  links?: Array<{category_id:string|null;card:string|null;total:number;count:number}>;
   by_card: Array<{ card: string | null; total: number; count: number }>;
   by_nature: Array<{ nature: string | null; total: number }>;
   by_merchant: Array<{ merchant: string; total: number; count: number }>;
