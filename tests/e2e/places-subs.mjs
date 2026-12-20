@@ -27,8 +27,12 @@ export async function checkPlacesAndSubscriptions(browser, base, storageState) {
     await row.getByText('Scelto da te: vale per tutto il giorno').waitFor();
     assert.equal((await call('GET', `/api/transactions/${sg}`)).country, 'MY');
     assert.equal((await call('GET', '/api/stats/place?day=2025-03-10')).country, 'MY');
+    // La riga cambia subito (modifica mostrata prima della risposta): il server si rilegge solo dopo la risposta del PUT,
+    // altrimenti su una macchina lenta rispondeva ancora «MY» (T1, 20 dic 2026).
+    const saved = page.waitForResponse((r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/transactions/${sg}`);
     await page.getByLabel('Paese', { exact: true }).selectOption('');
     await row.getByText('Singapore', { exact: true }).waitFor();
+    assert.ok((await saved).ok(), 'il PUT del paese è riuscito');
     assert.equal((await call('GET', `/api/transactions/${sg}`)).country, null);
 
     // 2 · Viaggio: il paese si propone dal nome («Bangkok» → Thailandia) e si salva.

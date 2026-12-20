@@ -176,6 +176,18 @@ export function walletAmounts(r: WalletRecord): { type: 'expense' | 'income' | '
 export const skipWalletRecord = (r: WalletRecord) => r.recordState === 'void' || r.recordState === 'waitForAssign';
 
 /**
+ * Il conto di Ledgy da proporre per un conto di Wallet: quello che ne porta già il codice; altrimenti uno con lo stesso
+ * nome e la stessa valuta, ma solo se non è già legato a un altro conto di Wallet (due «Contanti» di Wallet finivano
+ * proposti sullo stesso conto, 20 dic 2026); altrimenti un conto nuovo. Resta una proposta: sceglie l'utente.
+ */
+export function suggestAccount(w: { id: string; name: string; currency: string }, ours: Array<{ id: string; name: string; currency: string; external_id?: string | null }>): string {
+  const codes = (o: { external_id?: string | null }) => (o.external_id ?? '').split(' ').filter(Boolean);
+  const lower = (x: string) => x.trim().toLowerCase();
+  return ours.find((o) => codes(o).includes(`wallet:${w.id}`))?.id
+    ?? ours.find((o) => lower(o.name) === lower(w.name) && o.currency === w.currency && !codes(o).some((c) => c.startsWith('wallet:')))?.id ?? 'new';
+}
+
+/**
  * Ripresa di un'importazione da Wallet: fino a che giorno leggere, e se proporre il filtro.
  * Il filtro serve a non sovrapporsi ai movimenti che Ledgy ha di suo; quelli già importati da Wallet si riconoscono
  * dal codice esterno e si saltano da soli, quindi il confine è il primo movimento NON importato da Wallet. Partire dal

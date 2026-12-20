@@ -10,7 +10,7 @@ import { addDismissed } from '../shared/insights';
 import { getEurRate } from './fx';
 import { upgradeCatalog } from './seed';
 import { addWrites, checkWrites } from './quota';
-import { bad, body, getTimeZone, HttpError, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, utcToday, type AppEnv } from './lib';
+import { bad, body, getTimeZone, groupsOf, HttpError, newId, notFound, nowIso, optText, parseJson, placeholders, runBatch, runBatchCount, text, uid, utcToday, type AppEnv } from './lib';
 import { checkOwned, convertToEur, defaultNature, insertTransaction, loadRules, reasonList, ruleInputFromTx, SOLVED_BY_CATEGORY, usableCategory, type TxRow } from './transactions';
 import { foldSearch, foldSql, foldsLikeSql, stringList } from '../shared/text';
 import { zonedIso } from '../shared/time';
@@ -192,6 +192,11 @@ catalogApi.post('/accounts/:id/adjust', async (c) => {
   }
   const totals = await db.prepare('SELECT COALESCE(SUM(amount), 0) AS a, COALESCE(SUM(amount_eur), 0) AS e, COALESCE(SUM(n), 0) AS n FROM account_totals WHERE user_id = ? AND account_id = ?')
     .bind(u, accountId).first<{ a: number; e: number; n: number }>();
+  // I movimenti futuri non contano nel saldo di adesso e non cambiano i totali del conto: una spesa spostata nel futuro da
+  // un altro dispositivo fra la lettura e la scrittura sfuggiva al controllo sotto e la correzione valeva doppio (O1).
+  const futureSql = `SELECT COALESCE(SUM(amount), 0) || '|' || COALESCE(SUM(amount_eur), 0) || '|' || COUNT(*) FROM transactions INDEXED BY tx_user_time
+      WHERE user_id = ? AND occurred_utc > ? AND account_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL`;
+  const future = await db.prepare(`${futureSql.replace('SELECT', 'SELECT (').replace(' FROM', ') AS f FROM')}`).bind(u, nowUtc, accountId).first<{ f: string }>();
   const now = await accountBalance(db, accountId, u, nowUtc);
   if (!now) notFound('Conto non trovato');
   // Il saldo scritto è nella valuta che l'app mostrava: se un altro dispositivo l'ha cambiata nel frattempo, 90 € non
@@ -215,8 +220,10 @@ catalogApi.post('/accounts/:id/adjust', async (c) => {
       sql: `(SELECT currency || '|' || initial_balance FROM accounts WHERE id = ? AND user_id = ?) = ?
         AND (SELECT COALESCE(SUM(amount), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?
         AND (SELECT COALESCE(SUM(amount_eur), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?
-        AND (SELECT COALESCE(SUM(n), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?`,
-      binds: [accountId, u, `${now.currency}|${now.initial}`, u, accountId, totals?.a ?? 0, u, accountId, totals?.e ?? 0, u, accountId, totals?.n ?? 0],
+        AND (SELECT COALESCE(SUM(n), 0) FROM account_totals WHERE user_id = ? AND account_id = ?) = ?
+        AND (${futureSql}) = ?`,
+      binds: [accountId, u, `${now.currency}|${now.initial}`, u, accountId, totals?.a ?? 0, u, accountId, totals?.e ?? 0, u, accountId, totals?.n ?? 0,
+        u, nowUtc, accountId, future?.f ?? '0|0|0'],
     });
   } catch (e) {
     if (e instanceof HttpError && e.status === 409) throw new HttpError(409, 'Il saldo è cambiato nel frattempo (un altro dispositivo): ricontrolla e riprova');
@@ -274,8 +281,12 @@ catalogApi.put('/accounts/:id', async (c) => {
   const money = currency !== a.currency || initial !== a.initial_balance;
   if (money) { set('currency', currency); set('initial_balance', initial); }
   if (!sets.length) return c.json({ ok: true, currency, initial_balance: initial });
-  const done = await db.prepare(`UPDATE accounts SET ${sets.join(', ')} WHERE id = ? AND user_id = ?${money ? ' AND currency = ? AND initial_balance = ?' : ''} RETURNING 1`)
-    .bind(...vals, id, u, ...(money ? [a.currency, a.initial_balance] : [])).all();
+  // Cambio di valuta: il controllo dei movimenti senza cambio si ripete dentro la scrittura, per la spesa arrivata fra la
+  // lettura sopra e questa riga (R8).
+  const swap = currency !== a.currency;
+  const done = await db.prepare(`UPDATE accounts SET ${sets.join(', ')} WHERE id = ? AND user_id = ?${money ? ' AND currency = ? AND initial_balance = ?' : ''}${swap
+      ? ` AND NOT EXISTS (SELECT 1 FROM transactions INDEXED BY tx_account WHERE account_id = ? AND user_id = ? AND deleted_at IS NULL AND currency <> ? AND fx_rate IS NULL AND amount_eur = 0 AND amount <> 0)` : ''} RETURNING 1`)
+    .bind(...vals, id, u, ...(money ? [a.currency, a.initial_balance] : []), ...(swap ? [id, u, currency] : [])).all();
   if (!done.results.length) throw new HttpError(409, 'Il conto è cambiato nel frattempo: riaprilo e riprova');
   return c.json({ ok: true, currency, initial_balance: initial });
 });
@@ -453,6 +464,10 @@ catalogApi.delete('/categories/:id', async (c) => {
     db.prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(?, nature), updated_at = ? WHERE user_id = ? AND ${inGone}`)
       .bind(into, intoNature, nowIso(), u, id, u, id),
   ];
+  const now = nowIso();
+  // Regole e scelte «Chiedimi» possono essere molte e finire in un altro blocco di D1: vanno dopo le istruzioni che non si
+  // possono ripetere (budget), così un errore fra due blocchi o due richieste insieme non le eseguono due volte (G90-1).
+  const ruleStmts: D1PreparedStatement[] = [];
   const goneSet = new Set(gone);
   // Un elenco di categorie (scelte di «Chiedimi») dopo l'eliminazione: quelle tolte diventano la destinazione, senza doppioni.
   const moved = (list: string[]) => [...new Set(list.map((x) => (goneSet.has(x) ? into : x)).filter((x): x is string => !!x))];
@@ -482,11 +497,12 @@ catalogApi.delete('/categories/:id', async (c) => {
     // deve bloccare l'eliminazione della categoria.
     let def: unknown;
     try { def = JSON.parse(r.definition); } catch { continue; }
-    stmts.push(db.prepare('UPDATE rules SET definition = ? WHERE id = ?').bind(JSON.stringify(fix(def)), r.id));
+    // La regola cambia anche di versione: un «Applica al passato» confermato sull'anteprima di prima risponde 409 invece di
+    // riscrivere lo storico con una categoria mai vista (G90-2).
+    ruleStmts.push(db.prepare('UPDATE rules SET definition = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(JSON.stringify(fix(def)), now, r.id, u));
   }
   // Ogni altro riferimento segue la categoria sostitutiva (o resta senza categoria): preferiti, ricorrenti, budget e
   // scelte delle spese da rivedere non puntano più a un id cancellato (caso 123).
-  const now = nowIso();
   stmts.push(db.prepare(`UPDATE favorites SET category_id = ? WHERE user_id = ? AND ${inGone}`).bind(into, u, id, u, id));
   stmts.push(db.prepare(`UPDATE recurring SET category_id = ?, updated_at = ? WHERE user_id = ? AND ${inGone}`).bind(into, now, u, id, u, id));
   // Gli stanziamenti delle categorie eliminate si sommano a quello della destinazione: nessuno si perde (caso 254:
@@ -494,23 +510,28 @@ catalogApi.delete('/categories/:id', async (c) => {
   // l'anno diventavano 1.200 € al mese): la destinazione senza budget prende il periodo di quelli tolti (il mese, se ce ne
   // sono dei due tipi); con un budget di un altro periodo tiene il suo e quello della categoria tolta si lascia cadere.
   if (into) {
-    const moved = (await db.prepare(`SELECT COALESCE(period, 'month') AS p, SUM(amount) AS s FROM budgets WHERE user_id = ? AND ${inGone} GROUP BY p`)
-      .bind(u, id, u, id).all<{ p: string; s: number }>()).results;
+    const moved = (await db.prepare(`SELECT DISTINCT COALESCE(period, 'month') AS p FROM budgets WHERE user_id = ? AND ${inGone}`)
+      .bind(u, id, u, id).all<{ p: string }>()).results;
     const target = await db.prepare('SELECT COALESCE(period, \'month\') AS p FROM budgets WHERE user_id = ? AND category_id = ?').bind(u, into).first<{ p: string }>();
     const p = target?.p ?? (moved.some((m) => m.p === 'month') ? 'month' : moved[0]?.p);
-    const add = moved.find((m) => m.p === p);
-    if (add) stmts.push(db.prepare(`INSERT INTO budgets (user_id, category_id, amount, period, updated_at) VALUES (?, ?, ?, ?, ?)
+    // La somma si legge dentro la scrittura, dalle righe che ci sono in quel momento, e sta nello stesso blocco della loro
+    // cancellazione: ripetuta (errore di D1 a metà, due richieste insieme) non trova più niente da aggiungere. Prima la
+    // somma si leggeva in anticipo e 60 € + 35 € diventavano 155 € (G90-1).
+    if (p) stmts.push(db.prepare(`INSERT INTO budgets (user_id, category_id, amount, period, updated_at)
+        SELECT ?, ?, SUM(amount), ?, ? FROM budgets WHERE user_id = ? AND ${inGone} AND COALESCE(period, 'month') = ? GROUP BY user_id
         ON CONFLICT (user_id, category_id) DO UPDATE SET amount = budgets.amount + excluded.amount, updated_at = excluded.updated_at
-        WHERE COALESCE(budgets.period, 'month') = COALESCE(excluded.period, 'month')`).bind(u, into, add.s, p === 'year' ? 'year' : null, now));
+        WHERE COALESCE(budgets.period, 'month') = COALESCE(excluded.period, 'month')`).bind(u, into, p === 'year' ? 'year' : null, now, u, id, u, id, p));
   }
   stmts.push(db.prepare(`DELETE FROM budgets WHERE user_id = ? AND ${inGone}`).bind(u, id, u, id));
-  const choices = (await db.prepare(`SELECT id, review_choices, review_reason, duplicate_of, category_id FROM transactions WHERE user_id = ? AND review_choices IS NOT NULL AND deleted_at IS NULL`)
-    .bind(u).all<{ id: string; review_choices: string; review_reason: string | null; duplicate_of: string | null; category_id: string | null }>()).results;
+  const choices = (await db.prepare(`SELECT id, type, review_choices, review_reason, duplicate_of, category_id FROM transactions WHERE user_id = ? AND review_choices IS NOT NULL AND deleted_at IS NULL`)
+    .bind(u).all<{ id: string; type: string; review_choices: string; review_reason: string | null; duplicate_of: string | null; category_id: string | null }>()).results;
+  stmts.push(...ruleStmts);
   for (const t of choices) {
     const list = parseJson<string[]>(t.review_choices, []);
     if (!list.some((x) => goneSet.has(x))) continue;
     const next = moved(list);
-    if (next.length === 1 && !t.category_id) {
+    // Solo una categoria accesa e del tipo del movimento: una spenta non si assegna, la spesa resta da rivedere (G90-16).
+    if (next.length === 1 && !t.category_id && (await usableCategory(db, u, next[0], t.type === 'income' ? 'income' : 'expense'))) {
       // Una sola scelta rimasta: la spesa la prende, come toccando quel pulsante (audit dell'8 dic sera, B2). Restano solo
       // i motivi che la categoria non risolve (cambio, doppione, conto…).
       const left = reasonList(t.review_reason).filter((r) => !SOLVED_BY_CATEGORY(r));
@@ -730,12 +751,27 @@ catalogApi.post('/rules/:id/apply', async (c) => {
   const { changes, next } = await historyPage(c.env.DB, uid(c), def, r.id, Number(b.after) || 0);
   const now = nowIso();
   await checkWrites(c.env, changes.length * 6, 'Regola sullo storico');
-  await runBatch(c.env.DB, changes.map((ch) =>
+  // Ogni riga si riscrive solo se è ancora quella letta: non divisa nel frattempo (le quote restano come le ha scelte
+  // l'utente) e con la categoria di prima (G90-3); si contano le righe cambiate davvero. Una categoria assegnata chiude la
+  // scelta di «Chiedimi» rimasta in sospeso, come toccando uno dei pulsanti (G90-10).
+  const assigned = changes.filter((ch) => ch.to).map((ch) => ch.id);
+  const pending = (await Promise.all(groupsOf(assigned).map(async (ids) =>
+    (await c.env.DB.prepare(`SELECT id, review_reason, duplicate_of FROM transactions WHERE user_id = ? AND id IN (${placeholders(ids)}) AND review_choices IS NOT NULL`)
+      .bind(uid(c), ...ids).all<{ id: string; review_reason: string | null; duplicate_of: string | null }>()).results))).flat();
+  const open = new Map(pending.map((t) => [t.id, t]));
+  const changed = await runBatchCount(c.env.DB, changes.map((ch) => {
+    const t = ch.to ? open.get(ch.id) : undefined;
+    const left = t ? reasonList(t.review_reason).filter((r) => !SOLVED_BY_CATEGORY(r)) : [];
     // `nature: null` (categoria nuova senza natura) toglie quella di prima; non indicata la lascia.
-    c.env.DB.prepare('UPDATE transactions SET category_id = COALESCE(?, category_id), nature = CASE WHEN ? THEN ? ELSE nature END, updated_at = ? WHERE id = ? AND user_id = ?')
-      .bind(ch.to, ch.nature !== undefined ? 1 : 0, ch.nature ?? null, now, ch.id, uid(c))));
-  await addWrites(c.env, changes.length * 6);
-  return c.json({ changed: changes.length, next });
+    return c.env.DB.prepare(`UPDATE transactions SET category_id = COALESCE(?, category_id), nature = CASE WHEN ? THEN ? ELSE nature END,
+          review_choices = CASE WHEN ? THEN NULL ELSE review_choices END, review_reason = CASE WHEN ? THEN ? ELSE review_reason END,
+          status = CASE WHEN ? THEN ? ELSE status END, updated_at = ?
+        WHERE id = ? AND user_id = ? AND split_group IS NULL AND deleted_at IS NULL AND category_id IS ? RETURNING 1`)
+      .bind(ch.to, ch.nature !== undefined ? 1 : 0, ch.nature ?? null, ch.to ? 1 : 0, t ? 1 : 0, left.join(' · ') || null,
+        t ? 1 : 0, left.length || t?.duplicate_of ? 'review' : 'confirmed', now, ch.id, uid(c), ch.from);
+  }));
+  await addWrites(c.env, changed * 6);
+  return c.json({ changed, next });
 });
 
 // ---- Impostazioni dell'account ----

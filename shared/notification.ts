@@ -75,8 +75,24 @@ const IF_CLAUSE = /^\s*(jika|apabila|kalau|seandainya|if|qualora|se|in caso|nel 
 // con la loro notifica («è stato accreditato»), e contarlo qui è contarlo due volte (audit del 13 dic 2026 di Codex).
 // «Riceverai un rimborso di 95,00 EUR entro 5 giorni» è lo stesso annuncio detto dall'altra parte, e in cinese lo è
 // «预计 1-3 个工作日到账» (si prevede arrivi in 1-3 giorni lavorativi): audit del 18 dic 2026.
-const FUTURE_CREDIT = /\b(?:verr[àa]|sar[àa]|saranno|verranno)\s+(?:\w+\s+){0,2}(?:accreditat|rimborsat|restituit|riaccreditat|stornat)|\bwill be (?:credited|refunded|returned|reimbursed)\b|\bakan (?:dikembalikan|dikreditkan)\b|\bricever(?:ai|[àa]|ete|emo|anno)\s+(?:\w+\s+){0,2}(?:rimbors|accredit|storno|stornat|cashback|indietro)|\byou will receive\s+(?:\w+\s+){0,2}(?:refund|credit|reimbursement|cashback)|\bakan menerima\s+(?:\w+\s+){0,2}(?:pengembalian|dana|refund)/i;
+const FUTURE_CREDIT = /\b(?:verr[àa]|sar[àa]|saranno|verranno)\s+(?:\w+\s+){0,2}(?:accreditat|rimborsat|restituit|riaccreditat|stornat)|\bwill be (?:credited|refunded|returned|reimbursed)\b|\bakan (?:dikembalikan|dikreditkan)\b|\bricever(?:ai|[àa]|ete|emo|anno)\b[^.!?\n]{0,60}?(?:rimbors|accredit|storno|stornat|cashback|indietro)|\byou will receive\s+(?:\w+\s+){0,2}(?:refund|credit|reimbursement|cashback)|\bakan menerima\s+(?:\w+\s+){0,2}(?:pengembalian|dana|refund)/i;
 const FUTURE_CREDIT_CJK = /预计[^，。；！\n]{0,16}(?:到账|退回|返还)|将(?:于|在)[^，。；！\n]{0,16}(?:到账|退回|返还)|(?:到账|退回|返还)[^，。；！\n]{0,8}预计/;
+/**
+ * Una richiesta non è un fatto: «Hai richiesto un rimborso di 85,00 EUR» non è ancora un accredito e «Vuoi autorizzare
+ * il pagamento di 85,00 EUR?» non è ancora un addebito. L'esito arriva dopo con la sua notifica, e contarli qui è
+ * contarli due volte (audit di Codex del 19 dic 2026, G90-6 e G90-15: −170 € per un acquisto da 85).
+ */
+const REQUEST = new RegExp([
+  String.raw`\b(?:hai|ho|abbiamo|avete|è stat[oa])\s+(?:\w+\s+){0,1}richiest[oa]\s+(?:\w+\s+){0,2}(?:rimbors|storn|riaccredit)`,
+  String.raw`\brichiesta di (?:rimborso|storno|autorizzazione|conferma)\b`,
+  String.raw`\b(?:you(?:'ve| have)? requested|refund request(?:ed)?|request(?:ed)? (?:a|for a) refund)\b`,
+  String.raw`\b(?:permintaan|pengajuan) (?:refund|pengembalian)\b`,
+  String.raw`\b(?:vuoi|desideri|devi|puoi)\s+(?:autorizzare|confermare|approvare)\b`,
+  String.raw`\b(?:autorizza|conferma|approva)\s+(?:il|la|questo|questa|l['’])\s*(?:pagamento|transazione|acquisto|operazione|addebito)\b`,
+  String.raw`\b(?:do you (?:want|wish) to|please|tap to)\s+(?:authori[sz]e|approve|confirm)\b`,
+  String.raw`\b(?:konfirmasi|setujui) (?:pembayaran|transaksi)(?: anda| ini)?\s*\?`,
+].join('|'), 'i');
+const REQUEST_CJK = /(请确认|待确认|请授权|待授权|待支付|请完成支付|申请退款|退款申请)/;
 /** Chi incassa in un pagamento che parte da qui: una sua frase non dice che i soldi sono arrivati a me. */
 const RECIPIENT = /\b(destinatari[oa]|beneficiari[oa]|recipient|payee|penerima)\b/i;
 /**
@@ -104,7 +120,10 @@ export function directionOf(text: string): Direction {
   const cjk0 = body.replace(/收款(方|人|商户|商家|单位|账户|帐户)/g, '').replace(/对方(已)?(收款|到账)/g, '');
   // In un trasferimento che parte da qui l'arrivo dei soldi è dalla parte dell'altro: resta entrata solo se il testo
   // lo dice con una parola sua («退款», «收入»).
-  const cjk = OUT_CJK.test(body) ? cjk0.replace(/(到账|已收|收到了|入账)/g, '') : cjk0;
+  // «若需退款，请联系商家» (se serve un rimborso, contatta il negozio) dice cosa fare, non che un rimborso è arrivato
+  // (G90-5cn, 19 dic 2026).
+  const cjk1 = cjk0.split(/[。！\n|]+/).filter((x) => !/^\s*(?:若|如需|如果|如有|如要|需要|想要)/.test(x)).join('。');
+  const cjk = OUT_CJK.test(body) ? cjk1.replace(/(到账|已收|收到了|入账)/g, '') : cjk1;
   // Il nome del negozio non decide il verso: «Hai pagato 24,00 EUR presso Salary Man Ramen» è una spesa (caso 298).
   const shop = findMerchant(body)?.name;
   const named0 = shop && PAYMENT_WORDS.test(body) ? body.replace(shop, ' ') : body;
@@ -117,7 +136,12 @@ export function directionOf(text: string): Direction {
   // Demo») è una riga a sé e teneva in vita il filtro anche quando l'unica frase informativa era stata scartata, così
   // «Hai ricevuto un bonifico di 95,00 EUR da Marco, beneficiario Luca» diventava una spesa (audit del 13 dic 2026).
   const says = (x: string) => /\d/.test(x) || INCOME_WORDS.test(x) || PAYMENT_WORDS.test(x);
-  const mine = kept.some(says) ? kept : [];
+  // Con una frase che dice il pagamento e il suo importo («Hai pagato 85,00 EUR a …»), una frase senza cifre parla
+  // del contorno: «Per richiedere un rimborso, contatta il negozio» non rende entrata l'acquisto (G90-5, 19 dic 2026:
+  // +85 € invece di −85). Un rimborso vero porta il suo importo o sta nella frase dell'importo.
+  const paying = kept.some((x) => /\d/.test(x) && PAYMENT_WORDS.test(x) && !INCOME_WORDS.test(x));
+  const told = paying ? kept.filter((x) => /\d/.test(x)) : kept;
+  const mine = told.some(says) ? told : [];
   const words = (mine.length && mine.join('. ').trim() ? mine.join('. ') : named).replace(LOGIN_HINT, ' ');
   if (INCOME_WORDS.test(words) || INCOME_CJK.test(cjk)) return 'income';
   if (CASHBACK.test(text) && !PAYMENT_WORDS.test(text)) return 'income';
@@ -134,6 +158,9 @@ const NOT_YET = /\b(cancell?ed|annullat[aeio]|not (?:been )?charged|non (?:è st
 // usciti e l'addebito vero arriva dopo con la sua notifica, quindi contarli qui è contarli due volte (audit dell'11 dic 2026).
 // «Pre-authorized payment … processed» è invece un addebito vero: il blocco è il sostantivo («pre-authorisation») o
 // l'aggettivo seguito da «hold» (secondo giro dell'11 dic 2026).
+// «Pagamento non autorizzato», «La tua banca non ha autorizzato il pagamento. Nessun importo addebitato»: l'operazione non
+// è avvenuta, come «rifiutato» (G90-14, 19 dic 2026).
+const NOT_DONE = /\bnon (?:è stat[oa] |sono stat[ie] |ha |hanno )?(?:autorizzat[aoie]|approvat[aoie]|accettat[aoie]|andat[oa] a buon fine|completat[aoie])\b|\bnessun (?:importo|addebito)\b|\bnot (?:been )?(?:authori[sz]ed|approved)\b|\b(?:was|were|has been) not (?:authori[sz]ed|approved|completed)\b|\btidak (?:disetujui|diotorisasi)\b/i;
 const HOLD = /\b(pre-?autho?ri[sz]ation|pre-?autorizzazione|preautorizzazione|autho?ri[sz](?:ation|ed) hold|hold (?:of|placed|for)|blocco temporaneo|importo bloccato)\b|(?:^|\n)\s*pending\b/i;
 const SECURITY_CODE = /\b(otp|codice di verifica|verification code|kode verifikasi|kode otp)\b/i;
 const PAID = /\b(hai pagato|you paid|paid|pagato|spent|charged|addebitat[aoie]|berhasil|sukses|completed|riuscit[aoie]|eseguit[aoie]|effettuat[aoie])\b/i;
@@ -168,7 +195,7 @@ const DUE_REMINDER = /\b(jatuh tempo|payment due|due (?:on|date|by|in)|in scaden
 const PROMO = /\b(promo|diskon|discount|sconto|voucher|kupon|coupon)\b[^\n]*\b(hingga|up to|fino a)\b/i;
 const isReminderOrPromo = (text: string) => !PAID.test(text) && (DUE_REMINDER.test(text) || (PROMO.test(text) && !PAYMENT_WORDS.test(text)));
 export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text) || HOLD.test(text) || PASSWORD_ONLY(text)
-  || NOT_YET.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text)) || isPriceAlert(text) || isReminderOrPromo(text) || FUTURE_CREDIT.test(text) || FUTURE_CREDIT_CJK.test(text);
+  || NOT_YET.test(text) || NOT_DONE.test(text) || REQUEST.test(text) || REQUEST_CJK.test(text) || (SECURITY_CODE.test(text) && !PAID.test(text)) || isPriceAlert(text) || isReminderOrPromo(text) || FUTURE_CREDIT.test(text) || FUTURE_CREDIT_CJK.test(text);
 // «kepada» (a) e «a.n.»/«atas nama» (intestato a) in indonesiano. Il nome finisce prima del mezzo di pagamento («pakai
 // GoPay», «menggunakan Kartu Debit», «sul conto *9012»), di «for», «in data», «was/is», «Ref», di un'ora o una data
 // («tgl 09/12»), di «·», « - », «(» e di «: »; un punto chiude il nome solo a fine frase («Netflix.com», «APPLE.COM/BILL»
@@ -313,7 +340,7 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   const before = (i: number) => text.slice(Math.max(0, i - 40), i + (text.slice(i).match(/^[^\d]*/)?.[0].length ?? 0));
   // Anche in cinese: «当前余额：800.00 CNY» è il saldo, non il prezzo (caso 310).
   // Anche «Saldo Anda Rp …», «Your balance is EUR …» (U03): solo parole brevi note fra «saldo» e l'importo.
-  const isBalance = (i: number) => /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|limit|limite|余额|余額|可用额度|剩余额度)(?:\s+(?:anda|kamu|is|now|akhir|tersedia|sekarang|attuale|residuo|ora|low|rendah|menipis|basso))*\s*[:：]?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
+  const isBalance = (i: number) => /(available balance|balance|saldo( disponibile)?|disponibile|sisa saldo|limit|limite|余额|余額|可用额度|剩余额度)(?:\s+(?:anda|kamu|is|now|akhir|tersedia|sekarang|attuale|residuo|ora|low|rendah|menipis|basso|è(?: di| pari a)?|ammonta a|adalah|sebesar|of|was))*\s*[:：]?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
   // La commissione scritta prima del pagamento («Biaya admin Rp 6.500 untuk transfer Rp 500.000») non è l'importo (U12):
   // vale solo se c'è un altro importo, come il cashback.
   // «Minimal transaksi Rp 100.000 untuk promo»: è la soglia di una promozione, non la spesa, e la sua frase contiene
@@ -323,7 +350,10 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   // può essere «promo», «cashback», «voucher» o nessuno (audit del 12 dic 2026, secondo giro: con «untuk transaksi
   // berikutnya» nella stessa frase anche il filtro della frase di pagamento restava cieco).
   const threshold = (i: number) => /\b(minimal|minimum|minimo|minima|spesa minima|min\.|hingga|sampai dengan|up to|fino a)\b[^\d\n]{0,30}$/i.test(before(i));
-  const notAmount = (i: number) => isBalance(i) || threshold(i) || /\b(cashback|biaya(?: admin)?|admin(?: fee)?|fee|commission[ei]?)\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
+  // «Pagamento originale: 85,00 EUR» in fondo alla notifica di un rimborso parziale da 12 € è il richiamo all'acquisto
+  // di prima, non l'importo di adesso; in cinese «原支付金额» (G90-4, 19 dic 2026: +85 € invece di +12).
+  const reference = (i: number) => /(?:\b(?:original[ei]?|originari[oa]|iniziale|initial|awal|semula)\b[^\d\n]{0,24}|原(?:支付|交易|订单|付款|消费)?(?:金额|价)[^\d\n]{0,6})$/i.test(before(i));
+  const notAmount = (i: number) => isBalance(i) || threshold(i) || reference(i) || /\b(cashback|biaya(?: admin)?|admin(?: fee)?|fee|commission[ei]?)\s*:?\s*[^\d\s]{0,4}\s*$/i.test(before(i));
   // Fra più importi vale quello della frase che dice che il pagamento è avvenuto: saldi, limiti, tassi di cambio,
   // promozioni, voucher e minimi di spesa stanno in un'altra frase. Allungare le liste di parole cura il singolo caso,
   // non la causa (audit del 12 dic 2026). Si filtra solo se almeno un importo è in una frase di pagamento e almeno uno
@@ -333,7 +363,10 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
     const inPayment = (c: (typeof candidates)[number]) => {
       const from = Math.max(-1, ...ends.filter((i) => i < c.start)) + 1;
       const to = Math.min(text.length, ...ends.filter((i) => i >= c.start));
-      return PAYMENT_SENTENCE.test(text.slice(from, to));
+      // La frase dell'evento può essere anche quella di un accredito: «Hai ricevuto un rimborso di 12,00 EUR» vale quanto
+      // «Hai pagato», se no vinceva l'importo della frase che cita il pagamento di prima.
+      const sentence = text.slice(from, to);
+      return PAYMENT_SENTENCE.test(sentence) || INCOME_WORDS.test(sentence);
     };
     const paying = candidates.filter(inPayment);
     if (paying.length && paying.length < candidates.length) candidates.splice(0, candidates.length, ...paying);
@@ -365,7 +398,8 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
     }
     if (best) break;
   }
-  if (!best && defaultCurrency) {
+  // Solo se il testo non aveva importi con la valuta: uno scartato perché è un saldo non torna da qui.
+  if (!best && defaultCurrency && !candidates.length) {
     const m = text.match(new RegExp(NUMBER));
     const parsed = m ? parseAmount(m[0], defaultCurrency) : null;
     if (parsed && parsed.value > 0) best = { cur: defaultCurrency, parsed, index: m!.index ?? 0, start: m!.index ?? 0, end: (m!.index ?? 0) + m![0].length };

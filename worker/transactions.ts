@@ -213,9 +213,13 @@ export async function classify(db: D1Database, userId: string, input: RuleInput,
   const all = rules ?? await loadRules(db, userId);
   const hard = evaluateRules(all.filter((r) => !r.definition.soft), input);
   const soft = evaluateRules(all.filter((r) => r.definition.soft), { ...input, merchant: hard.merchant ?? input.merchant });
-  const finalMerchant = hard.merchant ?? soft.merchant ?? input.merchant;
+  // Il nome scritto da una regola passa dai nomi uniti come quello della notifica: «Edera Gestioni Est» → regola →
+  // «Edera Gestioni» → unito a «Palestra Cedro». Senza questo il pagamento restava col nome di mezzo, l'abbonamento
+  // (spostato dall'unione) non lo riconosceva e la rata si registrava una seconda volta (G90-12b, 19 dic 2026).
+  const renamed = hard.merchant ?? soft.merchant ?? null;
+  const finalMerchant = renamed ? await canonicalMerchant(db, userId, renamed) : input.merchant;
   const out: Classified = {
-    merchant: finalMerchant ?? null, user_merchant: hard.merchant ?? null, category_id: null, via: null, nature: hard.nature ?? null, labels: [...hard.labels], ask: hard.ask ?? null,
+    merchant: finalMerchant ?? null, user_merchant: hard.merchant ? finalMerchant ?? null : null, category_id: null, via: null, nature: hard.nature ?? null, labels: [...hard.labels], ask: hard.ask ?? null,
     account_id: hard.account_id ?? null, ignore: hard.ignore, review: hard.review, matched: [...hard.matched],
   };
   if (soft.merchant && !hard.merchant) out.matched.push(...soft.matched.filter((id) => !out.matched.includes(id)));
@@ -567,7 +571,8 @@ transactionsApi.post('/transfer', async (c) => {
   if (typeof b.client_id !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(b.client_id)) bad('Codice giroconto non valido');
   if (!b.from || !b.to || typeof b.from !== 'string' || typeof b.to !== 'string' || b.from === b.to) bad('Scegli due conti diversi');
   if (typeof b.currency !== 'string' || !isCurrencyCode(b.currency)) bad('Valuta non valida');
-  if (typeof b.occurred_at !== 'string' || !isInstant(b.occurred_at)) bad('Data non valida');
+  // Giorno e ora, come per le spese: col solo giorno la data veniva scartata e il giroconto prendeva l'ora di adesso (R9b).
+  if (typeof b.occurred_at !== 'string' || !/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(b.occurred_at.trim()) || !isInstant(b.occurred_at)) bad('Data non valida');
   const amount = checkAmount(b.amount, b.currency);
   if (b.amount <= 0 || !Number.isSafeInteger(amount) || amount !== toMilli(b.amount)) bad('Importo non valido nella valuta scelta');
   const key = 'move:' + b.client_id;
@@ -663,8 +668,9 @@ transactionsApi.post('/', async (c) => {
   let ask: string[] | null = null;
   let ruleAccount: string | null = null;
   // Anche con la categoria scelta a mano valgono le altre azioni delle regole (nome, etichette, conto): la scelta vince
-  // solo sulla categoria (caso 183).
-  if (merchant) {
+  // solo sulla categoria (caso 183). Anche senza negozio: una regola può guardare importo, valuta, conto o giorno, e
+  // l'anteprima della regola la contava già fra le spese trovate (G90-8); storico e parole chiave senza nome non trovano nulla.
+  {
     const chosen = category;
     const r = await classify(db, userId, { merchant, merchant_raw: merchantRaw, text: null, app: null, card: b.card ?? null, currency, account_id: b.account_id ?? null, amount_eur: (conv?.amount_eur ?? 0) / 1000, amount_known: currency === 'EUR' || !!conv, occurred_at: occurred, source: 'manual' }, type === 'income' ? 'income' : 'expense', [], rules ?? undefined);
     category = chosen ?? r.category_id;
@@ -1129,9 +1135,11 @@ transactionsApi.post('/:id/split', async (c) => {
   if (!Array.isArray(parts) || parts.some((p) => !p || typeof p !== 'object')) bad('Parti non valide');
   for (const p of parts) p.category_id = optText(p.category_id, 120, 'Categoria') ?? null;
   const amounts = parts.map((p) => roundMilli(toMilli(typeof p.amount === 'string' ? Number(p.amount.replace(',', '.')) : p.amount ?? 0), row.currency));
-  for (const p of parts) await checkOwned(db, 'categories', p.category_id ?? null, userId);
+  // Ogni categoria si controlla una volta, non una per quota (dieci quote nella stessa categoria: 30 letture, ora 3).
+  const chosen = [...new Set(parts.map((p) => p.category_id ?? null))];
+  for (const cat of chosen) await checkOwned(db, 'categories', cat, userId);
   // Ogni parte nel tipo del movimento: una quota di spesa in «Stipendio» era confermata così (U06).
-  for (const p of parts) await checkKind(db, userId, p.category_id, row.type);
+  for (const cat of chosen) await checkKind(db, userId, cat, row.type);
   const ids = await splitTransaction(db, userId, row, parts.map((p, i) => ({ amount: amounts[i], category_id: p.category_id ?? null })));
   return c.json({ ids, split_group: row.split_group ?? row.id });
 });
@@ -1161,7 +1169,12 @@ export async function splitStatements(db: D1Database, userId: string, row: TxRow
   const amounts = parts.map((p) => p.amount);
   if (amounts.some((a) => !Number.isFinite(a) || a <= 0)) bad('Ogni parte deve avere un importo');
   if (amounts.reduce((a, x) => a + x, 0) !== Math.abs(row.amount)) bad('La somma delle parti deve essere uguale alla spesa');
-  const natures = await Promise.all(parts.map((p) => defaultNature(db, userId, p.category_id ?? null)));
+  const natureOf = new Map<string | null, Promise<string | null>>();
+  const natures = await Promise.all(parts.map((p) => {
+    const cat = p.category_id ?? null;
+    if (!natureOf.has(cat)) natureOf.set(cat, defaultNature(db, userId, cat));
+    return natureOf.get(cat)!;
+  }));
   // Euro in proporzione, in centesimi interi che sommano al totale e non cambiano mai segno (caso 56).
   const eurs = shareCents(row.amount_eur, amounts);
   const group = row.split_group ?? row.id;
@@ -1207,15 +1220,19 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   const userId = uid(c);
   const row = await db.prepare('SELECT split_group FROM transactions WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(c.req.param('id'), userId).first<{ split_group: string | null }>();
   if (!row?.split_group) bad('Questa spesa non è divisa');
-  const parts = (await db.prepare(`SELECT id, amount, amount_eur, account_id, type, currency, fx_rate, fx_date, occurred_at, updated_at FROM transactions
+  const parts = (await db.prepare(`SELECT id, amount, amount_eur, account_id, type, currency, fx_rate, fx_date, occurred_at, occurred_utc, updated_at FROM transactions
       WHERE user_id = ? AND split_group = ? AND deleted_at IS NULL ORDER BY created_at, id`)
     .bind(userId, row.split_group).all<{ id: string; amount: number; amount_eur: number; account_id: string | null; type: string; currency: string; fx_rate: number | null;
-      fx_date: string | null; occurred_at: string; updated_at: string }>()).results;
+      fx_date: string | null; occurred_at: string; occurred_utc: string; updated_at: string }>()).results;
   // Parti su conti o di tipi diversi: riunirle sposterebbe soldi tra i saldi o cambierebbe spese in entrate (caso 16).
   if (new Set(parts.map((p) => p.account_id ?? '')).size > 1) bad('Le parti sono su conti diversi: riportale sullo stesso conto prima di riunirle');
   if (new Set(parts.map((p) => p.type)).size > 1 || new Set(parts.map((p) => p.currency)).size > 1) bad('Le parti hanno tipi o valute diverse: correggile prima di riunirle');
   // Parti in giorni diversi: riunirle sposterebbe una spesa in un altro mese (caso 171).
   if (new Set(parts.map((p) => p.occurred_at.slice(0, 10))).size > 1) bad('Le parti hanno date diverse: riportale allo stesso giorno prima di riunirle');
+  // Stesso giorno ma a cavallo di adesso (una quota alle 9, una alle 19, sono le 12): la spesa riunita prende l'ora di una
+  // sola e il saldo di adesso, che non conta i movimenti futuri, cambierebbe (O3).
+  const nowUtc = new Date().toISOString();
+  if (new Set(parts.map((p) => p.occurred_utc > nowUtc)).size > 1) bad('Una parte ha un’ora futura e un’altra no: dai loro la stessa ora prima di riunirle');
   // Parti messe in viaggi diversi (o una sì e una no): riunirle cambierebbe la spesa del viaggio (caso 220).
   // Le parti si cercano con una sottoquery, non con l'elenco dei loro id: dividendo più volte una parte il gruppo cresce
   // oltre i 100 valori che D1 accetta per istruzione e «Riunisci» rispondeva 500 (audit del 12 dic 2026, secondo giro).
@@ -1248,7 +1265,12 @@ transactionsApi.post('/:id/unsplit', async (c) => {
   const abort = abortUnlessChanged(db);
   // L'addebito della carta scritto su una parte valeva per quella parte: sulla spesa riunita (o su una parte tolta) non è
   // più un campione valido, come quando si cambia l'importo (caso 347). Il ricarico stimato resta.
+  // Una quota messa in un viaggio (o tolta) da un altro dispositivo dopo il controllo sopra: le voci di viaggio del gruppo
+  // non sono più quelle lette e la riunione si annulla, come per una parte cambiata (O2).
+  const tripRows = trips.reduce((n, r) => n + r.t.split(',').length, 0);
   const stmts = [
+    db.prepare(`SELECT CASE WHEN (SELECT COUNT(*) FROM trip_items WHERE user_id = ? AND transaction_id IN (${inGroup})) = ? THEN 1 ELSE abs(-9223372036854775808) END`)
+      .bind(userId, userId, row.split_group, tripRows),
     // Prima delle modifiche: dopo, nessuna riga ha più questo `split_group` e la sottoquery non troverebbe niente.
     db.prepare(`UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id IN (${inGroup})`).bind(userId, userId, row.split_group),
     // La copia di una ricevuta (possibile doppione) legata a una quota che ora sparisce passa alla spesa riunita:

@@ -10,12 +10,12 @@ import { readPlan } from '../shared/income';
 import { DISPLAY_CURRENCIES } from './catalog';
 import { Hono } from 'hono';
 import { addDismissed } from '../shared/insights';
-import { KEY_COLUMN, PAIR_KEY, sameValue } from '../shared/restore';
+import { KEY_COLUMN, PAIR_KEY, sameValue, VERSIONED } from '../shared/restore';
 import { DEFAULT_TIMEZONE, isInstant, isValidTimeZone } from '../shared/time';
 import { isCountryCode } from '../shared/countries';
 import { isCurrencyCode, MAX_MILLI } from '../shared/money';
 import { stringList } from '../shared/text';
-import { bad, body, codesOf, groupsOf, markKey, marksToKeep, openingToAdd, sameAccountAs, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { bad, body, codesOf, groupsOf, markKey, marksToKeep, openingToAdd, otherWallet, sameAccountAs, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc, WIPED_CLIENT } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
@@ -432,6 +432,17 @@ async function removeRows(db: D1Database, table: string, keys: Array<string | [s
                           AND NOT EXISTS (SELECT 1 FROM categories k WHERE k.user_id = ? AND k.parent_id = categories.id) RETURNING 1`).bind(u, ...part, u, u);
     } else if (table === 'accounts') {
       del = db.prepare(`DELETE FROM accounts WHERE user_id = ? AND id IN (${q}) AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = accounts.id) RETURNING 1`).bind(u, ...part);
+    } else if (VERSIONED.has(table)) {
+      // Come i movimenti: una regola, un abbonamento o un budget cambiato da un altro dispositivo dopo il confronto del
+      // browser resta com'è (20 dic 2026). La versione si guarda nella stessa istruzione che cancella.
+      const was = JSON.stringify(Object.fromEntries(part.filter((k) => typeof seen[k] === 'string').map((k) => [k, seen[k]])));
+      const res = await db.prepare(`DELETE FROM ${table} WHERE user_id = ? AND ${col} IN (${q})
+          AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE j.key = ${table}.${col} AND j.value <> ${table}.updated_at) RETURNING 1`).bind(u, ...part, was).all();
+      removed += res.results.length;
+      if (res.results.length < part.length && was !== '{}') {
+        changed.push(...(await db.prepare(`SELECT ${col} AS k FROM ${table} WHERE user_id = ? AND ${col} IN (${q})`).bind(u, ...part).all<{ k: string }>()).results.map((r) => r.k));
+      }
+      continue;
     } else {
       del = db.prepare(`DELETE FROM ${table} WHERE user_id = ? AND ${col} IN (${q}) RETURNING 1`).bind(u, ...part);
     }
@@ -621,7 +632,7 @@ async function importChunk(c: AppContext): Promise<Response> {
       // l'apertura intera (audit del 19 dic 2026: 290 € diventavano 390 €).
       const coded = merge && table === 'accounts'
         ? sameAccountAs({ id: original, external_id: r.external_id }, existing.filter((e) => String(e.parent_id ?? '') === parent))?.id : undefined;
-      const found = byId.has(id) ? id : coded ?? (named && !(table === 'accounts' && claimed.has(named)) ? named : undefined);
+      const found = byId.has(id) ? id : coded ?? (named && !(table === 'accounts' && (claimed.has(named) || otherWallet(r, byIdRow.get(named)))) ? named : undefined);
       if (found) {
         // Il conto del file sparisce dentro un conto omonimo dell'account: il suo saldo iniziale va sommato, se no
         // quei soldi non tornano più da nessuna parte (G4, audit del 12 dic di Codex: l'apertura da 100 € spariva e il
@@ -877,7 +888,7 @@ async function importChunk(c: AppContext): Promise<Response> {
 
   // Le righe che puntano a categorie o conti mancanti perdono il riferimento invece di far fallire il blocco.
   if (table === 'transactions' || table === 'favorites' || table === 'capture_sources') out = await keepRefs(db, u, out);
-  if (restore) return c.json(await upsertAll(c.env, db, table, cols, out, u, table === 'transactions' ? seenOf(b.seen) : {}));
+  if (restore) return c.json(await upsertAll(c.env, db, table, cols, out, u, VERSIONED.has(table) ? seenOf(b.seen) : {}));
   const inserted = await insertAll(db, table, cols, out, u);
   // «Aggiungi» con una ricevuta che l'account ha già (stessa impronta, movimento diverso): la copia è un possibile
   // doppione, come alla cattura (caso 329).

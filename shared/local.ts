@@ -656,10 +656,10 @@ export class LocalDb {
     for (const t of this.period(r.lo, r.to)) {
       if (!live(t) || t.type !== 'expense') continue;
       const key = (t.category_id ?? null) as string | null;
-      const s = sums.get(key) ?? { category_id: key, m: 0, y: 0, b: 0, mm: 0, bm: 0 };
+      const s = sums.get(key) ?? { category_id: key, m: 0, y: 0, b: 0, mm: 0, bm: 0, ym: 0 };
       const missing = fxMissingRow(t) ? 1 : 0;
       if (t.occurred_at >= r.from) { s.m += t.amount_eur; s.mm += missing; }
-      if (t.occurred_at >= r.yearStart) s.y += t.amount_eur;
+      if (t.occurred_at >= r.yearStart) { s.y += t.amount_eur; s.ym += missing; }
       if (t.occurred_at >= r.before && t.occurred_at < r.from) { s.b += t.amount_eur; s.bm += missing; }
       sums.set(key, s);
     }

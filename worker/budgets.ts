@@ -24,6 +24,7 @@ export async function budgetView(db: D1Database, u: string, month: string, today
         COALESCE(SUM(CASE WHEN occurred_at >= ?3 THEN amount_eur END), 0) AS y,
         COALESCE(SUM(CASE WHEN occurred_at >= ?4 AND occurred_at < ?2 THEN amount_eur END), 0) AS b,
         COUNT(CASE WHEN occurred_at >= ?2 AND ${MISSING} THEN 1 END) AS mm,
+        COUNT(CASE WHEN occurred_at >= ?3 AND ${MISSING} THEN 1 END) AS ym,
         COUNT(CASE WHEN occurred_at >= ?4 AND occurred_at < ?2 AND ${MISSING} THEN 1 END) AS bm
       FROM transactions WHERE user_id = ?1 AND deleted_at IS NULL AND duplicate_of IS NULL AND type = 'expense'
         AND occurred_at >= ?5 AND occurred_at < ?6 GROUP BY category_id`).bind(u, r.from, r.yearStart, r.before, r.lo, r.to).all<SpendSums>(),

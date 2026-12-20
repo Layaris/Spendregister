@@ -99,8 +99,12 @@ export function totalRowFor(month: string, row: BudgetRow): BudgetRow {
   return seg ? { ...row, amount: seg.amount, rollover_from: seg.from, rollover_carry: seg.carry } : row;
 }
 /** Somme di `amount_eur` delle spese di una categoria (negative = uscite): `m` nel mese, `y` da gennaio a fine mese, `b` dall'inizio del riporto al mese prima; `mm`/`bm` = spese senza cambio. */
-export interface SpendSums { category_id: string | null; m: number; y: number; b: number; mm: number; bm: number }
-export interface CategoryBudget { category_id: string; amount: number; spent: number; left: number; pct: number }
+export interface SpendSums { category_id: string | null; m: number; y: number; b: number; mm: number; bm: number; ym: number }
+/**
+ * `missing` solo nei budget annuali: spese da gennaio senza cambio, che contano 0 € finché il cambio non arriva. Quelle
+ * dei mesi prima non stanno in `missing_fx` del mese, e il residuo dell'anno sembrava completo (R1, 20 dic 2026).
+ */
+export interface CategoryBudget { category_id: string; amount: number; spent: number; left: number; pct: number; missing?: number }
 
 export interface BudgetView {
   month: string;
@@ -185,7 +189,8 @@ export function computeBudget(month: string, today: string, rows: BudgetRow[], s
       const mineNet = -ids.reduce((n, id) => n + ((yearly ? byCat.get(id)?.y : byCat.get(id)?.m) ?? 0), 0);
       if (!yearly) carvedNet += mineNet;
       const s = Math.max(0, mineNet);
-      return { category_id: r.category_id, amount: r.amount, spent: s, left: r.amount - s, pct: r.amount > 0 ? Math.round((s / r.amount) * 100) : 0 };
+      const missing = yearly ? ids.reduce((n, id) => n + (byCat.get(id)?.ym ?? 0), 0) : 0;
+      return { category_id: r.category_id, amount: r.amount, spent: s, left: r.amount - s, pct: r.amount > 0 ? Math.round((s / r.amount) * 100) : 0, ...(missing ? { missing } : {}) };
     }).sort((a, b) => b.pct - a.pct);
   };
   const cats = list(false);

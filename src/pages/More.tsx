@@ -141,7 +141,7 @@ function Accounts() {
   const [acc, setAcc] = useState({ name: '', currency: 'EUR', initial_balance: '' });
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
-  const [edit, setEdit] = useState({ name: '', currency: 'EUR', target: '' });
+  const [edit, setEdit] = useState({ name: '', currency: 'EUR', target: '', targetCur: '' });
   const [confirmCur, setConfirmCur] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -157,15 +157,28 @@ function Accounts() {
       return false;
     }
   };
+  // Il conto aperto ha cambiato valuta (qui o da un altro dispositivo) mentre nel campo c'era un saldo scritto in quella
+  // di prima: il campo si svuota, così 1.800.000 Rp non restano lì pronti a partire come euro (R7).
+  const openCurrency = store.accounts.find((x) => x.id === open)?.currency;
+  useEffect(() => {
+    if (openCurrency && edit.targetCur && edit.targetCur !== openCurrency) setEdit((e) => ({ ...e, target: '', targetCur: '' }));
+  }, [openCurrency, edit.targetCur]);
   const toggle = (id: string) => {
     const a = store.accounts.find((x) => x.id === id)!;
     setOpen(open === id ? null : id);
-    setEdit({ name: a.name, currency: a.currency, target: '' });
+    setEdit({ name: a.name, currency: a.currency, target: '', targetCur: '' });
     setConfirmCur(false);
     setError(null);
   };
   /** Saldo vero → correzione del saldo per la differenza (non è una spesa né un'entrata: non tocca statistiche e budget). */
   const correct = async (id: string, currency: string, balance: number) => {
+    // Il saldo scritto vale nella valuta che il conto aveva mentre lo si scriveva: dopo un cambio di valuta (qui o da un
+    // altro dispositivo) 1.800.000 Rp partivano come 1.800.000 € (R7). Si svuota e si chiede di riscriverlo.
+    if (edit.targetCur && edit.targetCur !== currency) {
+      setEdit((e) => ({ ...e, target: '', targetCur: '' }));
+      setError(`Il conto ora è in ${currency}: riscrivi il saldo in ${currency}`);
+      return;
+    }
     const target = parseSignedAmount(edit.target, currency);
     if (target == null) { setError('Importo non valido'); return; }
     // Una spesa appena salvata e ancora in viaggio: si aspetta la risposta. Registrata, il saldo del server la conta.
@@ -185,7 +198,7 @@ function Accounts() {
     // Il modulo di adesso, non quello di quando è partita la richiesta: aprendo intanto un altro conto tornavano nome e
     // valuta di quello di prima (audit del 10 dic, secondo giro).
     await run(() => api('/accounts/' + id + '/adjust', { method: 'POST', json: { balance: target, currency, in_flight: inFlight } }), 'Saldo corretto: non conta come spesa né come entrata')
-      .then((ok) => ok && setEdit((e) => ({ ...e, target: '' })));
+      .then((ok) => ok && setEdit((e) => ({ ...e, target: '', targetCur: '' })));
   };
   /**
    * Il tocco su «Correggi». La correzione può aspettare fino a 4 secondi una spesa in viaggio: intanto il pulsante è
@@ -237,13 +250,13 @@ function Accounts() {
                     <span style={{ fontSize: 15 }}>Il conto passa da {a.currency} a <b>{edit.currency}</b>. Il saldo iniziale si converte al cambio di oggi; i movimenti restano nella loro valuta.</span>
                     <div className="row" style={{ gap: 8 }}>
                       <button className="btn grow" onClick={() => { setEdit({ ...edit, currency: a.currency }); setConfirmCur(false); }}>Annulla</button>
-                      <button className="btn primary grow" onClick={() => run(() => api(`/accounts/${a.id}`, { method: 'PUT', json: { currency: edit.currency } }), `Conto in ${edit.currency}`).then((ok) => ok && setConfirmCur(false))}>Cambia valuta</button>
+                      <button className="btn primary grow" onClick={() => run(() => api(`/accounts/${a.id}`, { method: 'PUT', json: { currency: edit.currency } }), `Conto in ${edit.currency}`).then((ok) => { if (ok) { setConfirmCur(false); setEdit((e) => ({ ...e, target: '', targetCur: '' })); } })}>Cambia valuta</button>
                     </div>
                   </div>
                 )}
                 <label className="field"><span>Saldo vero oggi, in {a.currency}: la differenza diventa una correzione del saldo, che non conta come spesa né come entrata</span>
                   <div className="row" style={{ gap: 6 }}>
-                    <input className="input grow num" inputMode="decimal" placeholder={formatMoney(a.balance, a.currency)} value={edit.target} onChange={(e) => setEdit({ ...edit, target: e.target.value })} />
+                    <input className="input grow num" inputMode="decimal" placeholder={formatMoney(a.balance, a.currency)} value={edit.target} onChange={(e) => setEdit({ ...edit, target: e.target.value, targetCur: a.currency })} />
                     <button className="btn primary" disabled={busy || !edit.target.trim()} onClick={() => correctOnce(a.id, a.currency, a.balance)}>{busy ? 'Un momento…' : 'Correggi'}</button>
                   </div>
                 </label>
@@ -404,7 +417,7 @@ function BackupSection() {
     store.toast(mode === 'merge'
       ? `Aggiunti ${r.inserted} elementi, ${r.skipped} già presenti`
       : `Backup ripristinato: ${r.inserted} aggiunti, ${r.updated ?? 0} aggiornati, ${r.removed ?? 0} tolti, ${r.unchanged ?? 0} erano già uguali`
-        + (r.changed ? `. ${countOf(r.changed, 'movimento cambiato', 'movimenti cambiati')} nel frattempo da un altro dispositivo: ${r.changed === 1 ? 'è rimasto com’era' : 'sono rimasti com’erano'}` : ''));
+        + (r.changed ? `. ${countOf(r.changed, 'riga cambiata', 'righe cambiate')} nel frattempo da un altro dispositivo (movimenti, regole, abbonamenti o budget): ${r.changed === 1 ? 'è rimasta com’era' : 'sono rimaste com’erano'}` : ''));
   });
 
   return (

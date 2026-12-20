@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { budgetTone, share, spentLabel } from '../../src/pages/Budget';
+import { budgetTone, share, spentLabel, typedBudget } from '../../src/pages/Budget';
 import { eurRound, partialTotalNote, periodChange } from '../../src/util';
 
 // Audit del 12 dic 2026, secondo giro.
@@ -19,6 +19,13 @@ describe('tetto a zero: ogni spesa è già oltre', () => {
     expect(budgetTone(share(0, 0))).toBe('var(--pos)');
     expect(spentLabel(120_000, 300_000)).toBe('Spesi · 40%');
   });
+});
+
+// R2 (20 dic 2026): 5 Rp valgono meno di un millesimo di euro e arrivavano al server come 0, cioè «togli il budget».
+it('un budget scritto in rupie che in euro vale zero non si salva', () => {
+  const idr = { currency: 'IDR', perEur: 20_000 };
+  expect(typeof typedBudget('5', idr)).toBe('string');
+  expect(typedBudget('2.000.000', idr)).toBe(100_000);
 });
 
 describe('variazione rispetto al periodo prima: stessa regola in Home e Statistiche', () => {

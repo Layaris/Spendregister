@@ -315,7 +315,7 @@ function FlowDetail({ s }: { s: StatsData }) {
         <span className="label">{kind === 'income' ? 'Entrate' : 'Spese'} per categoria</span>
         {!rows.length && <p className="empty" style={{ padding: 8 }}>{pendingText(s, kind) ?? `${kind === 'income' ? 'Nessuna entrata' : 'Nessuna spesa'} in questo periodo.`}</p>}
         {rows.map((c) => (
-          <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, s.from, s.to, kind)}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
+          <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, s.from, s.to, kind, kind === 'income')}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
             <span className="row between" style={{ fontSize: 15 }}>
               <span>{store.catName(c.category_id)} <span className="muted" style={{ fontSize: 13 }}>· {c.count}</span></span>
               <span className="num money" style={{ fontWeight: 600 }}>{eur(c.total)} <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{total ? Math.round((c.total / total) * 100) : 0}%</span></span>
@@ -349,8 +349,9 @@ function Income({ s }: { s: StatsData }) {
         <span className="label">Per categoria</span>
         {s.income_by_category.length === 0 && <p className="empty" style={{ padding: 8 }}>{pendingText(s, 'income') ?? 'Nessuna entrata in questo periodo.'}</p>}
         {s.income_by_category.length > 0 && pendingText(s, 'income') && <p className="muted" style={{ margin: 0 }}>{pendingText(s, 'income')}</p>}
+        {/* Le entrate sono sommate per categoria esatta: la riga del gruppo apre solo i suoi movimenti, non quelli delle figlie (R3). */}
         {s.income_by_category.map((c) => (
-          <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, s.from, s.to, 'income')}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
+          <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, s.from, s.to, 'income', true)}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
             <span className="row between" style={{ fontSize: 16, fontWeight: 600 }}><span>{store.catName(c.category_id)}</span><span className="num money">{eur(c.total)}</span></span>
             <span className="bar" style={{ height: 12, borderRadius: 6 }}><span style={{ display: 'block', height: '100%', borderRadius: 6, width: `${(c.total / top) * 100}%`, background: 'var(--pos)' }} /></span>
           </a>

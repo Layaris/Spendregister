@@ -383,6 +383,9 @@ export function computeIncome(args: { from: string; to: string; today: string; p
       if (g === 'out') {
         out.count += r.count;
         addCat('out', cat, spent, r.count);
+        // Fuori dai consumi, ma pagata da un conto di risparmio: tocca il «messo via», quindi senza cambio o da rivedere
+        // rende provvisori anche il riepilogo e il mese, non solo la riga della quota (R5, 20 dic 2026).
+        if (acc) { missing += r.missing; review += r.review; }
         continue;
       } else if (g) {
         const l = lines.get(g)!;

@@ -100,6 +100,11 @@ export function rollbackTarget(before: BackupLike, backup: BackupLike, now: Back
 }
 
 /** Colonna che identifica una riga dentro l'account (di base `id`). */
+/**
+ * Tabelle le cui righe hanno una versione (`updated_at`) e si cambiano a mano: «Sostituisci» tocca solo le righe rimaste
+ * alla versione che il browser ha confrontato. Prima solo i movimenti; dal 20 dic 2026 anche regole, abbonamenti e budget.
+ */
+export const VERSIONED = new Set(['transactions', 'rules', 'recurring', 'budgets']);
 export const KEY_COLUMN: Record<string, string> = { budgets: 'category_id', capture_sources: 'key', card_settings: 'card', merchant_aliases: 'alias' };
 /** Tabelle con chiave doppia: si mandano come coppie. */
 export const PAIR_KEY: Record<string, [string, string]> = { transaction_labels: ['transaction_id', 'label_id'], trip_items: ['trip_id', 'transaction_id'] };
@@ -147,11 +152,11 @@ export interface RestorePlan {
   /** Chiavi di quelle righe uguali, per tabella. */
   kept: Record<string, string[]>;
   /**
-   * Movimenti attuali che il piano cambia o toglie, con la versione (`updated_at`) letta per il confronto: il server
-   * tocca solo quelli rimasti a quella versione (audit del 19 dic 2026, S02/S03: la correzione fatta da un altro
-   * dispositivo durante il ripristino veniva sovrascritta o cancellata senza dirlo).
+   * Righe attuali che il piano cambia o toglie, per tabella (`VERSIONED`), con la versione (`updated_at`) letta per il
+   * confronto: il server tocca solo quelle rimaste a quella versione (audit del 19 dic 2026, S02/S03: la correzione
+   * fatta da un altro dispositivo durante il ripristino veniva sovrascritta o cancellata senza dirlo).
    */
-  seen: Record<string, string>;
+  seen: Record<string, Record<string, string>>;
 }
 
 /**
@@ -184,7 +189,7 @@ function translatorFor(current: BackupLike): (k: string) => string {
 /** Confronta il backup con i dati attuali dell'account (esportati nello stesso formato). */
 export function restorePlan(backup: BackupLike, current: BackupLike, onTxChange?: (before: Row, after: Row) => void): RestorePlan {
   const plan: RestorePlan = { send: {}, remove: {}, writes: {}, deletes: {}, same: 0, kept: {}, seen: {} };
-  const see = (table: string, k: string, r: Row | undefined) => { if (table === 'transactions' && r && typeof r.updated_at === 'string') plan.seen[k] = r.updated_at; };
+  const see = (table: string, k: string, r: Row | undefined) => { if (VERSIONED.has(table) && r && typeof r.updated_at === 'string') (plan.seen[table] ??= {})[k] = r.updated_at; };
   const tr = translatorFor(current);
   const key = (table: string, r: Row) => { const k = rowKey(table, r); return keyText(Array.isArray(k) ? [tr(k[0]), tr(k[1])] : tr(k)); };
   for (const table of RESTORE_ORDER) {
@@ -223,7 +228,7 @@ function removalOrder(table: string, rows: Row[]): Row[] {
 }
 
 export interface RestoreResult { inserted: number; updated: number; removed: number; unchanged: number; parts: boolean;
-  /** Movimenti che un altro dispositivo ha cambiato durante il ripristino: restano com'erano. */
+  /** Righe (movimenti, regole, abbonamenti, budget) che un altro dispositivo ha cambiato durante il ripristino: restano com'erano. */
   changed: number }
 
 /** Il server non ha accettato l'inizio: niente è stato toccato. */
@@ -252,13 +257,13 @@ export async function runRestore(backup: BackupLike, current: BackupLike, post: 
   }
   const out: RestoreResult = { inserted: 0, updated: 0, removed: 0, unchanged: plan.same, parts: !!begin.parts, changed: 0 };
   const changed = new Set<string>();
-  const seenFor = (table: string) => (table === 'transactions' && Object.keys(plan.seen).length ? { seen: plan.seen } : {});
+  const seenFor = (table: string) => (plan.seen[table] && Object.keys(plan.seen[table]).length ? { seen: plan.seen[table] } : {});
   if (out.parts) onProgress('Ripristino grande: più di quanto Cloudflare concede gratis in un giorno. Oggi ne faccio una parte, il resto domani…');
   const remove = async (table: string, keys: Key[]) => {
     for (let i = 0; i < keys.length; i += BLOCK) {
       const r = await post<{ removed: number; changed?: string[] }>('/backup/import/remove', { table, keys: keys.slice(i, i + BLOCK), ...seenFor(table) });
       out.removed += r.removed;
-      for (const k of r.changed ?? []) changed.add(k);
+      for (const k of r.changed ?? []) changed.add(table === 'transactions' ? k : `${table}|${k}`);
       onProgress(`Tolgo ${TABLE_LABEL[table]} che nel backup non ci sono: ${Math.min(i + BLOCK, keys.length)} di ${keys.length}`);
     }
   };
@@ -270,7 +275,7 @@ export async function runRestore(backup: BackupLike, current: BackupLike, post: 
     const rows = table === 'settings' ? backup.tables.settings ?? [] : plan.send[table] ?? [];
     for (let i = 0; i < rows.length; i += BLOCK) {
       const r = await post<{ inserted: number; updated?: number; unchanged?: number; keys?: string[]; changed?: string[] }>('/backup/import/chunk', { mode: 'restore', table, rows: rows.slice(i, i + BLOCK), maps: {}, ...seenFor(table) });
-      for (const k of r.changed ?? []) changed.add(k);
+      for (const k of r.changed ?? []) changed.add(table === 'transactions' ? k : `${table}|${k}`);
       for (const k of r.keys ?? []) kept[table]?.add(k);
       if (table !== 'settings') {
         out.inserted += r.inserted;

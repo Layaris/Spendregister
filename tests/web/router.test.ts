@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 // 9 dic 2026: eliminata una spesa dal dettaglio, Movimenti tornava in cima invece che al punto dello scorrimento.
 import { describe, expect, it } from 'vitest';
 import { ScrollMemory } from '../../src/router';
@@ -24,4 +25,16 @@ describe('scorrimento per voce della cronologia (src/router.ts)', () => {
     expect(b.y).toBe(0);
     expect(m.navigate(a.assign).y).toBe(900); // «avanti» verso una voce vista riprende anche lei
   });
+});
+
+// Audit del 19 dic 2026, C7: un pezzo di pagina che non si scarica lasciava lo schermo bianco. La regola è scritta
+// in CLAUDE.md; questa prova la fa rispettare a una pagina nuova senza montare l'app.
+it('ogni pagina caricata a parte ha la schermata «Ricarica» e si precarica dopo l\'avvio', () => {
+  const app = readFileSync(new URL('../../src/App.tsx', import.meta.url), 'utf8');
+  const lazies = app.split('\n').filter((l) => l.includes('lazy(('));
+  expect(lazies.length).toBeGreaterThan(5);
+  expect(lazies.filter((l) => !l.includes('.catch(stale)'))).toEqual([]);
+  const prefetch = app.slice(app.indexOf('function prefetchPages'), app.indexOf('function Shell'));
+  const pages = [...new Set(lazies.map((l) => /import\('(\.\/pages\/\w+)'\)/.exec(l)![1]))];
+  expect(pages.filter((p) => !prefetch.includes(`import('${p}')`))).toEqual([]);
 });

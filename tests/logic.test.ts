@@ -926,7 +926,7 @@ describe('coda del comando v8 e macro formato 2 (appendice iPhone, Android)', ()
 describe('budget con riporto nell’anno e budget annuali di categoria (8 dic 2026)', () => {
   const row = (extra: Record<string, unknown> = {}) => ({ category_id: '*', amount: 4_000_000, rollover_from: '2026-01', ...extra });
   // Somme delle spese: `m` nel mese, `b` nei mesi prima dall'inizio del riporto (negative = uscite).
-  const sums = (m: number, b: number) => [{ category_id: 'c', m: -m, y: -m - b, b: -b, mm: 0, bm: 0 }];
+  const sums = (m: number, b: number) => [{ category_id: 'c', m: -m, y: -m - b, b: -b, mm: 0, bm: 0, ym: 0 }];
   it.each([
     // mese, riga, speso nel mese, speso prima → disponibile del mese, riporto, residuo dell'anno
     ['primo mese: solo l’importo', '2026-01', row(), 2_000_000, 0, 4_000_000, 0, 46_000_000],
@@ -957,10 +957,13 @@ describe('budget con riporto nell’anno e budget annuali di categoria (8 dic 20
     const { computeBudget } = await import('../shared/budget');
     const { budgetAlerts } = await import('../shared/insights');
     const rows = [{ category_id: '*', amount: 1_000_000 }, { category_id: 'tech', amount: 2_000_000, period: 'year' }, { category_id: 'food', amount: 300_000 }];
-    const s = [{ category_id: 'tech', m: -100_000, y: -1_500_000, b: 0, mm: 0, bm: 0 }, { category_id: 'phones', m: -200_000, y: -200_000, b: 0, mm: 0, bm: 0 },
-      { category_id: 'food', m: -50_000, y: -900_000, b: 0, mm: 0, bm: 0 }];
+    const s = [{ category_id: 'tech', m: -100_000, y: -1_500_000, b: 0, mm: 0, bm: 0, ym: 0 }, { category_id: 'phones', m: -200_000, y: -200_000, b: 0, mm: 0, bm: 0, ym: 0 },
+      { category_id: 'food', m: -50_000, y: -900_000, b: 0, mm: 0, bm: 0, ym: 0 }];
     const v = computeBudget('2026-12', '2026-12-08', rows, s, [{ id: 'phones', parent_id: 'tech' }], null);
     expect(v.yearly).toEqual([{ category_id: 'tech', amount: 2_000_000, spent: 1_700_000, left: 300_000, pct: 85 }]);
+    // R1 (20 dic 2026): una spesa senza cambio dei mesi prima non sta nel conto del mese; il budget dell'anno la segnala.
+    const partial = computeBudget('2026-12', '2026-12-08', rows, [{ ...s[0], ym: 1 }, { ...s[1], ym: 2 }, s[2]], [{ id: 'phones', parent_id: 'tech' }], null);
+    expect([partial.yearly[0].missing, partial.missing_fx, partial.categories[0].missing]).toEqual([3, 0, undefined]);
     expect(v.categories).toEqual([{ category_id: 'food', amount: 300_000, spent: 50_000, left: 250_000, pct: 17 }]);
     // L'annuale non è un ritaglio: «tutto il resto» toglie solo il cibo, e le spese contano comunque nel mese.
     expect(v.rest).toEqual({ amount: 700_000, spent: 300_000, left: 400_000 });
@@ -968,7 +971,7 @@ describe('budget con riporto nell’anno e budget annuali di categoria (8 dic 20
     // Audit dell'11 dic 2026: un rimborso più grande delle spese dentro una categoria con budget resta suo. Prima
     // «tutto il resto» se lo prendeva (150.000 spesi invece di 200.000) e regalava 50 € di disponibile.
     const refund = computeBudget('2026-12', '2026-12-08', [{ category_id: '*', amount: 1_000_000 }, { category_id: 'food', amount: 300_000 }],
-      [{ category_id: 'food', m: 50_000, y: 50_000, b: 0, mm: 0, bm: 0 }, { category_id: 'fun', m: -200_000, y: -200_000, b: 0, mm: 0, bm: 0 }], [], null);
+      [{ category_id: 'food', m: 50_000, y: 50_000, b: 0, mm: 0, bm: 0, ym: 0 }, { category_id: 'fun', m: -200_000, y: -200_000, b: 0, mm: 0, bm: 0, ym: 0 }], [], null);
     expect(refund.categories).toEqual([{ category_id: 'food', amount: 300_000, spent: 0, left: 300_000, pct: 0 }]);
     expect(refund.rest).toEqual({ amount: 700_000, spent: 200_000, left: 500_000 });
     // Audit del 12 dic 2026, secondo giro: lo speso in testa è la somma di quello che la ripartizione mostra (0 + 200
@@ -1351,6 +1354,9 @@ describe('ripartizione del reddito (9 dic 2026)', async () => {
     // Anche nella categoria degli investimenti (audit del 10 dic: D10, l'intestazione diceva zero).
     const inv = run('2026-11-01', '2026-12-01', '2026-12-09', [...nov, row('2026-11', 'cat_invest~u', 0, 'expense', { missing: 1, review: 1 })]).total;
     expect([inv.missing, inv.review, line(inv, 'inv').missing]).toEqual([1, 1, 1]);
+    // E fuori dai consumi ma pagata dal conto di risparmio: tocca il «messo via» (R5, 20 dic 2026: il riepilogo diceva zero).
+    const out = run('2026-11-01', '2026-12-01', '2026-12-09', [...nov, row('2026-11', 'cat_fin_atm~u', 0, 'expense', { account_id: 'save', missing: 1, review: 1 })]);
+    expect([out.total.missing, out.total.review, line(out.total, 'save').missing]).toEqual([1, 1, 1]);
   });
 
   it('mese in corso: fino a oggi compreso, parziale e aperto; niente date dopo oggi', () => {
@@ -1557,6 +1563,13 @@ describe('direzione e stato dei pagamenti (audit del 13 dic 2026)', () => {
     ['soldi mandati da un’altra persona', 'Banca Demo', 'Marco ti ha inviato 95,00 EUR.', 'income', 95],
     // Chi manda può anche essere la banca che restituisce i soldi: la parola «rimborso» tiene l'entrata.
     ['rimborso mandato dalla banca', 'Banca Demo', 'Abbiamo inviato il rimborso di 95,00 EUR sul tuo conto.', 'income', 95],
+    // Audit di Codex del 19 dic 2026 (G90-13, 4, 5): il saldo scritto come frase non è la spesa; l'importo del
+    // pagamento originale non è quello del rimborso; le istruzioni sul rimborso non rendono entrata l'acquisto.
+    ['saldo detto a parole prima della spesa', 'Revolut', 'Il tuo saldo è di 1.000,00 EUR dopo il pagamento di 85,00 EUR a Farmacia Luna.', 'expense', 85],
+    ['rimborso parziale con l’importo originale', 'Revolut', 'Hai ricevuto un rimborso parziale di 12,00 EUR da Farmacia Luna. Pagamento originale: 85,00 EUR.', 'income', 12],
+    ['rimborso parziale, in cinese', '微信支付', '微信支付退款到账通知：退款金额¥4.00，原支付金额¥19.80，商户：瑞幸咖啡', 'income', 4],
+    ['acquisto con le istruzioni per il rimborso', 'Revolut', 'Hai pagato 85,00 EUR a Farmacia Luna. Per richiedere un rimborso, contatta il negozio.', 'expense', 85],
+    ['acquisto con le istruzioni, in cinese', '微信支付', '支付成功，实付金额19.80元。若需退款，请联系商家。', 'expense', 19.8],
   ])('%s', (_nome, title, text, direction, amount) => {
     const r = read(title, text);
     expect([r?.direction, r?.amount]).toEqual([direction, amount]);
@@ -1568,6 +1581,14 @@ describe('direzione e stato dei pagamenti (audit del 13 dic 2026)', () => {
     // Lo stesso annuncio detto dalla parte di chi riceve, e in cinese «预计 1-3 个工作日到账» (18 dic 2026).
     ['accredito futuro visto da chi riceve', 'Riceverai un rimborso di 95,00 EUR entro 5 giorni.'],
     ['accredito futuro cinese', '商家已同意退款，28.50 CNY 预计1-3个工作日到账。'],
+    // Audit di Codex del 19 dic 2026 (G90-13b, 6, 14, 15): solo un saldo, una richiesta, un'operazione non autorizzata.
+    ['solo il saldo, detto a parole', 'Il tuo saldo è di 1.000,00 EUR.'],
+    ['richiesta di autorizzare', 'Vuoi autorizzare il pagamento di 85,00 EUR a Farmacia Luna?'],
+    ['richiesta di autorizzare, in cinese', '请确认向瑞幸咖啡支付¥19.80'],
+    ['pagamento non autorizzato', 'Pagamento di 85,00 EUR non autorizzato presso Farmacia Luna.'],
+    ['la banca non ha autorizzato', 'La tua banca non ha autorizzato il pagamento di 85,00 EUR presso Farmacia Luna. Nessun importo addebitato.'],
+    ['rimborso soltanto richiesto', 'Hai richiesto un rimborso di 85,00 EUR a Farmacia Luna.'],
+    ['accredito futuro con l’importo prima', 'Riceverai 85,00 EUR per il rimborso da Farmacia Luna.'],
   ])('%s non è un movimento', (_nome, text) => {
     expect(read('Carta', text)).toBeNull();
   });
@@ -1579,4 +1600,12 @@ describe('direzione e stato dei pagamenti (audit del 13 dic 2026)', () => {
     const r = read('Carta', text);
     expect([r?.direction, r?.amount]).toEqual(['expense', 95]);
   });
+});
+
+// Rischio verificato il 20 dic 2026: due conti di Wallet con lo stesso nome non si propongono sullo stesso conto di Ledgy.
+it('importazione da Wallet: per nome si propone solo un conto non ancora legato a un altro conto di Wallet', async () => {
+  const { suggestAccount } = await import('../shared/wallet');
+  const ours = [{ id: 'a1', name: 'Contanti', currency: 'EUR', external_id: 'wallet:w1 bk:x:5' }, { id: 'a2', name: 'Banca', currency: 'EUR', external_id: 'app:c1' }];
+  const w = (id: string, name: string, currency = 'EUR') => suggestAccount({ id, name, currency }, ours);
+  expect([w('w1', 'Altro nome'), w('w2', 'Contanti'), w('w3', 'banca '), w('w4', 'Banca', 'IDR')]).toEqual(['a1', 'new', 'a2', 'new']);
 });
