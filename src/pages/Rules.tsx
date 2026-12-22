@@ -38,7 +38,7 @@ export function RulesList() {
       <TopBar heading title="Regole" backTo="/altro" right={<a className="btn primary" href="#/regole/nuova"><Icon name="plus" size={18} />Nuova</a>} />
       <HowItWorks>Si applicano in ordine, dall'alto: la prima che sceglie la categoria vince, le etichette si sommano.</HowItWorks>
       <ErrorBox error={error} />
-      {!data ? <Loading /> : (
+      {!data ? !error && <Loading /> : (
         [{ title: 'Le tue regole', note: 'Vincono sempre.', items: data.items.filter((r) => !r.definition.soft), closed: false },
           { title: 'Predefinite per chi viaggia', note: 'Valgono finché non correggi tu la categoria di quel negozio.', items: data.items.filter((r) => r.definition.soft && !onlyName(r)), closed: false },
           { title: 'Nomi puliti', note: 'Solo il nome: “STARBUCKS 1234 CANGGU” diventa “Starbucks”. Oltre a queste, migliaia di negozi e marche si riconoscono da soli.', items: data.items.filter((r) => r.definition.soft && onlyName(r)), closed: true }]

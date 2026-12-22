@@ -458,6 +458,9 @@ describe('paese di ogni giorno = dove eri', () => {
     ], subs);
     expect(rows.find((r) => r.id === 'nf')!.recurring).toBe(true);
     expect(rows.find((r) => r.id === 'nf2')!.recurring).toBe(false);
+    // Pagamento diviso in quote di valute diverse: conta il totale in euro, non «10 USD + 120.000 IDR» (22 dic 2026).
+    const split = placeRows([src('q1', '2026-10-03', 'USD', 10_000, 9_000, { merchant: 'Netflix', split_group: 'q1' }), src('q2', '2026-10-03', 'IDR', 120_000_000, 6_000, { merchant: 'Netflix', split_group: 'q1' })], subs);
+    expect(split.map((r) => r.recurring)).toEqual([true, true]);
     const v = countriesView(rows, [], '2026-10-01', '2026-11-01');
     expect(v.home).toBe('ID');
     expect(v.countries.map((c) => c.country)).toEqual(['CN']);
@@ -1688,6 +1691,19 @@ describe('lettura generica: audit del 22 dic 2026', () => {
     ['il titolo è il negozio se la riga comincia con l’importo, il nome della banca mai', [
       ['Esselunga\n23,40 € con Visa ••1234', ['expense', 23.4, 'EUR', 'Esselunga']],
       ['Revolut\n€12.50 Starbucks', ['expense', 12.5, 'EUR', 'Starbucks']],
+    ]],
+    ['il mio pagamento ricevuto dal negozio è una spesa, quello ricevuto da qualcuno un’entrata', [
+      ['Pembayaran Rp 230.000 di TOKO SARI diterima. Pesananmu diproses penjual', ['expense', 230000, 'IDR', 'TOKO SARI']],
+      ['Payment of $20.00 received from John. Your order is ready', ['income', 20, 'USD', 'John']],
+      ['微信支付 付款金额￥18.00 二维码收款', ['expense', 18, 'CNY', '微信支付 付款金额 二维码收款']],
+      ['微信支付 二维码收款到账￥18.00', ['income', 18, 'CNY', '微信支付 二维码收款到账']],
+    ]],
+    ['abbreviazioni e parole di contorno non entrano nel nome', [
+      ['Trx QRIS berhasil Rp. 20.000 kpd. WARUNG BU OKA', ['expense', 20000, 'IDR', 'WARUNG BU OKA']],
+      ['IDR 540.000 trx di POTATO HEAD dgn Kartu Kredit xxx1234 pd 21/12', ['expense', 540000, 'IDR', 'POTATO HEAD']],
+      ['Addebito di 120,00 euro sul conto 1000/1234 per ENEL ENERGIA', ['expense', 120, 'EUR', 'ENEL ENERGIA']],
+      ['Your GrabFood order from Nasi Ayam is on the way. Total: Rp 95.000', ['expense', 95000, 'IDR', 'Nasi Ayam']],
+      ['Your payment of Rp 186.000 was successful', ['expense', 186000, 'IDR', null]],
     ]],
     ['il numero in fondo al nome non prende il simbolo dell’importo', [
       ['Pizza Hut 2 ฿250', ['expense', 250, 'THB', 'Pizza Hut']],

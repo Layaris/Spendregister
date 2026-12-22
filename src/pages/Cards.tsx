@@ -54,7 +54,7 @@ export function Cards() {
       {!desktop && help && <p className="lead">{explanation}</p>}
       <ErrorBox error={error ?? err} />
       {cards.length > 0 && <CompareCards cards={cards} />}
-      {!data ? <Loading /> : !cards.length ? (
+      {!data ? !error && <Loading /> : !cards.length ? (
         <div className="card">
           <b>Nessuna carta ancora</b>
           <span className="muted">In <a href="#/cattura">Cattura automatica</a> tocca “Scegli la carta” su una notifica arrivata per associare anche le prossime con lo stesso titolo.</span>
