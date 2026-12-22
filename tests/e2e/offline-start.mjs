@@ -94,3 +94,27 @@ export async function checkSavedCopy(page) {
     await page.waitForSelector('.tabbar');
   }
 }
+
+// Riaprendo l'app le schermate partono dalla copia sul telefono: con `/me` fermo (rete debole) restava «Caricamento…»
+// fino alla risposta, anche per un minuto (22 dic 2026).
+export async function checkFastStart(page) {
+  const origin = new URL(page.url()).origin;
+  const tab = await page.context().newPage();
+  let free;
+  const gate = new Promise((ok) => { free = ok; });
+  try {
+    await tab.route('**/api/me', async (route) => { await gate; await route.continue().catch(() => {}); });
+    await tab.goto(`${origin}/#/movimenti`);
+    await tab.getByRole('heading', { name: 'Movimenti' }).waitFor({ timeout: 5000 }).catch(() => assert.fail('con /me fermo l’app non si apre dalla copia'));
+    // Sessione controllata dopo: la schermata aperta non si rifà da capo e resta quella.
+    await tab.evaluate(() => { document.querySelector('main').dataset.same = '1'; });
+    const answered = tab.waitForResponse((r) => r.url().endsWith('/api/me'));
+    free();
+    await answered;
+    await tab.waitForTimeout(300);
+    assert.equal(await tab.evaluate(() => document.querySelector('main').dataset.same), '1', 'la risposta di /me non rifà la schermata');
+  } finally {
+    free();
+    await tab.close();
+  }
+}

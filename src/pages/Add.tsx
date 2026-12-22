@@ -44,6 +44,9 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
   const [category, setCategory] = useState<string | null>(() => (hj.category_id && store.cat(String(hj.category_id)) ? String(hj.category_id) : null));
   const [account, setAccount] = useState<string>(hj.account_id && store.accounts.some((a) => a.id === hj.account_id) ? String(hj.account_id) : stage?.account_id ?? '');
   const [when, setWhen] = useState(() => (hj.occurred_at ? String(hj.occurred_at).slice(0, 16) : localIso().slice(0, 16)));
+  // Aggiungi lasciato aperto e ripreso ore dopo: finché non scegli la data e non hai scritto niente vale l'ora di adesso
+  // (la spesa di stamattina finiva a ieri sera).
+  const chosenWhen = useRef(!!hj.occurred_at);
   const [more, setMore] = useState(false);
   const [rate, setRate] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +54,13 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
   const [clientId] = useState(() => held?.client_id ?? newClientId());
   useEffect(() => { if (held?.rejected) setError(`Il server non l’aveva accettata: ${held.rejected}. Correggi e salva.`); }, [held]);
   const recent = useApi<{ items: Tx[] }>('/transactions?limit=80');
+  const untouched = !digits && !merchant && !note;
+  useEffect(() => {
+    if (!untouched) return;
+    const resume = () => { if (document.visibilityState === 'visible' && !chosenWhen.current) setWhen(localIso().slice(0, 16)); };
+    document.addEventListener('visibilitychange', resume);
+    return () => document.removeEventListener('visibilitychange', resume);
+  }, [untouched]);
 
   useEffect(() => {
     let active = true;
@@ -371,7 +381,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
           <span className="lrow-label">Data e ora</span>
           <span className="lrow-value set">{when.slice(0, 10) === localIso().slice(0, 10) ? `oggi, ${when.slice(11, 16)}` : formatWhen(when)}</span>
           <Icon name="next" size={18} />
-          <input className="overlay" type="datetime-local" aria-label="Data e ora" value={when} onChange={(e) => e.target.value && setWhen(e.target.value)} />
+          <input className="overlay" type="datetime-local" aria-label="Data e ora" value={when} onChange={(e) => { if (e.target.value) { chosenWhen.current = true; setWhen(e.target.value); } }} />
         </label>
       </div>
 

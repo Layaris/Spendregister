@@ -10,6 +10,7 @@ import { missingRefs } from '../shared/refs';
 import type { HomeAppearance } from './api';
 import { deleteTx, type Change } from './optimistic';
 import { deletionsHere, DELETIONS_KEY } from './deletions';
+import { localDay } from './util';
 
 const IDB = 'ledgy-copy';
 const STORE = 'copy';
@@ -205,6 +206,8 @@ export async function clearLocal() {
 export const localSession = () => gen;
 /** La copia sul telefono c'è (e quindi mostra subito le modifiche). */
 export const hasCopy = () => db !== null;
+/** Di chi è la copia sul telefono. */
+export const copyOwner = (): string | null => (typeof db?.extras.user_id === 'string' ? db.extras.user_id : null);
 
 /** Protegge i PUT confermati anche se un download della copia, partito prima, arriva in ritardo. */
 export function rememberHomeAppearance(session: number, patch: HomeAppearance) {
@@ -428,7 +431,14 @@ export async function startLocal(): Promise<void> {
   // attesa» (audit del 19 dic 2026, C6).
   if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === OUTBOX_KEY || e.key === SENT_KEY || e.key === DELETIONS_KEY || e.key === null) emit(); });
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void sync(); else tidy(); });
-    setInterval(() => { if (document.visibilityState === 'visible') void sync(); }, 60_000);
+    // App rimasta aperta oltre la mezzanotte: senza movimenti nuovi nessuno diceva alle schermate che il giorno è cambiato,
+    // e la mattina «Oggi puoi ancora spendere», il mese e gli abbonamenti erano ancora quelli di ieri (22 dic 2026).
+    let day = localDay();
+    const awake = () => {
+      if (day !== localDay()) { day = localDay(); emit(); }
+      void sync();
+    };
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') awake(); else tidy(); });
+    setInterval(() => { if (document.visibilityState === 'visible') awake(); }, 60_000);
   }
 }

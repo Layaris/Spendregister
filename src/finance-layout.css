@@ -51,7 +51,7 @@
 .notification-result b { font: 650 16px/1.15 var(--f-display); letter-spacing: -.02em; }
 .capture-status { font-size: 12px; font-weight: 650; }
 .capture-status::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: currentColor; }
-.capture-status[data-status='created'], .subscription-name .subscription-paid { color: var(--pos); }
+.capture-status[data-status='created'] { color: var(--pos); }
 .capture-status:is([data-status='review'], [data-status='unrecognized']) { color: var(--warn); }
 .notification-info { display: grid; gap: 8px; padding-bottom: 12px; overflow-wrap: anywhere; }
 .capture-page .shortcut-download { display: block; padding: 0 18px; }

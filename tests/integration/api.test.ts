@@ -1821,6 +1821,9 @@ describe('righe lette dal database (limite gratuito: 5 milioni al giorno per tut
     }
     try {
       expect(await rows('/api/trips')).toBeLessThan(3000);
+      // Il viaggio aperto e l'elenco dei suoi movimenti: prima scorrevano tutto lo storico (22 dic 2026, quarto giro).
+      expect(await rows(`/api/trips/${ids[0]}`)).toBeLessThan(1000);
+      expect(await rows(`/api/transactions?trip=${ids[0]}&sum=1&limit=50`)).toBeLessThan(1000);
       // Un abbonamento con un pagamento diviso: le altre quote si cercano per gruppo, non nello storico (22 dic 2026).
       const paid = (await c.post('/api/transactions', { amount: 12, currency: 'EUR', merchant: 'Palestra P05', occurred_at: `${today}T08:00:00+08:00` })).json.id;
       await c.post('/api/recurring', { merchant: 'Palestra P05', amount_eur: 12000, period: 'month', every: 1, status: 'confirmed', last_date: today });

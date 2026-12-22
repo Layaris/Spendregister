@@ -9,7 +9,7 @@ import { useApi, useStore } from '../store';
 import { isReturning } from '../router';
 import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow, useWide } from '../ui';
 import type { TxDetail } from './TxDetail';
-import { subscriptionTest, useRecurring } from './Recurring';
+import { subscriptionTest, useRecurring } from '../subscriptions';
 import { addDays, displayCurrency, draftUnit, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod, MONTH_NAMES, pad, readStored, countOf } from '../util';
 
 const PAGE = 60;
@@ -332,7 +332,9 @@ export function Movements({ category, Detail }: { category?: string; Detail: Com
         </section>
       ))}
       {picked && <BulkBar items={chosen} total={money(chosen.reduce((sum, t) => sum + displayValue(t, base === displayCurrency() ? base : null, draftUnit().perEur), 0))}
-        onAll={() => setPicked(new Set((items ?? []).filter(pickable).map((t) => t.id)))} onKeep={(ids) => setPicked(ids && new Set(ids))} />}
+        onAll={() => setPicked(new Set((items ?? []).filter(pickable).map((t) => t.id)))} onKeep={(ids) => setPicked(ids && new Set(ids))}
+        // Il dettaglio accanto non resta aperto su un movimento che non c'è più.
+        onDelete={(ids) => { if (panel.side && ids.includes(panel.side.id)) panel.close(); }} />}
       {months && <MonthSheet value={oneMonth ? filters.from!.slice(0, 7) : null} onClose={() => setMonths(false)}
         onPick={(m) => { setMonths(false); if (m) { const r = monthRange(m); setFilters({ ...filters, from: r.from, to: r.to }); } else drop('period'); }} />}
       {more && <button className="btn" disabled={busy} onClick={() => load(visibleCount.current)}>{busy ? 'Caricamento…' : 'Carica altri'}</button>}

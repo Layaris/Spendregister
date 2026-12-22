@@ -25,10 +25,6 @@ export function CategoryIcon({ id, size = 40 }: { id: string | null | undefined;
   );
 }
 
-export function Money({ milli, currency = 'EUR', sign, className }: { milli: number; currency?: string; sign?: boolean; className?: string }) {
-  return <span className={`num money ${className ?? ''}`}>{formatMoney(milli, currency, { sign })}</span>;
-}
-
 /**
  * `sub`: pagamento di un abbonamento (pagina Abbonamenti): un'icona accanto al nome. Le rate registrate da Ledgy lo sono sempre.
  * `pick`: la riga si sceglie invece di aprirsi (Movimenti › Seleziona); `locked` se non si può scegliere.
@@ -281,6 +277,32 @@ export function ErrorBox({ error }: { error: string | null }) {
 /** Attesa di una lettura; se la lettura è fallita si vede l'errore invece di un «Caricamento…» senza fine. */
 export function Loading({ error }: { error?: string | null }) {
   return error ? <ErrorBox error={error} /> : <div className="empty">Caricamento…</div>;
+}
+
+/**
+ * Pulsante per ciò che non si può annullare (scollegare un telefono, togliere una chiave o un lettore): il primo tocco
+ * chiede conferma nel pulsante stesso, il secondo esegue. Lasciandolo stare torna com'era.
+ */
+export function ConfirmButton({ onConfirm, ask = 'Confermi?', className = 'btn', style, label, children }: {
+  onConfirm: () => void; ask?: string; className?: string; style?: CSSProperties; label?: string; children: ReactNode;
+}) {
+  const [asking, setAsking] = useState(false);
+  const since = useRef(0);
+  useEffect(() => {
+    if (!asking) return;
+    const timer = setTimeout(() => setAsking(false), 4000);
+    return () => clearTimeout(timer);
+  }, [asking]);
+  return (
+    <button type="button" className={className} style={asking ? { ...style, color: 'var(--danger)' } : style} aria-label={label && (asking ? `${ask} ${label}` : label)}
+      onBlur={() => setAsking(false)} onClick={() => {
+        if (!asking) { setAsking(true); since.current = Date.now(); return; }
+        // Un doppio tocco veloce non è una conferma.
+        if (Date.now() - since.current < 400) return;
+        setAsking(false);
+        onConfirm();
+      }}>{asking ? ask : children}</button>
+  );
 }
 
 /** Interruttore acceso/spento (regole, funzioni, notifiche). */

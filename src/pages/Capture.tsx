@@ -5,7 +5,7 @@ import { api } from '../api';
 import { Icon } from '../icons';
 import { buildMacros } from '../../shared/macrodroid';
 import { useApi, useStore } from '../store';
-import { CardSheet, ErrorBox, Loading, TopBar } from '../ui';
+import { CardSheet, ConfirmButton, ErrorBox, Loading, TopBar } from '../ui';
 import { countOf, deviceSignal, formatMoney, maskAmount, relativeTime } from '../util';
 
 interface Device { id: string; name: string; platform: string; method: string; token_hint: string; created_at?: string | null; last_seen_at: string | null; last_capture_at: string | null; client_version: string | null }
@@ -228,7 +228,7 @@ function DeviceEntry({ device: d, hasShortcut, renewing, onRenew, onRevoke }: {
         <div className="stack">{ios && <QueueFileUpload id={d.id} />}<DeviceLog id={d.id} />
           {renewing && <span className="finance-warning">Il vecchio indirizzo smetterà di funzionare: tocca di nuovo per confermare.</span>}
           <div className="row wrap"><button className="btn small" onClick={onRenew}>{renewing ? 'Conferma' : 'Nuovo indirizzo'}</button>
-            <button className="btn small" onClick={onRevoke}>Scollega</button></div>
+            <ConfirmButton className="btn small" ask="Scollegare?" onConfirm={onRevoke}>Scollega</ConfirmButton></div>
         </div>
       </details>
     </div>
@@ -396,7 +396,7 @@ function Parsers({ list, reload, draft }: { list: Parser[] | null; reload: () =>
           {names[p.id] !== undefined && names[p.id].trim() && names[p.id].trim() !== p.name
             ? <button className="btn small primary" onClick={() => rename(p)}>Rinomina</button>
             : <span className="muted" style={{ fontSize: 13, maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.app}</span>}
-          <button className="btn small" onClick={() => remove(p)}>Elimina</button>
+          <ConfirmButton className="btn small" onConfirm={() => remove(p)}>Elimina</ConfirmButton>
         </div>
       ))}
       {open && (

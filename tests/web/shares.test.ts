@@ -1,5 +1,5 @@
 import { commitments } from '../../src/pages/Budget';
-import type { Confirmed } from '../../src/pages/Recurring';
+import type { Confirmed } from '../../src/subscriptions';
 import type { Tx } from '../../src/api';
 import { describe, expect, it } from 'vitest';
 import { percentageShares, points, splitByPercent } from '../../src/shares';

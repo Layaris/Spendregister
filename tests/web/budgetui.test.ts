@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { budgetTone, share, spentLabel, typedBudget } from '../../src/pages/Budget';
+import { budgetTone, share } from '../../src/budgetBar';
+import { spentLabel, typedBudget } from '../../src/pages/Budget';
 import { eurRound, partialTotalNote, periodChange } from '../../src/util';
 
 // Audit del 12 dic 2026, secondo giro.

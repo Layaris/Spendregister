@@ -44,6 +44,7 @@
   .movement-search .tool-word { display: none; }
 }
 @media (max-width: 359px) {
+  .chat-page .tool-word { display: none; }
   .finance-heading { gap: 8px; }
   .finance-page .finance-heading h1, .finance-heading h1 { font-size: 19.5px; }
 }

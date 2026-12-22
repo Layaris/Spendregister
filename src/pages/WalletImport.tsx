@@ -169,7 +169,7 @@ export function WalletImport() {
       {result ? (
         <section className="card">
           <h2 className="h2">{result.notes.length ? 'Fatto, con avvisi' : 'Fatto'}</h2>
-          <p style={{ margin: 0 }}>Importati <b>{result.imported}</b> movimenti{result.already ? `, ${result.already} c’erano già` : ''}.{result.aligned ? ` Saldi allineati a Wallet su ${result.aligned} conti.` : ''}</p>
+          <p style={{ margin: 0 }}>{result.imported === 1 ? 'Importato' : 'Importati'} <b>{result.imported}</b> {result.imported === 1 ? 'movimento' : 'movimenti'}{result.already ? `, ${result.already} c’erano già` : ''}.{result.aligned ? ` Saldi allineati a Wallet su ${countOf(result.aligned, 'conto', 'conti')}.` : ''}</p>
           {result.notes.map((n) => <p key={n} className="error" style={{ margin: 0 }}>{n}</p>)}
           <p className="muted" style={{ margin: 0, fontSize: 14 }}>La chiave non è stata salvata. Se vuoi, cancellala anche da Wallet (Impostazioni › REST API).</p>
           <button className="btn primary block" onClick={() => go('/movimenti')}>Vedi i movimenti</button>

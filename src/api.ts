@@ -1,7 +1,7 @@
 // Accesso all'API del Worker. In caso di 401 (sessione persa) l'app riparte, come ospite se serve.
 // Le letture che la copia completa sul telefono sa fare (src/localcopy.ts) non vanno al server.
 import type { Theme } from '../shared/themes';
-import { clearLocal, confirmedIdFor, localGet, onSyncStatus, optimistic, readSignal, sync, touched } from './localcopy';
+import { clearLocal, confirmedIdFor, copyOwner, localGet, onSyncStatus, optimistic, readSignal, sync, touched } from './localcopy';
 // outbox.ts importa a sua volta questo file (come localcopy.ts): la sua funzione si usa solo dentro `api()`, mai al caricamento.
 import { supersededEdits } from './outbox';
 import { flushDeletions } from './deletions';
@@ -66,6 +66,12 @@ function cacheRead<T>(path: string): { at: string; data: T } | null {
     const t = localStorage.getItem(cacheKey(path));
     return t ? JSON.parse(t) : null;
   } catch { return null; }
+}
+
+/** L'account con cui aprire l'app senza aspettare il server: l'ultimo `/me` letto, se la copia sul telefono è la sua. */
+export function knownAccount(): string | null {
+  const id = cacheRead<{ id: string | null }>('/me')?.data?.id;
+  return id && id === copyOwner() ? id : null;
 }
 
 function clearReads() {

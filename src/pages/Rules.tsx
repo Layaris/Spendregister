@@ -5,7 +5,7 @@ import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
-import { HowItWorks, CategoryIcon, CategorySelect, ErrorBox, Loading, Toggle, TopBar } from '../ui';
+import { HowItWorks, CategoryIcon, CategorySelect, ConfirmButton, ErrorBox, Loading, Toggle, TopBar } from '../ui';
 import { countOf, NATURE_LABEL } from '../util';
 
 const FIELDS: Array<[ConditionField, string]> = [
@@ -235,6 +235,10 @@ export function RuleEditor({ id }: { id: string }) {
   };
 
   if (!isNew && !existing.data) return <Loading error={existing.error} />;
+  // Eliminata altrove, o da un collegamento vecchio: un modulo vuoto sembrava una regola da rifare e «Salva» falliva.
+  if (!isNew && !loaded.current && !existing.data?.items.some((r) => r.id === id)) {
+    return <div className="stack"><TopBar backTo="/regole" /><p className="empty">Questa regola non c’è più.</p></div>;
+  }
 
   return (
     <div className="stack" style={{ gap: 14 }}>
@@ -321,7 +325,7 @@ export function RuleEditor({ id }: { id: string }) {
 
       <ErrorBox error={error} />
       <button className="btn primary block" disabled={busy || !name.trim()} onClick={save}>{busy ? 'Salvo…' : 'Salva regola'}</button>
-      {!isNew && <button className="btn ghost" style={{ color: 'var(--danger)', alignSelf: 'center' }} onClick={remove}>Elimina regola</button>}
+      {!isNew && <ConfirmButton className="btn ghost" ask="Eliminare la regola?" style={{ color: 'var(--danger)', alignSelf: 'center' }} onConfirm={remove}>Elimina regola</ConfirmButton>}
     </div>
   );
 }

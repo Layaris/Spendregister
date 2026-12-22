@@ -118,7 +118,9 @@ function useUsual(kind: 'expense' | 'income', enabled: boolean): string[] {
 
 function Decision({ t, usual, onError, reload }: { t: Tx; usual: string[]; onError: (error: string | null) => void; reload: () => void }) {
   const { cat, catName, toast } = useStore();
-  const [category, setCategory] = useState(t.category_id);
+  // Finché non scegli tu vale la categoria del movimento, anche se arriva dopo (dall’AI o da un altro telefono).
+  const [picked, setCategory] = useState<string | null>(null);
+  const category = picked ?? t.category_id;
   const [picking, setPicking] = useState(false);
   const act = async (fn: () => Promise<unknown>, msg: string) => {
     onError(null);

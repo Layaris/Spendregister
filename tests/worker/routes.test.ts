@@ -535,7 +535,8 @@ describe('contabilità e dati (confronto fra quattro audit)', () => {
   });
   it('U14 la notifica dice «superato» solo oltre il budget, come l’avviso nell’app', async () => {
     const { vi } = await import('vitest');
-    vi.stubGlobal('fetch', async () => new Response(null, { status: 201 }));
+    const spinte = vi.fn(async () => new Response(null, { status: 201 }));
+    vi.stubGlobal('fetch', spinte);
     try {
       const g = await guest();
       const userId = (await g.db.prepare('SELECT id FROM users').first<{ id: string }>())!.id;
@@ -552,6 +553,9 @@ describe('contabilità e dati (confronto fra quattro audit)', () => {
       await g.post('/transactions', { amount: 0.01, currency: 'EUR', merchant: 'Bar', category_id: cat });
       await budgetPush(env(g.db), userId);
       expect(await sent()).toEqual(['100', '80', cat]);
+      // Due avvisi nati insieme, una spinta sola: con due il telefono ne mostrava anche uno generico in più (22 dic 2026).
+      await new Promise((r) => setTimeout(r, 60)); // anche quella partita in sottofondo con la spesa
+      expect(spinte).toHaveBeenCalledTimes(2);
     } finally {
       vi.unstubAllGlobals();
     }

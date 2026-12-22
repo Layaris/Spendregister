@@ -16,7 +16,7 @@ import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
 import { aiCategory, aiMessage, kindOf } from './ai';
 import { COUNTRY_FROM, COUNTRY_TO, isCountryCode, isPlaceCode } from '../shared/countries';
-import { countryFilter, loadFixed } from './places';
+import { countryFilter, inTrip, loadFixed } from './places';
 
 // I motivi di revisione stanno in shared/review.ts (li usa anche l'app): da qui li prendono gli altri file del Worker.
 export { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY };
@@ -440,10 +440,10 @@ transactionsApi.get('/', async (c) => {
   if (max != null) { where.push(`abs(${val}) <= ?`); args.push(...valArgs, max); }
   if (q.trip) {
     // Viaggio: movimenti nelle sue date senza gli abbonamenti di casa, più quelli aggiunti a mano, meno quelli tolti.
-    where.push(`((t.occurred_at >= (SELECT start_date FROM trips WHERE id = ? AND user_id = t.user_id) AND t.occurred_at < (SELECT date(end_date, '+1 day') FROM trips WHERE id = ? AND user_id = t.user_id)
-      AND t.id NOT IN (SELECT transaction_id FROM trip_items WHERE trip_id = ? AND mode = 'out') AND t.id NOT IN (SELECT value FROM json_each(?)))
-      OR t.id IN (SELECT transaction_id FROM trip_items WHERE trip_id = ? AND mode = 'in' AND user_id = t.user_id))`);
-    args.push(q.trip, q.trip, q.trip, await loadFixed(c.env.DB, uid(c)), q.trip);
+    where.push(inTrip('?', '?', '?'));
+    args.push(q.trip, uid(c), q.trip, await loadFixed(c.env.DB, uid(c)), q.trip, uid(c));
+    // Si parte dall'elenco del viaggio, non dallo storico dell'account (vedi `inTrip`).
+    if (!q.from) where[0] = '+t.user_id = ?';
   }
   // Mai negativi: per SQLite «LIMIT -1» vuol dire tutte le righe (tutto lo storico letto in una richiesta).
   const limit = intBetween(q.limit, 100, 1, 500);
@@ -470,7 +470,7 @@ transactionsApi.get('/', async (c) => {
     withLabels(c.env.DB, results),
     days.length ? c.env.DB.prepare(`SELECT substr(t.occurred_at, 1, 10) AS day,
       SUM(CASE WHEN t.type <> 'transfer' AND t.duplicate_of IS NULL THEN ${val} ELSE 0 END) AS total
-      FROM transactions t INDEXED BY tx_user_occurred WHERE ${sql} AND t.occurred_at >= ? AND t.occurred_at < date(?, '+1 day')
+      FROM transactions t INDEXED BY tx_user_occurred WHERE ${sql.replace(/^\+/, '')} AND t.occurred_at >= ? AND t.occurred_at < date(?, '+1 day')
       GROUP BY substr(t.occurred_at, 1, 10)`).bind(...valArgs, ...args, days[0], days[days.length - 1]).all<{ day: string; total: number }>() : null,
   ]);
   const dayNet = Object.fromEntries((net?.results ?? []).filter((r) => days.includes(r.day)).map((r) => [r.day, r.total]));

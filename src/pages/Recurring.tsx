@@ -1,61 +1,15 @@
 // Abbonamenti (spese ricorrenti): proposte dall'app (tu confermi o scarti) e quelli confermati, con lo stato dell'addebito
 // di adesso, la prossima data e i totali; «È il rinnovo di…?» per i pagamenti con un nome simile.
-import { fxMissing } from '../../shared/review';
 import { useState } from 'react';
 import { parseTypedAmount } from '../../shared/money';
-import { everyLabel, FREQUENCIES, leftThisMonth, nextDate, subscriptionMatcher, type SubscriptionState } from '../../shared/recurring';
+import { everyLabel, FREQUENCIES, leftThisMonth, nextDate } from '../../shared/recurring';
 import { daysBetween } from '../../shared/time';
-import { api, ApiError, type Tx } from '../api';
+import { api, ApiError } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
-import { AccountOptions, CategoryIcon, CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
+import { useRecurring, type Confirmed, type Period, type RenewalCheck, type Suggestion } from '../subscriptions';
+import { AccountOptions, CategoryIcon, CategorySelect, ConfirmButton, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
 import { draftUnit, eur, formatDayShort, onDay, formatMoney, localDay, unitToEur, countOf } from '../util';
-
-type Period = 'week' | 'month' | 'year';
-/** `day`: giorno del mese della serie quando la data proposta non è il suo (il 31, proposto il 28 febbraio); si rimanda com'è. */
-export interface Suggestion { merchant: string; period: Period; every: number; amount_eur: number; last_date: string; next_date: string; count: number; category_id: string | null; day?: number }
-export interface Confirmed {
-  id: string; merchant: string; category_id: string | null; amount_eur: number; amount?: number | null; currency?: string | null; period: Period; every: number;
-  last_date: string | null; next_date: string | null; late: boolean; new_amount: number | null; new_amount_original?: number | null; new_currency?: string | null;
-  per_month: number; per_year?: number; auto_add?: number | boolean; account_id?: string | null;
-  /** Addebito di adesso: pagato, da pagare, in ritardo, prossimo. */
-  state?: SubscriptionState; day?: number | null; skipped?: string[]; paid_on_skip?: boolean;
-  /** Ultimo pagamento riconosciuto (collegamento) e se è la copia registrata da Ledgy. */
-  last_id?: string | null; last_auto?: boolean;
-  /** Giorno della copia di Ledgy tolta perché è arrivata la spesa vera (ultimi 60 giorni). */
-  replaced?: string | null;
-}
-/** «È il rinnovo di…?»: un pagamento recente con un nome simile a quello di un abbonamento. */
-export interface RenewalCheck { id: string; merchant: string; tx_id: string; tx_merchant: string; day: string; amount_eur: number; amount: number | null; currency: string | null }
-export interface RecurringData { confirmed: Confirmed[]; suggestions: Suggestion[]; per_month: number; per_year?: number; dismissed: number; checks?: RenewalCheck[] }
-
-/**
- * Il movimento è il pagamento di un abbonamento confermato? Stesso nome e importo simile, come nella pagina Abbonamenti
- * (un acquisto diverso nello stesso negozio no). Per l'icona nell'elenco dei movimenti.
- */
-export function subscriptionTest(confirmed: Confirmed[], rows: Tx[] = []): (t: Tx) => boolean {
-  const isSubscription = subscriptionMatcher(confirmed.map((c) => ({ ...c, amount: c.amount ?? null, currency: c.currency ?? null })));
-  // Una spesa divisa è un pagamento solo: ogni quota si confronta col totale delle quote, come nella pagina Abbonamenti e
-  // nei Paesi (caso 326: l'icona c'era sulla quota da 60 € e non su quella da 40 €).
-  const groups = new Map<string, { amount: number; amount_eur: number; missing: boolean }>();
-  for (const t of rows) {
-    if (!t.split_group) continue;
-    const g = groups.get(t.split_group) ?? { amount: 0, amount_eur: 0, missing: false };
-    groups.set(t.split_group, { amount: g.amount + t.amount, amount_eur: g.amount_eur + t.amount_eur, missing: g.missing || fxMissing(t) });
-  }
-  return (t) => {
-    if (t.type !== 'expense') return false;
-    const g = t.split_group ? groups.get(t.split_group) : undefined;
-    return isSubscription(t.merchant, g
-      ? { amount_eur: g.amount_eur, amount: g.amount, currency: t.currency, fx_missing: g.missing ? 1 : 0 }
-      : { amount_eur: t.amount_eur, amount: t.amount, currency: t.currency, fx_missing: fxMissing(t) ? 1 : 0 });
-  };
-}
-
-export function useRecurring(enabled = true) {
-  const store = useStore();
-  return useApi<RecurringData>(enabled ? `/recurring?today=${localDay()}` : null, [store.review_count]);
-}
 
 /**
  * Il server ha rifiutato perché la scheda era vecchia (409): il contratto è stato confermato, o la spesa cambiata, da
@@ -282,7 +236,7 @@ export function Recurring() {
                     <button className="btn" key={date} onClick={() => setException({ id: c.id, name: c.merchant, date, skip: false })}>Ripristina {onDay(date)}</button>)}
                   {c.replaced && (
                     <span className="muted" style={{ fontSize: 13 }}>
-                      Il {formatDayShort(c.replaced)} è arrivata la spesa vera: Ledgy ha tolto la sua copia, così non conta due volte.
+                      {onDay(c.replaced).replace(/^./, (x) => x.toUpperCase())} è arrivata la spesa vera: Ledgy ha tolto la sua copia, così non conta due volte.
                     </span>
                   )}
                   {c.new_amount != null && (
@@ -291,7 +245,7 @@ export function Recurring() {
                       <button className="btn small" onClick={() => act(() => api(`/recurring/${c.id}`, { method: 'PUT', json: { amount_eur: c.new_amount, amount: c.new_amount_original ?? null, currency: c.new_currency ?? null } }))}>Aggiorna</button>
                     </span>
                   )}
-                  <button className="btn" aria-label={`Non è più ricorrente: ${c.merchant}`} onClick={() => act(() => api(`/recurring/${c.id}`, { method: 'DELETE' }))}>Non è più ricorrente</button>
+                  <ConfirmButton label={`Non è più ricorrente: ${c.merchant}`} onConfirm={() => act(() => api(`/recurring/${c.id}`, { method: 'DELETE' }))}>Non è più ricorrente</ConfirmButton>
                 </div>
               </details>
             );
@@ -491,7 +445,7 @@ function RecurringSheet({ t, item, onClose, onSaved }: { t: Parameters<typeof Re
         <PayModeChoice auto={auto} onChange={setAuto} account={account} onAccount={setAccount} />
         <ErrorBox error={error} />
         <button className="btn primary" onClick={save}>{item ? 'Salva' : 'È ricorrente'}</button>
-        {item && <button className="btn ghost" style={{ color: 'var(--danger)' }} onClick={remove}>Non è più ricorrente</button>}
+        {item && <ConfirmButton className="btn ghost" style={{ color: 'var(--danger)' }} onConfirm={remove}>Non è più ricorrente</ConfirmButton>}
       </div>
     </SheetDialog>
   );

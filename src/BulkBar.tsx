@@ -41,10 +41,11 @@ async function runAll(items: Tx[], run: (t: Tx) => Promise<unknown>): Promise<{ 
 
 type Sheet = 'category' | 'account' | 'trip' | 'label';
 
-export function BulkBar({ items, total, onAll, onKeep }: {
+export function BulkBar({ items, total, onAll, onKeep, onDelete }: {
   items: Tx[]; total: string;
   /** Sceglie tutti i movimenti caricati. */ onAll: () => void;
   /** Cosa resta scelto dopo una modifica (`null`: si esce dalla selezione). */ onKeep: (ids: string[] | null) => void;
+  /** Quelli scelti sono appena spariti dall'elenco. */ onDelete: (ids: string[]) => void;
 }) {
   const store = useStore();
   const [sheet, setSheet] = useState<Sheet | null>(null);
@@ -77,7 +78,7 @@ export function BulkBar({ items, total, onAll, onKeep }: {
     ['wallet', 'Conto', () => setSheet('account'), bulkTargets(items, 'other').targets.length > 0],
     ['plane', 'Viaggio', () => setSheet('trip'), bulkTargets(items, 'other').targets.length > 0],
     ['note', 'Etichetta', () => { setLabel(''); setSheet('label'); }, bulkTargets(items, 'other').targets.length > 0],
-    ['trash', 'Elimina', () => { removeLater(items.map((t) => t.id), store.toast); onKeep(null); }, items.length > 0],
+    ['trash', 'Elimina', () => { const ids = items.map((t) => t.id); removeLater(ids, store.toast); onDelete(ids); onKeep(null); }, items.length > 0],
   ];
   return (
     <>

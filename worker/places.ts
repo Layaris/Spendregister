@@ -49,3 +49,16 @@ export async function loadFixed(db: D1Database, userId: string): Promise<string>
   const rows = new Map([...results, ...parts].map((t) => [t.id, t]));
   return JSON.stringify([...fixedPayments([...rows.values()], subs)]);
 }
+
+/**
+ * Condizione SQL «il movimento t fa parte del viaggio»: `trip`, `user` e `fixed` sono i segnaposto dei tre valori;
+ * `fixed` = pagamenti degli abbonamenti (`loadFixed`), fuori se non contati a mano. È un elenco di codici preso dai giorni
+ * del viaggio (indice utente+data) e dalle voci aggiunte a mano: scritta con un OR sui movimenti, ogni somma del
+ * dettaglio rileggeva tutto lo storico (8.000 movimenti: 52.000 righe per aprire un viaggio). Chi la usa da sola scrive
+ * `+t.user_id`, altrimenti il pianificatore torna a scorrere i movimenti dell'account.
+ */
+export const inTrip = (trip = '?1', user = '?2', fixed = '?3') => `t.id IN (
+  SELECT m.id FROM trips tr CROSS JOIN transactions m INDEXED BY tx_user_occurred
+    WHERE tr.id = ${trip} AND tr.user_id = ${user} AND m.user_id = tr.user_id AND m.occurred_at >= tr.start_date AND m.occurred_at < date(tr.end_date, '+1 day')
+      AND m.id NOT IN (SELECT transaction_id FROM trip_items WHERE trip_id = ${trip} AND mode = 'out') AND m.id NOT IN (SELECT value FROM json_each(${fixed}))
+  UNION ALL SELECT transaction_id FROM trip_items WHERE trip_id = ${trip} AND mode = 'in' AND user_id = ${user})`;

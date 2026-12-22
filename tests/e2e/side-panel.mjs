@@ -32,6 +32,17 @@ export async function checkSidePanel(browser, base, storageState) {
     await page.getByRole('button', { name: 'Annulla' }).click();
     await row(2).waitFor();
 
+    // Eliminato da «Seleziona» mentre è aperto accanto: il pannello non resta su un movimento che non c'è più.
+    await row(2).click();
+    await panel.getByText('Accanto 2').first().waitFor();
+    await page.getByRole('button', { name: 'Seleziona', exact: true }).click();
+    await row(2).click();
+    await page.getByRole('button', { name: 'Elimina', exact: true }).click();
+    await panel.waitFor({ state: 'detached' });
+    await row(2).waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'Annulla' }).click();
+    await row(2).waitFor();
+
     // «Apri a tutta pagina» porta al dettaglio intero.
     await row(1).click();
     await panel.getByRole('link', { name: 'Apri a tutta pagina' }).click();

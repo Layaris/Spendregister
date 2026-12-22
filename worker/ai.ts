@@ -64,6 +64,15 @@ export interface AskOpts { search?: boolean; maxTokens?: number; image?: { mime:
  */
 const patience = (search: boolean) => AbortSignal.timeout(search ? 20_000 : 45_000);
 
+/**
+ * Lunghezza della risposta. I modelli Flash ragionano prima di rispondere e il ragionamento consuma lo stesso limite: con
+ * 400 token la risposta arrivava vuota («risposta illeggibile»). Si chiede un ragionamento breve e gli si lascia il suo
+ * spazio (22 dic 2026). I Flash-Lite di base non ragionano.
+ */
+const answerConfig = (model: string, tokens: number) => (model.includes('lite')
+  ? { temperature: 0.1, maxOutputTokens: tokens }
+  : { maxOutputTokens: tokens + 2000, thinkingConfig: { thinkingLevel: 'low' } });
+
 async function callGemini(env: Env, key: string, model: string, prompt: string, search: boolean, o: AskOpts = {}): Promise<string> {
   let res: Response;
   try {
@@ -74,13 +83,15 @@ async function callGemini(env: Env, key: string, model: string, prompt: string, 
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: prompt }, ...(o.image ? [{ inline_data: { mime_type: o.image.mime, data: o.image.data } }] : [])] }],
         ...(search ? { tools: [{ google_search: {} }] } : {}),
-        generationConfig: { temperature: 0.1, maxOutputTokens: o.maxTokens ?? 400 },
+        generationConfig: answerConfig(model, o.maxTokens ?? 400),
       }),
     });
   } catch {
     throw new AiError('network', 'gemini');
   }
   if (res.status === 401 || res.status === 403) throw new AiError('invalid_key', 'gemini', res.status);
+  // Una chiave sbagliata per Google è un 400: l'app diceva «il servizio non risponde: riprova tra poco».
+  if (res.status === 400 && /API_KEY_INVALID|API key (not valid|expired)/i.test(await res.clone().text().catch(() => ''))) throw new AiError('invalid_key', 'gemini', 400);
   // La ricerca Google ha limiti gratuiti più bassi (e alcuni modelli non la offrono): senza ricerca si risponde lo stesso.
   if (search && !res.ok) return callGemini(env, key, model, prompt, false, o);
   if (res.status === 429) {
