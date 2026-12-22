@@ -26,8 +26,11 @@ export function Money({ milli, currency = 'EUR', sign, className }: { milli: num
   return <span className={`num money ${className ?? ''}`}>{formatMoney(milli, currency, { sign })}</span>;
 }
 
-/** `sub`: pagamento di un abbonamento (pagina Abbonamenti): un'icona accanto al nome. Le rate registrate da Ledgy lo sono sempre. */
-export function TxRow({ t, inMovements = false, detailed = false, sub = false }: { t: Tx; detailed?: boolean; inMovements?: boolean; sub?: boolean }) {
+/**
+ * `sub`: pagamento di un abbonamento (pagina Abbonamenti): un'icona accanto al nome. Le rate registrate da Ledgy lo sono sempre.
+ * `pick`: la riga si sceglie invece di aprirsi (Movimenti › Seleziona); `locked` se non si può scegliere.
+ */
+export function TxRow({ t, inMovements = false, detailed = false, sub = false, pick }: { t: Tx; detailed?: boolean; inMovements?: boolean; sub?: boolean; pick?: { on: boolean; locked?: boolean; toggle: () => void } }) {
   const {catName,accounts,archived_accounts} = useStore();
   const account = detailed && (accounts.find(a=>a.id===t.account_id) ?? archived_accounts?.find(a=>a.id===t.account_id))?.name;
   const time = t.occurred_at.slice(11,16);
@@ -35,8 +38,14 @@ export function TxRow({ t, inMovements = false, detailed = false, sub = false }:
   const size = inMovements ? 38 : 40;
   const foreign = t.currency !== displayCurrency();
   const missingRate = missingExchangeRate(t);
-  return (
-    <a href={`#/m/${t.id}`} className="txrow" data-expense={t.type === 'expense' && t.amount < 0}>
+  // In Movimenti la riga sta su due linee (22 dic 2026): chi l'ha registrata è un'icona accanto al nome e «Da rivedere»
+  // prende il posto della categoria, che manca o va confermata. Altrove restano le etichette.
+  const review = t.status === 'review';
+  const auto = t.source === 'capture' && !review;
+  const kind = t.source === 'adjustment' ? (inMovements ? 'Solo saldo' : 'Non conta come spesa né come entrata')
+    : t.type === 'transfer' ? 'Trasferimento tra conti' : catName(t.category_id);
+  const row = (
+    <>
       {detailed && <time className="ld-time">{time}</time>}
       {t.type === 'transfer'
         ? <div className="ic" style={{ width: size, height: size, background: 'var(--blue-soft)', color: 'var(--blue-ink)' }}><Icon name={t.source === 'adjustment' ? 'wallet' : 'transfer'} size={22} /></div>
@@ -45,18 +54,17 @@ export function TxRow({ t, inMovements = false, detailed = false, sub = false }:
         <span className="ld-title" style={{ fontWeight: 600 }}>
           <span>{t.merchant ?? t.note ?? (t.type === 'transfer' ? (t.amount > 0 ? 'Trasferimento in entrata' : 'Trasferimento in uscita') : catName(t.category_id))}</span>
           {detailed && <time>{time}</time>}
+          {inMovements && auto && <span className="tx-auto"><Icon name="bolt" size={12} label={`Letta da sola${t.card ? ` · ${t.card}` : ''}`} /></span>}
           {(sub || t.source === 'recurring') && t.type === 'expense' && (
             <span style={{ display: 'inline-flex', marginLeft: 5, verticalAlign: '-2px', color: 'var(--muted)' }}>
               <Icon name="repeat" size={14} label={t.source === 'recurring' ? 'Abbonamento registrato da Ledgy' : 'Abbonamento'} />
             </span>
           )}
         </span>
-        <span className="muted ld-cat" style={{ fontSize: 13 }}>{account && <b>{account} · </b>}{t.source === 'adjustment' ? 'Non conta come spesa né come entrata' : t.type === 'transfer' ? 'Trasferimento tra conti' : catName(t.category_id)}</span>
-        {t.status === 'review' ? (
-          <span className="chip warn">Da rivedere</span>
-        ) : t.source === 'capture' ? (
-          <span className="chip ok"><Icon name="bolt" size={12} />Auto{t.card ? ` · ${t.card}` : ''}</span>
-        ) : null}
+        <span className="muted ld-cat" style={{ fontSize: 13 }}>{account && <b>{account} · </b>}{inMovements && review ? <span className="tx-review">Da rivedere</span> : kind}</span>
+        {!inMovements && (review
+          ? <span className="chip warn">Da rivedere</span>
+          : auto && <span className="chip ok"><Icon name="bolt" size={12} />Auto{t.card ? ` · ${t.card}` : ''}</span>)}
       </div>
       {detailed && <><span className="ld-acc">{account || '—'}</span>
         <span className="ld-native money">{foreign ? formatMoney(t.amount,t.currency) : '—'}</span></>}
@@ -65,7 +73,14 @@ export function TxRow({ t, inMovements = false, detailed = false, sub = false }:
         {missingRate && <span className="muted" style={{ fontSize: 12 }}>Cambio assente</span>}
         {foreign && !missingRate && <span className="muted num money" style={{ fontSize: 12 }}>{formatMoney(Math.abs(t.amount), t.currency)}</span>}
       </div>
-    </a>
+    </>
+  );
+  const spent = t.type === 'expense' && t.amount < 0;
+  if (!pick) return <a href={`#/m/${t.id}`} className="txrow" data-expense={spent}>{row}</a>;
+  return (
+    <button type="button" role="checkbox" aria-checked={pick.on} disabled={pick.locked} className="txrow tx-pick" data-expense={spent} onClick={pick.toggle}>
+      <i aria-hidden="true">{pick.on && <Icon name="check" size={14} />}</i>{row}
+    </button>
   );
 }
 
@@ -80,6 +95,20 @@ export function HowItWorks({ open = false, children }: { open?: boolean; childre
       <p className="lead">{children}</p>
     </details>
   );
+}
+
+/** Schermo da computer: stessa soglia di `.sidenav` in styles.css. Sul telefono la barra laterale non esiste nemmeno nella pagina. */
+const WIDE = '(min-width: 1024px)';
+export function useWide() {
+  const [wide, setWide] = useState(() => typeof matchMedia === 'function' && matchMedia(WIDE).matches);
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const m = matchMedia(WIDE);
+    const on = () => setWide(m.matches);
+    m.addEventListener('change', on);
+    return () => m.removeEventListener('change', on);
+  }, []);
+  return wide;
 }
 
 export function TopBar({ title, right, backTo = '/', heading = false }: { title?: string; right?: ReactNode; backTo?: string; heading?: boolean }) {

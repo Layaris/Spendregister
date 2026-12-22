@@ -3,12 +3,12 @@
 import { fxMissing } from '../../shared/review';
 import { useState } from 'react';
 import { parseTypedAmount } from '../../shared/money';
-import { everyLabel, FREQUENCIES, nextDate, subscriptionMatcher, type SubscriptionState } from '../../shared/recurring';
+import { everyLabel, FREQUENCIES, leftThisMonth, nextDate, subscriptionMatcher, type SubscriptionState } from '../../shared/recurring';
 import { api, ApiError, type Tx } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { AccountOptions, CategoryIcon, CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
-import { draftUnit, eur, formatDayShort, formatMoney, localDay, unitToEur } from '../util';
+import { draftUnit, eur, formatDayShort, formatMoney, localDay, unitToEur, countOf } from '../util';
 
 type Period = 'week' | 'month' | 'year';
 /** `day`: giorno del mese della serie quando la data proposta non è il suo (il 31, proposto il 28 febbraio); si rimanda com'è. */
@@ -187,6 +187,9 @@ export function Recurring() {
   const due = d.confirmed.filter(needsCheck);
   const upcoming = d.confirmed.filter(c => !needsCheck(c));
   const perYear = d.per_year ?? d.per_month * 12;
+  const left = leftThisMonth(d.confirmed, localDay());
+  const month = new Date(`${localDay()}T12:00:00`).toLocaleDateString('it-IT', { month: 'long' });
+  const showSuggestions = allSuggestions || !d.confirmed.length;
   return (
     <div className={`stack finance-page ${store.discreet ? 'discreet' : ''}`}>
       <TopBar backTo="/altro" title="Abbonamenti" heading right={!adding &&
@@ -202,6 +205,8 @@ export function Recurring() {
             <small>{due.length} {due.length === 1 ? 'addebito' : 'addebiti'} senza riscontro</small>
             <b className="num money">{eur(due.reduce((sum, c) => sum + Math.abs(c.amount_eur), 0))}</b>
           </div>}
+          <div className="subscription-left"><span>Ancora {/^a/.test(month) ? 'ad' : 'a'} {month}</span><b className="num money">{eur(left.total)}</b>
+            <small>{left.count ? countOf(left.count, 'addebito da arrivare', 'addebiti da arrivare') : 'Tutto pagato'}</small></div>
           <div><span>Al mese</span><b className="num money">{eur(-d.per_month)}</b></div>
           <div><span>All’anno</span><b className="num money">{eur(-perYear)}</b></div>
         </section>
@@ -210,18 +215,6 @@ export function Recurring() {
         <section className="card warn">
           <h2 className="h2">Da controllare</h2>
           {d.checks!.map((c) => <RenewalCard key={`${c.id}:${c.tx_id}`} c={c} onDone={r.reload} />)}
-        </section>
-      )}
-      {d.suggestions.length > 0 && (
-        <section className="card warn">
-          <h2 className="h2">Sembrano abbonamenti</h2>
-          {/* Le prime due e basta: con sei proposte l'elenco degli abbonamenti veri finiva fuori schermo. */}
-          {d.suggestions.slice(0, allSuggestions ? undefined : 2).map((s) => <SuggestionCard key={s.merchant} s={s} onDone={r.reload} />)}
-          {!allSuggestions && d.suggestions.length > 2 && (
-            <button className="btn ghost" style={{ alignSelf: 'flex-start' }} onClick={() => setAllSuggestions(true)}>
-              {d.suggestions.length === 3 ? 'Un’altra da controllare' : `Altre ${d.suggestions.length - 2} da controllare`}
-            </button>
-          )}
         </section>
       )}
       {d.confirmed.length > 0 ? (
@@ -284,6 +277,17 @@ export function Recurring() {
           })}</div>
         </section>)
       ) : !d.suggestions.length && <p className="empty">Nessun abbonamento per ora. Usa Aggiungi o apri il dettaglio di un movimento.</p>}
+      {/* Una riga sotto l'elenco (F4): le proposte davanti spingevano fuori schermo gli abbonamenti veri. */}
+      {d.suggestions.length > 0 && (showSuggestions ? (
+        <section className="card warn">
+          <h2 className="h2">Sembrano abbonamenti</h2>
+          {d.suggestions.map((s) => <SuggestionCard key={s.merchant} s={s} onDone={r.reload} />)}
+        </section>
+      ) : (
+        <button className="card suggestion-line" onClick={() => setAllSuggestions(true)}>
+          <Icon name="repeat" size={19} /><span className="grow">{d.suggestions.length === 1 ? `${d.suggestions[0].merchant} sembra un abbonamento` : `${d.suggestions.length} spese sembrano abbonamenti`}</span><b>Controlla</b>
+        </button>
+      ))}
       {exception && <SheetDialog label={exception.skip ? 'Salta una rata' : 'Ripristina una rata'} onClose={() => !saving && setException(null)}>
         <div className="stack">
           <h2 className="h2">{exception.name} · {formatDayShort(exception.date)} {exception.date.slice(0, 4)}</h2>

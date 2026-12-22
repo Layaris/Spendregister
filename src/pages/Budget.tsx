@@ -159,6 +159,8 @@ function TotalEditor({ total, thisMonth, onFixed, onPercent, onRollover, onRemov
 
 /** Quota spesa di una riga, per il colore della barra: senza tetto qualunque spesa è già oltre. */
 export const share = (spent: number, amount: number) => (amount > 0 ? Math.min(999, (spent / amount) * 100) : spent > 0 ? 999 : 0);
+/** Corre più del mese: la quota spesa supera di oltre 5 punti la parte di mese già passata. */
+export const runsFast = (c: { spent: number; amount: number }, dayPct: number) => share(c.spent, c.amount) > dayPct + 5;
 const pctText = (n: number) => `${n.toFixed(n < 10 ? 1 : 0).replace('.', ',')}%`;
 /** «Spesi · 40%»; senza tetto non c'è una percentuale da dire e resta solo «Spesi». */
 export const spentLabel = (spent: number, amount: number) => (amount > 0 ? `Spesi · ${pctText(share(spent, amount))}` : 'Spesi');
@@ -279,6 +281,22 @@ export function Budget() {
   const yearPct = v.year.days ? (v.year.elapsed / v.year.days) * 100 : undefined;
   const over = v.categories.filter(c => c.left < 0);
   const yearLabel = month.slice(0, 4);
+  const slice = (c: { category_id: string; amount: number; spent: number; left: number }) => (
+    <Slice key={c.category_id} id={c.category_id} name={store.catName(c.category_id)}
+      amount={c.amount} spent={c.spent} left={c.left} pct={current ? dayPct : undefined} open={editing === c.category_id}
+      onOpen={() => setEditing(editing === c.category_id ? null : c.category_id)}>
+      {editing === c.category_id && <AmountEditor label={`Budget per ${store.catName(c.category_id)}`} initial={c.amount} onSave={(a) => put(c.category_id, a)} onRemove={() => put(c.category_id, null)} />}
+    </Slice>
+  );
+  const rest = v.rest && v.rest.amount >= 0 ? { amount: v.rest.amount, spent: v.rest.amount - v.rest.left, left: v.rest.left } : null;
+  const restSlice = rest && <Slice key="rest" id="" name="Tutto il resto" {...rest} pct={current ? dayPct : undefined} />;
+  // Nel mese in corso prima ciò che corre più del calendario, dal più avanti; il resto in un elenco solo (G4).
+  const pace = current ? dayPct ?? 0 : null;
+  const fast = pace == null ? [] : v.categories.filter((c) => runsFast(c, pace)).sort((a, b) => share(b.spent, b.amount) - share(a.spent, a.amount));
+  const calm = v.categories.filter((c) => !fast.includes(c));
+  const restFast = !!rest && pace != null && runsFast(rest, pace);
+  const fastCount = fast.length + (restFast ? 1 : 0);
+  const calmCount = calm.length + (rest && !restFast ? 1 : 0);
 
   return (
     <div className={`stack budget-page ${store.discreet ? 'discreet' : ''}`} style={{ gap: 14 }}>
@@ -373,14 +391,15 @@ export function Budget() {
                 <span className="muted" style={{ fontSize: 14 }}>Quanto puoi ancora spendere in ogni categoria.</span>
               </div>
               <div className="stack" style={{ gap: 10 }}>
-                {v.categories.map((c) => (
-                  <Slice key={c.category_id} id={c.category_id} name={store.catName(c.category_id)}
-                    amount={c.amount} spent={c.spent} left={c.left} pct={current ? dayPct : undefined} open={editing === c.category_id}
-                    onOpen={() => setEditing(editing === c.category_id ? null : c.category_id)}>
-                    {editing === c.category_id && <AmountEditor label={`Budget per ${store.catName(c.category_id)}`} initial={c.amount} onSave={(a) => put(c.category_id, a)} onRemove={() => put(c.category_id, null)} />}
-                  </Slice>
-                ))}
-                {v.rest && (v.rest.amount < 0 ? (
+                {fastCount > 0 && <>
+                  <h3 className="slice-title fast">Corrono più del mese · {fastCount}</h3>
+                  <div className="slice-list fast">{fast.map(slice)}{restFast && restSlice}</div>
+                </>}
+                {calmCount > 0 && <>
+                  {current && <h3 className="slice-title">In linea · {calmCount}</h3>}
+                  <div className="slice-list">{calm.map(slice)}{!restFast && restSlice}</div>
+                </>}
+                {v.rest && v.rest.amount < 0 && (
                   <div className="slice">
                     <div className="slice-head" style={{ background: 'var(--warn-soft)' }}>
                       <span className="lrow-ic"><Icon name="dots" size={16} /></span>
@@ -392,9 +411,7 @@ export function Budget() {
                       <p className="muted" style={{ margin: 0, fontSize: 14 }}>I budget delle categorie sommano {eur(v.total!.amount - v.rest.amount)}, più del tetto di {eur(v.total!.amount)}: abbassa una categoria o alza il tetto.</p>
                     </div>
                   </div>
-                ) : (
-                  <Slice id="" name="Tutto il resto" amount={v.rest.amount} spent={v.rest.amount - v.rest.left} left={v.rest.left} pct={current ? dayPct : undefined} />
-                ))}
+                )}
               </div>
             </>
           )}

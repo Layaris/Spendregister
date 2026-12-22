@@ -1,5 +1,7 @@
 // Valori dei campi del dettaglio di un movimento, con le modifiche fatte senza rete e non ancora partite (casi 96, 194).
 
+import { foldSearch } from '../shared/text';
+
 export interface DetailLike { merchant: string | null; note: string | null; labels: string[]; occurred_at: string; card: string | null; amount: number }
 export interface DetailForm { merchant: string; note: string; labels: string; when: string; card: string; amount: string }
 
@@ -39,4 +41,34 @@ export function afterSave(result: SaveResult, kind: 'expense' | 'income'): { sav
   // Era il pagamento di un abbonamento che Ledgy aveva già registrato da solo: la sua copia è stata tolta.
   if (result.replaced_auto) message = 'Spesa salvata: era l’abbonamento che Ledgy aveva già registrato, la sua copia è stata tolta';
   return { saved: true, message, path: `/m/${result.id}` };
+}
+
+interface PastTx { type: string; currency: string; account_id: string | null; merchant: string | null; category_id: string | null; amount: number; source?: string }
+
+/**
+ * Conto proposto per una valuta (F5): l'ultimo usato scrivendo a mano una spesa in quella valuta (i contanti), poi
+ * l'ultimo usato in qualunque modo, poi il primo conto in quella valuta. `null` = nessuna indicazione.
+ */
+export function accountFor(currency: string, recent: PastTx[], accounts: Array<{ id: string; currency: string }>): string | null {
+  const active = new Set(accounts.map((a) => a.id));
+  const used = recent.filter((t) => t.type !== 'transfer' && t.currency === currency && t.account_id && active.has(t.account_id));
+  return (used.find((t) => t.source === 'manual') ?? used[0])?.account_id ?? accounts.find((a) => a.currency === currency)?.id ?? null;
+}
+
+export interface MerchantHint { merchant: string; category_id: string | null; account_id: string | null; amount: number; currency: string }
+/** Negozi già usati che contengono il testo scritto (F6): prima quelli che iniziano così, poi i più recenti. Al massimo 3. */
+export function merchantHints(typed: string, recent: PastTx[]): MerchantHint[] {
+  const q = foldSearch(typed.trim());
+  if (q.length < 2) return [];
+  const seen = new Map<string, MerchantHint>();
+  for (const t of recent) {
+    const key = foldSearch(t.merchant?.trim() ?? '');
+    if (!key.includes(q)) continue;
+    const old = seen.get(key);
+    if (!old) seen.set(key, { merchant: t.merchant!.trim(), category_id: t.category_id, account_id: t.account_id, amount: t.amount, currency: t.currency });
+    // L'ultima volta poteva essere ancora da rivedere: vale la categoria dell'ultima che ne ha una.
+    else if (!old.category_id) old.category_id = t.category_id;
+  }
+  const starts = (h: MerchantHint) => (foldSearch(h.merchant).startsWith(q) ? 0 : 1);
+  return [...seen.values()].sort((a, b) => starts(a) - starts(b)).slice(0, 3);
 }

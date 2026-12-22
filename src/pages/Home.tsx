@@ -6,12 +6,11 @@ import { setPeriod, usePeriodSpec } from '../period';
 import { PeriodSheet, periodArrows } from '../PeriodSheet';
 import { useApi, useStore } from '../store';
 import { outboxOwner } from '../outbox';
-import { confirmTx } from '../optimistic';
 import { ThemePicker } from '../ThemePicker';
-import { CategoryIcon, RowIcon, TxRow } from '../ui';
-import { addDays, catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, movementAmount, readStored, countOf, partialTotalNote, svgPath } from '../util';
-import { BudgetBar, budgetTone, type BudgetView } from './Budget';
-import { SuggestionCard, useRecurring } from './Recurring';
+import { RowIcon, TxRow } from '../ui';
+import { addDays, catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath } from '../util';
+import { BudgetBar, budgetTone, runsFast, share, type BudgetView } from './Budget';
+import { useRecurring } from './Recurring';
 
 interface Alert { id: string; kind: 'unusual' | 'duplicate' | 'fees' | 'budget' | 'capture_silent'; days?: number; device?: string; tx?: string; amount?: number; avg?: number; merchant?: string | null; category_id?: string; pct?: number; yearly?: boolean; cards?: Array<{ card: string; total: number }> }
 interface Forecast { months: number; spent: number | null; expected_spend?: number; income?: number; expected_income?: number }
@@ -33,7 +32,9 @@ export const HOME_WIDGETS: Array<[string, string]> = [
   ['balance', 'Saldo totale dei conti'], ['hero', 'Budget mensile'], ['alerts', 'Avvisi'], ['week', 'La tua settimana'], ['budget', 'Budget per categoria'], ['review', 'Da rivedere'], ['recurring', 'Abbonamenti in arrivo'], ['forecast', 'Previsione a fine mese'], ['accounts', 'Conti'],
   ['cashflow', 'Entrate e uscite'], ['top', 'Spese principali'], ['cards', 'Spesa per carta'], ['recent', 'Ultimi movimenti'],
 ];
-export const DEFAULT_HOME = ['balance', 'hero', 'accounts', 'cashflow', 'forecast', 'alerts', 'review', 'week', 'budget', 'recurring', 'top', 'cards', 'recent'];
+// Più corta dal 22 dic 2026 (G5): prima ciò che chiede una scelta; la spesa per carta si accende in Personalizza.
+// Vale solo per chi non ha mai salvato una disposizione.
+export const DEFAULT_HOME = ['balance', 'review', 'hero', 'budget', 'accounts', 'cashflow', 'alerts', 'recurring', 'forecast', 'week', 'top', 'recent'];
 /** Le prime schede del mockup: chi aveva una disposizione salvata le riceve una volta in cima (layoutV3). */
 const MOCKUP_TOP = ['balance', 'hero', 'accounts', 'cashflow', 'forecast'];
 
@@ -133,30 +134,23 @@ export function Home() {
   }, [serverKey, localDismissed.join('|')]);
   const alertList = insights.data?.alerts.filter((a) => !dismissed.has(a.id)) ?? [];
   const alertCount = alertList.length;
-  const recent = useApi<{ items: Tx[] }>('/transactions?limit=5', [store.review_count]);
-  const review = useApi<{ items: Tx[] }>('/transactions?status=review&limit=1', [store.review_count]);
+  const recent = useApi<{ items: Tx[] }>('/transactions?limit=3', [store.review_count]);
 
   const s = stats.data?.from === period.from && stats.data.to === period.to ? stats.data : null;
-  const firstReview = review.data?.items[0];
   // Percentuale solo se il periodo prima non era quasi vuoto e la differenza non è assurda (+56279% non dice niente).
-  const diff = s ? periodChange(s.spent, s.previous.spent) : null;
+  // Con il periodo in corso si confrontano gli stessi giorni (F1): 22 giorni contro 22, non contro un mese intero.
+  const cmp = s ? comparison(s, today) : null;
+  const diff = cmp ? periodChange(cmp.now.spent, cmp.before.spent) : null;
   const ongoing = s != null && period.from <= today && today < period.to;
   const daysLeft = ongoing ? s.days.total - s.days.elapsed + 1 : 0;
   const current = spec.offset === 0 && spec.kind !== 'custom';
   const spentLabel = current ? CURRENT_LABEL[spec.kind] : 'Speso nel periodo';
   const endWord = spec.kind === 'month' ? 'mese' : spec.kind === 'year' || spec.kind === 'ytd' ? 'anno' : spec.kind === 'week' ? 'settimana' : 'periodo';
-  const [prevShort, prevWord] = spec.kind === 'month' ? ['sul mese prima', 'allo stesso periodo del mese prima']
-    : spec.kind === 'year' ? ['sull’anno prima', 'all’anno prima'] : ['sul periodo prima', 'al periodo precedente della stessa durata'];
   const sub = !s || spec.kind === 'day' ? '' : today < period.from ? 'Deve ancora iniziare'
     : spec.kind === 'ytd' || spec.kind === 'since' ? countOf(s.days.elapsed, 'giorno', 'giorni') : ongoing ? (daysLeft === 1 ? 'Ultimo giorno' : `Mancano ${daysLeft} giorni`) : `${countOf(s.days.total, 'giorno', 'giorni')} · concluso`;
   // Nome concreto del periodo (la scheda sotto dice già "questo mese").
   const year = Number(period.from.slice(0, 4));
   const title = spec.kind === 'month' ? monthPeriod(spec.offset).label : spec.kind === 'year' ? String(year) : spec.kind === 'ytd' ? `Da inizio ${year}` : period.label;
-
-  const resolve = async (t: Tx, category: string) => {
-    await api(`/transactions/${t.id}/confirm`, { method: 'POST', json: { category_id: category }, optimistic: confirmTx(t.id, category) });
-    store.toast(`${t.merchant ?? 'Spesa'}: ${store.catName(category)}`);
-  };
 
   const widgets: Record<string, ReactNode> = {
     hero: (() => {
@@ -209,7 +203,7 @@ export function Home() {
       return (
         <section className="card hero-card" style={{ gap: 12 }}>
           <CardTitle icon="wallet" title={monthNow ? 'Spesa del mese' : spentLabel}
-            right={diff != null ? <span className={`chip ${diff > 0 ? 'warn' : 'ok'}`} title={`Rispetto ${prevWord}`}>{diff > 0 ? '+' : ''}{diff}% {prevShort}</span> : undefined} />
+            right={diff != null ? <span className={`chip ${diff > 0 ? 'warn' : 'ok'}`} title={`Prima: ${eur(cmp!.before.spent)}`}>{diff > 0 ? '+' : ''}{diff}% su {cmp!.span}</span> : undefined} />
           <div className="bud-body">
             {ring(dayPct ?? 100, 'var(--accent)', s ? `${s.days.elapsed}/${s.days.total}` : '…', 'giorni')}
             <div className="grow stack" style={{ gap: 10, minWidth: 0 }}>
@@ -229,20 +223,36 @@ export function Home() {
     budget: !budget.data || !(spec.kind === 'month' && spec.offset === 0) ? null : on('hero') ? (budget.data.total && budget.data.categories.length ? (
       <a href="#/budget" className="card" style={{ textDecoration: 'none', color: 'inherit', gap: 10 }}>
         <CardTitle icon="piggy" title="Budget per categoria" right={<Icon name="next" size={18} />} />
-        {budget.data.categories.slice(0, 4).map((c) => (
-          // Prima nome e «spesi di tetto» stavano sulla stessa riga e `fitSize` li rimpiccioliva fino a 9 px: illeggibili
-          // (audit grafico del 12 dic 2026). Ora in alto resta il dato che conta (quanto resta) e lo speso va sotto.
-          <div key={c.category_id} className="stack" style={{ gap: 4 }}>
-            <span className="row between" style={{ fontSize: 14.5, gap: 10 }}>
-              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{store.catName(c.category_id)}</span>
-              <b className="num money" style={{ color: c.left < 0 ? 'var(--neg)' : undefined, flex: '0 0 auto' }}>
-                {c.left < 0 ? `oltre di ${eur(-c.left)}` : `restano ${eur(c.left)}`}
-              </b>
-            </span>
-            <BudgetBar spent={c.spent} amount={c.amount} height={6} />
-            <span className="muted num money" style={{ fontSize: 12.5 }}>{eur(c.spent)} di {eur(c.amount)}</span>
-          </div>
-        ))}
+        {(() => {
+          // Solo la categoria più avanti: le altre sono una riga di testo, il dettaglio sta in Budget (G5).
+          const rest = budget.data.rest;
+          const list = [...budget.data.categories.map((x) => ({ ...x, name: store.catName(x.category_id) })),
+            ...(rest && rest.amount > 0 ? [{ name: 'Tutto il resto', amount: rest.amount, spent: rest.amount - rest.left, left: rest.left }] : [])]
+            .sort((x, y) => share(y.spent, y.amount) - share(x.spent, x.amount));
+          const c = list[0];
+          const pace = (budget.data.days.elapsed / budget.data.days.total) * 100;
+          const fast = list.slice(1).filter((x) => runsFast(x, pace)).length;
+          const calm = list.length - 1 - fast;
+          return (
+            <>
+              <div className="stack" style={{ gap: 4 }}>
+                <span className="row between" style={{ fontSize: 14.5, gap: 10 }}>
+                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
+                  <b className="num money" style={{ color: c.left < 0 ? 'var(--neg)' : undefined, flex: '0 0 auto' }}>
+                    {c.left < 0 ? `oltre di ${eur(-c.left)}` : `restano ${eur(c.left)}`}
+                  </b>
+                </span>
+                <BudgetBar spent={c.spent} amount={c.amount} dayPct={pace} height={6} />
+                <span className="muted num money" style={{ fontSize: 12.5 }}>{eur(c.spent)} di {eur(c.amount)}</span>
+              </div>
+              {list.length > 1 && <span className="muted" style={{ fontSize: 13 }}>
+                {fast > 0 && <b style={{ color: 'var(--warn)' }}>{fast === 1 ? 'Un’altra corre più del mese' : `Altre ${fast} corrono più del mese`}</b>}
+                {fast > 0 && calm > 0 && ' · '}
+                {calm > 0 && (fast > 0 ? `${calm} in linea` : calm === 1 ? 'L’altra è in linea con il mese' : `Le altre ${calm} sono in linea con il mese`)}
+              </span>}
+            </>
+          );
+        })()}
       </a>
     ) : null) : !budget.data.total ? (
       <a href="#/budget" className="card" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: '14px 16px', textDecoration: 'none', color: 'inherit' }}>
@@ -350,27 +360,15 @@ export function Home() {
               <b className="num money">{eur(-c.amount_eur)}</b>
             </div>
           ))}
-          {s && <SuggestionCard s={s} onDone={recurring.reload} />}
+          {s && <a href="#/ricorrenti" className="muted" style={{ fontSize: 13.5 }}>{r.suggestions.length === 1 ? `${s.merchant} sembra un abbonamento` : `${r.suggestions.length} spese sembrano abbonamenti`} ›</a>}
         </section>
       );
     })(),
-    review: store.review_count > 0 && firstReview ? (
-      <section className="card warn">
-        <CardTitle icon="inbox" title="Da rivedere" right={<span className="chip warn">{store.review_count}</span>} />
-        <div className="row">
-          <CategoryIcon id={firstReview.category_id} />
-          <div className="grow stack" style={{ gap: 2 }}>
-            <span style={{ fontWeight: 600 }}>{firstReview.merchant ?? 'Spesa'} · <span className="num money">{movementAmount(firstReview)}</span></span>
-            <span className="muted" style={{ fontSize: 13 }}>{firstReview.review_reason}</span>
-          </div>
-        </div>
-        {firstReview.review_choices.length > 0 && (
-          <div className="row" style={{ gap: 8 }}>
-            {firstReview.review_choices.map((c) => <button key={c} className="btn grow" onClick={() => resolve(firstReview, c)}>{store.catName(c)}</button>)}
-          </div>
-        )}
-        <a href="#/rivedere" style={{ fontSize: 14, fontWeight: 600, textDecoration: 'none' }}>Rivedi {store.review_count === 1 ? 'il movimento' : `tutti e ${store.review_count}`}</a>
-      </section>
+    // Una riga sola: le scelte rapide stanno in Da rivedere (F2) e qui la scheda mangiava mezza schermata (G5).
+    review: store.review_count > 0 ? (
+      <a href="#/rivedere" className="card warn review-line">
+        <Icon name="inbox" size={20} /><b className="grow">{store.review_count === 1 ? '1 movimento da rivedere' : `${store.review_count} movimenti da rivedere`}</b><Icon name="next" size={16} />
+      </a>
     ) : null,
     // Saldo nativo accanto al controvalore. Il totale resta disponibile anche con il grafico nascosto.
     accounts: store.accounts.length > 0 ? (
@@ -443,7 +441,7 @@ export function Home() {
     recent: (
       <section className="card">
         <CardTitle icon="list" title="Ultimi movimenti" right={<a href="#/movimenti" style={{ fontSize: 14, fontWeight: 600, textDecoration: 'none' }}>Tutti</a>} />
-        {recent.data?.items.length ? recent.data.items.map((t) => <TxRow key={t.id} t={t} />) : (
+        {recent.data?.items.length ? <div className="movement-list home-recent">{recent.data.items.map((t) => <TxRow key={t.id} t={t} inMovements />)}</div> : (
           <p className="empty" style={{ padding: 8 }}>Nessun movimento. Aggiungine uno con + oppure collega un telefono.</p>
         )}
       </section>

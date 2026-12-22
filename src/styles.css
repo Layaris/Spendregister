@@ -935,8 +935,6 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
 .howto { padding: 0 4px; }
 .howto > summary { list-style: none; cursor: pointer; font-size: 13.5px; font-weight: 600; color: var(--muted); padding: 2px 0; }
 .howto > summary::-webkit-details-marker { display: none; }
-.howto > summary::after { content: ' ▾'; }
-.howto[open] > summary::after { content: ' ▴'; }
 .howto > .lead { margin-top: 6px; }
 .suggestion { display: flex; gap: 10px; align-items: flex-start; padding: 12px 0 2px; }
 .suggestion + .suggestion { border-top: 1px solid var(--line); padding-top: 14px; }

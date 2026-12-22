@@ -1,10 +1,10 @@
 import { localStage } from '../localcopy';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { parseTypedAmount, currencyDecimals, fromMilli, roundMilli, toMilli } from '../../shared/money';
 import { movedOccurredAt } from '../../shared/time';
 import { api, ApiError, isUnreachable, type Tx } from '../api';
 import { dropPending, newClientId, pending, saveNow } from '../outbox';
-import { afterSave, type SaveResult } from '../txForm';
+import { accountFor, afterSave, merchantHints, type MerchantHint, type SaveResult } from '../txForm';
 import { Icon } from '../icons';
 import { back, go } from '../router';
 import { useApi, useStore } from '../store';
@@ -62,9 +62,33 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     return () => { active = false; };
   }, [currency]);
 
+  // Il conto segue la valuta (F5) finché non lo scegli tu, un preferito, la tappa di un viaggio o la bozza da correggere.
+  const chosenAccount = useRef(!!held || !!stage?.account_id);
   useEffect(() => {
+    if (!chosenAccount.current && recent.data) {
+      const id = accountFor(currency, recent.data.items, store.accounts);
+      if (id) { setAccount(id); return; }
+    }
     if (!account && store.accounts[0]) setAccount(store.accounts[0].id);
-  }, [store.accounts, account]);
+  }, [store.accounts, account, currency, recent.data]);
+
+  // Negozi già usati mentre scrivi (F6): si cercano nella copia sul telefono, poco dopo l'ultima lettera.
+  const [query, setQuery] = useState('');
+  const [typing, setTyping] = useState(false);
+  useEffect(() => {
+    const text = typing ? merchant.trim() : '';
+    if (text.length < 2) { setQuery(''); return; }
+    const t = setTimeout(() => setQuery(text), 150);
+    return () => clearTimeout(t);
+  }, [merchant, typing]);
+  const found = useApi<{ items: Tx[] }>(query ? `/transactions?q=${encodeURIComponent(query)}&type=${kind}&limit=60` : null);
+  const hints = useMemo(() => (typing && query ? merchantHints(merchant, found.data?.items ?? []) : []), [typing, query, merchant, found.data]);
+  const pickHint = (h: MerchantHint) => {
+    setMerchant(h.merchant);
+    setTyping(false);
+    if (h.category_id && !category && store.categories.some((c) => c.id === h.category_id && c.kind === kind)) setCategory(h.category_id);
+    if (!chosenAccount.current && h.account_id && store.accounts.some((a) => a.id === h.account_id)) { chosenAccount.current = true; setAccount(h.account_id); }
+  };
 
   // Categorie usate di recente, in ordine di frequenza.
   const quickCats = useMemo(() => {
@@ -130,7 +154,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     // Una categoria tolta nel frattempo non si ripropone (caso 123).
     setCategory(f.category_id && store.cat(f.category_id) ? f.category_id : null);
     // Solo un conto attivo: con il conto del preferito archiviato resta quello scelto e lo si dice (caso 119).
-    if (f.account_id && store.accounts.some((a) => a.id === f.account_id)) setAccount(f.account_id);
+    if (f.account_id && store.accounts.some((a) => a.id === f.account_id)) { chosenAccount.current = true; setAccount(f.account_id); }
     else if (f.account_id) store.toast('Il conto di questo preferito è archiviato: uso il conto mostrato qui');
     setNote(f.note ?? '');
     setDigits(f.amount ? String(fromMilli(roundMilli(toMilli(Math.abs(f.amount)), f.currency))).replace('.', ',') : '');
@@ -291,7 +315,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
           <span className="lrow-label">{stage && kind === 'expense' && (!stage.account_id || stage.account_id === account) ? stage.name : 'Conto'}</span>
           <span className="lrow-value set">{acc ? `${acc.name} · ${acc.currency}` : 'Nessuno'}</span>
           <Icon name="next" size={18} />
-          <select className="overlay" aria-label="Conto" value={account} onChange={(e) => setAccount(e.target.value)}>
+          <select className="overlay" aria-label="Conto" value={account} onChange={(e) => { chosenAccount.current = true; setAccount(e.target.value); }}>
             <AccountOptions />
           </select>
         </label>
@@ -318,8 +342,19 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
         <label className="lrow">
           <span className="lrow-ic"><Icon name="store" size={18} /></span>
           <span className="lrow-label">Negozio</span>
-          <input className="lrow-input" placeholder="Negozio o persona" value={merchant} onChange={(e) => setMerchant(e.target.value)} onFocus={hidePad} />
+          <input className="lrow-input" placeholder="Negozio o persona" value={merchant} autoComplete="off" onChange={(e) => { setMerchant(e.target.value); setTyping(true); }} onFocus={hidePad} />
         </label>
+        {hints.length > 0 && (
+          <div className="merchant-hints" role="group" aria-label="Negozi già usati">
+            {hints.map((h) => (
+              <button key={h.merchant} type="button" className="lrow" onClick={() => pickHint(h)}>
+                <CategoryIcon id={h.category_id} size={28} />
+                <span className="grow stack" style={{ gap: 0, minWidth: 0 }}><b>{h.merchant}</b><small className="muted">{store.catName(h.category_id)}</small></span>
+                <small className="muted money">ultima {formatMoney(Math.abs(h.amount), h.currency)}</small>
+              </button>
+            ))}
+          </div>
+        )}
         <label className="lrow note">
           <span className="lrow-ic"><Icon name="note" size={18} /></span>
           <span className="lrow-label">Descrizione</span>

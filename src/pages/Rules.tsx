@@ -5,7 +5,7 @@ import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
-import { HowItWorks, CategorySelect, ErrorBox, Loading, Toggle, TopBar } from '../ui';
+import { HowItWorks, CategoryIcon, CategorySelect, ErrorBox, Loading, Toggle, TopBar } from '../ui';
 import { countOf, NATURE_LABEL } from '../util';
 
 const FIELDS: Array<[ConditionField, string]> = [
@@ -17,6 +17,40 @@ const OPS: Array<[ConditionOp, string]> = [
   ['lt', 'è minore di'], ['gte', 'è almeno'], ['gt', 'è maggiore di'], ['lte', 'è al massimo'],
 ];
 
+/**
+ * Le parole di una condizione scritte per chi legge: «\\bgrab\\b|gojek( ride)?» diventa «grab, gojek ride». Serve solo a
+ * mostrarle; un'espressione che non si riesce a sciogliere resta com'è.
+ */
+export function plainWords(op: ConditionOp, value: unknown): string[] {
+  const text = String(value ?? '');
+  if (op !== 'regex') return [text];
+  const parts: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\') { current += ch + (text[++i] ?? ''); continue; }
+    if (ch === '(') depth++;
+    if (ch === ')') depth--;
+    if (ch === '|' && depth === 0) { parts.push(current); current = ''; } else current += ch;
+  }
+  parts.push(current);
+  const clean = (p: string) => p
+    .replace(/\(\?[!=][^)]*\)/g, '')
+    .replace(/\\b|[\^$]/g, '')
+    .replace(/(?:\\[sW]|\.)[*+?]*/g, ' ')
+    .replace(/\\d[*+?]*/g, '')
+    .replace(/\[([^\]])[^\]]*\]/g, '$1')
+    .replace(/\(\?:/g, '(')
+    .replace(/\(([^()]*)\)\??/g, (_, inner: string) => inner.split('|').join('/'))
+    .replace(/\\(.)/g, '\u0000$1')
+    .replace(/[?*+]/g, '')
+    .replace(/\u0000/g, '')
+    .replace(/\s+/g, ' ').trim();
+  const words = [...new Set(parts.map(clean).filter(Boolean))];
+  return words.length ? words : [text];
+}
+
 export function RulesList() {
   const store = useStore();
   const { data, error, reload } = useApi<{ items: Rule[] }>('/rules');
@@ -24,14 +58,23 @@ export function RulesList() {
     await api(`/rules/${r.id}`, { method: 'PUT', json: { enabled: !r.enabled } });
     reload();
   };
-  const describe = (r: Rule) => {
-    const short = (v: unknown) => {
-      const t = String(v).replace(/\\b|\\W\*|\\W\?|\\s\*/g, '').replace(/\|/g, ', ');
-      return t.length > 60 ? `${t.slice(0, 57)}…` : t;
-    };
-    const parts = r.definition.conditions.map((c) => `${FIELDS.find((f) => f[0] === c.field)?.[1].toLowerCase()} ${OPS.find((o) => o[0] === c.op)?.[1]} “${short(c.value)}”`);
-    const target = r.definition.actions.category_id ? ` → ${store.catName(r.definition.actions.category_id)}` : r.definition.bands?.length ? ` → ${r.definition.bands.length} fasce di importo` : '';
-    return `${parts.join(' e ') || 'sempre'}${target}`;
+  /** Quando vale: le parole del negozio da sole, le altre condizioni con il loro nome. */
+  const when = (r: Rule) => r.definition.conditions.map((c) => {
+    const words = plainWords(c.op, c.value);
+    const list = words.slice(0, 4).join(', ') + (words.length > 4 ? ` e altri ${words.length - 4}` : '');
+    if (c.field === 'merchant' && (c.op === 'regex' || c.op === 'contains')) return list;
+    const op = c.op === 'regex' ? 'contiene' : c.op === 'between' ? 'è fra' : OPS.find((o) => o[0] === c.op)?.[1] ?? '';
+    return `${FIELDS.find((f) => f[0] === c.field)?.[1].toLowerCase() ?? ''} ${op} ${list}${c.op === 'between' ? ` e ${c.value2}` : ''}`;
+  }).join(' · ') || 'Sempre';
+  /** Che cosa fa. */
+  const what = (r: Rule) => {
+    const a = r.definition.actions;
+    if (a.category_id) return store.catName(a.category_id);
+    if (r.definition.bands?.length) return `Dipende dall’importo: ${r.definition.bands.length} ${r.definition.bands.length === 1 ? 'fascia' : 'fasce'}`;
+    if (a.ask?.length) return `Chiede: ${a.ask.map((id) => store.catName(id)).join(' o ')}`;
+    if (a.merchant) return `Diventa «${a.merchant}»`;
+    if (a.labels?.length) return `Aggiunge ${a.labels.join(', ')}`;
+    return 'Cambia i dettagli';
   };
   return (
     <div className="stack" style={{ gap: 14 }}>
@@ -40,7 +83,7 @@ export function RulesList() {
       <ErrorBox error={error} />
       {!data ? !error && <Loading /> : (
         [{ title: 'Le tue regole', note: 'Vincono sempre.', items: data.items.filter((r) => !r.definition.soft), closed: false },
-          { title: 'Predefinite per chi viaggia', note: 'Valgono finché non correggi tu la categoria di quel negozio.', items: data.items.filter((r) => r.definition.soft && !onlyName(r)), closed: false },
+          { title: 'Predefinite per chi viaggia', note: 'Valgono finché non correggi tu la categoria di quel negozio.', items: data.items.filter((r) => r.definition.soft && !onlyName(r)), closed: true },
           { title: 'Nomi puliti', note: 'Solo il nome: “STARBUCKS 1234 CANGGU” diventa “Starbucks”. Oltre a queste, migliaia di negozi e marche si riconoscono da soli.', items: data.items.filter((r) => r.definition.soft && onlyName(r)), closed: true }]
           .filter((g) => g.items.length).map((g) => (
         <details key={g.title} className="card rules-group" open={!g.closed}>
@@ -49,10 +92,13 @@ export function RulesList() {
             <span className="rules-chevron" aria-hidden="true"><Icon name="next" size={18} /></span>
           </summary>
           {g.items.map((r) => (
-            <div key={r.id} className="row" style={{ alignItems: 'flex-start' }}>
-              <a href={`#/regole/${r.id}`} className="grow stack" style={{ gap: 2, textDecoration: 'none', color: 'inherit', opacity: r.enabled ? 1 : 0.55 }}>
-                <span style={{ fontWeight: 600 }}>{r.name}</span>
-                <span className="muted" style={{ fontSize: 13, overflowWrap: 'anywhere' }}>{describe(r)}</span>
+            <div key={r.id} className="row rule-row">
+              {r.definition.actions.category_id ? <CategoryIcon id={r.definition.actions.category_id} size={36} />
+                : <span className="lrow-ic" style={{ width: 36, height: 36 }}><Icon name={r.definition.bands?.length ? 'filters' : 'store'} size={17} /></span>}
+              <a href={`#/regole/${r.id}`} className="grow stack" style={{ gap: 2, textDecoration: 'none', color: 'inherit', minWidth: 0, opacity: r.enabled ? 1 : 0.55 }}>
+                <b>{r.name}</b>
+                <span style={{ fontSize: 13.5 }}>{what(r)}</span>
+                <span className="muted" style={{ fontSize: 12.5, overflowWrap: 'anywhere' }}>{when(r)}</span>
               </a>
               <Toggle on={r.enabled} label={`Regola ${r.name} attiva`} onChange={() => toggle(r)} />
             </div>

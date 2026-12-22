@@ -1,9 +1,12 @@
+import { isTheme } from '../shared/themes';
+import { themeNow } from './evening';
 import { THEME_NAMES } from '../shared/themes';
 import { localSession, onLocalChange, rememberHomeAppearance } from './localcopy';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, isUnreachable, localDetail, retryWhenOnline, unhandledMessage, type Bootstrap, type Category, type HomeAppearance, type Theme } from './api';
 import { setDisplayCurrency, setHiddenAmounts } from './util';
 import { DEFAULT_TIMEZONE } from '../shared/time';
+import { UNDO_MS } from './deletions';
 
 interface Store extends Bootstrap {
   loaded: boolean;
@@ -14,8 +17,13 @@ interface Store extends Bootstrap {
   catName: (id: string | null | undefined) => string;
   discreet: boolean;
   setDiscreet: (v: boolean) => void;
-  toast: (msg: string) => void;
+  /** `action`: un pulsante nell'avviso (per esempio «Annulla»), che allora resta più a lungo. */
+  toast: (msg: string, action?: ToastAction) => void;
 }
+
+export interface ToastAction { label: string; run: () => void }
+/** Quanto resta un avviso; con un pulsante quanto l'eliminazione che si può annullare. */
+const TOAST_MS = 2_600;
 
 const Ctx = createContext<Store | null>(null);
 
@@ -28,7 +36,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setHiddenAmounts(v);
     return v;
   });
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ text: string; action?: ToastAction } | null>(null);
+  const toast = useCallback((text: string, action?: ToastAction) => setMessage({ text, action }), []);
 
   const refreshVersion = useRef(0);
   const refresh = useCallback(async () => {
@@ -62,7 +71,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const text = unhandledMessage(e.reason);
       if (!text) return;
       e.preventDefault();
-      setMessage(text);
+      setMessage({ text });
     };
     window.addEventListener('unhandledrejection', onRejection);
     return () => window.removeEventListener('unhandledrejection', onRejection);
@@ -70,7 +79,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!message) return;
-    const t = setTimeout(() => setMessage(null), 2600);
+    const t = setTimeout(() => setMessage(null), message.action ? UNDO_MS : TOAST_MS);
     return () => clearTimeout(t);
   }, [message]);
 
@@ -89,14 +98,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       catName: (id) => cat(id)?.name ?? (id ? off.get(id)?.name : undefined) ?? 'Senza categoria',
       discreet,
       setDiscreet: (v) => { setHiddenAmounts(v); setDiscreetState(v); try { localStorage.setItem('ledgy-discreet', v ? '1' : '0'); } catch { /* ignora */ } },
-      toast: setMessage,
+      toast,
     };
-  }, [data, loaded, refresh, saveAppearance, discreet]);
+  }, [data, loaded, refresh, saveAppearance, discreet, toast]);
 
   return (
     <Ctx.Provider value={value}>
       {children}
-      {message && <div className="toast" role="status">{message}</div>}
+      {message && (
+        <div className={`toast${message.action ? ' with-action' : ''}`} role="status">
+          <span>{message.text}</span>
+          {message.action && <button type="button" onClick={() => { const { action } = message; setMessage(null); action!.run(); }}>{message.action.label}</button>}
+        </div>
+      )}
     </Ctx.Provider>
   );
 }
@@ -120,10 +134,20 @@ export function resolvedTheme(chosen: Theme): Theme {
 
 /** Applica il tema e lo ricorda per il prossimo avvio (public/theme.js lo legge prima del primo disegno). */
 export function applyTheme(chosen: Theme) {
-  const theme = resolvedTheme(chosen);
+  const day = resolvedTheme(chosen);
+  try { localStorage.setItem('ledgy-theme', day); } catch { /* ignora */ }
+  // Di sera vale il tema della sera, se acceso (src/evening.ts): quello scelto resta salvato per il giorno.
+  const theme = themeNow(day);
+  if (document.documentElement.dataset.theme === theme) return;
   document.documentElement.dataset.theme = theme;
   setThemeColor(theme);
-  try { localStorage.setItem('ledgy-theme', theme); } catch { /* ignora */ }
+}
+
+/** Tema giusto per quest'ora: lo richiama `watchEvening` mentre l'app è aperta. */
+export function refreshTheme() {
+  let day: string | null = null;
+  try { day = localStorage.getItem('ledgy-theme'); } catch { /* niente */ }
+  applyTheme(isTheme(day) ? day : 'light');
 }
 
 export function useStore(): Store {

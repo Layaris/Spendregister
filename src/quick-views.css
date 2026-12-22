@@ -1,0 +1,157 @@
+/* Proposte del 22 dicembre 2026 approvate dal proprietario: righe più compatte, azioni più vicine e scelte rapide.
+   Solo variabili dei temi: gli otto temi non hanno regole proprie qui. */
+
+/* ---- Movimenti ---- */
+.movements-top { gap: 8px; }
+.movements-top .page-title { flex: 1; min-width: 0; }
+.movements-top .btn { flex: none; }
+.movement-list .txrow, .ld-detailed .movement-list .txrow { min-height: 52px; padding-block: 7px; }
+.movement-list :is(.ld-title, .ld-cat) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tx-auto { color: var(--accent); margin-left: 5px; vertical-align: -1px; }
+.tx-review { color: var(--warn); font-weight: 650; }
+.tx-pick { position: relative; width: 100%; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.movement-list .tx-pick.txrow { padding-left: 44px; }
+.movement-list .tx-pick + .tx-pick { border-top: 1px solid var(--form-border); }
+.movement-list .tx-pick:first-child { border-radius: 15px 15px 0 0; }
+.movement-list .tx-pick:last-child { border-radius: 0 0 15px 15px; }
+.movement-list .tx-pick:only-child { border-radius: 15px; }
+.tx-pick > i { position: absolute; left: 12px; top: calc(50% - 11px); width: 22px; height: 22px; display: grid; place-items: center; border: 1.8px solid var(--form-muted); border-radius: 50%; color: var(--card); }
+.tx-pick[aria-checked='true'] { background: var(--accent-soft); }
+.tx-pick[aria-checked='true'] > i { background: var(--accent); border-color: var(--accent); }
+.tx-pick:disabled { opacity: .5; cursor: default; }
+.bulk-bar {
+  position: fixed; z-index: 25; left: 10px; right: 10px; bottom: calc(70px + max(env(safe-area-inset-bottom, 0px) - 24px, 4px));
+  display: grid; gap: 6px; padding: 10px 12px 8px; border-radius: 18px;
+  background: var(--ink); color: var(--card); box-shadow: 0 8px 24px #0005; font-size: 14px;
+}
+.bulk-bar button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; border-radius: 10px; min-height: 44px; }
+.bulk-bar button:disabled { opacity: .4; cursor: default; }
+.bulk-bar > .row button { font-weight: 650; padding-inline: 8px; min-height: 36px; }
+.bulk-actions { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.bulk-actions button { display: grid; justify-items: center; align-content: center; gap: 3px; font-size: 11.5px; }
+.movements-page:has(.bulk-bar) { padding-bottom: 130px; }
+.month-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 6px 0 11px; padding: 8px 13px; border-radius: 14px; background: var(--accent-soft); }
+.month-head button { display: flex; align-items: center; gap: 5px; min-height: 40px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 700; font-size: 16px; cursor: pointer; text-align: left; }
+.month-head button > span::first-letter { text-transform: uppercase; }
+.month-head > span { display: grid; gap: 1px; text-align: right; font-size: 13px; }
+.month-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.month-grid .btn { padding-inline: 4px; }
+.month-grid .btn::first-letter { text-transform: uppercase; }
+.month-grid .btn[aria-pressed='true'] { background: var(--accent); color: var(--card); }
+@media (max-width: 480px) {
+  .view-word { display: none; }
+}
+@media (max-width: 359px) {
+  .movements-top { flex-wrap: wrap; }
+  .movements-top .page-title { flex-basis: 100%; }
+  .finance-heading { gap: 8px; }
+  .finance-page .finance-heading h1, .finance-heading h1 { font-size: 19.5px; }
+}
+/* Yūhi: il titolo è la fascia illustrata e resta largo quanto la pagina, i pulsanti vanno sotto. */
+[data-theme='yuhi'] .movements-top { flex-wrap: wrap; justify-content: flex-end; }
+[data-theme='yuhi'] .movements-top .page-title { flex-basis: 100%; }
+@media (min-width: 1024px) {
+  .bulk-bar { left: calc(50% + var(--side) / 2); right: auto; bottom: 24px; width: 560px; transform: translateX(-50%); }
+}
+
+/* ---- Avviso con «Annulla» ---- */
+.toast.with-action { display: flex; align-items: center; gap: 14px; width: max-content; max-width: calc(100vw - 24px); }
+.toast.with-action button { flex: none; min-height: 36px; padding: 0 6px; border: 0; background: none; color: inherit; font: inherit; font-weight: 750; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+
+/* ---- Dettaglio del movimento ---- */
+.tx-detail > .tx-head { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 14px; row-gap: 2px; padding: 14px 16px; }
+.tx-head > * { grid-column: 2; }
+.tx-head > .category-icon { grid-column: 1; grid-row: 1 / span 2; }
+.tx-head > .tx-name { font-weight: 600; font-size: 18px; overflow-wrap: anywhere; }
+
+/* ---- Da rivedere ---- */
+.ux-quick { flex-wrap: wrap; }
+.ux-quick .btn { flex: 1 1 auto; width: auto; min-width: 0; white-space: nowrap; font-size: 14px; }
+.ux-quick .btn:last-child { flex: 0 0 auto; }
+@media (min-width: 1024px) {
+  .finance-page:has(.ux-review > .ux-col:only-child) { max-width: 760px; margin-inline: auto; width: 100%; }
+  .ux-review > .ux-col:only-child { max-width: none; }
+}
+
+/* ---- Un segno solo per tutto ciò che si apre ---- */
+summary:not(:has(.disclosure-chevron, .rules-chevron)) { list-style: none; cursor: pointer; }
+summary:not(:has(.disclosure-chevron, .rules-chevron))::-webkit-details-marker { display: none; }
+summary:not(:has(.disclosure-chevron, .rules-chevron))::after {
+  content: ''; display: inline-block; flex: none; width: 7px; height: 7px; margin-left: 9px; vertical-align: 3px;
+  border: solid currentColor; border-width: 0 1.6px 1.6px 0; transform: rotate(45deg);
+}
+details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after { transform: rotate(225deg); vertical-align: -1px; }
+
+/* ---- Statistiche ---- */
+.delta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; }
+.delta small { font-size: 12.5px; }
+.row:has(> .delta) { flex-wrap: wrap; row-gap: 4px; }
+.row > .delta { flex-basis: 100%; }
+.ld-days { position: relative; }
+.ld-mean { position: absolute; z-index: 1; left: 0; right: 0; border-top: 1.5px dashed var(--muted); pointer-events: none; }
+.ld-mean em { position: absolute; right: 0; bottom: 2px; padding: 0 5px; border-radius: 5px; background: var(--card); color: var(--muted); font-size: 11px; font-style: normal; }
+.ld-cut { position: absolute; z-index: 2; top: 3px; padding: 1px 5px; border-radius: 6px; background: var(--ink); color: var(--card); font-size: 11px; font-weight: 700; white-space: nowrap; }
+.ld-cut[data-side='right'] { left: 0; }
+.ld-cut[data-side='left'] { right: 0; }
+.mtable .diff { font-weight: 650; }
+.mtable th.diff { text-transform: none; white-space: normal; min-width: 62px; }
+@media (max-width: 480px) {
+  .months-page .mtable { font-size: 12.5px; }
+  .months-page .mtable :is(td, th) { padding: 9px 5px; }
+  .months-page .mtable :is(td, th):first-child { max-width: 112px; padding-left: 12px; }
+  .months-page .mtable td:first-child a { gap: 6px !important; }
+  .months-page .mtable th.diff { min-width: 52px; }
+  .months-page .mtable .diff { padding-right: 12px; }
+}
+@media (max-width: 359px) {
+  .months-page .mtable { font-size: 11.5px; }
+  .months-page .mtable :is(td, th) { padding-inline: 3px; }
+  .months-page .mtable :is(td, th):first-child { max-width: 88px; padding-left: 9px; }
+  .months-page .mtable th.diff { min-width: 44px; }
+}
+.months-page .mscroll::after { flex-basis: 12px; margin-left: -12px; }
+
+/* ---- Budget ---- */
+.slice-title { margin: 4px 4px -2px; font-size: 14px; font-weight: 700; color: var(--muted); }
+.slice-title.fast { color: var(--warn); }
+.budget-layout .slice-list { background: var(--card); border: 1px solid var(--card-border); border-radius: 18px; box-shadow: var(--shadow-card); overflow: hidden; }
+.slice-list.fast { border-color: var(--warn); }
+.budget-layout .slice-list .slice { border: 0; border-radius: 0; box-shadow: none; background: none; }
+.budget-layout .slice-list .slice + .slice { border-top: 1px solid var(--line); }
+
+/* ---- Home ---- */
+.card.review-line { flex-direction: row; align-items: center; gap: 10px; padding: 13px 16px; color: inherit; text-decoration: none; }
+.home-recent .txrow { padding-inline: 0; }
+
+/* ---- Regole ---- */
+.rule-row { align-items: flex-start; gap: 11px; padding-block: 11px; border-top: 1px solid var(--line); }
+
+/* ---- Tema della sera ---- */
+.evening-box { display: grid; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; }
+
+/* ---- Viaggi ---- */
+.trip-flag { width: 34px; flex: none; font-size: 26px; line-height: 1; text-align: center; }
+.trip-fixed > .row { gap: 10px; min-height: 48px; }
+.trip-fixed a { color: inherit; text-decoration: none; min-width: 0; }
+.trip-fixed a > * { display: block; overflow-wrap: anywhere; }
+
+/* ---- Abbonamenti ---- */
+.suggestion-line { flex-direction: row; align-items: center; gap: 11px; width: 100%; padding: 14px 16px; border: 1px solid var(--card-border); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.suggestion-line b { color: var(--accent-deep); }
+@media (max-width: 1023px) {
+  .subscription-totals > .subscription-left { flex-basis: 100%; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 12px; padding-bottom: 12px; border-bottom: 1px solid var(--finance-rule); }
+  .subscription-left > b { grid-area: 1 / 2 / 3 / 3; }
+  .subscription-totals > .subscription-left + div { padding-left: 0; border-left: 0; }
+  .subscription-totals:has(.context-banner) > .subscription-left + div { padding-left: 14px; }
+  .subscription-totals:has(.context-banner) > .subscription-left { border-bottom: 1px solid var(--finance-rule); }
+}
+.subscription-left small { color: var(--finance-muted); }
+
+/* ---- Aggiungi ---- */
+.merchant-hints { border-top: 1px solid var(--line); background: var(--accent-soft); }
+.merchant-hints .lrow { width: 100%; min-height: 50px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.merchant-hints .lrow > small { flex: none; }
+
+/* ---- Altro ---- */
+.ld-single #ld-settings > .card > .h2:first-child { display: none; }
+.device-queue > summary { display: flex; align-items: center; justify-content: space-between; }

@@ -8,7 +8,8 @@ import { heldHere, OUTBOX_KEY, SENT_KEY, sentHere, settleSent } from './outbox';
 import { provisionalRows } from './pendingRows';
 import { missingRefs } from '../shared/refs';
 import type { HomeAppearance } from './api';
-import type { Change } from './optimistic';
+import { deleteTx, type Change } from './optimistic';
+import { deletionsHere, DELETIONS_KEY } from './deletions';
 
 const IDB = 'ledgy-copy';
 const STORE = 'copy';
@@ -202,6 +203,8 @@ export async function clearLocal() {
 }
 
 export const localSession = () => gen;
+/** La copia sul telefono c'è (e quindi mostra subito le modifiche). */
+export const hasCopy = () => db !== null;
 
 /** Protegge i PUT confermati anche se un download della copia, partito prima, arriva in ritardo. */
 export function rememberHomeAppearance(session: number, patch: HomeAppearance) {
@@ -253,21 +256,23 @@ function withPending(): LocalDb | null {
   // copia, e si vedevano in Movimenti, nel saldo, in Statistiche e nel Budget (audit del 12 dic 2026).
   // Più le spese che il server ha registrato ma che la copia non ha ancora (B1): la riga provvisoria resta fino a lì.
   const queue = [...heldHere(), ...sentHere()];
-  if (!queue.length && !touches.length) { pendingDb = null; pendingKey = ''; return db; }
+  // Movimenti eliminati da poco, con «Annulla» ancora sullo schermo o in attesa della rete (src/deletions.ts).
+  const gone = deletionsHere().map((d) => d.id);
+  if (!queue.length && !touches.length && !gone.length) { pendingDb = null; pendingKey = ''; return db; }
   // Prima si guarda se copia, ritocchi e coda sono quelli dell'ultima volta, e solo se no si rifanno le righe
   // provvisorie: farle vuol dire scorrere tutti i movimenti per sapere quali spese sono già arrivate, e succedeva a
   // ogni lettura (19 dic 2026: con una spesa in attesa e 50.000 movimenti, otto letture 58 ms; ora 0,1). La coda entra
   // nella chiave intera: anche il solo conto cambiato deve rifare la riga.
-  const key = `${gen}|${db.cursor}|${version}|${JSON.stringify(queue)}`;
+  const key = `${gen}|${db.cursor}|${version}|${JSON.stringify(queue)}|${gone.join()}`;
   if (key !== pendingKey) {
     pendingKey = key;
     const extra = provisionalRows(queue, db.extras.rates, db.tables.transactions.values());
-    if (!extra.length && !touches.length) { pendingDb = null; return db; }
+    if (!extra.length && !touches.length && !gone.length) { pendingDb = null; return db; }
     const snap = db.snapshot();
     snap.tables.transactions = [...snap.tables.transactions, ...extra];
     pendingDb = new LocalDb(snap);
     // Ogni ritocco nell'ordine in cui è stato fatto: un errore in uno non ferma le letture.
-    for (const t of touches) { try { t.change.apply(pendingDb.tables.transactions, pendingDb.tables.categories); } catch { /* resta la riga della copia */ } }
+    for (const t of [...touches, ...gone.map((id) => ({ change: deleteTx(id) }))]) { try { t.change.apply(pendingDb.tables.transactions, pendingDb.tables.categories); } catch { /* resta la riga della copia */ } }
   }
   return pendingDb ?? db;
 }
@@ -421,7 +426,7 @@ export async function startLocal(): Promise<void> {
   // Un'altra scheda ha cambiato la coda delle spese in attesa (anche senza rete): le letture di qui la contano già,
   // ma nessuno diceva alle schermate di rifarsi, e il saldo restava quello di prima accanto all'avviso «1 spesa in
   // attesa» (audit del 19 dic 2026, C6).
-  if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === OUTBOX_KEY || e.key === SENT_KEY || e.key === null) emit(); });
+  if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === OUTBOX_KEY || e.key === SENT_KEY || e.key === DELETIONS_KEY || e.key === null) emit(); });
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void sync(); else tidy(); });
     setInterval(() => { if (document.visibilityState === 'visible') void sync(); }, 60_000);

@@ -163,6 +163,17 @@ export function previousPeriod(from: string, to: string): [string, string] {
 }
 
 /**
+ * Gli stessi giorni del periodo prima: con il mese a metà, 22 giorni si confrontano con 22 giorni e non con un mese
+ * intero. `null` se il periodo non è in corso (vale tutto il periodo prima). Fine esclusa.
+ */
+export function sameDaysBefore(from: string, to: string, today: string): [string, string] | null {
+  if (today < from || shiftDay(today, 1) >= to) return null;
+  const [start, end] = previousPeriod(from, to);
+  const until = shiftDay(start, daysBetween(from, today) + 1);
+  return [start, until < end ? until : end];
+}
+
+/**
  * Giorni di storico negli ultimi `max` prima di `end` (escluso): un bilancio cominciato 10 giorni prima ne ha 10, non
  * `max`. `first` = giorno o istante del primo movimento; senza storico prima di `end` sono zero.
  */

@@ -17,6 +17,8 @@ interface TripView extends TripRow, StageTrip {
   by_category: Array<{ category_id: string | null; total: number; count: number }>;
   by_currency: Array<{ currency: string; amount: number; eur: number; missing?: number; pending?: number }>;
   duplicates?: number;
+  /** Abbonamenti pagati in quei giorni, fuori dal totale finché non li si conta a mano. */
+  fixed?: Array<{ id: string; merchant: string; day: string; spent: number; category_id: string | null }>;
 }
 
 const range = (a: string, b: string) => (a.slice(0, 4) === b.slice(0, 4) ? `${formatDayShort(a)} – ${formatDayShort(b)} ${b.slice(0, 4)}` : `${formatDayShort(a)} ${a.slice(0, 4)} – ${formatDayShort(b)} ${b.slice(0, 4)}`);
@@ -73,6 +75,39 @@ function TripForm({ initial, onSaved, onCancel }: { initial?: TripRow; onSaved: 
   );
 }
 
+/** Prima i viaggi che contano adesso, dal più vicino; poi quelli finiti, dal più recente (G8). */
+export function splitTrips<T extends { start_date: string; end_date: string }>(items: T[], today: string): { next: T[]; past: T[] } {
+  const next = items.filter((t) => t.end_date >= today).sort((a, b) => a.start_date.localeCompare(b.start_date));
+  const past = items.filter((t) => t.end_date < today).sort((a, b) => b.start_date.localeCompare(a.start_date));
+  return { next, past };
+}
+
+function TripLine({ t, today }: { t: TripRow; today: string }) {
+  const days = daysBetween(t.start_date, t.end_date) + 1;
+  const running = t.start_date <= today && today <= t.end_date;
+  const future = t.start_date > today;
+  const perDay = tripPerDay({ ...t, days, per_day: Math.round(t.spent / days) }, today);
+  const country = t.country ? countryInfo(t.country) : null;
+  const away = daysBetween(today, t.start_date);
+  return (
+    <a href={`#/viaggi/${t.id}`} className="lrow trip-line">
+      {country ? <span className="trip-flag" role="img" aria-label={country.name}>{country.flag}</span>
+        : <span className="lrow-ic" style={{ background: 'var(--blue-soft)', color: 'var(--blue-ink)' }}><Icon name="plane" size={18} /></span>}
+      <span className="grow stack" style={{ gap: 1, minWidth: 0 }}>
+        <b>{t.name}</b>
+        <span className="muted" style={{ fontSize: 13 }}>{range(t.start_date, t.end_date)}{t.place && t.place !== t.name ? ` · ${t.place}` : ''}</span>
+        {running && <span className="chip ok" style={{ alignSelf: 'flex-start' }}>In corso · giorno {daysBetween(t.start_date, today) + 1} di {days}</span>}
+        {future && <span className="chip" style={{ alignSelf: 'flex-start' }}>{away === 1 ? 'Parti domani' : `Fra ${away} giorni`}</span>}
+      </span>
+      {(!future || t.spent > 0 || !!t.missing) && <span className="stack" style={{ gap: 1, textAlign: 'right' }}>
+        <b className="num money">{eur(t.spent)}{t.missing ? ' + ?' : ''}</b>
+        {!future && t.spent > 0 && <small className="muted num money">{eur(perDay)} al giorno</small>}
+      </span>}
+      <Icon name="next" size={18} />
+    </a>
+  );
+}
+
 export function Trips() {
   const list = useApi<{ items: TripRow[] }>('/trips');
   const [adding, setAdding] = useState(false);
@@ -83,19 +118,15 @@ export function Trips() {
       <HowItWorks>Scegli luogo, date e paese: Ledgy ti dice quanto hai speso in viaggio. Le spese restano nelle loro categorie (il ristorante resta Ristoranti).</HowItWorks>
       {adding && <TripForm onSaved={(id) => go(`/viaggi/${id}`)} onCancel={() => setAdding(false)} />}
       {!list.data ? <Loading error={list.error} /> : !list.data.items.length && !adding ? <p className="empty">Nessun viaggio. Creane uno con Nuovo.</p> : (
-        <div className="list">
-          {list.data.items.map((t) => (
-            <a key={t.id} href={`#/viaggi/${t.id}`} className="lrow">
-              <span className="lrow-ic" style={{ background: 'var(--blue-soft)', color: 'var(--blue-ink)' }}><Icon name="plane" size={18} /></span>
-              <span className="grow stack" style={{ gap: 0, minWidth: 0 }}>
-                <span style={{ fontWeight: 600 }}>{t.name}{t.start_date <= today && today <= t.end_date ? <span className="chip ok" style={{ marginLeft: 6 }}>In corso</span> : null}</span>
-                <span className="muted" style={{ fontSize: 13 }}>{range(t.start_date, t.end_date)}{t.place ? ` · ${t.place}` : ''}{t.country ? ` · ${countryInfo(t.country).flag} ${countryInfo(t.country).name}` : ''}</span>
-              </span>
-              <b className="num money">{eur(t.spent)}{t.missing ? ' + ?' : ''}</b>
-              <Icon name="next" size={18} />
-            </a>
-          ))}
-        </div>
+        (() => {
+          const { next, past } = splitTrips(list.data.items, today);
+          return ([['Prossimi e in corso', next], ['Conclusi', past]] as const).map(([title, items]) => items.length > 0 && (
+            <section key={title} className="stack" style={{ gap: 8 }}>
+              <h2 className="list-head">{title}</h2>
+              <div className="list">{items.map((t) => <TripLine key={t.id} t={t} today={today} />)}</div>
+            </section>
+          ));
+        })()
       )}
     </div>
   );
@@ -109,6 +140,15 @@ export function TripDetail({ id }: { id: string }) {
   const [expanded, setExpanded] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [counting, setCounting] = useState<string | null>(null);
+  const [countError, setCountError] = useState<string | null>(null);
+  const count = async (tx: string) => {
+    setCounting(tx);
+    setCountError(null);
+    try { await api(`/trips/of/${encodeURIComponent(tx)}`, { method: 'PUT', json: { trip_id: id } }); v.reload(); }
+    catch (e) { setCountError((e as Error).message); }
+    finally { setCounting(null); }
+  };
   if (v.error) return <div className="stack"><TopBar backTo="/viaggi" /><ErrorBox error={v.error} /></div>;
   if (!v.data) return <Loading error={v.error} />;
   const t = v.data;
@@ -202,6 +242,19 @@ export function TripDetail({ id }: { id: string }) {
           </section>
         )}
         <div className="ux-col">
+          {!!t.fixed?.length && <section className="card finance-card trip-fixed">
+            <h2>Fuori dal viaggio</h2>
+            <small className="muted">Abbonamenti e spese fisse pagati in questi giorni: non sono costi del viaggio.</small>
+            {t.fixed.map((f) => (
+              <div key={f.id} className="row">
+                <CategoryIcon id={f.category_id} size={32} />
+                <a href={`#/m/${encodeURIComponent(f.id)}`} className="grow"><b>{f.merchant}</b><small>{formatDayShort(f.day)}</small></a>
+                <strong className="money">{eur(f.spent)}</strong>
+                <button className="btn small" disabled={counting !== null} aria-label={`Conta ${f.merchant} nel viaggio`} onClick={() => void count(f.id)}>Conta</button>
+              </div>
+            ))}
+            <ErrorBox error={countError} />
+          </section>}
           {t.by_currency.length > 0 && <section className="card finance-card ux-fxcurrencies">
             <h2>Per valuta</h2>
             <div className="ux-exchange">

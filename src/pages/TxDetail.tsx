@@ -7,6 +7,7 @@ import { api, isUnreachable, type TxDetail as Detail } from '../api';
 import { dropEditField, dropPending, editFor, flushOutbox, isSending, markDropped, pending, queueEdit, whenSent } from '../outbox';
 import { localChanged } from '../localcopy';
 import { confirmTx, deleteTx, editTx } from '../optimistic';
+import { removeLater } from '../deletions';
 import { back } from '../router';
 import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
@@ -22,8 +23,8 @@ export function TxDetail({ id }: { id: string }) {
   const store = useStore();
   const { data: t, error, reload } = useApi<Detail>(`/transactions/${id}`);
   const [err, setErr] = useState<string | null>(null);
-  // La conferma vale per il movimento su cui è stata chiesta: aprendo un'altra quota dal collegamento torna «Elimina
-  // movimento» (caso 340: un solo tocco cancellava la seconda quota).
+  // Un movimento registrato si elimina con un tocco e «Annulla». Una spesa ancora solo sul telefono no: tolta dalla coda
+  // non si può rimettere, quindi chiede conferma, e la conferma vale solo per lei (caso 340).
   const [confirmFor, setConfirmFor] = useState<string | null>(null);
   const confirmDelete = confirmFor === id;
   const setConfirmDelete = (on: boolean) => setConfirmFor(on ? id : null);
@@ -126,8 +127,7 @@ export function TxDetail({ id }: { id: string }) {
     setErr(null);
     try {
       const r = await api<{ category_id: string; reason: string; provider: string }>(`/transactions/${t.id}/ai`, { method: 'POST' });
-      if (r.category_id === t.category_id) store.toast(`L’AI conferma: ${store.catName(r.category_id)} (${r.reason})`);
-      else await save({ category_id: r.category_id }, `${store.catName(r.category_id)}: ${r.reason}`);
+      await save({ category_id: r.category_id }, `${store.catName(r.category_id)}: ${r.reason}`);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -157,9 +157,9 @@ export function TxDetail({ id }: { id: string }) {
       if (pending().some((p) => p.client_id === cid)) await flushOutbox().catch(() => 0);
       store.toast(pending().some((p) => p.client_id === cid) ? 'Eliminato sul telefono: lo tolgo anche dal server appena risponde' : 'Movimento eliminato');
     };
-    // Sparisce subito dall'elenco e dai saldi e si torna indietro; se il server rifiuta, il movimento ricompare e
-    // l'avviso «Non riuscito» lo dice (StoreProvider).
-    const done = held ? dropHeld(held) : api(`/transactions/${t.id}`, { method: 'DELETE', optimistic: deleteTx(t.id) }).then(() => store.toast('Movimento eliminato'));
+    // Sparisce subito dall'elenco e dai saldi, si torna indietro e per qualche secondo c'è «Annulla» (src/deletions.ts).
+    const done = held ? dropHeld(held) : undefined;
+    if (!held) removeLater([t.id], store.toast);
     back('/movimenti');
     return done;
   };
@@ -176,20 +176,20 @@ export function TxDetail({ id }: { id: string }) {
     <div className={`stack tx-detail ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
       <TopBar backTo="/movimenti" />
 
-      <section className="card" style={{ alignItems: 'center', textAlign: 'center', gap: 6, padding: '18px 16px' }}>
+      <section className="card tx-head">
         <CategoryIcon id={t.category_id} size={52} />
-        <span style={{ fontWeight: 600, fontSize: 18 }}>{t.merchant ?? (income ? 'Entrata' : 'Spesa')}</span>
-        <span className="hero-amount num money" style={{ fontSize: fitSize(primaryAmount, 40), color: income ? 'var(--pos)' : 'var(--neg)' }}>{primaryAmount}</span>
+        <span className="tx-name">{t.merchant ?? (income ? 'Entrata' : 'Spesa')}</span>
+        <span className="hero-amount num money" style={{ fontSize: fitSize(primaryAmount, 30), color: income ? 'var(--pos)' : 'var(--neg)' }}>{primaryAmount}</span>
         {missingExchangeRate(t) && <span className="muted">Cambio non disponibile. Importo nella valuta originale.</span>}
         {t.currency !== 'EUR' && t.fx_rate && (
           <span className="muted num" style={{ fontSize: 14 }}>
             {formatMoney(Math.abs(t.amount), t.currency)} · 1 € = {new Intl.NumberFormat('it-IT', { maximumFractionDigits: 2 }).format(1 / t.fx_rate)} {t.currency}
           </span>
         )}
-        <div className="row wrap" style={{ gap: 6, justifyContent: 'center' }}>
+        {(t.source === 'capture' || t.status === 'review') && <div className="row wrap" style={{ gap: 6 }}>
           {t.source === 'capture' && <span className="chip ok"><Icon name="bolt" size={12} />Automatica{t.card ? ` · ${t.card}` : ''}</span>}
           {t.status === 'review' && <span className="chip warn">{t.review_reason ?? 'Da rivedere'}</span>}
-        </div>
+        </div>}
       </section>
 
       <ErrorBox error={err} />
@@ -230,15 +230,9 @@ export function TxDetail({ id }: { id: string }) {
       )}
 
       {t.card && t.amount < 0 && <FxCard t={t} onSaved={reload} />}
-      {t.type !== 'transfer' && <SplitCard key={t.id} t={t} onSaved={reload} />}
 
       <span className="section-title">Essenziale</span>
       <div className="list">
-        <div className="lrow note">
-          <span className="lrow-ic"><Icon name="note" size={18} /></span>
-          <textarea className="lrow-input" rows={2} placeholder="Aggiungi una descrizione" aria-label="Descrizione" value={form.note}
-            onChange={(e) => edit('note', e.target.value)} onBlur={onBlur('note', t.note)} />
-        </div>
         {t.type !== 'transfer' && <button className="lrow" onClick={() => setPicking(true)}>
           {cat ? <CategoryIcon id={t.category_id} size={32} /> : <span className="lrow-ic"><Icon name="question" size={18} /></span>}
           <span className="lrow-label">Categoria</span>
@@ -250,11 +244,37 @@ export function TxDetail({ id }: { id: string }) {
           <span className="lrow-label">Dove</span>
           <input className="lrow-input" placeholder="Negozio o persona" value={form.merchant} onChange={(e) => edit('merchant', e.target.value)} onBlur={onBlur('merchant', t.merchant)} />
         </label>
+        <label className="lrow">
+          <span className="lrow-ic"><Icon name="wallet" size={18} /></span>
+          <span className="lrow-label">Conto</span>
+          <span className="lrow-value set">{acc ? `${acc.name} · ${acc.currency}` : offAcc ? `${offAcc.name} · archiviato` : 'Nessuno'}</span>
+          <Icon name="next" size={18} />
+          <select className="overlay" aria-label="Conto" value={t.account_id ?? ''} onChange={(e) => save({ account_id: e.target.value || null }, 'Conto salvato')}>
+            <option value="">Nessuno</option>
+            <AccountOptions />
+          </select>
+        </label>
+        <label className="lrow">
+          <span className="lrow-ic"><Icon name="calendar" size={18} /></span>
+          <span className="lrow-label">Data e ora</span>
+          <span className="lrow-value set">{formatWhen(form.when ? `${form.when}:00` : t.occurred_at)}</span>
+          <Icon name="next" size={18} />
+          <input className="overlay" type="datetime-local" aria-label="Data e ora" value={form.when}
+            onChange={(e) => { if (!e.target.value) return; setForm((f) => ({ ...f, when: e.target.value })); save({ occurred_at: movedOccurredAt(t.occurred_at, e.target.value, store.settings.timezone) }, 'Data salvata'); }} />
+        </label>
+        <div className="lrow note">
+          <span className="lrow-ic"><Icon name="note" size={18} /></span>
+          <textarea className="lrow-input" rows={1} placeholder="Aggiungi una descrizione" aria-label="Descrizione" value={form.note}
+            onChange={(e) => edit('note', e.target.value)} onBlur={onBlur('note', t.note)} />
+        </div>
       </div>
-      {t.type !== 'transfer' && <button className="btn" style={{ background: 'var(--card)', alignSelf: 'flex-start' }} disabled={asking} onClick={askAi}>
-        <Icon name="sparkle" size={18} />{asking ? 'L’AI sta cercando…' : cat ? 'Chiedi all’AI se è giusta' : 'Chiedi la categoria all’AI'}
+      {/* Con la categoria già scelta il pulsante era solo un’altra riga da saltare: per cambiarla si tocca la categoria. */}
+      {t.type !== 'transfer' && !cat && <button className="btn" style={{ background: 'var(--card)', alignSelf: 'flex-start' }} disabled={asking} onClick={askAi}>
+        <Icon name="sparkle" size={18} />{asking ? 'L’AI sta cercando…' : 'Chiedi la categoria all’AI'}
       </button>}
       {picking && <CategorySheet value={t.category_id} kind={income ? 'income' : 'expense'} onPick={(v) => { setPicking(false); save({ category_id: v }, 'Categoria salvata'); }} onClose={() => setPicking(false)} />}
+
+      {t.type !== 'transfer' && <SplitCard key={t.id} t={t} onSaved={reload} />}
 
       <span className="section-title">Dettagli</span>
       <div className="list">
@@ -288,24 +308,6 @@ export function TxDetail({ id }: { id: string }) {
               else { dirty.current.delete('amount'); setForm((f) => ({ ...f, amount: detailForm(t, null).amount })); }
             }} />
           <span className="muted" style={{ fontWeight: 600 }}>{t.currency}</span>
-        </label>
-        <label className="lrow">
-          <span className="lrow-ic"><Icon name="wallet" size={18} /></span>
-          <span className="lrow-label">Conto</span>
-          <span className="lrow-value set">{acc ? `${acc.name} · ${acc.currency}` : offAcc ? `${offAcc.name} · archiviato` : 'Nessuno'}</span>
-          <Icon name="next" size={18} />
-          <select className="overlay" aria-label="Conto" value={t.account_id ?? ''} onChange={(e) => save({ account_id: e.target.value || null }, 'Conto salvato')}>
-            <option value="">Nessuno</option>
-            <AccountOptions />
-          </select>
-        </label>
-        <label className="lrow">
-          <span className="lrow-ic"><Icon name="calendar" size={18} /></span>
-          <span className="lrow-label">Data e ora</span>
-          <span className="lrow-value set">{formatWhen(form.when ? `${form.when}:00` : t.occurred_at)}</span>
-          <Icon name="next" size={18} />
-          <input className="overlay" type="datetime-local" aria-label="Data e ora" value={form.when}
-            onChange={(e) => { if (!e.target.value) return; setForm((f) => ({ ...f, when: e.target.value })); save({ occurred_at: movedOccurredAt(t.occurred_at, e.target.value, store.settings.timezone) }, 'Data salvata'); }} />
         </label>
         <label className="lrow">
           <span className="lrow-ic"><Icon name="card" size={18} /></span>
@@ -368,7 +370,7 @@ export function TxDetail({ id }: { id: string }) {
           <button className="btn" onClick={() => setConfirmDelete(false)}>Annulla</button>
         </div>
       ) : (
-        <button className="btn ghost" style={{ color: 'var(--danger)', alignSelf: 'center' }} onClick={() => setConfirmDelete(true)}>Elimina movimento</button>
+        <button className="btn ghost" style={{ color: 'var(--danger)', alignSelf: 'center' }} onClick={() => { if (t.id.startsWith('attesa-')) setConfirmDelete(true); else void remove(); }}>Elimina movimento</button>
       )}
     </div>
   );

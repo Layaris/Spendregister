@@ -16,7 +16,7 @@ import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
 import { aiCategory, aiMessage, kindOf } from './ai';
 import { COUNTRY_FROM, COUNTRY_TO, isCountryCode, isPlaceCode } from '../shared/countries';
-import { countryFilter } from './places';
+import { countryFilter, loadFixed } from './places';
 
 // I motivi di revisione stanno in shared/review.ts (li usa anche l'app): da qui li prendono gli altri file del Worker.
 export { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY };
@@ -439,11 +439,11 @@ transactionsApi.get('/', async (c) => {
   if (min != null) { where.push(`abs(${val}) >= ?`); args.push(...valArgs, min); }
   if (max != null) { where.push(`abs(${val}) <= ?`); args.push(...valArgs, max); }
   if (q.trip) {
-    // Viaggio: movimenti nelle sue date, più quelli aggiunti a mano, meno quelli tolti.
+    // Viaggio: movimenti nelle sue date senza gli abbonamenti di casa, più quelli aggiunti a mano, meno quelli tolti.
     where.push(`((t.occurred_at >= (SELECT start_date FROM trips WHERE id = ? AND user_id = t.user_id) AND t.occurred_at < (SELECT date(end_date, '+1 day') FROM trips WHERE id = ? AND user_id = t.user_id)
-      AND t.id NOT IN (SELECT transaction_id FROM trip_items WHERE trip_id = ? AND mode = 'out'))
+      AND t.id NOT IN (SELECT transaction_id FROM trip_items WHERE trip_id = ? AND mode = 'out') AND t.id NOT IN (SELECT value FROM json_each(?)))
       OR t.id IN (SELECT transaction_id FROM trip_items WHERE trip_id = ? AND mode = 'in' AND user_id = t.user_id))`);
-    args.push(q.trip, q.trip, q.trip, q.trip);
+    args.push(q.trip, q.trip, q.trip, await loadFixed(c.env.DB, uid(c)), q.trip);
   }
   // Mai negativi: per SQLite «LIMIT -1» vuol dire tutte le righe (tutto lo storico letto in una richiesta).
   const limit = intBetween(q.limit, 100, 1, 500);

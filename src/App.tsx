@@ -1,8 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, clearCache, getOffline, onOffline, setUnauthorizedHandler } from './api';
 import { clearLocal, sync } from './localcopy';
+import { flushDeletions } from './deletions';
 import { adoptPending, dropPending, flushEdits, flushOutbox, editsHere, pendingEdits, onOutbox, outboxState, pending, setOutboxOwner, waitingLabel } from './outbox';
-import { Loading } from './ui';
+import { Loading, useWide } from './ui';
 import { Icon } from './icons';
 import { BrandMark } from './Brand';
 import { Add } from './pages/Add';
@@ -114,6 +115,8 @@ function ConnectionBanner() {
   useEffect(() => onOutbox(() => setTick((t) => t + 1)), []);
   useEffect(() => {
     const send = async () => {
+      // Eliminazioni rimaste indietro (app chiusa prima del tempo, o senza rete): src/deletions.ts.
+      await flushDeletions(false, store.toast);
       if (pendingEdits().length && await flushEdits((msg) => store.toast(msg))) await store.refresh().catch(() => {});
       if (!outboxState().waiting.length && !outboxState().dropping.length) return;
       const sent = await flushOutbox((msg) => store.toast(msg));
@@ -122,7 +125,10 @@ function ConnectionBanner() {
     send();
     const t = setInterval(send, 30_000);
     window.addEventListener('online', send);
-    return () => { clearInterval(t); window.removeEventListener('online', send); };
+    // Uscendo dall'app le eliminazioni partono subito: il telefono potrebbe chiuderla prima dei secondi di «Annulla».
+    const leave = () => { if (document.visibilityState === 'hidden') void flushDeletions(true); };
+    document.addEventListener('visibilitychange', leave);
+    return () => { clearInterval(t); window.removeEventListener('online', send); document.removeEventListener('visibilitychange', leave); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const { waiting, rejected, others, dropping } = outboxState();
@@ -191,12 +197,12 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
     case 'ricorrenti': content = <Recurring />; break;
     case 'viaggi': content = a ? <TripDetail id={a} /> : <Trips />; break;
     case 'assistente': content = <Assistant />; break;
-    case 'altro': content = <More onAuthChange={onAuthChange} />; break;
+    case 'altro': content = <More section={a} onAuthChange={onAuthChange} />; break;
     case 'account': content = <Login key={a ?? ''} initial={a === 'crea' ? 'register' : 'login'} onDone={onAuthChange} />; break;
     default: content = <Home />;
   }
   const hideTabs = page === 'aggiungi' || page === 'account';
-  const current = (p: string) => (page ?? '') === p || (p === 'movimenti' && (page === 'm' || page === 'rivedere')) || (p === 'altro' && ['regole', 'cattura', 'assistente', 'categorie', 'carte', 'negozi', 'budget', 'ricorrenti', 'viaggi', 'importa-wallet'].includes(page ?? ''));
+  const current = (p: string) => (page ?? '') === p || (p === 'movimenti' && (page === 'm' || page === 'rivedere')) || (p === 'altro' && ['regole', 'cattura', 'assistente', 'categorie', 'carte', 'budget', 'ricorrenti', 'viaggi', 'negozi', 'importa-wallet'].includes(page ?? ''));
 
   return (
     <>
@@ -215,20 +221,6 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
       )}
     </>
   );
-}
-
-/** Schermo da computer: stessa soglia di `.sidenav` in styles.css. Sul telefono la barra laterale non esiste nemmeno nella pagina. */
-const WIDE = '(min-width: 1024px)';
-function useWide() {
-  const [wide, setWide] = useState(() => typeof matchMedia === 'function' && matchMedia(WIDE).matches);
-  useEffect(() => {
-    if (typeof matchMedia !== 'function') return;
-    const m = matchMedia(WIDE);
-    const on = () => setWide(m.matches);
-    m.addEventListener('change', on);
-    return () => m.removeEventListener('change', on);
-  }, []);
-  return wide;
 }
 
 /** Pagine raggiungibili dalla barra laterale del computer: [indirizzo, icona, nome, pagine che la tengono accesa]. */

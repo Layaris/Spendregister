@@ -10,7 +10,7 @@ import { bad, fxMissingSql, intBetween, placeholders, requestDay, uid, utcToday,
 import { computeIncome, defaultPlan, incomeRange, readPlan, resolvePlan, type AccRow, type CatRow, type IncomeRow, type TransferRow } from '../shared/income';
 import { countriesView, isPlaceCode, placeView } from '../shared/countries';
 import { countryFilter, loadPlaces } from './places';
-import { civilToday, DEFAULT_TIMEZONE, isDay, lastMonths, periodForecast, previousPeriod, shiftDay } from '../shared/time';
+import { civilToday, DEFAULT_TIMEZONE, isDay, lastMonths, periodForecast, previousPeriod, sameDaysBefore, shiftDay } from '../shared/time';
 
 export const statsApi = new Hono<AppEnv>();
 
@@ -32,6 +32,8 @@ statsApi.get('/', async (c) => {
   const cur = isCurrencyCode(c.req.query('currency')) ? c.req.query('currency')! : null;
   const code = isPlaceCode(c.req.query('country')) ? c.req.query('country')! : null;
   const [prevFrom, prevTo] = previousPeriod(from, to);
+  const today = civilToday(c.req.query('today'));
+  const same = sameDaysBefore(from, to, today);
   const place = code ? await countryFilter(db, u, code, prevFrom, to) : null;
   const base = `user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND type <> 'transfer' AND occurred_at >= ? AND occurred_at < ?${cur ? ' AND currency = ?' : ''}${place ? ` AND ${place.sql}` : ''}`;
   const args = (a: string, b: string) => [u, a, b, ...(cur ? [cur] : []), ...(place?.args ?? [])];
@@ -55,8 +57,11 @@ statsApi.get('/', async (c) => {
                 WHERE amount_eur < 0 AND merchant IS NOT NULL AND ${base} GROUP BY merchant ORDER BY total DESC, merchant LIMIT 10`).bind(...args(from, to))
       .all<{ merchant: string; total: number; count: number }>(),
     db.prepare(`SELECT COALESCE(SUM(CASE WHEN amount_eur < 0 THEN -amount_eur ELSE 0 END), 0) AS spent,
-                       COALESCE(SUM(CASE WHEN amount_eur > 0 THEN amount_eur ELSE 0 END), 0) AS income FROM transactions WHERE ${base}`)
-      .bind(...args(prevFrom, prevTo)).first<{ spent: number; income: number }>(),
+                       COALESCE(SUM(CASE WHEN amount_eur > 0 THEN amount_eur ELSE 0 END), 0) AS income,
+                       COALESCE(SUM(CASE WHEN amount_eur < 0 AND occurred_at < ? THEN -amount_eur ELSE 0 END), 0) AS same_spent,
+                       COALESCE(SUM(CASE WHEN amount_eur > 0 AND occurred_at < ? THEN amount_eur ELSE 0 END), 0) AS same_income
+                FROM transactions WHERE ${base}`)
+      .bind(same?.[1] ?? prevTo, same?.[1] ?? prevTo, ...args(prevFrom, prevTo)).first<{ spent: number; income: number; same_spent: number; same_income: number }>(),
     db.prepare('SELECT id, parent_id FROM categories WHERE user_id = ?').bind(u).all<{ id: string; parent_id: string | null }>(),
     // Movimenti senza cambio: valgono 0 € nei totali finché il cambio non arriva (caso 23, lo si dice).
     // Per tipo, così un'entrata senza cambio non si descrive come una spesa (caso 258).
@@ -67,12 +72,12 @@ statsApi.get('/', async (c) => {
   const { totals, by_category, by_subcategory, income_by_category, by_nature, by_card, links } = statsSums(groups.results, parentOf,c.req.query('links')==='1');
 
   // Previsione a fine periodo: media giornaliera finora, proiettata sui giorni rimanenti.
-  const today = civilToday(c.req.query('today'));
   const { totalDays, elapsed, spent_to_date, planned, forecast } = periodForecast(daily.results, from, to, today);
 
   return c.json({
     from, to, spent: totals.spent, income: totals.income, count: totals.count,
     previous: { from: prevFrom, to: prevTo, spent: prev?.spent ?? 0, income: prev?.income ?? 0 },
+    previous_same: same && { from: same[0], to: same[1], spent: prev?.same_spent ?? 0, income: prev?.same_income ?? 0 },
     forecast, spent_to_date, planned, missing_fx: missing?.n ?? 0,
     missing_fx_by_type: { expense: missing?.e ?? 0, income: (missing?.n ?? 0) - (missing?.e ?? 0) }, days: { total: totalDays, elapsed },
     by_category, by_subcategory, income_by_category,

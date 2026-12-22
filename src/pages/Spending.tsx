@@ -98,6 +98,19 @@ function Payments({ range, category, card }: { range: Range; category?: string |
   );
 }
 
+/**
+ * Tetto delle barre: un giorno molto più alto degli altri (l'affitto) schiacciava tutto il resto a un filo. Se il picco è
+ * più del triplo del secondo, la scala si ferma poco sopra il secondo e la barra tagliata porta scritto il suo importo.
+ */
+export function chartTop(values: number[]): { top: number; cut: boolean; mean: number } {
+  const sorted = [...values].sort((a, b) => b - a);
+  const [peak = 0, second = 0] = sorted;
+  const cut = second > 0 && peak > second * 3;
+  const rest = cut ? sorted.slice(1) : sorted;
+  const mean = rest.length ? Math.round(rest.reduce((a, v) => a + v, 0) / rest.length) : 0;
+  return { top: cut ? Math.ceil((second * 1.45) / 10_000) * 10_000 : peak, cut, mean };
+}
+
 function Trend({ s }: { s: Stats }) {
   const store = useStore();
   const [nature, setNature] = useState(false);
@@ -116,6 +129,7 @@ function Trend({ s }: { s: Stats }) {
   const to = buckets[index + 1] ? start(buckets[index + 1].key) : end;
   const label = (key: string, short: string) =>
     unit === 'month' ? short + ' ' + key.slice(0, 4) : unit === 'week' ? 'Dal ' + short : short;
+  const { top, cut, mean } = chartTop(buckets.map((b) => b.spent));
   const step = Math.ceil(buckets.length / (unit === 'day' ? 6 : 4));
   return (
     <>
@@ -128,14 +142,22 @@ function Trend({ s }: { s: Stats }) {
       {!store.discreet && (
         <div className="ld-trend">
           <div className="ld-axis">
-            <span>{eurRound(peak.spent)}</span>
-            <span>{eurRound(Math.round(peak.spent / 2))}</span>
+            <span>{eurRound(top)}</span>
+            <span>{eurRound(Math.round(top / 2))}</span>
             <span>{eur(0)}</span>
           </div>
           <div className="ld-days">
+            {buckets.length > 2 && mean > 0 && (
+              <span className="ld-mean" aria-hidden="true" style={{ bottom: share(mean, top) + '%' }}>
+                <em>media {eurRound(mean)}{cut ? ' senza il picco' : ''}</em>
+              </span>
+            )}
             {buckets.map((b, i) => {
               const active = b === selected;
               const values = { ...b, none: Math.max(0, b.spent - b.must - b.need - b.want) };
+              const high = b.spent > top;
+              // Tagliata, la barra tiene le proporzioni fra le nature.
+              const scale = high ? b.spent : top;
               const caption = label(b.key, b.label) + ' · ' + eur(b.spent);
               return (
                 <button
@@ -148,9 +170,14 @@ function Trend({ s }: { s: Stats }) {
                 >
                   {nature
                     ? natureKeys.map(
-                        (k) => values[k] > 0 && <i key={k} style={{ height: share(values[k], peak.spent) + '%', background: tones[k] }} />
+                        (k) => values[k] > 0 && <i key={k} style={{ height: share(values[k], scale) + '%', background: tones[k] }} />
                       )
-                    : b.spent > 0 && <i style={{ height: share(b.spent, peak.spent) + '%' }} />}
+                    : b.spent > 0 && <i style={{ height: share(b.spent, scale) + '%' }} />}
+                  {high && (
+                    <span className="ld-cut" aria-hidden="true" data-side={i > buckets.length / 2 ? 'left' : 'right'}>
+                      {eurRound(b.spent)}
+                    </span>
+                  )}
                   {i % step === 0 && (
                     <small>
                       {unit === 'day'

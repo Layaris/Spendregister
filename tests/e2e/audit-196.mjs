@@ -11,7 +11,7 @@ export async function checkAudit196(browser, base, storageState) {
 
     // 225 · A scrive 90 nel campo in EUR, B passa il conto in IDR, A conferma: rifiutato, nessuna correzione.
     const acc = (await post('/api/accounts', { name: 'Conto 225', currency: 'EUR', initial_balance: 100 })).id;
-    await page.goto(`${base}/#/altro`);
+    await page.goto(`${base}/#/altro/conti`);
     await page.getByRole('button', { name: /Conto 225/ }).click();
     await page.getByLabel(/Saldo vero oggi, in EUR/).fill('90');
     // La pagina non deve ancora sapere del cambio (su un computer lento la sincronizzazione arrivava prima del tocco):
@@ -50,7 +50,7 @@ export async function checkAudit196(browser, base, storageState) {
     }
 
     // 230 · scelto un backup valido e poi un file illeggibile, «Sostituisci» non ripristina il primo.
-    await page.goto(`${base}/#/altro`);
+    await page.goto(`${base}/#/altro/backup`);
     const input = page.locator('input[type=file][accept*="json"]');
     const valid = { format: 'ledgy-backup', version: 1, exported_at: new Date().toISOString(), tables: { accounts: [], categories: [], transactions: [] } };
     await input.setInputFiles({ name: 'A.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(valid)) });

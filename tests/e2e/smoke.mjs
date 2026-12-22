@@ -234,7 +234,7 @@ await page.waitForSelector('p:has-text("Corrisponde a")');
 check(true, "l'anteprima della regola risponde");
 
 // Impostazioni: fuso orario.
-await page.goto(`${BASE}/#/altro`);
+await page.goto(`${BASE}/#/altro/settings`);
 await page.selectOption('select:near(:text("Fuso orario"))', 'Asia/Jakarta');
 await page.waitForTimeout(600);
 check((await api('/api/settings')).timezone === 'Asia/Jakarta', 'salva il fuso orario');
@@ -242,6 +242,7 @@ await page.selectOption('select:near(:text("Fuso orario"))', 'Asia/Makassar');
 await page.waitForTimeout(400);
 
 check(!(await page.isVisible('text=Cambia password')), "l'ospite non vede cambio password e codice di recupero");
+await page.goto(`${BASE}/#/altro/access`);
 
 // Crea l'account: con dati sul dispositivo chiede cosa farne e chiede conferma.
 await page.click('a:has-text("Crea account")');
@@ -264,7 +265,7 @@ await page.waitForSelector('.tabbar');
 check((await me()).email === EMAIL, 'crea l’account portando i dati');
 const owned = (await api('/api/transactions?limit=500')).items.length;
 check(owned >= 3, `i dati dell'ospite sono nell'account (${owned} movimenti)`);
-await page.goto(`${BASE}/#/altro`);
+await page.goto(`${BASE}/#/altro/settings`);
 await page.waitForSelector('text=Cambia password');
 
 // Codice di recupero: si crea con la password e si vede una volta sola.
@@ -278,6 +279,7 @@ await page.click("button:has-text(\"L'ho salvato\")");
 check(await page.isVisible('text=Attivo dal'), 'dopo il salvataggio il codice risulta attivo e non è più visibile');
 
 // Backup: esporta e reimporta in "aggiungi" (non deve duplicare nulla).
+await page.goto(`${BASE}/#/altro/backup`);
 const activeIds = (await api('/api/transactions?limit=500')).items.map((t) => t.id).sort();
 const before = activeIds.length;
 const [download] = await Promise.all([page.waitForEvent('download'), page.click('button:has-text("Esporta backup")')]);
@@ -305,7 +307,7 @@ check(restored.length === before && !restored.some((t) => t.merchant === 'Dopo i
   '"sostituisci" rimette il backup e toglie solo la spesa aggiunta dopo');
 
 // Esce: l'app torna ospite, vuota. Una spesa da ospite, poi rientra e la aggiunge all'account.
-await page.goto(`${BASE}/#/altro`);
+await page.goto(`${BASE}/#/altro/access`);
 await page.click('button:has-text("Esci")');
 await page.waitForSelector('text=Stai usando Ledgy senza account');
 check((await me()).guest === true && (await api('/api/transactions')).items.length === 0, "dopo l'uscita si riparte da ospite, senza i dati dell'account");
@@ -418,7 +420,7 @@ const boot = await api('/api/bootstrap');
 check((await api('/api/transactions?limit=500')).items.length === 0 && boot.accounts.length === accountsBefore && boot.categories.length > 10 && (await me()).email === EMAIL,
   'svuota il bilancio: movimenti cancellati, conti, categorie e account restano');
 
-await page.goto(`${BASE}/#/altro`);
+await page.goto(`${BASE}/#/altro/access`);
 await page.click('button:has-text("Elimina account")');
 await page.fill('input[aria-label="Password per eliminare l\'account"]', PASSWORD);
 await page.click('button:has-text("Elimina per sempre")');
