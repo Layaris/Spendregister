@@ -7,7 +7,8 @@ import { PeriodSheet, periodArrows } from '../PeriodSheet';
 import { useApi, useStore } from '../store';
 import { outboxOwner } from '../outbox';
 import { ThemePicker } from '../ThemePicker';
-import { RowIcon, TxRow } from '../ui';
+import { accountIcon } from '../categoryIcons';
+import { RowIcon, TxRow, CategoryIcon } from '../ui';
 import { addDays, catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath, todayBudget } from '../util';
 import { BudgetBar, runsFast, share } from '../budgetBar';
 import type { BudgetView } from '../../shared/budget';
@@ -216,7 +217,7 @@ export function Home() {
                 {stat('Al giorno', s ? eur(perDay) : '…')}
               </div>
               {s && ongoing && daysLeft > 1 && <span className="muted" style={{ fontSize: 13 }}>Previsti <b className="num money" style={{ color: 'var(--ink)' }}>{eur(s.forecast)}</b> a fine {endWord}</span>}
-              {monthNow && budget.data && <a href="#/budget" style={{ fontSize: 14, fontWeight: 600, textDecoration: 'none' }}>Imposta un budget mensile ›</a>}
+              {monthNow && budget.data && <a href="#/budget" style={{ fontSize: 14, fontWeight: 600, textDecoration: 'none' }}>Imposta un budget mensile<Icon name="next" size={13} /></a>}
             </div>
           </div>
         </section>
@@ -364,7 +365,7 @@ export function Home() {
               <b className="num money">{eur(-c.amount_eur)}</b>
             </div>
           ))}
-          {s && <a href="#/ricorrenti" className="muted" style={{ fontSize: 13.5 }}>{r.suggestions.length === 1 ? `${s.merchant} sembra un abbonamento` : `${r.suggestions.length} spese sembrano abbonamenti`} ›</a>}
+          {s && <a href="#/ricorrenti" className="muted" style={{ fontSize: 13.5 }}>{r.suggestions.length === 1 ? `${s.merchant} sembra un abbonamento` : `${r.suggestions.length} spese sembrano abbonamenti`}<Icon name="next" size={13} /></a>}
         </section>
       );
     })(),
@@ -387,7 +388,7 @@ export function Home() {
         <div className="accounts ld-account-list">
           {store.accounts.map((a) => (
             <a key={a.id} href={`#/movimenti?account=${encodeURIComponent(a.id)}&from=${period.from}&to=${addDays(period.to, -1)}`} className="tile" style={a.color ? { '--tile-tint': `${a.color}1f`, '--tile-ink': a.color } as React.CSSProperties : undefined}>
-              <Icon name={a.type === 'cash' ? 'cash' : a.type === 'card' ? 'card' : a.type === 'bank' ? 'bank' : 'wallet'} size={22} />
+              <Icon name={accountIcon(a)} size={22} />
               <span className="grow">{a.name}</span>
               {a.currency!==displayCurrency() && <small className="money">{formatMoney(a.balance,a.currency)}</small>}
               <b className="money">{a.currency===displayCurrency()?formatMoney(a.balance,a.currency):a.balance_eur==null?'Senza cambio':eur(a.balance_eur)}</b>
@@ -419,7 +420,7 @@ export function Home() {
         {s.by_category.slice(0, 4).map((c) => (
           <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, period.from, period.to, 'expense')}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
             <div className="row between" style={{ fontSize: 14 }}>
-              <span>{store.catName(c.category_id)}</span>
+              <span className="row" style={{ gap: 9 }}><CategoryIcon id={c.category_id} size={28} />{store.catName(c.category_id)}</span>
               <span className="num money" style={{ fontWeight: 600 }}>{eur(c.total)}</span>
             </div>
             <div className="bar"><div style={{ width: `${pct(c.total, s.by_category[0].total)}%`, background: store.cat(c.category_id)?.color ?? 'var(--muted)' }} /></div>
@@ -460,7 +461,7 @@ export function Home() {
         <div className="periodpill">
           <button className="iconbtn" aria-label="Periodo precedente" disabled={!periodArrows(spec.kind)} onClick={() => setPeriod({ ...spec, offset: spec.offset - 1 })}><Icon name="back" size={18} /></button>
           <button className="periodpill-label" onClick={() => setPicker(true)} aria-haspopup="dialog" aria-label={`Periodo: ${title}. Tocca per scegliere mese, anno o date`}>
-            <span className="periodpill-title">{title} <span aria-hidden="true">▾</span></span>
+            <span className="periodpill-title">{title}<Icon name="down" size={13} /></span>
             {sub && <span className="periodpill-sub">{sub}</span>}
           </button>
           <button className="iconbtn" aria-label="Periodo successivo" onClick={() => setPeriod({ ...spec, offset: spec.offset + 1 })} disabled={!periodArrows(spec.kind) || spec.offset >= 0}><Icon name="next" size={18} /></button>

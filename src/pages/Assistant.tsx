@@ -211,7 +211,7 @@ export function Assistant() {
             placeholder={mode === 'ask' ? 'Chiedi delle tue spese…' : 'Es. taxi 50k ieri'}
             onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } }}
             style={{ resize: 'none', minHeight: 44, maxHeight: 120 }} />
-          <button className="btn primary" aria-label="Invia" onClick={submit} disabled={busy || !text.trim()}><Icon name="next" size={18} /></button>
+          <button className="btn primary" aria-label="Invia" onClick={submit} disabled={busy || !text.trim()}><Icon name="send" size={20} /></button>
         </div>
         <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { photo(e.target.files?.[0]); e.target.value = ''; }} />
       </div>

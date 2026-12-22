@@ -2,6 +2,7 @@
   "name": "Ledgy",
   "short_name": "Ledgy",
   "description": "Le tue spese, registrate da sole.",
+  "id": "/",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#dceef7",

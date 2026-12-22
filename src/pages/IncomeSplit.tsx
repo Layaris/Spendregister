@@ -119,7 +119,7 @@ export function IncomePage() {
     <div className={`stack finance-page income-page ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
       {/* Il periodo sta qui in alto, come in Statistiche: la barra sospesa in basso copriva le quote (audit grafico del 12 dic 2026). */}
       <TopBar heading title="Ripartizione del reddito" backTo="/statistiche"
-        right={<button className="iconbtn" aria-label="Il tuo piano" onClick={() => go('/statistiche/piano-reddito')}><Icon name="filters" size={20} /></button>} />
+        right={<button className="iconbtn" aria-label="Il tuo piano" onClick={() => go('/statistiche/piano-reddito')}><Icon name="target" size={20} /></button>} />
       <PeriodPicker />
       <ErrorBox error={error} />
       {!data ? <Loading error={error} /> : (

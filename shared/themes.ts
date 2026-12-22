@@ -4,6 +4,11 @@ export const THEME_NAMES = {
   sakura: 'Sakura Pop', aqua1: 'Acqua 1', ossidiana: 'Ossidiana', yuhi: 'Yūhi',
 } as const;
 
+/** L'icona dell'app nel colore del tema del giorno: file in `public/brand/` e `public/manifest-<nome>.webmanifest`. `public/theme.js` ha lo stesso elenco. */
+export const THEME_ICON: Record<keyof typeof THEME_NAMES, string> = {
+  light: 'salvia', blue: 'acqua', navy: 'navy', minimal: 'minimal', sakura: 'sakura', aqua1: 'acqua', ossidiana: 'ossidiana', yuhi: 'yuhi',
+};
+
 export type Theme = keyof typeof THEME_NAMES | 'dark' | 'system';
 
 export function isTheme(value: unknown): value is Theme {

@@ -6,7 +6,8 @@ import { removeLater } from '../deletions';
 import { confirmTx, keepTx, mergeTx } from '../optimistic';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
-import { categoryIcon, CategoryIcon, CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
+import { categoryIcon } from '../categoryIcons';
+import { CategoryIcon, CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
 import { countOf, displayCurrency, eur, formatMoney, formatWhen, missingExchangeRate } from '../util';
 import { ASK_CATEGORY, DUPLICATE, NO_CATEGORY, readyToConfirm } from '../../shared/review';
 

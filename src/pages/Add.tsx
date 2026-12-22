@@ -347,7 +347,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
       {quickCats.length > 0 && (
         <div className="pills">
           {quickCats.map((id) => (
-            <button key={id} className="pill small" aria-pressed={category === id} onClick={() => setCategory(category === id ? null : id)}>{store.catName(id)}</button>
+            <button key={id} className="pill small" aria-pressed={category === id} onClick={() => setCategory(category === id ? null : id)}><CategoryIcon id={id} size={24} />{store.catName(id)}</button>
           ))}
         </div>
       )}

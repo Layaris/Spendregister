@@ -1,8 +1,9 @@
 // Impostazioni › Categorie: accendi o spegni i gruppi, rinomina, sposta, elimina (spostando i movimenti), crea.
+import { Icon } from '../icons';
 import { useState } from 'react';
 import { api, type Category } from '../api';
 import { useApi, useStore } from '../store';
-import { HowItWorks, CategorySelect, ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
+import { CategoryIcon, HowItWorks, CategorySelect, ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
 import { countOf } from '../util';
 
 type Item = Category & { archived: number; count: number };
@@ -34,7 +35,7 @@ export function Categories() {
 
   const section = (kind: 'expense' | 'income', title: string) => (
     <section className="stack" style={{ gap: 8 }}>
-      <span className="label" style={{ padding: '0 4px' }}>{title}</span>
+      <span className="section-title">{title}</span>
       {groups(kind).map((g) => {
         const on = !g.archived;
         const total = g.count + kids(g.id).reduce((a, c) => a + c.count, 0);
@@ -43,9 +44,9 @@ export function Categories() {
             <div className="row">
               <button className="grow row" style={{ background: 'none', border: 0, padding: 0, gap: 10, color: 'inherit', cursor: 'pointer', textAlign: 'left' }}
                 onClick={() => setOpen(open === g.id ? null : g.id)} aria-expanded={open === g.id}>
-                <span className="dot" style={{ background: g.color ?? 'var(--line)', width: 12, height: 12 }} />
+                <CategoryIcon id={g.id} size={36} />
                 <span className="grow"><b>{g.name}</b><br /><span className="muted" style={{ fontSize: 13 }}>{countOf(kids(g.id).length, 'sottocategoria', 'sottocategorie')} · {countOf(total, 'movimento', 'movimenti')}{on ? '' : ' · spenta'}</span></span>
-                <span className="muted" aria-hidden="true">{open === g.id ? '▴' : '▾'}</span>
+                <span className={open === g.id ? 'turned' : ''}><Icon name="down" size={17} /></span>
               </button>
               <Toggle on={on} label={`${on ? 'Spegni' : 'Accendi'} ${g.name}`} onChange={(v) => run(() => api(`/categories/${g.id}/enabled`, { method: 'POST', json: { enabled: v } }), v ? `${g.name} accesa` : `${g.name} spenta`)} />
             </div>
@@ -85,14 +86,15 @@ function Editable({ item, items, onRun, onRemove, isGroup }: { item: Item; items
   const parents = items.filter((c) => !c.parent_id && c.kind === item.kind && c.id !== item.id);
   return (
     <div className="stack" style={{ gap: 6, padding: '8px 0', borderTop: '1px solid var(--line)' }}>
-      <div className="row" style={{ gap: 6 }}>
+      <div className="row" style={{ gap: 9 }}>
+        {!isGroup && <CategoryIcon id={item.id} size={34} />}
         <input className="input grow" aria-label={`Nome di ${item.name}`} value={name} onChange={(e) => setName(e.target.value)} />
         {name.trim() && name.trim() !== item.name && <button className="btn primary small" onClick={() => onRun(() => api(`/categories/${item.id}`, { method: 'PUT', json: { name: name.trim() } }), 'Nome salvato')}>Salva</button>}
       </div>
-      <div className="row" style={{ gap: 6 }}>
-        <span className="muted grow" style={{ fontSize: 13 }}>{isGroup ? 'Gruppo' : 'Sottocategoria'} · {countOf(item.count, 'movimento', 'movimenti')}</span>
+      <div className="row wrap" style={{ gap: 6 }}>
+        <span className="muted grow" style={{ fontSize: 13, flexBasis: isGroup ? 0 : '100%' }}>{isGroup ? 'Gruppo' : 'Sottocategoria'} · {countOf(item.count, 'movimento', 'movimenti')}</span>
         {!isGroup && (
-          <select className="input" style={{ width: 'auto', minHeight: 36, padding: '4px 8px', fontSize: 14 }} aria-label={`Sposta ${item.name} sotto`} value={item.parent_id ?? ''}
+          <select className="input grow" style={{ width: 'auto', minHeight: 36, padding: '4px 8px', fontSize: 14 }} aria-label={`Sposta ${item.name} sotto`} value={item.parent_id ?? ''}
             onChange={(e) => onRun(() => api(`/categories/${item.id}`, { method: 'PUT', json: { parent_id: e.target.value || null } }), 'Categoria spostata')}>
             <option value="">Gruppo a sé</option>
             {/* I gruppi spenti si vedono ma non si scelgono: la categoria sparirebbe dalla scelta (caso 129). */}

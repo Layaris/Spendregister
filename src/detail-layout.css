@@ -332,7 +332,6 @@
 .workbench .ux-categories { text-align: left; }
 .ux-import-actions { grid-area: d; }
 .ux-import .ux-cancel { background: var(--card); }
-.workbench .ux-picker { background: var(--head-btn); color: var(--head-ink); font-size: 14px; }
 
 /* Spesa per paese */
 .workbench .ux-countrygrid { grid-template-columns: minmax(0,1.45fr) minmax(0,1fr); grid-template-areas: "a b" "a c"; grid-template-rows: auto 1fr; }
@@ -399,8 +398,6 @@
   .workbench .ux-align { padding-top: 13px; gap: 10px; }
   .workbench .ux-catcard { padding-block: 10px; }
   .ux-wallet-page .ux-subhead small { font-size: 12.5px; }
-  .workbench .ux-picker { font-size: 13px; padding-inline: 9px; gap: 5px; }
-  .workbench .ux-picker svg:first-child { display: none; }
   .workbench .ux-world { margin: -16px -16px 2px; padding: 14px 16px; }
   .ux-countryrow, .ux-th { gap: 10px; grid-template-columns: minmax(0,1.38fr) minmax(0,1fr) minmax(0,.9fr) 16px; }
   .workbench .ux-th b { font-size: 13px; }
@@ -430,7 +427,6 @@
   .workbench .finance-card { padding: 13px; }
   .workbench .ux-world { margin: -13px -13px 0; }
   .workbench .ux-origin strong, .workbench .ux-world strong { font-size: 26px; }
-  .workbench .ux-picker { font-size: 12.5px; padding-inline: 6px; }
   .workbench .finance-heading h1 { font-size: 22px; }
   .workbench .ux-part { grid-template-columns: minmax(0,1fr) 102px 34px; gap: 3px; }
   .workbench .ux-pick .category-icon, .workbench .ux-place .ux-flag { display: none; }
@@ -445,7 +441,7 @@
   .workbench .ux-segment button, .workbench .ux-window span { font-size: 13px; }
   .workbench .ux-btn { padding-inline: 11px; }
 }
-.workbench .finance-heading .iconbtn, .workbench .ux-picker { background: var(--card); color: var(--ink); }
+.workbench .finance-heading .iconbtn { background: var(--card); color: var(--ink); }
 .workbench .ux-window>div+div { border-top-color: color-mix(in srgb,var(--mark) 45%,var(--card)); }
 .workbench .ux-day>span>span { background: color-mix(in srgb,#3657a4 86%,var(--ink)); }
 @media (max-width:1023px){
@@ -481,12 +477,7 @@
   .workbench .ux-pick { gap: 4px; }
   .workbench .ux-pick b { font-size: 13px; }
   .workbench .ux-field { font-size: 15px; gap: 4px; }
-  .workbench .ux-picker { margin-left: auto; }
   .workbench .ux-origin strong { font-size: 26px; }
-  .workbench .finance-heading:has(.ux-picker) { flex-wrap: wrap; gap: 5px; }
-  .workbench .finance-heading:has(.ux-picker) h1 { flex-basis: calc(100% - 55px); }
-  .workbench .finance-heading:has(.ux-picker) .ux-picker { width: 100%; justify-content: space-between; }
-  .workbench .finance-heading:has(.ux-picker) .ux-picker svg:first-child { display: block; }
 }
 .workbench .ux-origin>div>span { font-size: 14px; color: var(--mut); display: block; font-weight: 570; }
 .workbench .ux-origin>div>.money { display: block; font-weight: 620; margin-top: 2px; font-size: 15px; }
@@ -561,19 +552,8 @@
 .workbench .finance-warning { color: var(--warn); }
 .workbench .ux-bar>span { display: block; }
 .workbench .ux-countrydetail { padding: 14px; background: var(--soft); border-radius: 12px; margin-block: 10px; }
-.ux-paesi .finance-heading:has(.ux-picker) > div { max-width: 60%; }
 .workbench .ux-origin strong.money, .workbench .ux-world strong.money { white-space: normal; }
 @media (max-width:1023px) {
   .workbench .ux-dest>div>div:not(:last-child) .ux-account { padding-bottom: 10px; }
 }
-@media (max-width:359px) {
-  .ux-paesi .finance-heading:has(.ux-picker)>div { flex-basis: 100%; max-width: 100%; }
-}
 .workbench .ux-field span { white-space: nowrap; flex: none; }
-.workbench .ux-picker { flex: 1; }
-.ux-paesi .finance-heading:has(.ux-picker) .iconbtn { flex-shrink: 0; }
-@media (max-width:460px){
-  .ux-paesi .finance-heading:has(.ux-picker):has(.ux-period-arrows) { flex-wrap: wrap; gap: 4px; }
-  .ux-paesi .finance-heading:has(.ux-period-arrows)>div { flex-basis: 100%; max-width: 100%; }
-  .ux-paesi .finance-heading:has(.ux-picker)>div>.row { width: 100%; }
-}

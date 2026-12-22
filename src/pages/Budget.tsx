@@ -281,10 +281,10 @@ export function Budget() {
     <div className={`stack budget-page ${store.discreet ? 'discreet' : ''}`} style={{ gap: 14 }}>
       <div className="row wrap between">
         <TopBar heading title="Budget" backTo="/altro" />
-        <div className="row" style={{ gap: 2, marginLeft: 'auto' }}>
-          <button className="iconbtn" aria-label="Mese precedente" onClick={() => setOffset(offset - 1)}><Icon name="back" size={18} /></button>
-          <span style={{ fontWeight: 600, fontSize: 14, minWidth: 110, textAlign: 'center' }}>{period.label}</span>
-          <button className="iconbtn" aria-label="Mese successivo" disabled={offset >= 0} onClick={() => setOffset(offset + 1)}><Icon name="next" size={18} /></button>
+        <div className="period-one">
+          <button aria-label="Mese precedente" onClick={() => setOffset(offset - 1)}><Icon name="back" size={16} /></button>
+          <span className="period-name">{period.label}</span>
+          <button aria-label="Mese successivo" disabled={offset >= 0} onClick={() => setOffset(offset + 1)}><Icon name="next" size={18} /></button>
         </div>
       </div>
       <ErrorBox error={error} />
@@ -338,7 +338,7 @@ export function Budget() {
                 </span>}
                 {ro.missing_before > 0 && (
                   <a className="chip warn" href="#/rivedere" style={{ alignSelf: 'flex-start', textDecoration: 'none' }}>
-                    Riporto parziale: {countOf(ro.missing_before, 'spesa', 'spese')} dei mesi prima senza cambio ›
+                    Riporto parziale: {countOf(ro.missing_before, 'spesa', 'spese')} dei mesi prima senza cambio<Icon name="next" size={13} />
                   </a>
                 )}
               </>
@@ -352,7 +352,7 @@ export function Budget() {
             )}
             {v.missing_fx > 0 && (
               <a className="chip warn" href={`#/rivedere`} style={{ alignSelf: 'flex-start', textDecoration: 'none' }}>
-                Residuo parziale: {countOf(v.missing_fx, 'spesa', 'spese')} senza cambio non {v.missing_fx === 1 ? 'è contata' : 'sono contate'} ›
+                Residuo parziale: {countOf(v.missing_fx, 'spesa', 'spese')} senza cambio non {v.missing_fx === 1 ? 'è contata' : 'sono contate'}<Icon name="next" size={13} />
               </a>
             )}
           </>
@@ -403,7 +403,7 @@ export function Budget() {
                     amount={c.amount} spent={c.spent} left={c.left} pct={current ? yearPct : undefined} open={editing === c.category_id}
                     onOpen={() => setEditing(editing === c.category_id ? null : c.category_id)}
                     foot={<span style={{ fontSize: 13, color: c.left < 0 ? 'var(--neg)' : 'var(--muted)' }}>
-                      {c.left < 0 ? `${eur(-c.left)} oltre il budget dell'anno` : `Restano ${eur(c.left)} fino a dicembre`} · da gennaio a {monthName(month)}
+                      {c.left < 0 ? `${eur(-c.left)} oltre il budget dell'anno` : 'Vale fino a dicembre'}
                       {c.missing ? ` · residuo parziale: ${countOf(c.missing, 'spesa', 'spese')} senza cambio non ${c.missing === 1 ? 'è contata' : 'sono contate'}` : ''}
                     </span>}>
                     {editing === c.category_id && <AmountEditor label={`Budget annuale per ${store.catName(c.category_id)}`} initial={c.amount} onSave={(a) => put(c.category_id, a, undefined, { period: 'year' })} onRemove={() => put(c.category_id, null)} />}

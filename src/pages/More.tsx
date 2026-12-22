@@ -9,6 +9,7 @@ import { useApi, useStore, THEMES, resolvedTheme } from '../store';
 import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
 import { go } from '../router';
+import { accountIcon } from '../categoryIcons';
 import { ErrorBox, Loading, RowIcon, Toggle, TopBar, useWide } from '../ui';
 import { CURRENCIES, deviceSignal, displayCurrency, eur, fitSize, formatMoney, localDay, partialTotalNote, relativeTime, countOf } from '../util';
 
@@ -129,7 +130,7 @@ export function More({ section: opened, onAuthChange }: { section?: string; onAu
       { name: 'Configura AI', icon: 'sparkle', panel: 'ai', inside: true, tags: 'chiavi gemini nanogpt assistente intelligenza artificiale' },
     ]],
     ['App', [
-      { name: 'Aspetto e valuta', icon: 'gear', panel: 'settings', value: wide ? undefined : theme, tags: `impostazioni tema colore sera fuso orario ${theme} ${zone} ${settings.display_currency}` },
+      { name: 'Aspetto e valuta', icon: 'palette', panel: 'settings', value: wide ? undefined : theme, tags: `impostazioni tema colore sera fuso orario ${theme} ${zone} ${settings.display_currency}` },
       { name: 'Avvisi e notifiche', icon: 'bell', panel: 'alerts', tags: 'push funzioni opzioni previsione riepilogo prelievi promemoria' },
       { name: 'Backup e importazioni', icon: 'download', panel: 'backup', tags: 'dati importa esporta ripristino ripristina csv json' },
       { name: 'Importa da Wallet', icon: 'download', href: '#/importa-wallet', inside: true, tags: 'movimenti conti categorie etichette budgetbakers' },
@@ -182,7 +183,7 @@ export function More({ section: opened, onAuthChange }: { section?: string; onAu
           <DeviceQueue pending />
           {!guest && !settings.recovery_created_at && (
             <button className="btn" onClick={() => show('access')}>
-              Codice di recupero da creare ›
+              Codice di recupero da creare<Icon name="next" size={13} />
             </button>
           )}
           {shown.map(([title, entries]) => (
@@ -350,7 +351,7 @@ function Accounts() {
         {store.accounts.map((a) => (
           <div key={a.id}>
             <button className="lrow" onClick={() => toggle(a.id)} aria-expanded={open === a.id}>
-              <span className="lrow-ic" style={a.color ? { background: `${a.color}1f`, color: a.color } : undefined}><Icon name={a.type === 'cash' ? 'cash' : a.type === 'card' ? 'card' : a.type === 'bank' ? 'bank' : 'wallet'} size={18} /></span>
+              <span className="lrow-ic" style={a.color ? { background: `${a.color}1f`, color: a.color } : undefined}><Icon name={accountIcon(a)} size={18} /></span>
               <span className="lrow-label">{a.name}</span>
               {/* Prima il valore nella valuta in cui si legge l'app, sotto il saldo vero del conto. */}
               <span className="lrow-value set num money two-values">

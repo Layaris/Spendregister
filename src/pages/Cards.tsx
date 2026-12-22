@@ -50,7 +50,7 @@ export function Cards() {
     <div className="ux finance-page stack">
       <TopBar heading title="Carte e banche" backTo="/altro" right={desktop
         ? <HowItWorks>{explanation}</HowItWorks>
-        : <button className="iconbtn" aria-label="Come funziona" aria-expanded={help} onClick={() => setHelp(!help)}><Icon name="question" /></button>} />
+        : <button className="iconbtn" aria-label="Come funziona" aria-expanded={help} onClick={() => setHelp(!help)}><Icon name="info" /></button>} />
       {!desktop && help && <p className="lead">{explanation}</p>}
       <ErrorBox error={error ?? err} />
       {cards.length > 0 && <CompareCards cards={cards} />}
