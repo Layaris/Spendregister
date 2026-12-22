@@ -2,13 +2,14 @@ import { countryInfo } from '../../shared/countries';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { parseTypedAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
+import { BulkBar, pickable } from '../BulkBar';
 import { Icon } from '../icons';
 import { onLocalChange } from '../localcopy';
 import { useApi, useStore } from '../store';
 import { isReturning } from '../router';
 import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow } from '../ui';
 import { subscriptionTest, useRecurring } from './Recurring';
-import { addDays, displayCurrency, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod, readStored, countOf } from '../util';
+import { addDays, displayCurrency, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod, MONTH_NAMES, pad, readStored, countOf } from '../util';
 
 const PAGE = 60;
 
@@ -101,6 +102,9 @@ export function Movements({ category }: { category?: string }) {
   const recurring = useRecurring();
   const isSub = subscriptionTest(recurring.data?.confirmed ?? [], items ?? []);
 
+  // «Seleziona»: gli id scelti, `null` quando i movimenti si aprono come sempre.
+  const [picked, setPicked] = useState<Set<string> | null>(null);
+  const [months, setMonths] = useState(false);
   const [busy, setBusy] = useState(false);
   const [net, setNet] = useState<Record<string, number>>({});
   const generation = useRef(0);
@@ -153,6 +157,8 @@ export function Movements({ category }: { category?: string }) {
     setSummary(null);
     setError(null);
     visibleCount.current = 0;
+    // Con un altro filtro o un'altra ricerca le righe scelte non si vedrebbero più: si ricomincia a scegliere.
+    setPicked((p) => (p?.size ? new Set() : p));
     // Tornando indietro si ricaricano le righe che c'erano (anche quelle di «Carica altri»), una volta sola.
     const count = resumeCount.current;
     resumeCount.current = PAGE;
@@ -170,6 +176,7 @@ export function Movements({ category }: { category?: string }) {
     else byDay.set(day, [t]);
   }
   const days = [...byDay.keys()].sort().reverse();
+  const chosen = picked ? (items ?? []).filter((t) => picked.has(t.id)) : [];
 
   // Filtri attivi, come chip che si tolgono con un tocco.
   const chips: Array<[keyof Filters | 'period' | 'amount', string]> = [];
@@ -198,14 +205,26 @@ export function Movements({ category }: { category?: string }) {
   const filtering = chips.length > 0 || !!q.trim();
   // Totali e netti arrivano già nella valuta delle righe; se il suo cambio manca, in euro convertiti come prima.
   const money = (x: number) => (base !== 'EUR' && base === displayCurrency() ? formatMoney(x, base) : eur(x));
+  // Un mese solo già detto dal riquadro in alto (una categoria aperta dalle Statistiche): niente seconda intestazione.
+  const oneMonth = !!filters.from && !!filters.to && filters.from.slice(0, 7) === filters.to.slice(0, 7);
+  const monthTotals = !(scoped && oneMonth);
+  const monthQuery = (m: string) => {
+    const range = monthRange(m);
+    return movementQuery(q.trim(), {
+      ...filters, ...(category ? { category } : {}),
+      from: filters.from && filters.from > range.from ? filters.from : range.from,
+      to: filters.to && filters.to < range.to ? filters.to : range.to,
+    });
+  };
 
   return (
     <div className={`stack movements-page ${details?'ld-detailed':''} ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
-      <div className="row between"><h1 className="page-title">{category === '-' ? 'Senza categoria' : category ? store.catName(category) : 'Movimenti'}</h1>
+      <div className="row between movements-top"><h1 className="page-title">{category === '-' ? 'Senza categoria' : category ? store.catName(category) : 'Movimenti'}</h1>
+        <button className="btn small" aria-pressed={!!picked} disabled={!picked && !items?.length} onClick={() => setPicked(picked ? null : new Set())}>{picked ? 'Fine' : 'Seleziona'}</button>
         <button className="btn small" aria-pressed={details} onClick={()=>{
           setDetails(!details);
           try {localStorage.setItem('ledgy-movement-details',JSON.stringify(!details));} catch { /* solo questa sessione */ }
-        }}><Icon name="list" size={16}/>Vista · {details?'Dettagli':'Elenco'}</button>
+        }}><Icon name="list" size={16}/><span className="view-word">Vista · </span>{details?'Dettagli':'Elenco'}</button>
       </div>
       {scoped && (
         <section className="context-banner row between wrap">
@@ -238,7 +257,7 @@ export function Movements({ category }: { category?: string }) {
           <button className="btn ghost" style={{ minHeight: 28, fontSize: 13 }} onClick={() => setFilters({})}>Azzera</button>
         </div>
       )}
-      {filtering && summary && (!scoped || !filters.type || filters.type === 'transfer') && (
+      {filtering && summary && !(oneMonth && monthTotals) && (!scoped || !filters.type || filters.type === 'transfer') && (
         <span className="muted" style={{ fontSize: 14, padding: '0 4px' }}>
           {countOf(summary.count, 'movimento', 'movimenti')}
           {summary.spent ? <> · spesi <b className="num money" style={{ color: 'var(--ink)' }}>{money(summary.spent)}</b></> : null}
@@ -252,8 +271,9 @@ export function Movements({ category }: { category?: string }) {
       {details && !!items?.length && <div className="ld-columns" aria-hidden="true">
         <span>Ora</span><span>Negozio</span><span>Categoria</span><span>Conto</span><span>Originale</span><span>In {displayCurrency()}</span>
       </div>}
-      {!items ? (error ? <button className="btn" onClick={() => load()}>Riprova</button> : <Loading />) : !items.length ? <p className="empty">Nessun movimento trovato.</p> : days.map((day) => (
+      {!items ? (error ? <button className="btn" onClick={() => load()}>Riprova</button> : <Loading />) : !items.length ? <p className="empty">Nessun movimento trovato.</p> : days.map((day, i) => (
         <section key={day} className="movement-day">
+          {monthTotals && day.slice(0, 7) !== days[i - 1]?.slice(0, 7) && <MonthHead month={day.slice(0, 7)} query={monthQuery(day.slice(0, 7))} money={money} onPick={() => setMonths(true)} />}
           <header className="row between">
             <h2><time dateTime={day}>{formatWhen(day, false)}</time></h2>
             {/* Il netto del giorno è un'entrata o un'uscita: si legge col colore degli importi delle righe, non in nero
@@ -261,14 +281,72 @@ export function Movements({ category }: { category?: string }) {
             <span>Netto <strong className="num money" style={{ color: (net[day] ?? 0) > 0 ? 'var(--pos)' : (net[day] ?? 0) < 0 ? 'var(--neg)' : undefined }}>{money(net[day] ?? 0)}</strong></span>
           </header>
           <div className="movement-list">
-            {byDay.get(day)!.map((t) => <TxRow key={t.id} t={t} inMovements detailed={details} sub={isSub(t)} />)}
+            {byDay.get(day)!.map((t) => <TxRow key={t.id} t={t} inMovements detailed={details} sub={isSub(t)}
+              pick={picked ? { on: picked.has(t.id), locked: !pickable(t), toggle: () => setPicked((p) => { const n = new Set(p); if (!n.delete(t.id)) n.add(t.id); return n; }) } : undefined} />)}
           </div>
         </section>
       ))}
+      {picked && <BulkBar items={chosen} total={eur(chosen.reduce((sum, t) => sum + t.amount_eur, 0))}
+        onAll={() => setPicked(new Set((items ?? []).filter(pickable).map((t) => t.id)))} onKeep={(ids) => setPicked(ids && new Set(ids))} />}
+      {months && <MonthSheet value={oneMonth ? filters.from!.slice(0, 7) : null} onClose={() => setMonths(false)}
+        onPick={(m) => { setMonths(false); if (m) { const r = monthRange(m); setFilters({ ...filters, from: r.from, to: r.to }); } else drop('period'); }} />}
       {more && <button className="btn" disabled={busy} onClick={() => load(visibleCount.current)}>{busy ? 'Caricamento…' : 'Carica altri'}</button>}
       {open && <FilterSheet value={filters} lockCategory={!!category} cards={cards.data?.items.map((c) => c.name) ?? []} trips={trips.data?.items ?? []}
         onClose={() => setOpen(false)} onApply={(v) => { if (v.type !== 'expense') delete v.counted; setFilters(v); setOpen(false); }} />}
     </div>
+  );
+}
+
+/** Primo e ultimo giorno (compreso) di un mese `YYYY-MM`. */
+export function monthRange(month: string): { from: string; to: string } {
+  const [y, m] = month.split('-').map(Number);
+  return { from: `${month}-01`, to: `${month}-${pad(new Date(Date.UTC(y, m, 0)).getUTCDate())}` };
+}
+
+const monthTitle = (month: string) => `${MONTH_NAMES[Number(month.slice(5)) - 1]} ${month.slice(0, 4)}`;
+
+/** Inizio di un mese nell'elenco: quanto è uscito e quanto è entrato, con gli stessi filtri delle righe sotto. */
+function MonthHead({ month, query, money, onPick }: { month: string; query: string; money: (x: number) => string; onPick: () => void }) {
+  const r = useApi<MovementPage>(`/transactions?${query}&limit=1`);
+  const s = r.data?.summary;
+  return (
+    <div className="month-head">
+      <button type="button" onClick={onPick} aria-haspopup="dialog" aria-label={`${monthTitle(month)}: scegli un altro mese`}><span>{monthTitle(month)}</span><Icon name="down" size={14} /></button>
+      {s && (
+        <span>
+          {!!s.spent && <span>Spesi <b className="num money">{money(s.spent)}</b></span>}
+          {!!s.income && <span>Entrati <b className="num money" style={{ color: 'var(--pos)' }}>{money(s.income)}</b></span>}
+          {!s.spent && !s.income && <span>{countOf(s.count, 'movimento', 'movimenti')}</span>}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** Salta a un mese: l'elenco mostra solo quello, come col filtro del periodo. */
+function MonthSheet({ value, onPick, onClose }: { value: string | null; onPick: (month: string | null) => void; onClose: () => void }) {
+  const now = localDay().slice(0, 7);
+  const [year, setYear] = useState(Number((value ?? now).slice(0, 4)));
+  return (
+    <SheetDialog label="Scegli il mese" onClose={onClose}>
+      <div className="modal card sheet">
+        <div className="row between">
+          <button className="iconbtn" aria-label="Anno prima" onClick={() => setYear(year - 1)}><Icon name="back" /></button>
+          <h2 className="h2" aria-live="polite">{year}</h2>
+          <button className="iconbtn" aria-label="Anno dopo" disabled={year >= Number(now.slice(0, 4))} onClick={() => setYear(year + 1)}><Icon name="next" /></button>
+        </div>
+        <div className="month-grid">
+          {MONTH_NAMES.map((name, i) => {
+            const m = `${year}-${pad(i + 1)}`;
+            return <button key={m} className="btn" aria-pressed={m === value} disabled={m > now} onClick={() => onPick(m)}>{name}</button>;
+          })}
+        </div>
+        <div className="row" style={{ gap: 8 }}>
+          {value && <button className="btn grow" onClick={() => onPick(null)}>Tutti i mesi</button>}
+          <button className="btn grow" onClick={onClose}>Annulla</button>
+        </div>
+      </div>
+    </SheetDialog>
   );
 }
 

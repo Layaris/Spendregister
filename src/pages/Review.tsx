@@ -2,7 +2,8 @@ import { DayReview } from './DayReview';
 import { useState } from 'react';
 import { api, localDetail, type Tx } from '../api';
 import { ReviewChecks, openChecks, withoutArrivals } from '../ReviewChecks';
-import { confirmTx, deleteTx, keepTx, mergeTx } from '../optimistic';
+import { removeLater } from '../deletions';
+import { confirmTx, keepTx, mergeTx } from '../optimistic';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
@@ -18,6 +19,9 @@ export function Review() {
   const items = list.data?.items ?? [];
   const ready: Tx[] = [], decisions: Tx[] = [];
   for (const t of withoutArrivals(items)) (readyToConfirm(t) ? ready : decisions).push(t);
+  const asks = (kind: Tx['type']) => decisions.some((t) => t.type === kind && !t.category_id && !t.review_choices.length);
+  const usualExpense = useUsual('expense', asks('expense'));
+  const usualIncome = useUsual('income', asks('income'));
   const active = !decisions.length || (showReady && ready.length > 0);
   const total = Math.max(store.review_count, items.length);
   const commonReason = ready.every((t) => t.review_reason === ready[0]?.review_reason) ? ready[0]?.review_reason : null;
@@ -53,7 +57,7 @@ export function Review() {
         <div className="ux-grid ux-review">
           {decisions.length > 0 && <div className="ux-col" data-active={!active}>
             <h2>{count('Da decidere', decisions.length)}</h2>
-            {decisions.map((t) => <Decision key={t.id} t={t} onError={setError} reload={list.reload} />)}
+            {decisions.map((t) => <Decision key={t.id} t={t} usual={t.type === 'income' ? usualIncome : usualExpense} onError={setError} reload={list.reload} />)}
           </div>}
           {ready.length > 0 && <div className="ux-col" data-active={active}>
             <h2>{count('Pronti da confermare', ready.length)}</h2>
@@ -102,7 +106,16 @@ function ReviewRow({ t, ready, pair, reason }: { t: Tx; ready?: boolean; pair?: 
   );
 }
 
-function Decision({ t, onError, reload }: { t: Tx; onError: (error: string | null) => void; reload: () => void }) {
+/** Le categorie più usate di recente, per rispondere con un tocco a una spesa senza categoria (22 dic 2026). */
+function useUsual(kind: 'expense' | 'income', enabled: boolean): string[] {
+  const { cat } = useStore();
+  const recent = useApi<{ items: Tx[] }>(enabled ? `/transactions?limit=80&type=${kind}` : null);
+  const uses = new Map<string, number>();
+  for (const t of recent.data?.items ?? []) if (t.category_id && cat(t.category_id)?.kind === kind) uses.set(t.category_id, (uses.get(t.category_id) ?? 0) + 1);
+  return [...uses].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id]) => id);
+}
+
+function Decision({ t, usual, onError, reload }: { t: Tx; usual: string[]; onError: (error: string | null) => void; reload: () => void }) {
   const { cat, catName, toast } = useStore();
   const [category, setCategory] = useState(t.category_id);
   const [picking, setPicking] = useState(false);
@@ -145,9 +158,12 @@ function Decision({ t, onError, reload }: { t: Tx; onError: (error: string | nul
     );
   }
 
+  // Le scelte della regola «Chiedimi», altrimenti le categorie di tutti i giorni. Con una categoria già proposta c'è da
+  // confermare quella.
+  const quick = t.review_choices.length ? t.review_choices : t.category_id ? [] : usual;
   const confirm = (id: string) => act(() => api(`${path}/confirm`, { method: 'POST', json: { category_id: id }, optimistic: confirmTx(t.id, id) }), `${t.merchant ?? 'Movimento'} · ${catName(id)}`);
   const answer = (json: Record<string, unknown>, msg: string) => void act(() => api(path, { method: 'PUT', json }), msg);
-  const discard = <button className="btn ux-other" onClick={() => act(() => api(path, { method: 'DELETE', optimistic: deleteTx(t.id) }), 'Movimento scartato')} aria-label="Scarta il movimento"><Icon name="trash" size={18} /></button>;
+  const discard = <button className="btn ux-other" onClick={() => removeLater([t.id], toast, 'Movimento scartato')} aria-label="Scarta il movimento"><Icon name="trash" size={18} /></button>;
   // Un prelievo o un giroconto non ha categoria: si sceglie il conto, oppure si conferma com'è.
   if (t.type === 'transfer') return (
     <section className="card finance-card ux-ask">
@@ -162,9 +178,9 @@ function Decision({ t, onError, reload }: { t: Tx; onError: (error: string | nul
     <section className="card finance-card ux-ask">
       <ReviewRow t={t} reason={t.review_reason === ASK_CATEGORY || t.review_reason === NO_CATEGORY ? null : t.review_reason} />
       <ReviewChecks t={t} save={answer} />
-      {t.review_choices.length > 0 && !picking ? (
-        <div className="ux-options">
-          {t.review_choices.map((id) => <button key={id} className="btn" onClick={() => confirm(id)}><Icon name={cat(id)?.icon ?? 'dots'} size={17} />{catName(id)}</button>)}
+      {quick.length > 0 && !picking ? (
+        <div className="ux-options ux-quick">
+          {quick.map((id) => <button key={id} className="btn" onClick={() => confirm(id)}><Icon name={cat(id)?.icon ?? 'dots'} size={17} />{catName(id)}</button>)}
           <button className="btn ux-other" onClick={() => setPicking(true)}>Altro</button>
         </div>
       ) : (

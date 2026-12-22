@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, clearCache, getOffline, onOffline, setUnauthorizedHandler } from './api';
 import { clearLocal, sync } from './localcopy';
+import { flushDeletions } from './deletions';
 import { adoptPending, dropPending, flushEdits, flushOutbox, editsHere, pendingEdits, onOutbox, outboxState, pending, setOutboxOwner, waitingLabel } from './outbox';
 import { Loading } from './ui';
 import { Icon } from './icons';
@@ -114,6 +115,8 @@ function ConnectionBanner() {
   useEffect(() => onOutbox(() => setTick((t) => t + 1)), []);
   useEffect(() => {
     const send = async () => {
+      // Eliminazioni rimaste indietro (app chiusa prima del tempo, o senza rete): src/deletions.ts.
+      await flushDeletions(false, store.toast);
       if (pendingEdits().length && await flushEdits((msg) => store.toast(msg))) await store.refresh().catch(() => {});
       if (!outboxState().waiting.length && !outboxState().dropping.length) return;
       const sent = await flushOutbox((msg) => store.toast(msg));
@@ -122,7 +125,10 @@ function ConnectionBanner() {
     send();
     const t = setInterval(send, 30_000);
     window.addEventListener('online', send);
-    return () => { clearInterval(t); window.removeEventListener('online', send); };
+    // Uscendo dall'app le eliminazioni partono subito: il telefono potrebbe chiuderla prima dei secondi di «Annulla».
+    const leave = () => { if (document.visibilityState === 'hidden') void flushDeletions(true); };
+    document.addEventListener('visibilitychange', leave);
+    return () => { clearInterval(t); window.removeEventListener('online', send); document.removeEventListener('visibilitychange', leave); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const { waiting, rejected, others, dropping } = outboxState();
@@ -196,7 +202,7 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
     default: content = <Home />;
   }
   const hideTabs = page === 'aggiungi' || page === 'account';
-  const current = (p: string) => (page ?? '') === p || (p === 'movimenti' && (page === 'm' || page === 'rivedere')) || (p === 'altro' && ['regole', 'cattura', 'assistente', 'categorie', 'carte'].includes(page ?? ''));
+  const current = (p: string) => (page ?? '') === p || (p === 'movimenti' && (page === 'm' || page === 'rivedere')) || (p === 'altro' && ['regole', 'cattura', 'assistente', 'categorie', 'carte', 'budget', 'ricorrenti', 'viaggi', 'negozi', 'importa-wallet'].includes(page ?? ''));
 
   return (
     <>

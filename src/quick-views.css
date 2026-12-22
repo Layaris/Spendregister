@@ -1,0 +1,65 @@
+/* Proposte del 22 dicembre 2026 approvate dal proprietario: righe più compatte, azioni più vicine e scelte rapide.
+   Solo variabili dei temi: gli otto temi non hanno regole proprie qui. */
+
+/* ---- Movimenti ---- */
+.movements-top { gap: 8px; }
+.movements-top .page-title { flex: 1; min-width: 0; }
+.movements-top .btn { flex: none; }
+.movement-list .txrow, .ld-detailed .movement-list .txrow { min-height: 52px; padding-block: 7px; }
+.movement-list :is(.ld-title, .ld-cat) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tx-auto { color: var(--accent); margin-left: 5px; vertical-align: -1px; }
+.tx-review { color: var(--warn); font-weight: 650; }
+.tx-pick { position: relative; width: 100%; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.movement-list .tx-pick.txrow { padding-left: 44px; }
+.movement-list .tx-pick + .tx-pick { border-top: 1px solid var(--form-border); }
+.movement-list .tx-pick:first-child { border-radius: 15px 15px 0 0; }
+.movement-list .tx-pick:last-child { border-radius: 0 0 15px 15px; }
+.movement-list .tx-pick:only-child { border-radius: 15px; }
+.tx-pick > i { position: absolute; left: 12px; top: calc(50% - 11px); width: 22px; height: 22px; display: grid; place-items: center; border: 1.8px solid var(--form-muted); border-radius: 50%; color: var(--card); }
+.tx-pick[aria-checked='true'] { background: var(--accent-soft); }
+.tx-pick[aria-checked='true'] > i { background: var(--accent); border-color: var(--accent); }
+.tx-pick:disabled { opacity: .5; cursor: default; }
+.bulk-bar {
+  position: fixed; z-index: 25; left: 10px; right: 10px; bottom: calc(70px + max(env(safe-area-inset-bottom, 0px) - 24px, 4px));
+  display: grid; gap: 6px; padding: 10px 12px 8px; border-radius: 18px;
+  background: var(--ink); color: var(--card); box-shadow: 0 8px 24px #0005; font-size: 14px;
+}
+.bulk-bar button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; border-radius: 10px; min-height: 44px; }
+.bulk-bar button:disabled { opacity: .4; cursor: default; }
+.bulk-bar > .row button { font-weight: 650; padding-inline: 8px; min-height: 36px; }
+.bulk-actions { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.bulk-actions button { display: grid; justify-items: center; align-content: center; gap: 3px; font-size: 11.5px; }
+.movements-page:has(.bulk-bar) { padding-bottom: 130px; }
+.month-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 6px 0 11px; padding: 8px 13px; border-radius: 14px; background: var(--accent-soft); }
+.month-head button { display: flex; align-items: center; gap: 5px; min-height: 40px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 700; font-size: 16px; cursor: pointer; text-align: left; }
+.month-head button > span::first-letter { text-transform: uppercase; }
+.month-head > span { display: grid; gap: 1px; text-align: right; font-size: 13px; }
+.month-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.month-grid .btn { padding-inline: 4px; }
+.month-grid .btn::first-letter { text-transform: uppercase; }
+.month-grid .btn[aria-pressed='true'] { background: var(--accent); color: var(--card); }
+@media (max-width: 480px) {
+  .view-word { display: none; }
+}
+@media (min-width: 1024px) {
+  .bulk-bar { left: calc(50% + var(--side) / 2); right: auto; bottom: 24px; width: 560px; transform: translateX(-50%); }
+}
+
+/* ---- Avviso con «Annulla» ---- */
+.toast.with-action { display: flex; align-items: center; gap: 14px; width: max-content; max-width: calc(100vw - 24px); }
+.toast.with-action button { flex: none; min-height: 36px; padding: 0 6px; border: 0; background: none; color: inherit; font: inherit; font-weight: 750; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+
+/* ---- Dettaglio del movimento ---- */
+.tx-detail > .tx-head { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 14px; row-gap: 2px; padding: 14px 16px; }
+.tx-head > * { grid-column: 2; }
+.tx-head > .category-icon { grid-column: 1; grid-row: 1 / span 2; }
+.tx-head > .tx-name { font-weight: 600; font-size: 18px; overflow-wrap: anywhere; }
+
+/* ---- Da rivedere ---- */
+.ux-quick { flex-wrap: wrap; }
+.ux-quick .btn { flex: 1 1 auto; width: auto; min-width: 0; white-space: nowrap; font-size: 14px; }
+.ux-quick .btn:last-child { flex: 0 0 auto; }
+@media (min-width: 1024px) {
+  .finance-page:has(.ux-review > .ux-col:only-child) { max-width: 760px; margin-inline: auto; width: 100%; }
+  .ux-review > .ux-col:only-child { max-width: none; }
+}

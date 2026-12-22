@@ -4,6 +4,7 @@ import type { Theme } from '../shared/themes';
 import { clearLocal, confirmedIdFor, localGet, onSyncStatus, optimistic, sync, touched } from './localcopy';
 // outbox.ts importa a sua volta questo file (come localcopy.ts): la sua funzione si usa solo dentro `api()`, mai al caricamento.
 import { supersededEdits } from './outbox';
+import { flushDeletions } from './deletions';
 import type { Change } from './optimistic';
 import type { CardFx } from '../shared/cardfx';
 import type { IncomePlan } from '../shared/income';
@@ -134,6 +135,9 @@ onSyncStatus((ok, since) => {
   else setOffline({ offline: true, since: since ?? offline.since });
 });
 
+/** Scritture su tutto il bilancio o sull'account (vedi `flushDeletions`). */
+const SETTLES = /^\/(accounts|account|backup|import|login|logout|register|guest|transactions\/[^/]+\/(split|unsplit))(\/|$)/;
+
 /**
  * `fresh`: solo il server, mai la copia sul telefono né l'ultima risposta salvata. Per backup e ripristino: una pagina
  * vecchia farebbe un file incompleto dichiarato riuscito o un ripristino su dati sbagliati (casi 06 e 07); se il server
@@ -142,6 +146,9 @@ onSyncStatus((ok, since) => {
 export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown; fresh?: boolean; optimistic?: Change | null; background?: boolean } = {}): Promise<T> {
   const { json, fresh, optimistic: change, background, ...rest } = init;
   const isGet = !rest.method || rest.method === 'GET';
+  // Prima di un'operazione che guarda tutto il bilancio partono le eliminazioni ancora annullabili: correggendo il saldo
+  // col movimento già nascosto qui ma ancora vivo sul server, la differenza sarebbe sbagliata.
+  if (isGet ? fresh && path.startsWith('/backup') : SETTLES.test(path)) await flushDeletions(true);
   // `optimistic`: la modifica si vede subito nella copia e si toglie se il server la rifiuta (src/optimistic.ts).
   const shown = !isGet && change ? optimistic(change) : null;
   // Riga provvisoria di una spesa in attesa: esiste solo sul telefono. Appena il server la registra, il dettaglio
