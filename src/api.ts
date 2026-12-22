@@ -55,7 +55,7 @@ function cacheWrite(path: string, data: unknown) {
     const text = JSON.stringify({ at: new Date().toISOString(), data });
     if (text.length > 400_000) return;
     try { localStorage.setItem(cacheKey(path), text); } catch {
-      clearCache(); // spazio pieno: si ricomincia da capo
+      clearReads(); // spazio pieno: si ricomincia da capo
       localStorage.setItem(cacheKey(path), text);
     }
   } catch { /* senza copia locale si va avanti lo stesso */ }
@@ -68,13 +68,18 @@ function cacheRead<T>(path: string): { at: string; data: T } | null {
   } catch { return null; }
 }
 
-/** Da chiamare all'uscita e al cambio di account: i dati di un account non restano sul telefono. */
-export function clearCache() {
+function clearReads() {
   try {
     for (const k of Object.keys(localStorage)) if (k.startsWith(CACHE)) localStorage.removeItem(k);
   } catch { /* niente */ }
-  // La conversazione con l'Assistente e le sue bozze sono del profilo che esce (caso 160).
-  try { sessionStorage.removeItem('ledgy-chat'); sessionStorage.removeItem('ledgy-review-text'); } catch { /* niente */ }
+}
+
+/** Da chiamare all'uscita e al cambio di account: i dati di un account non restano sul telefono. */
+export function clearCache() {
+  clearReads();
+  // La conversazione con l'Assistente e le sue bozze sono del profilo che esce (caso 160), come i filtri dei
+  // Movimenti: col viaggio o la carta dell'altro profilo il nuovo elenco restava vuoto (22 dic 2026).
+  try { for (const k of ['ledgy-chat', 'ledgy-review-text', 'ledgy-filters']) sessionStorage.removeItem(k); } catch { /* niente */ }
 }
 
 /** Stato della connessione col server: `since` è l'ora dei dati mostrati quando il server non risponde. */

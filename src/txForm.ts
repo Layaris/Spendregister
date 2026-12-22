@@ -55,6 +55,15 @@ export function accountFor(currency: string, recent: PastTx[], accounts: Array<{
   return (used.find((t) => t.source === 'manual') ?? used[0])?.account_id ?? accounts.find((a) => a.currency === currency)?.id ?? null;
 }
 
+/**
+ * Conto dell'ultima volta in quel negozio, solo se va bene per la valuta che si sta scrivendo: i contanti in rupie usati
+ * ieri non sono il conto di una spesa di oggi in euro.
+ */
+export function hintAccount(h: Pick<MerchantHint, 'account_id' | 'currency'>, currency: string, accounts: Array<{ id: string; currency: string }>): string | null {
+  const a = accounts.find((x) => x.id === h.account_id);
+  return a && (h.currency === currency || a.currency === currency) ? a.id : null;
+}
+
 export interface MerchantHint { merchant: string; category_id: string | null; account_id: string | null; amount: number; currency: string }
 /** Negozi già usati che contengono il testo scritto (F6): prima quelli che iniziano così, poi i più recenti. Al massimo 3. */
 export function merchantHints(typed: string, recent: PastTx[]): MerchantHint[] {

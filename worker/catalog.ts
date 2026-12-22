@@ -758,7 +758,7 @@ catalogApi.post('/rules/:id/apply', async (c) => {
   // PR 19 ripresa il 20 dic 2026). Le spese già confermate restano confermate anche con una regola «da controllare».
   const assigned = changes.filter((ch) => ch.to).map((ch) => ch.id);
   const pending = (await Promise.all(groupsOf(assigned).map(async (ids) =>
-    (await c.env.DB.prepare(`SELECT id, review_reason, duplicate_of FROM transactions WHERE user_id = ? AND id IN (${placeholders(ids)}) AND status = 'review'`)
+    (await c.env.DB.prepare(`SELECT id, review_reason, duplicate_of FROM transactions WHERE +user_id = ? AND id IN (${placeholders(ids)}) AND status = 'review'`)
       .bind(uid(c), ...ids).all<{ id: string; review_reason: string | null; duplicate_of: string | null }>()).results))).flat();
   const open = new Map(pending.map((t) => [t.id, t]));
   const changed = await runBatchCount(c.env.DB, changes.map((ch) => {

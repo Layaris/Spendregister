@@ -222,7 +222,7 @@ pushApi.post('/unsubscribe', async (c) => {
 // La prova dice se almeno un telefono l'ha davvero ricevuta (caso 144): con l'unica iscrizione scaduta (410) il
 // server la toglie e risponde `sent: 0, subscriptions: 0`, così l'app propone di riattivare.
 pushApi.post('/test', async (c) => {
-  const sent = await notifyCount(c.env, uid(c), { kind: 'test', dedupe: `test:${Date.now()}`, title: 'Notifiche attive', body: 'Da ora Ledgy ti avvisa qui.', url: '/#/altro' });
+  const sent = await notifyCount(c.env, uid(c), { kind: 'test', dedupe: `test:${Date.now()}`, title: 'Notifiche attive', body: 'Da ora Ledgy ti avvisa qui.', url: '/#/altro/alerts' });
   const left = (await c.env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?').bind(uid(c)).first<{ n: number }>())?.n ?? 0;
   return c.json({ ok: !!sent, sent: sent ?? 0, subscriptions: left });
 });

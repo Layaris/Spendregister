@@ -1821,9 +1821,27 @@ describe('righe lette dal database (limite gratuito: 5 milioni al giorno per tut
     }
     try {
       expect(await rows('/api/trips')).toBeLessThan(3000);
+      // Un abbonamento con un pagamento diviso: le altre quote si cercano per gruppo, non nello storico (22 dic 2026).
+      const paid = (await c.post('/api/transactions', { amount: 12, currency: 'EUR', merchant: 'Palestra P05', occurred_at: `${today}T08:00:00+08:00` })).json.id;
+      await c.post('/api/recurring', { merchant: 'Palestra P05', amount_eur: 12000, period: 'month', every: 1, status: 'confirmed', last_date: today });
+      const whole = await rows('/api/trips');
+      const [a, b] = (await c.get('/api/bootstrap')).json.categories.filter((x: any) => x.kind === 'expense').map((x: any) => x.id);
+      expect((await c.post(`/api/transactions/${paid}/split`, { parts: [{ amount: 7, category_id: a }, { amount: 5, category_id: b }] })).status).toBe(200);
+      expect(await rows('/api/trips') - whole).toBeLessThan(50); // prima tutti i movimenti dell'account
+      const parts = (await c.get('/api/transactions?q=Palestra%20P05')).json.items;
+      expect(parts.length).toBe(2);
+      for (const p of parts) await c.del(`/api/transactions/${p.id}`);
+      const sub = (await c.get(`/api/recurring?today=${today}`)).json.confirmed.find((x: any) => x.merchant === 'Palestra P05');
+      expect((await c.del(`/api/recurring/${sub.id}`)).status).toBe(200);
     } finally {
       for (const id of ids) await c.del(`/api/trips/${id}`);
     }
+  });
+  it('rimettere poche righe di un backup le cerca per codice, senza scorrere lo storico (22 dic 2026)', async () => {
+    const page = (await c.get('/api/backup/export?table=transactions&after=0&limit=50')).json.rows;
+    const r = await c.post('/api/backup/import/chunk', { table: 'transactions', rows: page, mode: 'merge', maps: {} });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.rows).toBeLessThan(1000);
   });
   it('l\'esportazione del backup legge una pagina alla volta, non tutto l\'archivio a ogni pagina (ottimizzazione 1 del 13 dic)', async () => {
     // Prima `WHERE user_id = ? AND rowid > ? ORDER BY rowid` rileggeva e riordinava tutti i movimenti dell'account a
@@ -2559,7 +2577,7 @@ describe('copia completa sul telefono', () => {
     // Primo scaricamento della copia sul telefono: circa una riga letta per movimento (prima 45.000 per 5.000).
     expect(fullRows).toBeLessThan(8000);
     const db = await download(c);
-    expect(db.tables.transactions.size).toBe(5000);
+    expect([...db.tables.transactions.values()].filter((t: any) => !t.deleted_at).length).toBe(5000);
     const today = new Date().toISOString().slice(0, 10);
     await same(c, db, pathsFor(db, today));
     // Nessuna modifica: la sincronizzazione legge pochissimo.

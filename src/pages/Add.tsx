@@ -4,7 +4,7 @@ import { parseTypedAmount, currencyDecimals, fromMilli, roundMilli, toMilli } fr
 import { movedOccurredAt } from '../../shared/time';
 import { api, ApiError, isUnreachable, type Tx } from '../api';
 import { dropPending, newClientId, pending, saveNow } from '../outbox';
-import { accountFor, afterSave, merchantHints, type MerchantHint, type SaveResult } from '../txForm';
+import { accountFor, afterSave, hintAccount, merchantHints, type MerchantHint, type SaveResult } from '../txForm';
 import { Icon } from '../icons';
 import { back, go } from '../router';
 import { useApi, useStore } from '../store';
@@ -64,8 +64,11 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
 
   // Il conto segue la valuta (F5) finché non lo scegli tu, un preferito, la tappa di un viaggio o la bozza da correggere.
   const chosenAccount = useRef(!!held || !!stage?.account_id);
+  // Si propone una volta per valuta: una sincronizzazione arrivata mentre scrivi non cambia il conto già mostrato.
+  const proposedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!chosenAccount.current && recent.data) {
+    if (!chosenAccount.current && recent.data && store.accounts.length && proposedFor.current !== currency) {
+      proposedFor.current = currency;
       const id = accountFor(currency, recent.data.items, store.accounts);
       if (id) { setAccount(id); return; }
     }
@@ -87,7 +90,9 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     setMerchant(h.merchant);
     setTyping(false);
     if (h.category_id && !category && store.categories.some((c) => c.id === h.category_id && c.kind === kind)) setCategory(h.category_id);
-    if (!chosenAccount.current && h.account_id && store.accounts.some((a) => a.id === h.account_id)) { chosenAccount.current = true; setAccount(h.account_id); }
+    // Resta una proposta: cambiando valuta il conto la segue ancora.
+    const last = chosenAccount.current ? null : hintAccount(h, currency, store.accounts);
+    if (last) setAccount(last);
   };
 
   // Categorie usate di recente, in ordine di frequenza.
@@ -467,7 +472,7 @@ function TransferForm({ close }: { close: () => void }) {
         <option value="">Scegli un conto</option>
         {destinations.map(x => <option key={x.id} value={x.id}>{x.name} · {x.currency}</option>)}
       </select></label>
-      {!destinations.length && <span>Servono due conti attivi nella stessa valuta. <a href="#/altro">Gestisci conti</a></span>}
+      {!destinations.length && <span>Servono due conti attivi nella stessa valuta. <a href="#/altro/conti">Gestisci conti</a></span>}
       <label>Importo · {a?.currency}<input type={store.discreet ? 'password' : 'text'} autoComplete="off" className="input" disabled={busy || locked} value={value} inputMode="decimal" onChange={e => setValue(e.target.value)} /></label>
       <label>Quando<input className="input" type="datetime-local" disabled={busy || locked} value={date} onChange={e => setDate(e.target.value)} /></label>
       {a && b && !!amount && amount > 0 && <div className="context-banner stack">

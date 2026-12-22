@@ -1,4 +1,4 @@
-// Altro › Intelligenza artificiale: chiavi Gemini (gratis) e NanoGPT (a pagamento, di riserva), modelli e prova.
+// Altro › Configura AI: chiavi Gemini (gratis) e NanoGPT (a pagamento, di riserva), modelli e prova.
 // Le chiavi vanno solo al server di Ledgy: l'app non le rilegge mai (mostra le ultime 4 lettere).
 import { useState } from 'react';
 import { api } from '../api';
@@ -53,7 +53,7 @@ export function AiSettings() {
       </div>
       <span className="muted" style={{ fontSize: 13 }}>{note} <a href={link} target="_blank" rel="noreferrer">Prendi la chiave</a></span>
       <div className="row" style={{ gap: 6 }}>
-        <input className="input grow" type="password" autoComplete="off" placeholder={s[which] ? 'Nuova chiave (per cambiarla)' : 'Incolla la chiave'} value={keys[which]}
+        <input className="input grow" type="password" aria-label={`Chiave di ${label}`} autoComplete="off" placeholder={s[which] ? 'Nuova chiave (per cambiarla)' : 'Incolla la chiave'} value={keys[which]}
           onChange={(e) => setKeys({ ...keys, [which]: e.target.value })} />
         <button className="btn primary" disabled={!keys[which].trim()} onClick={async () => { if (await put({ [`${which}_key`]: keys[which] }, 'Chiave salvata')) setKeys((k) => ({ ...k, [which]: '' })); }}>Salva</button>
         {s[which] && <button className="btn" onClick={() => put({ [`${which}_key`]: '' }, 'Chiave tolta')}>Togli</button>}

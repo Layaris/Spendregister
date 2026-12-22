@@ -70,7 +70,8 @@ export function More({ section: opened, onAuthChange }: { section?: string; onAu
   useEffect(() => {
     if (!opened) return;
     setSection(opened);
-    document.getElementById('ld-' + opened)?.scrollIntoView({ block: 'start' });
+    // Sul telefono la sezione è la pagina: portarla in cima nascondeva titolo e freccia indietro.
+    if (wide) document.getElementById('ld-' + opened)?.scrollIntoView({ block: 'start' });
   }, [opened, wide]);
   const { settings } = store;
   const theme = THEMES.find(([k]) => k === resolvedTheme(settings.theme))?.[1];

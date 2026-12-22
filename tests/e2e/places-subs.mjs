@@ -65,7 +65,7 @@ export async function checkPlacesAndSubscriptions(browser, base, storageState) {
     const paid = page.locator(`a[href="#/m/${encodeURIComponent(pay)}"]`);
     await page.locator('.subscription-row').filter({ has: paid }).locator('summary').click();
     await paid.waitFor();
-    assert.match(await paid.innerText(), /^Pagato il /);
+    assert.match(await paid.innerText(), /^Pagato (il |l’)/);
     assert.equal((await call('GET', `/api/transactions/${pay}`)).merchant, 'Palestra E2E');
 
     // Nell'elenco dei movimenti il pagamento ha l'icona degli abbonamenti, la spesa di Singapore no.

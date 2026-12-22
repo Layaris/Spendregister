@@ -18,6 +18,9 @@ export const assistantApi = new Hono<AppEnv>();
 const LIVE = 't.user_id = ?1 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL';
 const WEEKDAYS = ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato'];
 
+/** Testo scritto o dettato, uguale al limite del campo nell'app: a 600 caratteri le ultime spese di un elenco lungo sparivano in silenzio. */
+const MAX_TEXT = 2000;
+
 /** I dati dell'account, già sommati, con gli importi nella valuta di visualizzazione. */
 async function contextFor(db: D1Database, u: string, today: string, display: string) {
   // Senza il cambio della valuta scelta gli importi restano in euro e lo si dice (caso 158: prima la cifra in euro
@@ -157,7 +160,7 @@ assistantApi.post('/', async (c) => {
   const info = await accountInfo(db, u);
   try {
     if (b.mode === 'ask') {
-      const q = String(b.text ?? '').trim().slice(0, 1000);
+      const q = String(b.text ?? '').trim().slice(0, MAX_TEXT);
       if (!q) bad('Scrivi una domanda');
       const ctx = await contextFor(db, u, today, info.display_currency);
       const history = (Array.isArray(b.history) ? b.history : []).slice(-6).map((h) => `${h?.role === 'user' ? 'Utente' : 'Assistente'}: ${String(h?.text ?? '').slice(0, 600)}`).join('\n');
@@ -204,7 +207,7 @@ assistantApi.post('/', async (c) => {
       }
       const cur = await usualCurrency(db, u, today, info.display_currency);
       const prompt = [
-        `ESTRAI_MOVIMENTI. ${b.mode === 'image' ? 'Nell’immagine (scontrino, ricevuta o screenshot di un’app bancaria o di pagamento)' : `Nel testo dettato: "${String(b.text).slice(0, 600)}"`} trova i movimenti di denaro.`,
+        `ESTRAI_MOVIMENTI. ${b.mode === 'image' ? 'Nell’immagine (scontrino, ricevuta o screenshot di un’app bancaria o di pagamento)' : `Nel testo dettato: "${String(b.text).slice(0, MAX_TEXT)}"`} trova i movimenti di denaro.`,
         `Oggi è ${WEEKDAYS[new Date(`${today}T12:00:00Z`).getUTCDay()]} ${today}: "ieri", "stamattina", "sabato" sono relativi a oggi.`,
         `Se manca la valuta usa ${cur}. Abbreviazioni: 50k = 50000, 1,5jt o 1.5 juta = 1500000, 20rb = 20000.`,
         'Uno scontrino è un solo movimento (il totale pagato, non le righe). Uno screenshot con più movimenti: uno per riga, al massimo 20.',
@@ -213,7 +216,7 @@ assistantApi.post('/', async (c) => {
         'Categorie (id: gruppo › nome):',
         ...cats.map((x) => `${x.id}: ${x.kind === 'income' ? 'Entrate › ' : ''}${x.parent ? `${x.parent} › ` : ''}${x.name}`),
       ].join('\n');
-      const r = await askAi(c.env, u, prompt, { maxTokens: 1500, image });
+      const r = await askAi(c.env, u, prompt, { maxTokens: 4000, image });
       const drafts = cleanDrafts(jsonFrom(r.text), today, new Map(cats.map((x) => [x.id, x.kind])), cur);
       return c.json({ drafts, provider: r.provider });
     }

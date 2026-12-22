@@ -693,11 +693,12 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
         <h1 ref={heading} tabIndex={-1}>{title}</h1>
       </div>
       {kind==='expense' && <button disabled={saving} className="btn" onClick={()=>setReceipt(!receipt)}><Icon name="camera" size={17}/>{receipt?'Torna alle quote':'Dividi per articoli'}</button>}
-      {receipt && <Receipt t={t} apply={parts=>{
+      {/* Nascosto, non smontato: tornando alle quote e poi agli articoli quelli scritti a mano ci sono ancora. */}
+      {kind==='expense' && <div style={receipt?undefined:{display:'none'}}><Receipt t={t} apply={parts=>{
         setRows(parts.map(p=>({...p,amount:splitAmountText(p.amount)})));
         setPercent(false);setManual(true);setAlternative(null);setErr(null);setReceipt(false);
         window.scrollTo(0,0);
-      }}/>}
+      }}/></div>}
       <div className="ux-grid ux-divide" style={receipt?{display:'none'}:undefined}>
         <section className="card finance-card ux-receipt">
           <div className="ux-shop">

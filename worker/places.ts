@@ -45,7 +45,7 @@ export async function loadFixed(db: D1Database, userId: string): Promise<string>
   const { results } = await db.prepare(`${read} INDEXED BY tx_user_merchant WHERE ${live} AND merchant COLLATE NOCASE IN (SELECT value FROM json_each(?))`)
     .bind(userId, JSON.stringify(subs.map((s) => s.merchant))).all<PlaceSource>();
   const groups = [...new Set(results.map((t) => t.split_group).filter(Boolean))];
-  const parts = groups.length ? (await db.prepare(`${read} WHERE ${live} AND split_group IN (SELECT value FROM json_each(?))`).bind(userId, JSON.stringify(groups)).all<PlaceSource>()).results : [];
+  const parts = groups.length ? (await db.prepare(`${read} INDEXED BY tx_split WHERE ${live} AND split_group IN (SELECT value FROM json_each(?))`).bind(userId, JSON.stringify(groups)).all<PlaceSource>()).results : [];
   const rows = new Map([...results, ...parts].map((t) => [t.id, t]));
   return JSON.stringify([...fixedPayments([...rows.values()], subs)]);
 }

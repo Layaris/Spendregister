@@ -3124,4 +3124,13 @@ describe('audit del 22 dic 2026, secondo giro', () => {
     try { expect((await g.post('/assistant', { mode: 'ask', text: 'Quanto ho speso?', today: OGGI })).status).toBe(200); } finally { vi.unstubAllGlobals(); }
     expect(prompt).toContain(`{\\"mese\\":\\"${first.slice(0, 7)}\\",\\"spese\\":100`);
   });
+
+  it('Assistente: di un elenco lungo scritto o incollato arriva all’AI anche l’ultima spesa', async () => {
+    const g = await guest();
+    await g.put('/ai', { gemini_key: 'chiave' });
+    let prompt = '';
+    vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => { prompt = String(init.body); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"transactions":[]}' }] } }] })); });
+    try { expect((await g.post('/assistant', { mode: 'parse', text: `${'pranzo al warung 45k, '.repeat(40)}ultima spesa farmacia 80k`, today: OGGI })).status).toBe(200); } finally { vi.unstubAllGlobals(); }
+    expect(prompt).toContain('farmacia 80k');
+  });
 });
