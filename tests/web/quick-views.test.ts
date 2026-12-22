@@ -1,0 +1,138 @@
+// Proposte grafiche del 22 dic 2026: le regole che decidono cosa si vede, senza browser.
+import { readFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { leftThisMonth } from '../../shared/recurring';
+import { sameDaysBefore } from '../../shared/time';
+import { bulkTargets, pickable } from '../../src/BulkBar';
+import { isEvening, readEvening, themeNow } from '../../src/evening';
+import { runsFast } from '../../src/pages/Budget';
+import { monthRange } from '../../src/pages/Movements';
+import { plainWords } from '../../src/pages/Rules';
+import { chartTop } from '../../src/pages/Spending';
+import { monthChange } from '../../src/pages/Stats';
+import { splitTrips } from '../../src/pages/Trips';
+import { accountFor, merchantHints } from '../../src/txForm';
+import { comparison } from '../../src/util';
+
+describe('Statistiche', () => {
+  it.each([
+    ['mese a metà', '2026-12-01', '2027-01-01', '2026-12-22', ['2026-11-01', '2026-11-23']],
+    ['mese prima più corto: non sconfina', '2026-03-01', '2026-04-01', '2026-03-30', ['2026-02-01', '2026-03-01']],
+    ['ultimo giorno: vale il periodo intero', '2026-12-01', '2027-01-01', '2026-12-31', null],
+    ['periodo passato', '2026-11-01', '2026-12-01', '2026-12-22', null],
+  ])('F1 · stessi giorni del periodo prima, %s', (_n, from, to, today, want) => {
+    expect(sameDaysBefore(from, to, today)).toEqual(want);
+  });
+  it('F1 · a mese in corso si confronta solo ciò che è già successo', () => {
+    const day = (d: string, spent: number) => ({ day: d, spent, income: 0, must: 0, need: 0, want: 0 });
+    const s = {
+      spent: 900, income: 0, daily: [day('2026-12-10', 300), day('2026-12-30', 600)],
+      previous: { from: '2026-11-01', to: '2026-12-01', spent: 5_000, income: 0 },
+      previous_same: { from: '2026-11-01', to: '2026-11-23', spent: 400, income: 0 },
+    };
+    expect(comparison(s as never, '2026-12-22')).toMatchObject({ now: { spent: 300 }, before: { spent: 400 }, span: 'dal 1° al 22 nov' });
+    expect(comparison({ ...s, previous_same: null } as never, '2026-12-22')).toMatchObject({ now: { spent: 900 }, before: { spent: 5_000 } });
+  });
+  it('G2 · un picco solo non schiaccia gli altri giorni, giorni simili restano in scala', () => {
+    expect(chartTop([600_000, 80_000, 20_000, 0])).toEqual({ top: 120_000, cut: true, mean: 33_333 });
+    expect(chartTop([90_000, 80_000, 10_000])).toEqual({ top: 90_000, cut: false, mean: 60_000 });
+    expect(chartTop([50_000, 0]).cut).toBe(false);
+  });
+  it('G9 · l’ultimo mese intero contro la media dei mesi prima, senza i mesi vuoti prima dell’archivio', () => {
+    expect(monthChange([400, 600, 800, 50])).toBe(300);
+    expect(monthChange([0, 0, 600, 600, 50], 2)).toBe(0);
+    expect(monthChange([600, 50])).toBeNull();
+  });
+});
+
+describe('Budget, Viaggi, Abbonamenti e Regole', () => {
+  it('G4 · corre più del mese chi ha usato una quota più alta dei giorni passati', () => {
+    expect(runsFast({ spent: 80_000, amount: 100_000 } as never, 71)).toBe(true);
+    expect(runsFast({ spent: 60_000, amount: 100_000 } as never, 71)).toBe(false);
+  });
+  it('G8 · prima i viaggi che contano adesso, poi i finiti dal più recente', () => {
+    const t = (id: string, start_date: string, end_date: string) => ({ id, start_date, end_date });
+    const r = splitTrips([t('vecchio', '2026-01-01', '2026-01-05'), t('lontano', '2027-03-01', '2027-03-05'), t('in corso', '2026-12-20', '2026-12-22'), t('recente', '2026-11-01', '2026-11-05')], '2026-12-22');
+    expect(r.next.map((x) => x.id)).toEqual(['in corso', 'lontano']);
+    expect(r.past.map((x) => x.id)).toEqual(['recente', 'vecchio']);
+  });
+  it('F4 · nel mese restano le settimanali una per volta, senza rate saltate né mesi dopo', () => {
+    const sub = (next_date: string | null, period: 'week' | 'month', amount_eur: number, skipped: string[] = []) => ({ next_date, period, every: 1, amount_eur, skipped });
+    expect(leftThisMonth([
+      sub('2026-12-15', 'week', -10_000), // 15, 22 e 29
+      sub('2026-12-28', 'month', -5_000, ['2026-12-28']),
+      sub('2027-01-05', 'month', -99_000),
+      sub(null, 'month', -99_000),
+    ], '2026-12-22')).toEqual({ total: 30_000, count: 3 });
+  });
+  it('G6 · le condizioni delle regole si leggono a parole', () => {
+    expect(plainWords('regex', '\\bgrab\\b|go-?jek')).not.toContain('\\bgrab\\b');
+    expect(plainWords('regex', '\\bgrab\\b|gofood')).toEqual(['grab', 'gofood']);
+    expect(plainWords('contains', 'a|b')).toEqual(['a|b']);
+  });
+});
+
+describe('Movimenti e Aggiungi', () => {
+  it('F8 · il mese finisce nel suo ultimo giorno', () => {
+    expect(monthRange('2028-02')).toEqual({ from: '2028-02-01', to: '2028-02-29' });
+    expect(monthRange('2026-12')).toEqual({ from: '2026-12-01', to: '2026-12-31' });
+  });
+  it('F7 · la categoria vale per un tipo solo e i giroconti restano com’erano', () => {
+    const items = [{ type: 'expense' }, { type: 'income' }, { type: 'transfer' }] as Array<{ type: 'expense' | 'income' | 'transfer' }>;
+    expect(bulkTargets(items, 'category')).toEqual({ kind: 'expense', targets: [items[0]] });
+    expect(bulkTargets(items.slice(1), 'category')).toEqual({ kind: 'income', targets: [items[1]] });
+    expect(bulkTargets(items, 'other').targets).toEqual(items.slice(0, 2));
+    expect([pickable({ id: 'attesa-1' }), pickable({ id: 'tx_1' })]).toEqual([false, true]);
+  });
+  const past = (merchant: string, account_id: string | null, extra = {}) => ({ type: 'expense', currency: 'IDR', account_id, merchant, category_id: 'cat', amount: -1, source: 'capture', ...extra });
+  it('F5 · la valuta propone i contanti usati a mano, mai un conto archiviato', () => {
+    const accounts = [{ id: 'bca', currency: 'IDR' }, { id: 'cash', currency: 'IDR' }, { id: 'eur', currency: 'EUR' }];
+    expect(accountFor('IDR', [past('A', 'chiuso', { source: 'manual' }), past('B', 'bca'), past('C', 'cash', { source: 'manual' })], accounts)).toBe('cash');
+    expect(accountFor('IDR', [past('B', 'cash')], accounts)).toBe('cash');
+    expect(accountFor('IDR', [], accounts)).toBe('bca');
+    expect(accountFor('CHF', [], accounts)).toBeNull();
+  });
+  it('F6 · negozi già usati: prima chi inizia così, con l’ultima categoria nota', () => {
+    const list = [past('Bar Crate', 'a'), past('Crate Cafe', 'a', { category_id: null }), past('crate cafe', 'b', { category_id: 'caffe' }), past('Altro', 'a')];
+    expect(merchantHints('crate', list).map((h) => [h.merchant, h.category_id])).toEqual([['Crate Cafe', 'caffe'], ['Bar Crate', 'cat']]);
+    expect(merchantHints('c', list)).toEqual([]);
+  });
+});
+
+describe('F9 · tema della sera', () => {
+  const store = new Map<string, string>();
+  let dark = false;
+  beforeEach(() => {
+    store.clear();
+    dark = false;
+    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
+    vi.stubGlobal('matchMedia', () => ({ matches: dark }));
+  });
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  it('è spento finché non lo si accende', () => {
+    expect(readEvening().on).toBe(false);
+    expect(themeNow('blue', new Date(2026, 11, 22, 21))).toBe('blue');
+  });
+  // Il primo disegno lo decide public/theme.js, poi comanda l'app: se non sono d'accordo la pagina lampeggia.
+  it.each([
+    ['prima delle 18:30', 18, 29, false, 'ossidiana', 'blue'],
+    ['dalle 18:30', 18, 30, false, 'navy', 'navy'],
+    ['fino alle 6:29', 6, 29, false, 'ossidiana', 'ossidiana'],
+    ['dalle 6:30', 6, 30, false, 'ossidiana', 'blue'],
+    ['di giorno col telefono scuro', 12, 0, true, 'yuhi', 'yuhi'],
+    ['tema della sera non valido', 22, 0, false, 'inventato', 'ossidiana'],
+  ])('%s: app e primo disegno scelgono lo stesso tema', (_n, h, m, phone, evening, want) => {
+    dark = phone;
+    const now = new Date(2026, 11, 22, h, m);
+    vi.useFakeTimers({ now, toFake: ['Date'] });
+    store.set('ledgy-theme', 'blue');
+    store.set('ledgy-evening', JSON.stringify({ on: true, theme: evening }));
+    expect(themeNow('blue', now)).toBe(want);
+    expect(isEvening(now, phone)).toBe(want !== 'blue');
+    const root = { dataset: {} as Record<string, string> };
+    new Function('document', 'window', 'localStorage', readFileSync('public/theme.js', 'utf8'))(
+      { documentElement: root, querySelector: () => null }, { matchMedia: () => ({ matches: dark }) }, localStorage);
+    expect(root.dataset.theme).toBe(want);
+  });
+});

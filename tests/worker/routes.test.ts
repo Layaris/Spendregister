@@ -2985,3 +2985,60 @@ describe('audit del 22 dic 2026', () => {
     expect(await riga()).toMatchObject({ amount_eur: -15_000, amount: null, currency: null });
   });
 });
+
+describe('proposte del 22 dic 2026: server e copia sul telefono', () => {
+  const copy = async (g: Guest) => {
+    const { LocalDb, LOCAL_TABLES } = await import('../../shared/local');
+    const { cursor, ...extras } = (await g.get('/sync?since=0')).json;
+    const tables: Record<string, any[]> = {};
+    for (const t of LOCAL_TABLES) tables[t] = (await g.get(`/sync/full?table=${t}&after=0&limit=1000`)).json.rows;
+    return new LocalDb({ cursor, extras, tables } as any);
+  };
+  const both = async (g: Guest, path: string) => {
+    const server = (await g.get(path)).json;
+    const strip = (x: any): void => { if (x && typeof x === 'object') { delete x.user_id; Object.values(x).forEach(strip); } };
+    strip(server);
+    expect((await copy(g)).get(path)).toEqual(server);
+    return server;
+  };
+  const spesa = async (g: Guest, merchant: string, amount: number, day: string) =>
+    (await g.post('/transactions', { merchant, amount, currency: 'EUR', category_id: g.expense[0], occurred_at: `${day}T12:00:00+08:00` })).json.id as string;
+
+  // F3: l'affitto di casa pagato durante un viaggio ne falsava totale e media al giorno.
+  it('le spese fisse restano fuori dal viaggio finché non le si conta', async () => {
+    const g = await guest();
+    await spesa(g, 'Affitto', 600, giorno(-40));
+    const affitto = await spesa(g, 'Affitto', 600, giorno(-9));
+    await spesa(g, 'Ristorante', 20, giorno(-9));
+    await g.post('/recurring', { merchant: 'Affitto', period: 'month', every: 1, amount_eur: -600_000, status: 'confirmed' });
+    const trip = (await g.post('/trips', { name: 'Bangkok', start_date: giorno(-10), end_date: giorno(-5) })).json.id;
+    const read = async () => ({
+      list: (await both(g, '/trips')).items[0].spent,
+      detail: await both(g, `/trips/${trip}`),
+      movements: (await both(g, `/transactions?trip=${trip}&sum=1&limit=50`)).items.length,
+    });
+    let v = await read();
+    expect([v.list, v.detail.spent, v.movements]).toEqual([20_000, 20_000, 1]);
+    expect(v.detail.fixed.map((t: any) => t.id)).toEqual([affitto]);
+    expect((await g.get(`/trips/of/${affitto}`)).json.trip).toBeNull();
+    // Diviso in due parti resta la stessa spesa fissa.
+    await g.post(`/transactions/${affitto}/split`, { parts: [{ amount: 400, category_id: g.expense[0] }, { amount: 200, category_id: g.expense[1] }] });
+    v = await read();
+    expect([v.list, v.detail.spent, v.movements]).toEqual([20_000, 20_000, 1]);
+    // «Conta».
+    await g.put(`/trips/of/${affitto}`, { trip_id: trip });
+    v = await read();
+    expect([v.list, v.detail.spent, v.movements]).toEqual([v.detail.spent, v.list, 2]);
+    expect(v.list).toBeGreaterThan(20_000);
+  });
+
+  it('a mese in corso le statistiche portano anche gli stessi giorni del mese prima', async () => {
+    const g = await guest();
+    await spesa(g, 'Presto', 10, '2026-11-05');
+    await spesa(g, 'Tardi', 90, '2026-11-28');
+    const s = await both(g, '/stats?from=2026-12-01&to=2027-01-01&today=2026-12-22');
+    expect(s.previous.spent).toBe(100_000);
+    expect(s.previous_same).toMatchObject({ from: '2026-11-01', to: '2026-11-23', spent: 10_000 });
+    expect((await both(g, '/stats?from=2026-11-01&to=2026-12-01&today=2026-12-22')).previous_same).toBeNull();
+  });
+});

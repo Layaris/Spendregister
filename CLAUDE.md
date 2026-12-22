@@ -13,6 +13,21 @@ Funzioni scelte, decisioni e note tecniche: [docs/funzioni.md](docs/funzioni.md)
 - APK e IPA, quando ci saranno, si pubblicano su **DMReleases**, come le altre app del proprietario (chiedere i dettagli prima della prima build).
 - Repository pulito: niente build, file generati, screenshot o file temporanei nel repo.
 
+## Venti proposte grafiche approvate il 22 dicembre 2026
+
+Il proprietario le ha approvate tutte (G1–G10, F1–F10), con F9 da accendere e spegnere nelle Impostazioni. Nessuna migrazione. Gli stili stanno in `src/quick-views.css`, importato per ultimo, con le sole variabili dei temi. Prove in `tests/web/quick-views.test.ts`, «eliminare con Annulla» in `tests/web/localcopy.test.ts`, «proposte del 22 dic 2026» in `tests/worker/routes.test.ts`.
+
+- **Movimenti (G1, F7, F8)**. Righe compatte e un'intestazione per mese con speso, entrato e scelta del mese. «Seleziona» apre `src/BulkBar.tsx`: ogni movimento passa dalle rotte di sempre, quattro alla volta. La categoria vale per un tipo solo e i giroconti restano com'erano.
+- **Elimina con «Annulla» (F10)**. `src/deletions.ts`: il movimento sparisce subito dalla copia (`withPending`), la DELETE parte dopo 7 secondi o alla prossima apertura (`ledgy-deletions`, con il proprietario). Le richieste in `SETTLES` (`src/api.ts`) mandano prima le eliminazioni in attesa. Senza copia sul telefono si elimina subito.
+- **Dettaglio e Da rivedere (G3, F2)**. Nel dettaglio prima l'essenziale. In Da rivedere una categoria con un tocco.
+- **Statistiche (G2, G9, F1)**. `chartTop` taglia un picco isolato e scrive il suo importo. A periodo in corso il confronto usa gli stessi giorni del periodo prima: `previous_same` in `/stats` (server e copia, `sameDaysBefore`), `comparison` in `src/util.ts` per Statistiche e Home. «Mese per mese» confronta in euro l'ultimo mese intero con la media dei mesi prima (`monthChange`), senza i mesi vuoti prima dell'archivio.
+- **Budget e Home (G4, G5)**. Prima le categorie che corrono più del mese (`runsFast`). `DEFAULT_HOME` è più corta. Una disposizione già salvata resta com'è.
+- **Regole (G6)**. `plainWords` scrive a parole le espressioni regolari. Serve solo a mostrarle.
+- **Altro (G7, G10)**. Sotto i 1024 px `#/altro` mostra l'indice e ogni sezione ha il suo indirizzo (`#/altro/settings`, `conti`, `backup`, `alerts`, `functions`, `ai`, `access`, `wipe`). Un segno solo per tutto ciò che si apre.
+- **Tema della sera (F9)**. `src/evening.ts`, spento di base e salvato su ogni dispositivo (`ledgy-evening`): dalle 18:30 alle 6:30 o con il telefono in modalità scura. **Le stesse regole sono in `public/theme.js`**: una prova confronta i due.
+- **Viaggi (G8, F3)**. Prima i viaggi in corso e futuri. I pagamenti degli abbonamenti confermati restano fuori dal viaggio (`fixedPayments` in `shared/trips.ts`, `loadFixed` sul server) finché non si tocca «Conta» (`trip_items` con `in`). `IN_TRIP` vuole il terzo parametro.
+- **Abbonamenti e Aggiungi (F4, F5, F6)**. «Ancora a dicembre» viene da `leftThisMonth`. Cambiando valuta Aggiungi propone il conto usato di solito (`accountFor`), mai sopra una scelta già fatta. Scrivendo il negozio compaiono quelli già usati (`merchantHints`).
+
 ## Nove interventi scelti il 20 dicembre 2026
 
 Il ramo `codex/ledgy-p02-p10-v01-v05` riparte da `claude/audit-50m-pr23` (`15538b8`). Include le quindici proposte precedenti e le relative correzioni. Controllare la base prima dell’integrazione. La migrazione additiva `0033_trip_stages.sql` va applicata prima del nuovo Worker. Un viaggio senza tappe conserva il comportamento precedente. Servono conferme separate del proprietario per merge e pubblicazione.

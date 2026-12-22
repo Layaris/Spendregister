@@ -406,6 +406,16 @@ function FeesCard({ from, to }: { from: string; to: string }) {
 }
 
 /** Mese per mese: le categorie principali negli ultimi mesi, con quanti euro in più o in meno ha preso l'ultimo mese intero rispetto alla media dei mesi prima. */
+/**
+ * Quanti euro in più o in meno l'ultimo mese intero rispetto alla media dei mesi interi prima, da `start` in poi:
+ * «+180%» su 4 € faceva più rumore di «+20%» su 500 €. Il mese in corso (l'ultimo valore) non è finito e non conta.
+ */
+export function monthChange(values: number[], start = 0): number | null {
+  const full = values.slice(start, -1);
+  const before = full.slice(0, -1);
+  return before.length ? full[full.length - 1] - before.reduce((a, b) => a + b, 0) / before.length : null;
+}
+
 function Months() {
   const store = useStore();
   // Su uno schermo stretto 6 mesi non ci stanno e le cifre restavano tagliate: si parte da 3 (audit grafico del 12 dic).
@@ -416,15 +426,10 @@ function Months() {
   // 0,75 € diventerebbe 0 € (caso 150; audit grafico del 12 dic 2026).
   const short = (v: number) => (!v ? '–' : eurRound(v));
   const SHOWN = 12;
-  // Quanti euro in più o in meno l'ultimo mese intero rispetto alla media dei mesi interi prima: «+180%» su 4 € faceva
-  // più rumore di «+20%» su 500 €. Il mese in corso non è finito e non conta.
-  const change = (values: number[]) => {
-    const full = values.slice(0, -1);
-    const before = full.slice(0, -1);
-    return before.length ? (full.at(-1) ?? 0) - before.reduce((a, b) => a + b, 0) / before.length : null;
-  };
+  // I mesi vuoti prima della prima spesa dell'archivio non abbassano la media.
+  const start = Math.max(0, r.data?.totals.findIndex((v) => v !== 0) ?? 0);
   const diffCell = (values: number[]) => {
-    const d = change(values);
+    const d = monthChange(values, start);
     if (d == null || Math.abs(d) < 1000) return <td className="num">{d == null ? '' : '='}</td>;
     return <td className="num money diff" style={{ color: d > 0 ? 'var(--neg)' : 'var(--pos)' }}>{d > 0 ? '+' : '−'}{eurRound(Math.abs(d))}</td>;
   };

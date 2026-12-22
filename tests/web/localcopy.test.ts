@@ -316,3 +316,72 @@ describe('ritorno della rete', () => {
     expect(winListeners.online ?? []).toHaveLength(1);
   });
 });
+
+// F10 (22 dic 2026): «Elimina» toglie subito il movimento da elenchi e saldi e parte solo a tempo scaduto.
+describe('eliminare con «Annulla»', () => {
+  const memory = new Map<string, string>();
+  const sent: string[] = [];
+  let answer = 200;
+  beforeEach(() => {
+    memory.clear();
+    sent.length = 0;
+    answer = 200;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.stubGlobal('localStorage', { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => void memory.set(k, v), removeItem: (k: string) => void memory.delete(k) });
+    const plain = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+      if (init.method !== 'DELETE') return plain(url, init);
+      sent.push(String(url));
+      if (answer === 200) steps.push({ cursor: cursor + 1, removed: { transactions: [String(url).split('/').pop()!] } });
+      return new Response(JSON.stringify(answer === 200 ? { ok: true } : { error: 'Non si può' }), { status: answer, headers: { 'content-type': 'application/json' } });
+    });
+  });
+  const view = (lc: Awaited<ReturnType<typeof start>>) => {
+    const items = (lc.localGet('/transactions?limit=200') as any).items as Array<{ id: string }>;
+    return [items.some((t) => t.id === 'tx_0007'), (lc.localGet('/bootstrap') as any).accounts[0].balance as number] as const;
+  };
+  const open = async () => {
+    const lc = await start();
+    const { removeLater } = await import('../../src/deletions');
+    const toasts: Array<{ msg: string; run?: () => void }> = [];
+    return { lc, toasts, remove: () => removeLater(['tx_0007'], (msg, action) => void toasts.push({ msg, run: action?.run })) };
+  };
+
+  it('sparisce subito; con «Annulla» torna e il server non sa niente', async () => {
+    const { lc, toasts, remove } = await open();
+    const [, before] = view(lc);
+    remove();
+    expect(view(lc)).toEqual([false, before + 1010]); // −1,007 €: i saldi si mostrano al centesimo
+    toasts[0].run!();
+    expect(view(lc)).toEqual([true, before]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sent).toEqual([]);
+  });
+  it('a tempo scaduto parte una sola richiesta', async () => {
+    const { lc, remove } = await open();
+    remove();
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(sent).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await written(() => expect(memory.has('ledgy-deletions')).toBe(false));
+    expect(sent).toHaveLength(1);
+    expect(view(lc)[0]).toBe(false);
+  });
+  it('rifiutata dal server, il movimento torna e si dice', async () => {
+    const { lc, toasts, remove } = await open();
+    answer = 409;
+    remove();
+    await vi.advanceTimersByTimeAsync(8_000);
+    await written(() => expect(toasts.at(-1)!.msg).toContain('Non si può'));
+    expect(view(lc)[0]).toBe(true);
+  });
+  it('senza rete resta in coda, anche riaprendo l’app', async () => {
+    const { remove } = await open();
+    answer = 503;
+    remove();
+    await vi.advanceTimersByTimeAsync(8_000);
+    await written(() => expect(sent.length).toBeGreaterThan(0));
+    expect(memory.has('ledgy-deletions')).toBe(true);
+    expect(view(await start())[0]).toBe(false);
+  });
+});

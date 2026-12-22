@@ -38,15 +38,18 @@ export async function checkInstant(browser, base, storageState) {
 
     // Eliminare: si torna subito all'elenco, senza il movimento, mentre il server deve ancora rispondere.
     await page.route(`**/api/transactions/${id}`, slow);
-    await page.getByRole('button', { name: 'Elimina movimento' }).click();
     t0 = Date.now();
-    await page.getByRole('button', { name: 'Elimina davvero' }).click();
+    await page.getByRole('button', { name: 'Elimina movimento' }).click();
     await page.waitForURL('**/#/movimenti', { timeout: 1500 });
     await page.locator('.tx-description').first().waitFor({ timeout: 1500 }).catch(() => {});
     assert.equal(await page.getByText('Subito 31').count(), 0, 'il movimento eliminato non è più in elenco');
     assert.ok(Date.now() - t0 < 2000, 'elenco aggiornato prima della risposta del server');
     await page.getByText('Movimento eliminato').waitFor();
-    assert.equal((await context.request.get(`/api/transactions/${id}`)).status(), 404);
+    // Il server lo sa solo quando «Annulla» non c'è più.
+    const status = async () => (await context.request.get(`/api/transactions/${id}`)).status();
+    assert.equal(await status(), 200, 'finché si può annullare il server non elimina niente');
+    for (let i = 0; i < 40 && await status() !== 404; i++) await page.waitForTimeout(500);
+    assert.equal(await status(), 404, 'passato il tempo di «Annulla» parte l’eliminazione');
     assert.equal(await page.getByText('Subito 31').count(), 0);
     await page.unroute(`**/api/transactions/${id}`, slow);
 
@@ -62,7 +65,6 @@ export async function checkInstant(browser, base, storageState) {
     assert.ok(before > 1000, `elenco scorso in basso (${before})`);
     await far.click();
     await page.getByRole('button', { name: 'Elimina movimento' }).click();
-    await page.getByRole('button', { name: 'Elimina davvero' }).click();
     await page.waitForURL('**/#/movimenti');
     await page.getByText('Scorri 4', { exact: true }).waitFor();
     await page.waitForFunction((y) => Math.abs(window.scrollY - y) < 120, before, { timeout: 2500 }).catch(() => {});

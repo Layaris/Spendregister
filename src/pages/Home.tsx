@@ -225,7 +225,10 @@ export function Home() {
         <CardTitle icon="piggy" title="Budget per categoria" right={<Icon name="next" size={18} />} />
         {(() => {
           // Solo la categoria più avanti: le altre sono una riga di testo, il dettaglio sta in Budget (G5).
-          const list = [...budget.data.categories].sort((x, y) => share(y.spent, y.amount) - share(x.spent, x.amount));
+          const rest = budget.data.rest;
+          const list = [...budget.data.categories.map((x) => ({ ...x, name: store.catName(x.category_id) })),
+            ...(rest && rest.amount > 0 ? [{ name: 'Tutto il resto', amount: rest.amount, spent: rest.amount - rest.left, left: rest.left }] : [])]
+            .sort((x, y) => share(y.spent, y.amount) - share(x.spent, x.amount));
           const c = list[0];
           const pace = (budget.data.days.elapsed / budget.data.days.total) * 100;
           const fast = list.slice(1).filter((x) => runsFast(x, pace)).length;
@@ -234,7 +237,7 @@ export function Home() {
             <>
               <div className="stack" style={{ gap: 4 }}>
                 <span className="row between" style={{ fontSize: 14.5, gap: 10 }}>
-                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{store.catName(c.category_id)}</span>
+                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
                   <b className="num money" style={{ color: c.left < 0 ? 'var(--neg)' : undefined, flex: '0 0 auto' }}>
                     {c.left < 0 ? `oltre di ${eur(-c.left)}` : `restano ${eur(c.left)}`}
                   </b>

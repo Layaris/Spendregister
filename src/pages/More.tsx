@@ -140,7 +140,7 @@ export function More({ section: opened, onAuthChange }: { section?: string; onAu
   };
   const single = wide ? undefined : controls.find((x) => x.id === opened);
   if (single) return (
-    <div className="ld-more stack">
+    <div className="ld-more ld-single stack">
       <TopBar heading title={single.name.split(' · ')[0]} backTo="/altro" />
       <div className="ld-panes"><div className="stack ld-panels"><div id={'ld-' + single.id} className="stack">{single.body}</div></div></div>
     </div>
