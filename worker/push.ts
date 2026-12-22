@@ -35,8 +35,7 @@ async function vapid(db: D1Database): Promise<{ pub: string; key: CryptoKey }> {
   return { pub: v.pub, key };
 }
 
-async function vapidHeader(db: D1Database, endpoint: string, subject: string): Promise<string> {
-  const { pub, key } = await vapid(db);
+async function vapidHeader({ pub, key }: { pub: string; key: CryptoKey }, endpoint: string, subject: string): Promise<string> {
   const head = b64u(enc.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
   const claims = b64u(enc.encode(JSON.stringify({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: subject })));
   const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, enc.encode(`${head}.${claims}`));
@@ -49,12 +48,13 @@ async function pushUser(env: Env, userId: string): Promise<number> {
   const { results } = await db.prepare('SELECT id, endpoint FROM push_subscriptions WHERE user_id = ?').bind(userId).all<{ id: string; endpoint: string }>();
   if (!results.length) return 0;
   const subject = (await getSetting(db, 'app_origin')) ?? 'https://ledgy.app';
+  const keys = await vapid(db);
   let sent = 0;
   for (const s of results) {
     try {
       const res = await fetch(s.endpoint, {
         method: 'POST',
-        headers: { TTL: '86400', Urgency: 'normal', Authorization: await vapidHeader(db, s.endpoint, subject) },
+        headers: { TTL: '86400', Urgency: 'normal', Authorization: await vapidHeader(keys, s.endpoint, subject) },
       });
       if (res.status === 404 || res.status === 410) await db.prepare('DELETE FROM push_subscriptions WHERE id = ?').bind(s.id).run();
       else if (res.ok) sent++;
@@ -65,17 +65,21 @@ async function pushUser(env: Env, userId: string): Promise<number> {
 
 export interface Note { kind: string; dedupe: string; title: string; body: string; url?: string }
 
-/** Mette in coda un avviso (una volta sola per chiave) e sveglia i telefoni. */
-export async function notify(env: Env, userId: string, n: Note): Promise<boolean> {
-  return (await notifyCount(env, userId, n)) != null;
-}
-
-/** Come notify, ma dice a quanti telefoni il servizio di push ha accettato la spinta (null: avviso già dato). */
-async function notifyCount(env: Env, userId: string, n: Note): Promise<number | null> {
+/** Mette in coda un avviso, una volta sola per chiave. `false`: già dato. */
+async function queueNote(env: Env, userId: string, n: Note): Promise<boolean> {
   const r = await env.DB.prepare(`INSERT OR IGNORE INTO notify_queue (id, user_id, kind, dedupe, title, body, url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(newId('ntf'), userId, n.kind, n.dedupe, n.title.slice(0, 120), n.body.slice(0, 300), n.url ?? '/', nowIso()).run();
-  if (!(r.meta.changes ?? 0)) return null;
-  return pushUser(env, userId);
+  return (r.meta.changes ?? 0) > 0;
+}
+
+/**
+ * Avvisi nati insieme: tutti in coda, poi una spinta sola. Con una spinta per avviso il telefono li prendeva tutti alla
+ * prima, e a ogni spinta dopo, non trovando più niente, mostrava anche «Ci sono novità sulle tue spese» (22 dic 2026).
+ */
+async function notifyAll(env: Env, userId: string, notes: Note[]): Promise<void> {
+  let fresh = false;
+  for (const n of notes) fresh = (await queueNote(env, userId, n)) || fresh;
+  if (fresh) await pushUser(env, userId);
 }
 
 interface PushUser { id: string; features: string | null; display_currency: string | null; timezone: string | null }
@@ -103,6 +107,7 @@ export async function budgetPush(env: Env, userId: string): Promise<void> {
   const today = zonedIso(new Date(), u.timezone ?? (await getTimeZone(db, userId))).slice(0, 10);
   const month = today.slice(0, 7);
   const v = await budgetView(db, userId, month, today);
+  const notes: Note[] = [];
   const cash = (n: number) => money(db, n, u.display_currency, today);
   // Stesse soglie dell'avviso nell'app (`budgetAlert`, caso 259): «superato» solo oltre l'importo, non uguale (U14: la
   // notifica diceva «superato» a speso = budget e la chiave usata non lasciava partire quella vera dopo).
@@ -110,20 +115,21 @@ export async function budgetPush(env: Env, userId: string): Promise<void> {
   const level = (spent: number, amount: number) => (spent > amount ? 100 : spent * 100 >= amount * 80 ? 80 : 0);
   const pct = !v.total ? 0 : v.total.amount > 0 ? level(v.total.spent, v.total.amount) : v.total.rollover && v.total.spent > 0 ? 100 : 0;
   if (v.total && pct === 100) {
-    await notify(env, userId, { kind: 'budget', dedupe: `budget:${month}:100`, title: 'Budget del mese superato',
+    notes.push({ kind: 'budget', dedupe: `budget:${month}:100`, title: 'Budget del mese superato',
       body: `Hai speso ${await cash(v.total.spent)} su ${await cash(v.total.amount)}.`, url: '/#/budget' });
   } else if (v.total && pct === 80) {
-    await notify(env, userId, { kind: 'budget', dedupe: `budget:${month}:80`, title: "Budget del mese all'80%",
+    notes.push({ kind: 'budget', dedupe: `budget:${month}:80`, title: "Budget del mese all'80%",
       body: `Restano ${await cash(v.total.left)} per ${v.days.total - v.days.elapsed + 1} giorni.`, url: '/#/budget' });
   }
   const over = [...v.categories.map((c) => ({ c, yearly: false })), ...v.yearly.map((c) => ({ c, yearly: true }))];
   for (const { c, yearly } of over) {
     if (c.amount > 0 && level(c.spent, c.amount) === 100) {
       const name = (await db.prepare('SELECT name FROM categories WHERE id = ? AND user_id = ?').bind(c.category_id, userId).first<{ name: string }>())?.name ?? 'Categoria';
-      await notify(env, userId, { kind: 'budget', dedupe: yearly ? `budget:${month.slice(0, 4)}:anno:${c.category_id}` : `budget:${month}:${c.category_id}`,
+      notes.push({ kind: 'budget', dedupe: yearly ? `budget:${month.slice(0, 4)}:anno:${c.category_id}` : `budget:${month}:${c.category_id}`,
         title: `Budget ${yearly ? 'annuale ' : ''}di ${name} superato`, body: `${await cash(c.spent)} su ${await cash(c.amount)} ${yearly ? "quest'anno" : 'questo mese'}.`, url: '/#/budget' });
     }
   }
+  await notifyAll(env, userId, notes);
 }
 
 /** Cron del mattino: cattura ferma, movimenti da rivedere, abbonamenti di domani. Solo per chi ha le notifiche. */
@@ -132,20 +138,21 @@ export async function dailyPush(env: Env): Promise<void> {
   const { results: users } = await db.prepare(`SELECT id, features, display_currency, timezone FROM users WHERE id IN (SELECT DISTINCT user_id FROM push_subscriptions)`).all<PushUser>();
   for (const u of users) {
     try {
+      const notes: Note[] = [];
       const f = featuresOf(u);
       const today = zonedIso(new Date(), u.timezone ?? DEFAULT_TIMEZONE).slice(0, 10);
       if (f.push_capture) {
         const { results: devs } = await db.prepare('SELECT name, last_capture_at FROM devices WHERE user_id = ? AND revoked_at IS NULL AND last_capture_at IS NOT NULL').bind(u.id).all<{ name: string; last_capture_at: string }>();
         // Ogni telefono per conto suo: uno che manda spese non nasconde un altro fermo (caso 142).
         for (const a of silentDevices(devs, today)) {
-          await notify(env, u.id, { kind: 'capture_silent', dedupe: a.id, title: 'La cattura delle spese è ferma',
+          notes.push({ kind: 'capture_silent', dedupe: a.id, title: 'La cattura delle spese è ferma',
             body: `${a.device} non manda spese da ${a.days} giorni: controlla il comando o i permessi.`, url: '/#/cattura' });
         }
       }
       if (f.push_review) {
         const n = (await db.prepare("SELECT COUNT(*) AS n FROM transactions INDEXED BY tx_review WHERE user_id = ? AND status = 'review' AND deleted_at IS NULL").bind(u.id).first<{ n: number }>())?.n ?? 0;
         if (n > 0) {
-          await notify(env, u.id, { kind: 'review', dedupe: `review:${today}`, title: n === 1 ? 'Un movimento da rivedere' : `${n} movimenti da rivedere`,
+          notes.push({ kind: 'review', dedupe: `review:${today}`, title: n === 1 ? 'Un movimento da rivedere' : `${n} movimenti da rivedere`,
             body: 'Scegli la categoria con un tocco.', url: '/#/rivedere' });
         }
       }
@@ -156,10 +163,11 @@ export async function dailyPush(env: Env): Promise<void> {
         const next = await nextCharges(db, u.id, subs, today);
         for (const [i, s] of subs.entries()) {
           if (next[i].next_date !== tomorrow) continue;
-          await notify(env, u.id, { kind: 'subscription', dedupe: `sub:${s.id}:${tomorrow}`, title: `Domani: ${s.merchant}`,
+          notes.push({ kind: 'subscription', dedupe: `sub:${s.id}:${tomorrow}`, title: `Domani: ${s.merchant}`,
             body: `Circa ${await money(db, Math.abs(s.amount_eur), u.display_currency, today)}. Se non ti serve più, è il momento di disdire.`, url: '/#/ricorrenti' });
         }
       }
+      await notifyAll(env, u.id, notes);
     } catch { /* un utente con un problema non ferma gli altri */ }
   }
   // Gli avvisi «una volta sola» che restano veri a lungo (budget annuale superato, telefono fermo) tengono la loro chiave
@@ -222,9 +230,10 @@ pushApi.post('/unsubscribe', async (c) => {
 // La prova dice se almeno un telefono l'ha davvero ricevuta (caso 144): con l'unica iscrizione scaduta (410) il
 // server la toglie e risponde `sent: 0, subscriptions: 0`, così l'app propone di riattivare.
 pushApi.post('/test', async (c) => {
-  const sent = await notifyCount(c.env, uid(c), { kind: 'test', dedupe: `test:${Date.now()}`, title: 'Notifiche attive', body: 'Da ora Ledgy ti avvisa qui.', url: '/#/altro/alerts' });
+  await queueNote(c.env, uid(c), { kind: 'test', dedupe: `test:${Date.now()}`, title: 'Notifiche attive', body: 'Da ora Ledgy ti avvisa qui.', url: '/#/altro/alerts' });
+  const sent = await pushUser(c.env, uid(c));
   const left = (await c.env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?').bind(uid(c)).first<{ n: number }>())?.n ?? 0;
-  return c.json({ ok: !!sent, sent: sent ?? 0, subscriptions: left });
+  return c.json({ ok: !!sent, sent, subscriptions: left });
 });
 
 /**

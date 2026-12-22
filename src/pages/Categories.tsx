@@ -51,8 +51,8 @@ export function Categories() {
             </div>
             {open === g.id && (
               <div className="stack" style={{ gap: 8 }}>
-                <Editable item={g} items={items} onRun={run} onRemove={() => setRemoving(g)} isGroup />
-                {kids(g.id).map((c) => <Editable key={c.id} item={c} items={items} onRun={run} onRemove={() => setRemoving(c)} />)}
+                <Editable item={g} items={items} onRun={run} onRemove={() => { setErr(null); setRemoving(g); }} isGroup />
+                {kids(g.id).map((c) => <Editable key={c.id} item={c} items={items} onRun={run} onRemove={() => { setErr(null); setRemoving(c); }} />)}
                 {adding?.parent === g.id
                   ? <NewForm onCancel={() => setAdding(null)} onCreate={(name) => run(async () => { await api('/categories', { method: 'POST', json: { name, parent_id: g.id, kind: g.kind } }); setAdding(null); }, `${name} creata`)} />
                   : <button className="pill small add" style={{ alignSelf: 'flex-start' }} onClick={() => setAdding({ parent: g.id, kind: g.kind })}>+ Sottocategoria</button>}
@@ -71,10 +71,10 @@ export function Categories() {
     <div className="stack" style={{ gap: 16 }}>
       <TopBar heading title="Categorie" backTo="/altro" />
       <HowItWorks>Le categorie spente spariscono dai menu ma non perdono nulla: riaccendendole ritrovi tutto.</HowItWorks>
-      <ErrorBox error={err} />
+      <ErrorBox error={removing ? null : err} />
       {section('expense', 'Spese')}
       {section('income', 'Entrate')}
-      {removing && <RemoveDialog item={removing} items={items} onClose={() => setRemoving(null)}
+      {removing && <RemoveDialog item={removing} items={items} error={err} onClose={() => setRemoving(null)}
         onConfirm={(into) => run(async () => { await api(`/categories/${removing.id}${into ? `?into=${encodeURIComponent(into)}` : ''}`, { method: 'DELETE' }); setRemoving(null); }, `${removing.name} eliminata`)} />}
     </div>
   );
@@ -116,7 +116,8 @@ function NewForm({ onCreate, onCancel }: { onCreate: (name: string) => void; onC
   );
 }
 
-function RemoveDialog({ item, items, onClose, onConfirm }: { item: Item; items: Item[]; onClose: () => void; onConfirm: (into: string | null) => void }) {
+function RemoveDialog({ item, items, error, onClose, onConfirm }: { item: Item; items: Item[]; error: string | null; onClose: () => void; onConfirm: (into: string | null) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
   const [into, setInto] = useState<string | null>(null);
   const kids = items.filter((c) => c.parent_id === item.id);
   const total = item.count + kids.reduce((a, c) => a + c.count, 0);
@@ -132,10 +133,12 @@ function RemoveDialog({ item, items, onClose, onConfirm }: { item: Item; items: 
         {/* Anche senza movimenti: budget, preferiti e ricorrenti hanno bisogno di una destinazione (caso 260). */}
         <CategorySelect value={into} onChange={setInto} kind={item.kind} />
         {into && (into === item.id || kids.some((k) => k.id === into)) && <p className="error" style={{ margin: 0 }}>Scegli una categoria diversa da quella che elimini.</p>}
+        {/* L'errore sta qui: sotto il riquadro non si vedeva e il pulsante sembrava non fare niente. */}
+        <ErrorBox error={error} />
         <div className="row" style={{ gap: 8 }}>
           <button className="btn grow" onClick={onClose}>Annulla</button>
           <button className="btn grow" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
-            disabled={!!into && (into === item.id || kids.some((k) => k.id === into))} onClick={() => onConfirm(into)}>
+            disabled={busy || (!!into && (into === item.id || kids.some((k) => k.id === into)))} onClick={() => { setBusy(true); void onConfirm(into).finally(() => setBusy(false)); }}>
             {!into ? (total > 0 ? 'Elimina, movimenti senza categoria' : 'Elimina senza spostare') : 'Elimina e sposta'}
           </button>
         </div>

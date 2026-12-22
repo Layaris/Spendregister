@@ -9,8 +9,9 @@ import { outboxOwner } from '../outbox';
 import { ThemePicker } from '../ThemePicker';
 import { RowIcon, TxRow } from '../ui';
 import { addDays, catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath, todayBudget } from '../util';
-import { BudgetBar, runsFast, share, type BudgetView } from './Budget';
-import { useRecurring } from './Recurring';
+import { BudgetBar, runsFast, share } from '../budgetBar';
+import type { BudgetView } from '../../shared/budget';
+import { useRecurring } from '../subscriptions';
 
 interface Alert { id: string; kind: 'unusual' | 'duplicate' | 'fees' | 'budget' | 'capture_silent'; days?: number; device?: string; tx?: string; amount?: number; avg?: number; merchant?: string | null; category_id?: string; pct?: number; yearly?: boolean; cards?: Array<{ card: string; total: number }> }
 interface Forecast { months: number; spent: number | null; expected_spend?: number; income?: number; expected_income?: number }

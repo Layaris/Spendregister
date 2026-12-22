@@ -5,10 +5,19 @@
 const build = self.LEDGY_BUILD ?? { revision: 'dev', files: ['/'] };
 const CACHE = 'ledgy-app-' + build.revision;
 
+// Mentre esce una versione nuova il server può rispondere con la pagina HTML al posto di un file che non ha ancora (o
+// non ha più): conservata sotto quel nome, l'app non si aprirebbe più fino alla versione dopo.
+const wrongFile = (path, res) => !res.ok || (path.startsWith('/assets/') && (res.headers.get('content-type') || '').includes('html'));
+
 self.addEventListener('install', (e) => {
   e.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    await cache.addAll(build.files.map((path) => new Request(path, { cache: 'reload' })));
+    // Un file sbagliato ferma l'installazione: resta la versione di prima e il browser riprova.
+    await Promise.all(build.files.map(async (path) => {
+      const res = await fetch(new Request(path, { cache: 'reload' }));
+      if (wrongFile(path, res)) throw new Error('File non disponibile: ' + path);
+      await cache.put(path, res);
+    }));
     await self.skipWaiting();
   })());
 });
@@ -21,6 +30,11 @@ self.addEventListener('activate', (e) => {
   })());
 });
 
+// Rete presente ma ferma (segnale debole, Wi-Fi senza internet): dopo SLOW_MS si apre la copia installata invece di una
+// pagina bianca, e per mezzo minuto gli altri file non aspettano di nuovo.
+const SLOW_MS = 3000;
+let slowUntil = 0;
+
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   const url = new URL(req.url);
@@ -31,7 +45,7 @@ self.addEventListener('fetch', (e) => {
       const hit = await cache.match(req);
       if (hit) return hit;
       const res = await fetch(req);
-      if (res.ok) await cache.put(req, res.clone()).catch(() => {});
+      if (!wrongFile(url.pathname, res)) await cache.put(req, res.clone()).catch(() => {});
       return res;
     })());
     return;
@@ -39,13 +53,13 @@ self.addEventListener('fetch', (e) => {
   e.respondWith((async () => {
     const navigate = req.mode === 'navigate';
     let response;
-    try {
-      response = await fetch(req);
-      if (response.status < 500) return response;
-    } catch { /* usa la copia installata */ }
+    const network = fetch(req).then((res) => { response = res; return res.status < 500 ? res : null; }, () => null);
+    const first = await Promise.race([network, new Promise((ok) => { setTimeout(ok, Date.now() < slowUntil ? 0 : SLOW_MS, 'slow'); })]);
+    if (first && first !== 'slow') { slowUntil = 0; return first; }
+    if (first === 'slow') slowUntil = Date.now() + 30_000;
     // L'HTML offline appartiene sempre ai bundle installati, anche durante un aggiornamento interrotto.
     const cache = await caches.open(CACHE);
-    return (await cache.match(navigate ? '/' : req)) || response || Response.error();
+    return (await cache.match(navigate ? '/' : req)) || (await network) || response || Response.error();
   })());
 });
 

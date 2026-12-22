@@ -36,6 +36,16 @@ export async function checkInstant(browser, base, storageState) {
     assert.equal(await want.getAttribute('aria-pressed'), 'true', 'dopo il rifiuto resta la natura salvata');
     await page.unroute(`**/api/transactions/${id}`, refuse);
 
+    // Gesto «indietro» con la descrizione ancora in scrittura (22 dic 2026): il campo sparisce senza «blur», il testo no.
+    await page.getByLabel('Descrizione').fill('scritta e via');
+    await page.goBack();
+    await page.waitForURL('**/#/movimenti');
+    for (let i = 0; i < 20 && (await get(`/api/transactions/${id}`)).note !== 'scritta e via'; i++) await page.waitForTimeout(250);
+    assert.equal((await get(`/api/transactions/${id}`)).note, 'scritta e via');
+    await page.getByText('Nota salvata').waitFor({ state: 'detached' }); // l'avviso copre «Elimina movimento»
+    await page.getByText('Subito 31').first().click();
+    await page.getByRole('button', { name: 'Elimina movimento' }).waitFor();
+
     // Eliminare: si torna subito all'elenco, senza il movimento, mentre il server deve ancora rispondere.
     await page.route(`**/api/transactions/${id}`, slow);
     t0 = Date.now();

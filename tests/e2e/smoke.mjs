@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkMovementsAndBudget } from './movimenti-budget.mjs';
 import { checkManualEntry } from './manual-entry.mjs';
-import { checkOfflineStart, checkSavedCopy } from './offline-start.mjs';
+import { checkFastStart, checkOfflineStart, checkSavedCopy } from './offline-start.mjs';
 import { checkAuditOffline } from './audit-offline.mjs';
 import { checkAuditDetail } from './audit-detail.mjs';
 import { checkAudit161 } from './audit-161.mjs';
@@ -20,6 +20,8 @@ import { checkAudit233 } from './audit-233.mjs';
 import { checkAudit287 } from './audit-287.mjs';
 import { checkInstant } from './instant.mjs';
 import { checkSidePanel } from './side-panel.mjs';
+import { checkNewDay } from './new-day.mjs';
+import { checkConfirm } from './confirm.mjs';
 import { checkAssistantClear } from './assistant-clear.mjs';
 import { checkPlacesAndSubscriptions } from './places-subs.mjs';
 import { checkPlanning } from './planning.mjs';
@@ -55,6 +57,8 @@ try {
   check(true, 'dalla prima visita ospite riapre senza rete, registra e sincronizza una volta sola');
   await checkSavedCopy(page);
   check(true, 'una nota cambiata scrive solo il diario della copia e si ritrova riaprendo senza rete');
+  await checkFastStart(page);
+  check(true, 'con la rete ferma l’app si apre subito dalla copia sul telefono');
 } finally {
   page.on('console', recordConsole);
 }
@@ -403,6 +407,10 @@ check(true, 'paese di una spesa con un tocco, paese del viaggio proposto dal nom
 
 await checkSidePanel(browser, BASE, await page.context().storageState());
 check(true, 'computer: dettaglio accanto ai movimenti, «Indietro», elimina con «Annulla» e tutta pagina');
+await checkNewDay(browser, BASE, await page.context().storageState());
+check(true, 'app ripresa il giorno dopo: Home al giorno nuovo, Aggiungi con l’ora di adesso');
+await checkConfirm(browser, BASE, await page.context().storageState());
+check(true, 'scollegare un telefono chiede conferma');
 
 await checkMovementsAndBudget(browser, BASE, await page.context().storageState());
 check(true, 'movimenti e budget: pagine, fusi, ricerche sovrapposte, tastiera, valuta e ultimo giorno');

@@ -11,7 +11,7 @@ import { ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
 import { countOf, eur, localDay, MONTH_NAMES, periodOf } from '../util';
 import { BLOCKS, DEFAULT_PCT, defaultPlan, formatBp, INCOME_GROUPS, OUT_NAME, parsePercent, type AllocId, type CatAmount, type CatTarget, type GroupDef, type GroupId, type GroupLine, type IncomePlan, type IncomeScope, type IncomeView } from '../../shared/income';
 import { daysBetween, monthStart, shiftDay } from '../../shared/time';
-import { BudgetBar } from './Budget';
+import { BudgetBar } from '../budgetBar';
 import { catLink, PeriodPicker } from './Stats';
 
 const G = Object.fromEntries(INCOME_GROUPS.map((g) => [g.id, g])) as Record<GroupId, GroupDef>;

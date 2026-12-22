@@ -91,3 +91,32 @@ describe('Gemini che non risponde', () => {
     }
   }, 2000);
 });
+
+describe('risposte di Gemini', () => {
+  // Come risponde Google (documentazione di dicembre 2026): il ragionamento dei Flash consuma maxOutputTokens, i Flash-Lite
+  // di base non ragionano, una chiave sbagliata è un 400 con API_KEY_INVALID.
+  it.each([
+    ['gemini-3.8-flash', 'buona', 'eccomi'],
+    ['gemini-3.5-flash-lite', 'buona', 'eccomi'],
+    ['gemini-3.5-flash-lite', 'sbagliata', 'invalid_key'],
+  ])('%s con una chiave %s: %s', async (model, key, want) => {
+    const { vi } = await import('vitest');
+    const { askAi } = await import('../../worker/ai');
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if ((init.headers as Record<string, string>)['x-goog-api-key'] !== 'buona') {
+        return new Response(JSON.stringify({ error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] } }), { status: 400 });
+      }
+      const g = JSON.parse(init.body as string).generationConfig;
+      const thinking = url.includes('lite') ? 0 : g.thinkingConfig?.thinkingLevel === 'low' ? 1000 : 4000;
+      return new Response(JSON.stringify({ candidates: [g.maxOutputTokens - thinking > 100 ? { content: { parts: [{ text: 'eccomi' }] } } : { finishReason: 'MAX_TOKENS' }] }));
+    });
+    try {
+      const db = memoryD1();
+      await db.prepare("INSERT INTO users (id, created_at) VALUES ('u', '2026-12-08')").run();
+      await db.prepare("INSERT INTO ai_settings (user_id, enabled, gemini_key, gemini_model, updated_at) VALUES ('u', 1, ?, ?, '2026-12-08')").bind(key, model).run();
+      expect(await askAi({ DB: db } as never, 'u', 'ciao', { search: true }).then((r) => r.text, (e) => e.code)).toBe(want);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

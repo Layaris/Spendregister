@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, clearCache, getOffline, onOffline, setUnauthorizedHandler } from './api';
+import { api, ApiError, clearCache, getOffline, knownAccount, onOffline, setUnauthorizedHandler } from './api';
 import { clearLocal, sync } from './localcopy';
 import { flushDeletions } from './deletions';
 import { adoptPending, dropPending, flushEdits, flushOutbox, editsHere, pendingEdits, onOutbox, outboxState, pending, setOutboxOwner, waitingLabel } from './outbox';
@@ -8,7 +8,7 @@ import { Icon } from './icons';
 import { BrandMark } from './Brand';
 import { Add } from './pages/Add';
 // Pagine caricate a parte (ottimizzazione 5 dell'audit del 13 dic 2026): l'avvio scarica e analizza 158 kB gzip
-// invece di 262. Appena l'app è in piedi i pezzi si scaricano lo stesso (`prefetchPages`), così chi apre Statistiche
+// invece di 262 (dal 22 dic 2026 anche Budget, Abbonamenti, Viaggi e accesso). Appena l'app è in piedi i pezzi si scaricano lo stesso (`prefetchPages`), così chi apre Statistiche
 // o Altro li trova già pronti e l'uso senza rete resta come prima; il service worker li precarica comunque tutti
 // (`assets/` in vite.config.ts). Le pagine della barra in basso (Home, Movimenti, Aggiungi) restano nell'avvio.
 // Un pezzo che non si scarica (scheda rimasta aperta mentre usciva una versione nuova: il suo file non c'è più; o
@@ -27,7 +27,7 @@ const Merchants = lazy(() => import('./pages/Merchants').then((m) => ({ default:
 const Cards = lazy(() => import('./pages/Cards').then((m) => ({ default: m.Cards })).catch(stale));
 const Categories = lazy(() => import('./pages/Categories').then((m) => ({ default: m.Categories })).catch(stale));
 import { Home } from './pages/Home';
-import { Login } from './pages/Login';
+const Login = lazy(() => import('./pages/Login').then((m) => ({ default: m.Login })).catch(stale));
 const More = lazy(() => import('./pages/More').then((m) => ({ default: m.More })).catch(stale));
 import { Movements } from './pages/Movements';
 const Review = lazy(() => import('./pages/Review').then((m) => ({ default: m.Review })).catch(stale));
@@ -36,10 +36,11 @@ const RulesList = lazy(() => import('./pages/Rules').then((m) => ({ default: m.R
 const Stats = lazy(() => import('./pages/Stats').then((m) => ({ default: m.Stats })).catch(stale));
 const TxDetail = lazy(() => import('./pages/TxDetail').then((m) => ({ default: m.TxDetail })).catch(stale));
 const WalletImport = lazy(() => import('./pages/WalletImport').then((m) => ({ default: m.WalletImport })).catch(stale));
-import { Budget } from './pages/Budget';
+const Budget = lazy(() => import('./pages/Budget').then((m) => ({ default: m.Budget })).catch(stale));
 const Assistant = lazy(() => import('./pages/Assistant').then((m) => ({ default: m.Assistant })).catch(stale));
-import { Recurring } from './pages/Recurring';
-import { TripDetail, Trips } from './pages/Trips';
+const Recurring = lazy(() => import('./pages/Recurring').then((m) => ({ default: m.Recurring })).catch(stale));
+const Trips = lazy(() => import('./pages/Trips').then((m) => ({ default: m.Trips })).catch(stale));
+const TripDetail = lazy(() => import('./pages/Trips').then((m) => ({ default: m.TripDetail })).catch(stale));
 import { go, useRoute } from './router';
 import { StoreProvider, useStore } from './store';
 
@@ -53,7 +54,11 @@ export function App() {
   const enter = useCallback(async () => {
     if (entering.current) return;
     entering.current = true;
-    setState('checking');
+    const open = (id: string | null) => { setOutboxOwner(id); setGeneration((g) => g + 1); setState('ready'); };
+    // La copia completa è già sul telefono: si apre da lì e la sessione si controlla intanto. Prima ogni apertura restava
+    // su «Caricamento…» fino alla risposta di `/me`, e con la rete bloccata anche per un minuto (22 dic 2026).
+    const known = knownAccount();
+    if (known) open(known); else setState('checking');
     try {
       const who = await api<{ id: string | null }>('/me').catch(async (e) => {
         if (!(e instanceof ApiError) || e.status !== 401) throw e;
@@ -64,13 +69,13 @@ export function App() {
         // Anche al primo avvio da ospite serve una lettura riuscita per il prossimo ingresso offline.
         return api<{ id: string | null }>('/me');
       });
-      setOutboxOwner(who?.id ?? null);
-      setGeneration((g) => g + 1);
-      setState('ready');
+      const id = who?.id ?? null;
+      if (!known || id !== known) open(id);
     } catch (e) {
       setError((e as Error).message);
       // Accesso senza account rifiutato (limite di ospiti nuovi): si può sempre entrare nel proprio account.
-      setState(e instanceof ApiError && (e.status === 429 || e.status === 401) ? 'login' : 'error');
+      if (e instanceof ApiError && (e.status === 429 || e.status === 401)) setState('login');
+      else if (!known) setState('error');
     } finally {
       entering.current = false;
     }
@@ -86,7 +91,7 @@ export function App() {
     return (
       <main className="app">
         <div className="card"><p className="muted" style={{ margin: 0 }}>{error}</p></div>
-        <Login initial="login" onDone={() => { clearCache(); void clearLocal().then(() => sync()); enter(); }} />
+        <Suspense fallback={<Loading />}><Login initial="login" onDone={() => { clearCache(); void clearLocal().then(() => sync()); enter(); }} /></Suspense>
       </main>
     );
   }
@@ -169,7 +174,7 @@ function ConnectionBanner() {
 /** I pezzi delle pagine caricate a parte, scaricati appena l'app è in piedi: senza rete devono esserci già. */
 function prefetchPages() {
   // Un pezzo che non arriva (senza rete) si richiede di nuovo quando la pagina si apre: qui l'errore non serve.
-  for (const p of [import('./pages/Stats'), import('./pages/Review'), import('./pages/More'), import('./pages/Capture'), import('./pages/Categories'), import('./pages/Cards'), import('./pages/Merchants'), import('./pages/Rules'), import('./pages/Assistant'), import('./pages/WalletImport'), import('./pages/TxDetail')]) p.catch(() => {});
+  for (const p of [import('./pages/Stats'), import('./pages/Review'), import('./pages/More'), import('./pages/Capture'), import('./pages/Categories'), import('./pages/Cards'), import('./pages/Merchants'), import('./pages/Rules'), import('./pages/Assistant'), import('./pages/WalletImport'), import('./pages/TxDetail'), import('./pages/Budget'), import('./pages/Recurring'), import('./pages/Trips'), import('./pages/Login')]) p.catch(() => {});
 }
 
 function Shell({ onAuthChange }: { onAuthChange: () => void }) {

@@ -444,7 +444,7 @@ function WipeBalance() {
       await dropMany(held.map((p) => p.client_id));
       setOpen(false);
       await store.refresh();
-      store.toast(`Bilancio svuotato: ${r.deleted} movimenti cancellati. Impostazioni intatte.`);
+      store.toast(`Bilancio svuotato: ${countOf(r.deleted, 'movimento cancellato', 'movimenti cancellati')}. Impostazioni intatte.`);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -463,7 +463,7 @@ function WipeBalance() {
           <div className="modal card" role="alertdialog" aria-modal="true" aria-labelledby="wipe-title" onClick={(e) => e.stopPropagation()}>
             <h2 className="h2" id="wipe-title">Sei sicuro di voler svuotare il bilancio?</h2>
             <p style={{ margin: 0 }}>
-              Cancello per sempre <b>{n == null ? 'tutte le' : n >= 500 ? 'oltre 500' : n} spese ed entrate</b>, l’elenco delle notifiche ricevute
+              Cancello per sempre <b>{n == null ? 'tutte le spese ed entrate' : n >= 500 ? 'oltre 500 spese ed entrate' : countOf(n, 'movimento', 'movimenti')}</b>, l’elenco delle notifiche ricevute
               e quelle ancora in coda sul server{waitingHere ? <>, più <b>{waitingHere} {waitingHere === 1 ? 'movimento in attesa' : 'movimenti in attesa'}</b> su questo telefono (non sono nel backup)</> : null}.
             </p>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
@@ -541,7 +541,7 @@ function BackupSection() {
     setPreview(null);
     await store.refresh();
     store.toast(mode === 'merge'
-      ? `Aggiunti ${r.inserted} elementi, ${r.skipped} già presenti`
+      ? `${r.inserted === 1 ? 'Aggiunto 1 elemento' : `Aggiunti ${r.inserted} elementi`}, ${r.skipped} già presenti`
       : `Backup ripristinato: ${r.inserted} aggiunti, ${r.updated ?? 0} aggiornati, ${r.removed ?? 0} tolti, ${r.unchanged ?? 0} erano già uguali`
         + (r.changed ? `. ${countOf(r.changed, 'riga cambiata', 'righe cambiate')} nel frattempo da un altro dispositivo (movimenti, regole, abbonamenti o budget): ${r.changed === 1 ? 'è rimasta com’era' : 'sono rimaste com’erano'}` : ''));
   });
@@ -663,7 +663,13 @@ function NotificationsSection() {
       const reg = await navigator.serviceWorker.ready;
       const { key } = await api<{ key: string }>('/push/key');
       const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) as BufferSource });
-      await api('/push/subscribe', { method: 'POST', json: { endpoint: s.endpoint } });
+      try {
+        await api('/push/subscribe', { method: 'POST', json: { endpoint: s.endpoint } });
+      } catch (e) {
+        // Il server non la conosce: lasciata nel browser, alla riapertura la pagina diceva «Attive» e non arrivava niente.
+        await s.unsubscribe().catch(() => false);
+        throw e;
+      }
       const t = await api<{ sent: number }>('/push/test', { method: 'POST' });
       setSub(s);
       store.toast(t.sent ? 'Notifiche attive su questo telefono' : 'Iscrizione fatta, ma il servizio di notifiche non ha accettato la prova: riprova tra poco');

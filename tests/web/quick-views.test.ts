@@ -5,7 +5,7 @@ import { leftThisMonth } from '../../shared/recurring';
 import { sameDaysBefore } from '../../shared/time';
 import { bulkTargets, pickable } from '../../src/BulkBar';
 import { isEvening, readEvening, themeNow } from '../../src/evening';
-import { runsFast } from '../../src/pages/Budget';
+import { runsFast } from '../../src/budgetBar';
 import { monthRange } from '../../src/pages/Movements';
 import { subscriptionGroups, whenDue } from '../../src/pages/Recurring';
 import { plainWords, ruleEffect } from '../../src/pages/Rules';

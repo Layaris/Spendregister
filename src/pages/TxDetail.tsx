@@ -52,6 +52,15 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
   useEffect(() => { gone.current = false; return () => { gone.current = true; }; }, []);
   // Campi toccati e non ancora salvati: un salvataggio di un altro campo che ricarica il movimento non li svuota (caso 14).
   const dirty = useRef(new Set<keyof typeof form>());
+  // I campi di testo si salvano quando li lasci. Con il gesto «indietro», o con un tocco che su iPhone non toglie il
+  // fuoco, il campo spariva senza averlo lasciato e il testo si perdeva (22 dic 2026): cambiando schermata o movimento si
+  // salva quello che c'è scritto; mandando l'app in secondo piano la descrizione, perché iOS può chiuderla.
+  const leave = useRef<(onlyNote?: boolean) => void>(() => {});
+  useEffect(() => {
+    const hidden = () => { if (document.visibilityState === 'hidden') leave.current(true); };
+    document.addEventListener('visibilitychange', hidden);
+    return () => { document.removeEventListener('visibilitychange', hidden); leave.current(); };
+  }, []);
   const edit = (key: keyof typeof form, value: string) => { dirty.current.add(key); setForm((f) => ({ ...f, [key]: value })); };
   useEffect(() => {
     if (!t) return;
@@ -69,7 +78,12 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
   // sulla prima quota). La spesa in attesa che diventa vera è lo stesso movimento.
   const lastId = useRef(id);
   if (lastId.current !== id) {
-    if (!lastId.current.startsWith('attesa-')) dirty.current.clear();
+    if (!lastId.current.startsWith('attesa-')) {
+      const saveBefore = leave.current;
+      queueMicrotask(() => saveBefore());
+      leave.current = () => {};
+      dirty.current = new Set();
+    }
     lastId.current = id;
   }
   const stale = !!t && t.id !== id && !id.startsWith('attesa-');
@@ -130,6 +144,29 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
     if (v !== (current ?? '')) save({ [key]: v || null }, key === 'note' ? 'Nota salvata' : 'Salvato');
   };
 
+  const saveAmount = () => {
+    // Solo se l'utente ha scritto qualcosa: entrare e uscire dal campo non salva (caso 12).
+    if (!dirty.current.has('amount')) return;
+    const v = parseTypedAmount(form.amount, t.currency);
+    if (v == null) { store.toast(`«${form.amount}» non è un importo in ${t.currency}`); return; }
+    if (v && Math.round(v * 1000) !== Math.abs(t.amount)) save({ amount: v }, 'Importo salvato');
+    // Riscritto lo stesso importo: niente da salvare, e il campo torna a seguire il movimento.
+    else { dirty.current.delete('amount'); setForm((f) => ({ ...f, amount: detailForm(t, null).amount })); }
+  };
+  const saveLabels = (value: string) => {
+    if (value !== detailForm(t, editFor(t.id)).labels) save({ labels: value.split(',').map((x) => x.trim()).filter(Boolean) });
+  };
+  const touched = dirty.current;
+  leave.current = (onlyNote) => {
+    if (touched.has('note')) onBlur('note', t.note)();
+    if (onlyNote) return;
+    if (touched.has('merchant')) onBlur('merchant', t.merchant)();
+    if (touched.has('card')) onBlur('card', t.card)();
+    if (touched.has('labels')) saveLabels(form.labels);
+    const amount = touched.has('amount') ? parseTypedAmount(form.amount, t.currency) : null;
+    if (amount && Math.round(amount * 1000) !== Math.abs(t.amount)) void save({ amount }, 'Importo salvato');
+  };
+
   /** Categoria dall'AI (Gemini, poi NanoGPT), che cerca il negozio sul web. */
   const askAi = async () => {
     setAsking(true);
@@ -145,6 +182,7 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
   };
 
   const remove = () => {
+    dirty.current.clear(); // quello che stavi scrivendo non serve più
     // Riga provvisoria: si elimina il movimento registrato, aspettando la risposta se la spesa è in viaggio (`whenSent`;
     // vale anche nell'attimo in cui il server l'ha già registrata e il dettaglio non è ancora passato alla riga vera).
     // Senza conferma del server (rifiutata, scartata o risposta persa) si toglie dal telefono; se il server può averla
@@ -306,16 +344,7 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
           <input className="lrow-input num" inputMode="decimal" aria-label={`Importo in ${t.currency}`} autoComplete="off"
             value={hideAmount ? HIDDEN_AMOUNT : form.amount} onChange={(e) => edit('amount', e.target.value)}
             onFocus={() => setAmountOpen(true)}
-            onBlur={() => {
-              setAmountOpen(false);
-              // Solo se l'utente ha scritto qualcosa: entrare e uscire dal campo non salva (caso 12).
-              if (!dirty.current.has('amount')) return;
-              const v = parseTypedAmount(form.amount, t.currency);
-              if (v == null) { store.toast(`«${form.amount}» non è un importo in ${t.currency}`); return; }
-              if (v && Math.round(v * 1000) !== Math.abs(t.amount)) save({ amount: v }, 'Importo salvato');
-              // Riscritto lo stesso importo: niente da salvare, e il campo torna a seguire il movimento.
-              else { dirty.current.delete('amount'); setForm((f) => ({ ...f, amount: detailForm(t, null).amount })); }
-            }} />
+            onBlur={() => { setAmountOpen(false); saveAmount(); }} />
           <span className="muted" style={{ fontWeight: 600 }}>{t.currency}</span>
         </label>
         <label className="lrow">
@@ -339,9 +368,7 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
       <datalist id="known-cards">{cards.data?.items.map((c) => <option key={c.name} value={c.name} />)}</datalist>
       <span className="section-title">Altro</span>
       <div className="list">
-        <LabelInput value={form.labels} change={value => edit('labels', value)} commit={value => {
-          if (value !== detailForm(t, editFor(t.id)).labels) save({ labels: value.split(',').map(x => x.trim()).filter(Boolean) });
-        }} />
+        <LabelInput value={form.labels} change={value => edit('labels', value)} commit={saveLabels} />
         {/* Riga provvisoria (spesa appena salvata o in attesa): il viaggio si sceglie sul movimento registrato. */}
         {t.type !== 'transfer' && !t.id.startsWith('attesa-') && <TripRowForTx txId={t.id} />}
         {t.type === 'expense' && <CountryRowForTx t={t} onChange={(country) => save({ country },

@@ -140,8 +140,8 @@ export function Assistant() {
         <h1 className="page-title grow" style={{ margin: 0 }}>Assistente</h1>
         <a className="iconbtn" href="#/altro/ai" aria-label="Configura AI"><Icon name="gear" size={20} /></a>
         {msgs.length > 0 && !confirmClear && (
-          <button className="btn ghost small" disabled={busy || savingSet.size > 0} onClick={() => setConfirmClear(true)}>
-            <Icon name="trash" size={16} /> Svuota la chat
+          <button className="btn ghost small" aria-label="Svuota la chat" disabled={busy || savingSet.size > 0} onClick={() => setConfirmClear(true)}>
+            <Icon name="trash" size={16} /> <span className="tool-word">Svuota la chat</span>
           </button>
         )}
       </div>

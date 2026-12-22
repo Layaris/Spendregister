@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { api } from '../api';
 import { useApi, useStore } from '../store';
-import { ErrorBox, RowIcon, Toggle } from '../ui';
+import { ConfirmButton, ErrorBox, Loading, RowIcon, Toggle } from '../ui';
 import { relativeTime } from '../util';
 
 interface Ai {
@@ -14,7 +14,7 @@ interface Ai {
 
 export function AiSettings() {
   const store = useStore();
-  const { data: s, reload } = useApi<Ai>('/ai');
+  const { data: s, error: failed, reload } = useApi<Ai>('/ai');
   const [keys, setKeys] = useState({ gemini: '', nanogpt: '' });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -44,7 +44,7 @@ export function AiSettings() {
       setBusy(false);
     }
   };
-  if (!s) return null;
+  if (!s) return <Loading error={failed} />;
   const keyRow = (which: 'gemini' | 'nanogpt', label: string, link: string, note: string) => (
     <div className="stack" style={{ gap: 6, padding: '12px 16px' }}>
       <div className="row between">
@@ -56,7 +56,7 @@ export function AiSettings() {
         <input className="input grow" type="password" aria-label={`Chiave di ${label}`} autoComplete="off" placeholder={s[which] ? 'Nuova chiave (per cambiarla)' : 'Incolla la chiave'} value={keys[which]}
           onChange={(e) => setKeys({ ...keys, [which]: e.target.value })} />
         <button className="btn primary" disabled={!keys[which].trim()} onClick={async () => { if (await put({ [`${which}_key`]: keys[which] }, 'Chiave salvata')) setKeys((k) => ({ ...k, [which]: '' })); }}>Salva</button>
-        {s[which] && <button className="btn" onClick={() => put({ [`${which}_key`]: '' }, 'Chiave tolta')}>Togli</button>}
+        {s[which] && <ConfirmButton onConfirm={() => put({ [`${which}_key`]: '' }, 'Chiave tolta')}>Togli</ConfirmButton>}
       </div>
       <label className="row" style={{ gap: 8, fontSize: 14 }}>
         <span className="muted">Modello</span>
@@ -83,7 +83,7 @@ export function AiSettings() {
         {keyRow('nanogpt', '2. NanoGPT (di riserva, a pagamento)', 'https://nano-gpt.com/api', 'Si usa quando Gemini ha finito le richieste gratuite o non risponde. Pochi centesimi al mese.')}
         <div className="stack" style={{ gap: 6, padding: '12px 16px' }}>
           <span className="muted" style={{ fontSize: 13 }}>
-            {s.gemini_paused_until ? `Gemini ha finito le richieste gratuite: riprova da solo ${new Date(s.gemini_paused_until).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}. Nel frattempo usa NanoGPT. ` : ''}
+            {s.gemini_paused_until ? `Gemini ha finito le richieste gratuite: riprova da solo alle ${new Date(s.gemini_paused_until).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}. Nel frattempo usa NanoGPT. ` : ''}
             {s.last_used_at ? `Ultimo uso ${relativeTime(s.last_used_at)} con ${s.last_provider === 'gemini' ? 'Gemini' : 'NanoGPT'}.` : 'Non ancora usata.'}
             {s.last_error ? ` Ultimo errore: ${s.last_error}.` : ''}
           </span>
