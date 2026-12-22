@@ -79,7 +79,7 @@ export async function checkAuditDetail(browser, base, storageState) {
     capture.on('request', (r) => { if (new URL(r.url()).pathname === '/api/capture/summary') summaryCalls.push(r.url()); });
     await capture.clock.setFixedTime(new Date(start + 23 * hour));
     await capture.goto(`${base}/#/altro`);
-    await capture.getByText('Cattura automatica', { exact: true }).first().waitFor();
+    await capture.locator('a[href="#/cattura"]').filter({ hasText: 'Cattura automatica' }).first().waitFor();
     await capture.waitForTimeout(500);
     summaryCalls.length = 0;
     await capture.goto(`${base}/#/cattura`);

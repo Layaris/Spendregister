@@ -6,7 +6,7 @@ import { removeLater } from '../deletions';
 import { confirmTx, keepTx, mergeTx } from '../optimistic';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
-import { CategoryIcon, CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
+import { categoryIcon, CategoryIcon, CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
 import { countOf, displayCurrency, eur, formatMoney, formatWhen, missingExchangeRate } from '../util';
 import { ASK_CATEGORY, DUPLICATE, NO_CATEGORY, readyToConfirm } from '../../shared/review';
 
@@ -47,7 +47,6 @@ export function Review() {
       <TopBar heading title="Da rivedere" backTo="/" right={items.length > 0 &&
         <span className="ux-tally">{countOf(total, 'movimento', 'movimenti')}</span>} />
       <ErrorBox error={error ?? list.error} />
-      <DayReview items={decisions} reload={list.reload}/>
       {!list.data ? !list.error && <Loading /> : !items.length ? <p className="lead">Niente da rivedere.</p> : <>
         {total > items.length && <p className="lead">Qui vedi i primi {items.length} movimenti su {total}.</p>}
         <div className="ux-tabs">
@@ -73,7 +72,9 @@ export function Review() {
             </section>
           </div>}
         </div>
+        {decisions.length > 0 && <p className="ux-explain">La scelta vale anche per le prossime spese nello stesso negozio.</p>}
       </>}
+      <DayReview items={decisions} reload={list.reload}/>
     </div>
   );
 }
@@ -94,7 +95,7 @@ function ReviewRow({ t, ready, pair, reason }: { t: Tx; ready?: boolean; pair?: 
         {ready && <small>{store.catName(t.category_id)}</small>}
         <small>{!pair && card && `${card} · `}{formatWhen(t.occurred_at)}</small>
         {reason && <small>{reason}</small>}
-        {!store.discreet && t.merchant_raw && t.merchant_raw !== t.merchant && <small>{t.merchant_raw}</small>}
+        {!store.discreet && t.merchant_raw && t.merchant_raw.toLowerCase() !== t.merchant?.toLowerCase() && <small>{t.merchant_raw}</small>}
       </span>
       <span className="ux-money">
         <strong>{original ? formatMoney(t.amount, t.currency) : eur(t.amount_eur)}</strong>
@@ -180,8 +181,8 @@ function Decision({ t, usual, onError, reload }: { t: Tx; usual: string[]; onErr
       <ReviewChecks t={t} save={answer} />
       {quick.length > 0 && !picking ? (
         <div className="ux-options ux-quick">
-          {quick.map((id) => <button key={id} className="btn" onClick={() => confirm(id)}><Icon name={cat(id)?.icon ?? 'dots'} size={17} />{catName(id)}</button>)}
-          <button className="btn ux-other" onClick={() => setPicking(true)}>Altro</button>
+          {quick.map((id) => <button key={id} className="btn" onClick={() => confirm(id)}><Icon name={categoryIcon(id, cat(id)?.icon ?? 'dots')} size={20} /><span>{catName(id)}</span></button>)}
+          <button className="btn ux-other" onClick={() => setPicking(true)}><Icon name="dots" size={20} /><span>Altro</span></button>
         </div>
       ) : (
         <>

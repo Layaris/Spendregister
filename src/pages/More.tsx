@@ -10,27 +10,24 @@ import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
 import { go } from '../router';
 import { ErrorBox, Loading, RowIcon, Toggle, TopBar, useWide } from '../ui';
-import { CURRENCIES, deviceSignal, displayCurrency, formatMoney, localDay, relativeTime, countOf } from '../util';
+import { CURRENCIES, deviceSignal, displayCurrency, eur, fitSize, formatMoney, localDay, partialTotalNote, relativeTime, countOf } from '../util';
 
 const DISPLAY_CURRENCIES: Array<[string, string]> = [
   ['EUR', 'Euro'], ['USD', 'Dollaro USA'], ['AED', 'Dirham emiratino'], ['PHP', 'Peso filippino'], ['IDR', 'Rupia indonesiana'],
   ['SGD', 'Dollaro di Singapore'], ['CNY', 'Yuan cinese'], ['THB', 'Baht thailandese'],
 ];
 
-// Le voci in due gruppi: prima i soldi di tutti i giorni, poi gli strumenti. Un elenco unico di dieci righe uguali si
-// leggeva tutto allo stesso modo (audit grafico del 12 dic 2026); la barra laterale del computer era già divisa così.
-const LINKS: Array<[string, string, string, string, string]> = [
-  ['I tuoi soldi', '#/rivedere', 'inbox', 'Da rivedere', 'Movimenti catturati che aspettano una scelta'],
-  ['I tuoi soldi', '#/budget', 'wallet', 'Budget', 'Tetto del mese e budget per categoria'],
-  ['I tuoi soldi', '#/viaggi', 'plane', 'Viaggi', 'Quanto spendi in ogni viaggio'],
-  ['I tuoi soldi', '#/ricorrenti', 'repeat', 'Abbonamenti', 'Abbonamenti e spese fisse: pagati, da pagare e quanto costano'],
-  ['Strumenti', '#/cattura', 'bolt', 'Cattura automatica', 'Telefoni collegati, notifiche ricevute, lettori'],
-  ['Strumenti', '#/carte', 'card', 'Carte e banche', 'Con quale carta paghi, quanto per carta, costo del cambio'],
-  ['Strumenti', '#/negozi', 'store', 'Negozi', 'Unisci lo stesso negozio scritto in modi diversi'],
-  ['Strumenti', '#/importa-wallet', 'download', 'Importa da Wallet', 'Movimenti, conti, categorie ed etichette da Wallet by BudgetBakers'],
-  ['Strumenti', '#/regole', 'rules', 'Regole', 'Categoria in base a merchant, importo, ora'],
-  ['Strumenti', '#/assistente', 'sparkle', 'Assistente AI', 'Domande sulle spese, scontrini, screenshot'],
-];
+/** Una voce dell'indice: porta a una pagina (`href`) oppure a una sezione di Altro (`panel`). */
+interface Entry {
+  name: string; icon: string; tags: string; href?: string; panel?: string; value?: string; note?: string; badge?: number;
+  /** Sul computer è già nella barra laterale: qui si trova solo cercando. */
+  side?: boolean;
+  /** Vive dentro un'altra voce: nell'indice non c'è, cercandola si trova. */
+  inside?: boolean;
+}
+/** Indirizzi di sezioni che ora stanno dentro un'altra (`#/altro/functions`): continuano ad aprirsi. */
+const MOVED: Record<string, string> = { functions: 'alerts', wipe: 'backup' };
+
 interface Device { name: string; created_at?: string | null; last_seen_at: string | null; last_capture_at: string | null }
 
 /** Stato della cattura (era nella Home): telefoni collegati, segnale, ultima spesa. */
@@ -66,40 +63,26 @@ export function More({ section: opened, onAuthChange }: { section?: string; onAu
   };
   const [query, setQuery] = useState('');
   const wide = useWide();
-  const [section, setSection] = useState(opened ?? 'settings');
+  const target = opened && (MOVED[opened] ?? opened);
+  const [section, setSection] = useState(target ?? 'settings');
   useEffect(() => {
-    if (!opened) return;
-    setSection(opened);
+    if (!opened || !target) return;
+    setSection(target);
     // Sul telefono la sezione è la pagina: portarla in cima nascondeva titolo e freccia indietro.
-    if (wide) document.getElementById('ld-' + opened)?.scrollIntoView({ block: 'start' });
-  }, [opened, wide]);
+    if (wide || target !== opened) document.getElementById('ld-' + opened)?.scrollIntoView({ block: 'start' });
+  }, [opened, target, wide]);
   const { settings } = store;
   const theme = THEMES.find(([k]) => k === resolvedTheme(settings.theme))?.[1];
   const zone = TIMEZONES.find(([id]) => id === settings.timezone)?.[1] ?? settings.timezone;
   const controls = [
-    {
-      id: 'settings',
-      name: 'Impostazioni',
-      icon: 'gear',
-      tags: `tema colore valuta fuso orario categorie budget password recupero ${theme} ${zone} ${settings.display_currency}`,
-      body: <SettingsSection />,
-    },
-    {
-      id: 'conti',
-      name: `Conti · ${store.accounts.length}`,
-      icon: 'wallet',
-      tags: 'saldo correggi banca portafoglio ' + store.accounts.map((a) => a.name).join(' '),
-      body: <Accounts />,
-    },
-    { id: 'backup', name: 'Backup e dati', icon: 'download', tags: 'importa esporta ripristino ripristina csv json', body: <BackupSection /> },
-    { id: 'alerts', name: 'Notifiche', icon: 'bell', tags: 'push avvisi', body: <NotificationsSection /> },
-    { id: 'functions', name: 'Funzioni', icon: 'filters', tags: 'opzioni visibilità', body: <FeaturesSection /> },
-    { id: 'ai', name: 'Configura AI', icon: 'sparkle', tags: 'chiavi gemini nanogpt assistente intelligenza artificiale', body: <AiSettings /> },
+    { id: 'settings', name: 'Aspetto e valuta', body: <SettingsSection /> },
+    { id: 'conti', name: 'Conti', body: <Accounts /> },
+    { id: 'alerts', name: 'Avvisi e notifiche', body: <><NotificationsSection /><FeaturesSection /></> },
+    { id: 'backup', name: 'Backup e importazioni', body: <><BackupSection /><ImportWallet /><div id="ld-wipe"><WipeBalance /></div></> },
+    { id: 'ai', name: 'Configura AI', body: <AiSettings /> },
     {
       id: 'access',
-      name: 'Account e accesso',
-      icon: 'user',
-      tags: 'profilo entra esci registrati elimina account',
+      name: 'Account',
       body: guest ? (
         <section className="card">
           <h2 className="h2">Stai usando Ledgy senza account</h2>
@@ -115,38 +98,72 @@ export function More({ section: opened, onAuthChange }: { section?: string; onAu
         </section>
       ) : (
         <>
-          <b>{store.account.email}</b>
-          <button className="btn" onClick={logout}>
-            Esci
-          </button>
+          <section className="card">
+            <h2 className="h2" style={{ overflowWrap: 'anywhere' }}>{store.account.email}</h2>
+            <button className="btn" onClick={logout}>
+              Esci
+            </button>
+          </section>
+          <section className="card"><PasswordForm /></section>
+          <section className="card"><RecoveryCode /></section>
           <DeleteAccount onDone={onAuthChange} />
         </>
       ),
     },
-    { id: 'wipe', name: 'Svuota il bilancio', icon: 'trash', tags: 'elimina movimenti', body: <WipeBalance /> },
   ];
-  const match = (text: string) =>
-    query
-      .toLowerCase()
-      .trim()
-      .split(/\s+/)
-      .every((word) => text.toLowerCase().includes(word));
-  const links = LINKS.filter(([, , , name, text]) => match(name + ' ' + text));
-  const filtered = controls.filter((x) => match(x.name + ' ' + x.tags));
-  const active = filtered.find((x) => x.id === section) ?? filtered[0];
+  const groups: Array<[string, Entry[]]> = [
+    ['I tuoi soldi', [
+      { name: 'Conti', icon: 'wallet', panel: 'conti', value: String(store.accounts.length), tags: 'saldo correggi banca portafoglio ' + store.accounts.map((a) => a.name).join(' ') },
+      { name: 'Budget', icon: 'piggy', href: '#/budget', side: true, tags: 'tetto del mese e per categoria' },
+      { name: 'Abbonamenti', icon: 'repeat', href: '#/ricorrenti', side: true, tags: 'spese fisse ricorrenti pagati da pagare quanto costano' },
+      { name: 'Viaggi', icon: 'plane', href: '#/viaggi', side: true, tags: 'quanto spendi in ogni viaggio' },
+      { name: 'Carte e banche', icon: 'card', href: '#/carte', side: true, tags: 'con quale carta paghi quanto per carta costo del cambio' },
+    ]],
+    ['Registrazione', [
+      { name: 'Da rivedere', icon: 'inbox', href: '#/rivedere', side: true, badge: store.review_count, tags: 'movimenti catturati che aspettano una scelta' },
+      { name: 'Cattura automatica', icon: 'bolt', href: '#/cattura', side: true, note: capture?.text, tags: 'telefoni collegati notifiche ricevute lettori' },
+      { name: 'Regole', icon: 'rules', href: '#/regole', side: true, tags: 'categoria in base a negozio importo ora' },
+      { name: 'Categorie', icon: 'tag', href: '#/categorie', side: true, tags: 'crea rinomina sposta elimina gruppi' },
+      { name: 'Negozi', icon: 'store', href: '#/negozi', side: true, tags: 'unisci lo stesso negozio scritto in modi diversi' },
+      { name: 'Assistente AI', icon: 'sparkle', href: '#/assistente', side: true, tags: 'domande sulle spese scontrini screenshot' },
+      { name: 'Configura AI', icon: 'sparkle', panel: 'ai', inside: true, tags: 'chiavi gemini nanogpt assistente intelligenza artificiale' },
+    ]],
+    ['App', [
+      { name: 'Aspetto e valuta', icon: 'gear', panel: 'settings', value: wide ? undefined : theme, tags: `impostazioni tema colore sera fuso orario ${theme} ${zone} ${settings.display_currency}` },
+      { name: 'Avvisi e notifiche', icon: 'bell', panel: 'alerts', tags: 'push funzioni opzioni previsione riepilogo prelievi promemoria' },
+      { name: 'Backup e importazioni', icon: 'download', panel: 'backup', tags: 'dati importa esporta ripristino ripristina csv json' },
+      { name: 'Importa da Wallet', icon: 'download', href: '#/importa-wallet', inside: true, tags: 'movimenti conti categorie etichette budgetbakers' },
+      { name: 'Svuota il bilancio', icon: 'trash', panel: 'wipe', inside: true, tags: 'elimina movimenti' },
+      { name: 'Account', icon: 'user', panel: 'access', value: store.account.email ?? 'Ospite', tags: 'profilo entra esci registrati elimina account password codice di recupero' },
+    ]],
+  ];
+  const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const shown = groups.map(([title, entries]) => [title, entries.filter((x) => words.length
+    ? words.every((w) => `${x.name} ${x.tags}`.toLowerCase().includes(w))
+    : !x.inside && !(wide && x.side))] as const).filter(([, entries]) => entries.length > 0);
   const show = (id: string) => {
     if (!wide) { go(`/altro/${id}`); return; }
-    setSection(id);
+    setSection(MOVED[id] ?? id);
     setQuery('');
     requestAnimationFrame(() => document.getElementById('ld-' + id)?.scrollIntoView({ block: 'start' }));
   };
-  const single = wide ? undefined : controls.find((x) => x.id === opened);
+  const single = wide ? undefined : controls.find((x) => x.id === target);
   if (single) return (
     <div className="ld-more ld-single stack">
-      <TopBar heading title={single.name.split(' · ')[0]} backTo="/altro" />
+      <TopBar heading title={single.name} backTo={single.id === 'ai' ? '/assistente' : '/altro'} />
       <div className="ld-panes"><div className="stack ld-panels"><div id={'ld-' + single.id} className="stack">{single.body}</div></div></div>
     </div>
   );
+  const row = (x: Entry) => {
+    const inner = <>
+      <RowIcon name={x.icon} />
+      <span className="lrow-label">{x.name}{x.note && <small className="muted">{x.note}</small>}</span>
+      {x.badge ? <span className="menu-badge">{x.badge}</span> : <span className="lrow-value">{x.value}</span>}
+      <span className="lrow-chev"><Icon name="next" size={16} /></span>
+    </>;
+    return x.href ? <a key={x.name} className="lrow" href={x.href}>{inner}</a>
+      : <button key={x.name} className="lrow" data-panel={x.panel} aria-pressed={wide ? (MOVED[x.panel!] ?? x.panel) === section : undefined} onClick={() => show(x.panel!)}>{inner}</button>;
+  };
   return (
     <div className="ld-more stack">
       <div className="ld-search row between">
@@ -162,63 +179,25 @@ export function More({ section: opened, onAuthChange }: { section?: string; onAu
       </div>
       <div className="ld-panes">
         <div className="stack ld-directory">
-          <button className="ld-profile row between" onClick={() => show('access')}>
-            <span>{store.account.email || 'Profilo ospite'}</span>
-            <b>Account ›</b>
-          </button>
-          <DeviceQueue />
-          {!query && (
-            <button className="ld-hero row ld-short" onClick={() => show('settings')}>
-              <Icon name="gear" size={25} />
-              <span className="grow">
-                <b>Impostazioni</b>
-                <small>
-                  {theme} · {settings.display_currency} · {zone}
-                </small>
-              </span>
-              <Icon name="next" />
-            </button>
-          )}
-          {!!links.length && (
-            <div className={'ld-tools' + (query ? ' search' : '')}>
-              {links.map(([, href, icon, title]) => (
-                <a key={href} className="row" href={href}>
-                  <Icon name={icon} size={18} />
-                  <span>
-                    <span>{title}</span>
-                    {href === '#/rivedere' && store.review_count > 0 && ` · ${store.review_count}`}
-                    {href === '#/cattura' && capture && <small className="muted">{capture.text}</small>}
-                  </span>
-                </a>
-              ))}
-            </div>
-          )}
-          {!!filtered.length && (
-            <div className={'card ld-menu' + (query ? ' search' : '')}>
-              {filtered.map((x) => (
-                <button key={x.id} className="row" data-panel={x.id} aria-pressed={wide ? active?.id === x.id : undefined} onClick={() => show(x.id)}>
-                  <Icon name={x.icon} size={18} />
-                  <span className="grow">{x.name}</span>
-                  <Icon name="next" size={15} />
-                </button>
-              ))}
-            </div>
-          )}
-          {!links.length && !filtered.length && <p className="muted">Nessuna voce trovata.</p>}
+          <DeviceQueue pending />
           {!guest && !settings.recovery_created_at && (
-            <button className="btn" onClick={() => show('settings')}>
+            <button className="btn" onClick={() => show('access')}>
               Codice di recupero da creare ›
             </button>
           )}
+          {shown.map(([title, entries]) => (
+            <section key={title} className="ld-menu">
+              <h2 className="section-title">{title}</h2>
+              <div className="list">{entries.map(row)}</div>
+            </section>
+          ))}
+          {!shown.length && <p className="muted">Nessuna voce trovata.</p>}
+          {!words.length && <DeviceQueue />}
         </div>
+        {/* Sul computer una sezione per volta. Le altre restano montate: un modulo a metà o un ripristino in corso non si perdono. */}
         {wide && <div className="stack ld-panels">
           {controls.map((x) => (
-            <div
-              key={x.id}
-              id={'ld-' + x.id}
-              className="stack"
-              style={{ order: active?.id === x.id ? -1 : 0, display: filtered.includes(x) ? undefined : 'none' }}
-            >
+            <div key={x.id} id={'ld-' + x.id} className="stack" style={x.id === section ? undefined : { display: 'none' }}>
               {x.body}
             </div>
           ))}
@@ -227,6 +206,20 @@ export function More({ section: opened, onAuthChange }: { section?: string; onAu
     </div>
   );
 }
+
+/** Dentro «Backup e importazioni»: la pagina dell'importazione resta la sua. */
+function ImportWallet() {
+  return (
+    <div className="list">
+      <a className="lrow" href="#/importa-wallet">
+        <RowIcon name="download" />
+        <span className="lrow-label" style={{ flexShrink: 1 }}>Importa da Wallet<small className="muted" style={{ display: 'block' }}>Movimenti, conti, categorie ed etichette da BudgetBakers</small></span>
+        <span className="lrow-value" /><span className="lrow-chev"><Icon name="next" size={16} /></span>
+      </a>
+    </div>
+  );
+}
+
 /** Elimina l'account e tutti i suoi dati, con la password come conferma. */
 function DeleteAccount({ onDone }: { onDone: () => void }) {
   const [open, setOpen] = useState(false);
@@ -331,6 +324,8 @@ function Accounts() {
     setBusy(true);
     void correct(id, currency, balance).finally(() => setBusy(false));
   };
+  // Stessa somma e stesso avviso del saldo in Home.
+  const total = store.accounts.reduce((n, a) => n + (a.balance_eur ?? 0), 0);
   const accKey = useRef(newClientId());
   const add = async () => {
     // Stessa lettura degli importi del resto dell'app: «1.234,56» non diventa 0 e «abc» non passa (caso 46).
@@ -347,17 +342,26 @@ function Accounts() {
         <span className="section-title" style={{ margin: 0, padding: 0 }}>Conti</span>
         {!adding && <button className="btn ghost" style={{ minHeight: 30 }} onClick={() => setAdding(true)}>+ Nuovo conto</button>}
       </div>
+      {store.accounts.length > 1 && <div className="card accounts-total">
+        <span className="muted">In tutto</span><b className={`money ${total < 0 ? 'neg' : ''}`} style={{ fontSize: fitSize(eur(total), 26) }}>{eur(total)}</b>
+        {partialTotalNote(store.accounts) && <small className="muted">{partialTotalNote(store.accounts)}</small>}
+      </div>}
       <div className="list">
         {store.accounts.map((a) => (
           <div key={a.id}>
             <button className="lrow" onClick={() => toggle(a.id)} aria-expanded={open === a.id}>
-              <RowIcon name="wallet" />
-              <span className="lrow-label">{a.name} <span className="muted" style={{ fontSize: 14 }}>· {a.currency}</span></span>
-              <span className="lrow-value set num money" style={{ fontWeight: 600 }}>{formatMoney(a.balance, a.currency)}</span>
+              <span className="lrow-ic" style={a.color ? { background: `${a.color}1f`, color: a.color } : undefined}><Icon name={a.type === 'cash' ? 'cash' : a.type === 'card' ? 'card' : a.type === 'bank' ? 'bank' : 'wallet'} size={18} /></span>
+              <span className="lrow-label">{a.name}</span>
+              {/* Prima il valore nella valuta in cui si legge l'app, sotto il saldo vero del conto. */}
+              <span className="lrow-value set num money two-values">
+                <b>{a.currency === displayCurrency() || a.balance_eur == null ? formatMoney(a.balance, a.currency) : eur(a.balance_eur)}</b>
+                {a.currency !== displayCurrency() && <small className="muted">{a.balance_eur == null ? 'Senza cambio' : formatMoney(a.balance, a.currency)}</small>}
+              </span>
               <Icon name={open === a.id ? 'down' : 'next'} size={18} />
             </button>
             {open === a.id && (
-              <div className="stack" style={{ gap: 10, padding: '4px 16px 16px 60px' }}>
+              <div className="stack" style={{ gap: 10, padding: '4px 16px 16px' }}>
+                <a className="btn" href={`#/movimenti?account=${encodeURIComponent(a.id)}`}><Icon name="list" size={17} />Vedi i movimenti</a>
                 <div className="row" style={{ gap: 6 }}>
                   <input className="input grow" aria-label="Nome del conto" value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} />
                   {edit.name.trim() && edit.name.trim() !== a.name && <button className="btn primary" onClick={() => run(() => api(`/accounts/${a.id}`, { method: 'PUT', json: { name: edit.name } }), 'Nome salvato')}>Salva</button>}
@@ -618,7 +622,7 @@ function FeatureRows({ items }: { items: Array<[string, string, string]> }) {
   );
 }
 
-/** Impostazioni › Funzioni: le funzioni facoltative si accendono e si spengono qui (sincronizzate con l'account). */
+/** Altro › Avvisi e notifiche: le funzioni facoltative si accendono e si spengono qui (sincronizzate con l'account). */
 function FeaturesSection() {
   return (
     <section className="stack" style={{ gap: 8 }}>
@@ -704,7 +708,7 @@ function NotificationsSection() {
           </>
         ) : (
           <>
-            <span className="muted" style={{ fontSize: 14 }}>Ledgy può avvisarti sul telefono: budget, cattura ferma, movimenti da rivedere e, se lo accendi in Funzioni, abbonamenti in arrivo.</span>
+            <span className="muted" style={{ fontSize: 14 }}>Ledgy può avvisarti sul telefono: budget, cattura ferma, movimenti da rivedere e, se lo accendi qui sotto, abbonamenti in arrivo.</span>
             <button className="btn primary" style={{ alignSelf: 'flex-start' }} disabled={busy} onClick={enable}>Attiva le notifiche</button>
           </>
         )}
@@ -718,10 +722,6 @@ function NotificationsSection() {
 function SettingsSection() {
   const store = useStore();
   const [tz, setTz] = useState(store.settings.timezone);
-  const [pw, setPw] = useState({ current: '', next: '', repeat: '' });
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
   const saveTz = async (value: string) => {
     const before = tz;
     setTz(value);
@@ -735,6 +735,42 @@ function SettingsSection() {
     await store.refresh();
     store.toast('Fuso orario salvato');
   };
+
+  const zones = TIMEZONES.some(([z]) => z === tz) ? TIMEZONES : [[tz, tz] as [string, string], ...TIMEZONES];
+  const saveSetting = async (patch: Record<string, string>, msg: string | (() => string)) => {
+    await api('/settings', { method: 'PUT', json: patch });
+    await store.refresh();
+    store.toast(typeof msg === 'function' ? msg() : msg);
+  };
+  // Si annuncia la valuta davvero usata: senza il cambio di oggi l'app resta in euro e lo dice (caso 32).
+  const currencyMessage = (cur: string) => () => (displayCurrency() === cur ? `Ora vedi tutto in ${cur}` : `Il cambio EUR→${cur} di oggi non è disponibile: per ora vedi tutto in euro`);
+  return (
+    <section className="card">
+      <h2 className="h2">Aspetto e valuta</h2>
+      <div className="field">
+        <span>Tema</span>
+        <ThemePicker />
+      </div>
+      <label className="field"><span>Valuta in cui vedere totali e saldi</span>
+        <select className="input" value={store.settings.display_currency} onChange={(e) => saveSetting({ display_currency: e.target.value }, currencyMessage(e.target.value))}>
+          {DISPLAY_CURRENCIES.map(([c, label]) => <option key={c} value={c}>{c} · {label}</option>)}
+        </select>
+        {displayCurrency() !== store.settings.display_currency && <span className="muted" style={{ fontSize: 13 }}>Cambio di oggi per {store.settings.display_currency} non disponibile: per ora gli importi sono in euro.</span>}
+      </label>
+      <label className="field"><span>Fuso orario delle spese catturate</span>
+        <select className="input" value={tz} onChange={(e) => saveTz(e.target.value)}>
+          {zones.map(([z, label]) => <option key={z} value={z}>{label}</option>)}
+        </select>
+      </label>
+    </section>
+  );
+}
+
+function PasswordForm() {
+  const store = useStore();
+  const [pw, setPw] = useState({ current: '', next: '', repeat: '' });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const changePw = async (e: FormEvent) => {
     e.preventDefault();
@@ -752,50 +788,15 @@ function SettingsSection() {
     }
   };
 
-  const zones = TIMEZONES.some(([z]) => z === tz) ? TIMEZONES : [[tz, tz] as [string, string], ...TIMEZONES];
-  const saveSetting = async (patch: Record<string, string>, msg: string | (() => string)) => {
-    await api('/settings', { method: 'PUT', json: patch });
-    await store.refresh();
-    store.toast(typeof msg === 'function' ? msg() : msg);
-  };
-  // Si annuncia la valuta davvero usata: senza il cambio di oggi l'app resta in euro e lo dice (caso 32).
-  const currencyMessage = (cur: string) => () => (displayCurrency() === cur ? `Ora vedi tutto in ${cur}` : `Il cambio EUR→${cur} di oggi non è disponibile: per ora vedi tutto in euro`);
   return (
-    <section className="card">
-      <h2 className="h2">Impostazioni</h2>
-      <div className="field">
-        <span>Tema</span>
-        <ThemePicker />
-      </div>
-      <label className="field"><span>Valuta in cui vedere totali e saldi</span>
-        <select className="input" value={store.settings.display_currency} onChange={(e) => saveSetting({ display_currency: e.target.value }, currencyMessage(e.target.value))}>
-          {DISPLAY_CURRENCIES.map(([c, label]) => <option key={c} value={c}>{c} · {label}</option>)}
-        </select>
-        {displayCurrency() !== store.settings.display_currency && <span className="muted" style={{ fontSize: 13 }}>Cambio di oggi per {store.settings.display_currency} non disponibile: per ora gli importi sono in euro.</span>}
-      </label>
-      {/* Il budget del mese si imposta fisso o in percentuale delle entrate del mese prima (caso 31). */}
-      <a className="row between" href="#/budget" style={{ textDecoration: 'none', color: 'inherit', minHeight: 44 }}>
-        <span>Budget mensile: importo fisso o % delle entrate</span><span className="muted">›</span>
-      </a>
-      <a className="row" href="#/categorie" style={{ textDecoration: 'none', color: 'inherit', minHeight: 44 }}>
-        <span className="grow"><b>Categorie</b><br /><span className="muted" style={{ fontSize: 14 }}>Crea, rinomina, sposta, elimina; accendi o spegni i gruppi</span></span>
-        <Icon name="next" size={18} />
-      </a>
-      <label className="field"><span>Fuso orario delle spese catturate</span>
-        <select className="input" value={tz} onChange={(e) => saveTz(e.target.value)}>
-          {zones.map(([z, label]) => <option key={z} value={z}>{label}</option>)}
-        </select>
-      </label>
-      {store.account.email && <form className="stack" style={{ gap: 8 }} onSubmit={changePw}>
-        <span className="label">Cambia password</span>
-        <input className="input" type="password" autoComplete="current-password" placeholder="Password attuale" aria-label="Password attuale" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} />
-        <input className="input" type="password" autoComplete="new-password" placeholder="Nuova password (almeno 10 caratteri)" aria-label="Nuova password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} />
-        <input className="input" type="password" autoComplete="new-password" placeholder="Ripeti la nuova password" aria-label="Ripeti la nuova password" value={pw.repeat} onChange={(e) => setPw({ ...pw, repeat: e.target.value })} />
-        <ErrorBox error={error} />
-        <button className="btn" disabled={busy || !pw.current || !pw.next}>Cambia password</button>
-      </form>}
-      {store.account.email && <RecoveryCode />}
-    </section>
+    <form className="stack" style={{ gap: 8 }} onSubmit={changePw}>
+      <span className="label">Cambia password</span>
+      <input className="input" type="password" autoComplete="current-password" placeholder="Password attuale" aria-label="Password attuale" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} />
+      <input className="input" type="password" autoComplete="new-password" placeholder="Nuova password (almeno 10 caratteri)" aria-label="Nuova password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} />
+      <input className="input" type="password" autoComplete="new-password" placeholder="Ripeti la nuova password" aria-label="Ripeti la nuova password" value={pw.repeat} onChange={(e) => setPw({ ...pw, repeat: e.target.value })} />
+      <ErrorBox error={error} />
+      <button className="btn" disabled={busy || !pw.current || !pw.next}>Cambia password</button>
+    </form>
   );
 }
 
@@ -882,12 +883,14 @@ function RestoreComparison({ preview }: { preview: ReturnType<typeof previewRest
 
 const fieldNames: Record<string, string> = { note: 'Nota', merchant: 'Negozio', labels: 'Etichette', card: 'Carta' };
 
-function DeviceQueue() {
+/** Code di questo telefono: in cima (`pending`) quando c'è qualcosa da verificare, in fondo quando è tutto partito. */
+function DeviceQueue({ pending = false }: { pending?: boolean }) {
   const store = useStore();
   const [, refresh] = useState(0);
   useEffect(() => onOutbox(() => refresh(n => n + 1)), []);
   const held = heldHere(), edits = editsHere(), received = recentReceipts();
   const count = edits.length + held.length;
+  if (pending !== count > 0) return null;
   return <details className="card device-queue" open={edits.some(e => e.conflicts) || undefined}>
     <summary>Questo dispositivo · {count ? count + ' da verificare' : 'Nessun invio in attesa'}</summary>
     <div className="stack">

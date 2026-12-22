@@ -4,6 +4,7 @@ import { fxMissing } from '../../shared/review';
 import { useState } from 'react';
 import { parseTypedAmount } from '../../shared/money';
 import { everyLabel, FREQUENCIES, leftThisMonth, nextDate, subscriptionMatcher, type SubscriptionState } from '../../shared/recurring';
+import { daysBetween } from '../../shared/time';
 import { api, ApiError, type Tx } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
@@ -166,7 +167,27 @@ function RenewalCard({ c, onDone }: { c: RenewalCheck; onDone: () => void }) {
   );
 }
 
-function needsCheck(c: Confirmed) {
+/** «oggi», «domani», «fra 3 giorni»: quando arriva un addebito. Una data passata non dice niente (lo dice il suo avviso). */
+export function whenDue(date: string | null, today = localDay()): string {
+  if (!date || date < today) return '';
+  const n = daysBetween(today, date);
+  return n === 0 ? 'oggi' : n === 1 ? 'domani' : `fra ${n} giorni`;
+}
+
+/** I tre blocchi dell'elenco, con il loro totale: quelli da verificare, quelli di questo mese e quelli dopo. */
+export function subscriptionGroups<T extends Pick<Confirmed, 'state' | 'next_date' | 'amount_eur' | 'period' | 'every' | 'skipped'>>(subs: T[], today = localDay()): Array<{ key: 'check' | 'month' | 'later'; items: T[]; total: number }> {
+  const sum = (items: T[]) => items.reduce((n, c) => n + Math.abs(c.amount_eur), 0);
+  const check = subs.filter(needsCheck), rest = subs.filter((c) => !needsCheck(c));
+  const month = rest.filter((c) => c.next_date && c.next_date.slice(0, 7) <= today.slice(0, 7)), later = rest.filter((c) => !month.includes(c));
+  return [
+    { key: 'check' as const, items: check, total: sum(check) },
+    // Un settimanale conta ogni volta che arriva, come nel totale in alto.
+    { key: 'month' as const, items: month, total: leftThisMonth(month, today).total },
+    { key: 'later' as const, items: later, total: sum(later) },
+  ].filter((g) => g.items.length > 0);
+}
+
+function needsCheck(c: Pick<Confirmed, 'state'>) {
   return c.state === 'due' || c.state === 'late';
 }
 
@@ -185,10 +206,10 @@ export function Recurring() {
   const d = r.data;
   const act = async (fn: () => Promise<unknown>) => { setError(null); try { await fn(); r.reload(); } catch (e) { setError((e as Error).message); } };
   const due = d.confirmed.filter(needsCheck);
-  const upcoming = d.confirmed.filter(c => !needsCheck(c));
   const perYear = d.per_year ?? d.per_month * 12;
   const left = leftThisMonth(d.confirmed, localDay());
   const month = new Date(`${localDay()}T12:00:00`).toLocaleDateString('it-IT', { month: 'long' });
+  const stillIn = `Ancora ${/^a/.test(month) ? 'ad' : 'a'} ${month}`;
   const showSuggestions = allSuggestions || !d.confirmed.length;
   return (
     <div className={`stack finance-page ${store.discreet ? 'discreet' : ''}`}>
@@ -205,7 +226,7 @@ export function Recurring() {
             <small>{due.length} {due.length === 1 ? 'addebito' : 'addebiti'} senza riscontro</small>
             <b className="num money">{eur(due.reduce((sum, c) => sum + Math.abs(c.amount_eur), 0))}</b>
           </div>}
-          <div className="subscription-left"><span>Ancora {/^a/.test(month) ? 'ad' : 'a'} {month}</span><b className="num money">{eur(left.total)}</b>
+          <div className="subscription-left"><span>{stillIn}</span><b className="num money">{eur(left.total)}</b>
             <small>{left.count ? countOf(left.count, 'addebito da arrivare', 'addebiti da arrivare') : 'Tutto pagato'}</small></div>
           <div><span>Al mese</span><b className="num money">{eur(-d.per_month)}</b></div>
           <div><span>All’anno</span><b className="num money">{eur(-perYear)}</b></div>
@@ -218,10 +239,10 @@ export function Recurring() {
         </section>
       )}
       {d.confirmed.length > 0 ? (
-        [due, upcoming].map((group, index) => group.length > 0 && <section key={index} className={`card finance-card ${index === 0 ? 'due-list' : ''}`}>
-          <h2 className="h2">{index === 0 ? 'Da verificare' : 'Prossime scadenze'}</h2>
+        subscriptionGroups(d.confirmed).map((group) => <section key={group.key} className={`card finance-card ${group.key === 'check' ? 'due-list' : ''}`}>
+          <div className="row between"><h2 className="h2">{group.key === 'check' ? 'Da verificare' : group.key === 'month' ? stillIn : 'Più avanti'}</h2><b className="num money muted">{eur(group.total)}</b></div>
           <div className="subscription-columns" aria-hidden="true"><span>Scadenza</span><span>Abbonamento</span><span>Importo</span></div>
-          <div>{group.map((c) => {
+          <div>{group.items.map((c) => {
             const amount = eur(-c.amount_eur);
             const [day, month] = c.next_date ? formatDayShort(c.next_date).split(' ') : ['—', ''];
             return (
@@ -231,8 +252,8 @@ export function Recurring() {
                     <b>{day}</b><small>{month}</small>
                   </time>
                   <span className="subscription-name"><CategoryIcon id={c.category_id} size={32} />
-                    <span><b>{c.merchant}</b><small>{everyLabel(c.period, c.every)} · {c.auto_add ? 'Automatico' : 'Dalla carta'}</small>
-                      {c.state === 'paid' && c.last_date && <small className="subscription-paid">Pagato {onDay(c.last_date)}{c.last_auto ? ' · registrato da Ledgy' : ''}</small>}
+                    <span><b>{c.merchant}</b><small>{[whenDue(c.next_date), c.period === 'month' && c.every === 1 ? '' : everyLabel(c.period, c.every),
+                      c.state === 'paid' && c.last_date ? `pagato ${onDay(c.last_date)}${c.last_auto ? ', registrato da Ledgy' : ''}` : ''].filter(Boolean).join(' · ')}</small>
                       {c.state !== 'paid' && c.state !== 'upcoming' && <StateLine c={c} />}
                       {c.skipped?.filter(date => date >= localDay()).map(date => <small key={date}>Saltata {onDay(date)}</small>)}
                       {c.paid_on_skip && <small className="finance-warning">Pagamento ricevuto vicino alla rata saltata. Verifica la spesa.</small>}

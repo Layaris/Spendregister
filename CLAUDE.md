@@ -28,6 +28,17 @@ Il proprietario le ha approvate tutte (G1–G10, F1–F10), con F9 da accendere 
 - **Viaggi (G8, F3)**. Prima i viaggi in corso e futuri. I pagamenti degli abbonamenti confermati restano fuori dal viaggio (`fixedPayments` in `shared/trips.ts`, `loadFixed` sul server) finché non si tocca «Conta» (`trip_items` con `in`). `IN_TRIP` vuole il terzo parametro.
 - **Abbonamenti e Aggiungi (F4, F5, F6)**. «Ancora a dicembre» viene da `leftThisMonth`. Cambiando valuta Aggiungi propone il conto usato di solito (`accountFor`), mai sopra una scelta già fatta. Scrivendo il negozio compaiono quelli già usati (`merchantHints`).
 
+## Secondo giro di proposte, 22 dicembre 2026
+
+Su sedici proposte il proprietario ha scelto 1, 3 (modificata da lui), 6, 10, 12, 14, 15 e 16. Le altre (2, 4, 5, 7, 8, 9, 11, 13) sono scartate: non riproporle. Nessuna migrazione e nessun cambio all'API. Stili in `src/quick-views.css`. Prove in `tests/web/quick-views.test.ts` («Secondo giro di proposte») e `tests/e2e/side-panel.mjs`.
+
+- **Home (1)**. «Oggi puoi ancora spendere» viene da `todayBudget` (`src/util.ts`): quello che restava stamattina diviso per i giorni rimasti, meno lo speso di oggi. Una barra sola, con il segno di oggi.
+- **Movimenti (3)**. «Seleziona» sta accanto a «Filtri», «Dettagli» accanto a «Da rivedere», che resta dov'era (posizioni chieste dal proprietario).
+- **Pannello sul computer (16)**. Da 1280 px la riga apre il dettaglio accanto all'elenco (`useSidePanel` in `src/pages/Movements.tsx`, `side` in `TxDetail`). Il movimento aperto sta in `history.state.ledgySide`: la prima apertura aggiunge una voce, le successive la sostituiscono, quindi «Indietro» chiude. `TxDetail` arriva a Movimenti come proprietà da `App.tsx`: importarlo lì lo riporterebbe nell'avvio.
+- **Da rivedere (6)**. Schede uguali, scelte rapide con icona e «Altro» sulla stessa riga. «Racconta la giornata» sta sotto l'elenco.
+- **Altro (10)**. Tre gruppi. I vecchi indirizzi `functions` e `wipe` portano a `alerts` e `backup` (`MOVED`). Cambio password e codice di recupero stanno in `#/altro/access`. Le chiavi AI si aprono anche dall'Assistente.
+- **Ripartizione (12), Abbonamenti (14), Conti (15)**. Una riga per quota (`QuotaRow`), con la percentuale reale nel riquadro che si apre. Abbonamenti divisi in da verificare, questo mese e più avanti (`subscriptionGroups`). Conti con il totale e il controvalore accanto alla valuta del conto.
+
 ## Nove interventi scelti il 20 dicembre 2026
 
 Il ramo `codex/ledgy-p02-p10-v01-v05` riparte da `claude/audit-50m-pr23` (`15538b8`). Include le quindici proposte precedenti e le relative correzioni. Controllare la base prima dell’integrazione. La migrazione additiva `0033_trip_stages.sql` va applicata prima del nuovo Worker. Un viaggio senza tappe conserva il comportamento precedente. Servono conferme separate del proprietario per merge e pubblicazione.

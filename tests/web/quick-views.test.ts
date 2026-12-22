@@ -7,12 +7,13 @@ import { bulkTargets, pickable } from '../../src/BulkBar';
 import { isEvening, readEvening, themeNow } from '../../src/evening';
 import { runsFast } from '../../src/pages/Budget';
 import { monthRange } from '../../src/pages/Movements';
+import { subscriptionGroups, whenDue } from '../../src/pages/Recurring';
 import { plainWords, ruleEffect } from '../../src/pages/Rules';
 import { chartTop } from '../../src/pages/Spending';
 import { monthChange } from '../../src/pages/Stats';
 import { splitTrips } from '../../src/pages/Trips';
 import { accountFor, hintAccount, merchantHints } from '../../src/txForm';
-import { comparison, spanText } from '../../src/util';
+import { comparison, spanText, todayBudget } from '../../src/util';
 
 describe('Statistiche', () => {
   it.each([
@@ -151,5 +152,24 @@ describe('F9 · tema della sera', () => {
     new Function('document', 'window', 'localStorage', readFileSync('public/theme.js', 'utf8'))(
       { documentElement: root, querySelector: () => null }, { matchMedia: () => ({ matches: dark }) }, localStorage);
     expect(root.dataset.theme).toBe(want);
+  });
+});
+
+describe('Secondo giro di proposte', () => {
+  it.each([
+    ['resta la quota di oggi', 310_000, 0, 1, 31, { quota: 10_000, left: 10_000 }],
+    ['lo speso di oggi si toglie dalla quota di stamattina, non dai giorni dopo', 96_000, 4_000, 22, 31, { quota: 10_000, left: 6_000 }],
+    ['oggi oltre, il mese no', 70_000, 30_000, 22, 31, { quota: 10_000, left: -20_000 }],
+    ['ultimo giorno: tutto quello che resta', 5_000, 1_000, 31, 31, { quota: 6_000, left: 5_000 }],
+  ])('1 · quanto si può spendere oggi: %s', (_n, left, today, day, days, want) => {
+    expect(todayBudget(left, today, day, days)).toEqual(want);
+  });
+  it('14 · abbonamenti da verificare, di questo mese e più avanti, con il loro totale', () => {
+    const sub = (state: string, next_date: string, amount_eur: number, period = 'month') => ({ state, next_date, amount_eur, period, every: 1, skipped: [] });
+    const groups = subscriptionGroups([
+      sub('upcoming', '2027-01-05', -9_000), sub('upcoming', '2026-12-24', -5_000), sub('late', '2026-12-10', -7_000), sub('upcoming', '2026-12-23', -2_000, 'week'),
+    ] as Parameters<typeof subscriptionGroups>[0], '2026-12-22');
+    expect(groups.map((g) => [g.key, g.items.length, g.total])).toEqual([['check', 1, 7_000], ['month', 2, 9_000], ['later', 1, 9_000]]);
+    expect(['2026-12-22', '2026-12-23', '2026-12-25', '2026-12-21', null].map((d) => whenDue(d, '2026-12-22'))).toEqual(['oggi', 'domani', 'fra 3 giorni', '', '']);
   });
 });

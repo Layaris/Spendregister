@@ -8,8 +8,8 @@ import { useApi, useStore } from '../store';
 import { outboxOwner } from '../outbox';
 import { ThemePicker } from '../ThemePicker';
 import { RowIcon, TxRow } from '../ui';
-import { addDays, catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath } from '../util';
-import { BudgetBar, budgetTone, runsFast, share, type BudgetView } from './Budget';
+import { addDays, catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath, todayBudget } from '../util';
+import { BudgetBar, runsFast, share, type BudgetView } from './Budget';
 import { useRecurring } from './Recurring';
 
 interface Alert { id: string; kind: 'unusual' | 'duplicate' | 'fees' | 'budget' | 'capture_silent'; days?: number; device?: string; tx?: string; amount?: number; avg?: number; merchant?: string | null; category_id?: string; pct?: number; yearly?: boolean; cards?: Array<{ card: string; total: number }> }
@@ -175,6 +175,8 @@ export function Home() {
       );
       if (bud) {
         const pct = Math.round((bud.spent / Math.max(bud.amount, 1)) * 100);
+        const spentToday = s?.daily.find((d) => d.day === localDay())?.spent ?? 0;
+        const today = s && dayPct != null && bud.left > 0 ? todayBudget(bud.left, spentToday, s.days.elapsed, s.days.total) : null;
         return (
           <a href="#/budget" className="card hero-card" style={{ textDecoration: 'none', color: 'inherit', gap: 12 }}>
             <div className="bud-top" style={{ flexWrap: 'wrap' }}>
@@ -182,18 +184,19 @@ export function Home() {
               <Icon name="next" size={18} />
             </div>
             <div className="ld-budget">
-              {stat(bud.left<0?'Oltre il budget':'Disponibili',eur(Math.abs(bud.left)),bud.left<0?'var(--neg)':'var(--pos)')}
-              {bud.left>0 && dayPct != null && stat(`Al giorno fino al ${s?.days.total}`,eur(bud.per_day),'var(--accent-deep)')}
+              {today && <div className="hero-today">
+                <span>{today.left < 0 ? 'Oggi sei oltre di' : 'Oggi puoi ancora spendere'}</span>
+                <b className="money" style={{ color: today.left < 0 ? 'var(--neg)' : 'var(--pos)', fontSize: fitSize(eur(Math.abs(today.left)), 26) }}>{eur(Math.abs(today.left))}</b>
+                <small className="muted money">speso oggi {eur(spentToday)} su {eur(today.quota)}</small>
+              </div>}
+              {stat(bud.left<0?'Oltre il budget':'Restano nel mese',eur(Math.abs(bud.left)),bud.left<0?'var(--neg)':undefined)}
             </div>
             <div className="ld-pace">
               <div className="row between"><span>Spesi <b className="money">{eur(bud.spent)}</b> su <b className="money">{eur(bud.amount)}</b></span>
                 {bud.amount>0 && !store.discreet && <b>{pct}%</b>}</div>
-              {bud.amount>0 && !store.discreet && <div className="bar"><div style={{width:`${Math.min(100,Math.max(0,100*bud.spent/bud.amount))}%`,background:pct>=80?budgetTone(pct):'var(--accent)'}}/></div>}
+              {bud.amount>0 && !store.discreet && <BudgetBar spent={Math.max(0, bud.spent)} amount={bud.amount} dayPct={dayPct} />}
+              {s && dayPct != null && <small className="muted">{bud.amount > 0 && !store.discreet && dayPct < 100 ? 'Il segno è oggi: giorno' : 'Giorno'} {s.days.elapsed} di {s.days.total}</small>}
             </div>
-            {s && dayPct!=null && <div className="ld-pace">
-              <div className="row between"><span>Giorno {s.days.elapsed} di {s.days.total}</span><b>{Math.round(dayPct)}%</b></div>
-              <div className="bar"><div style={{width:`${dayPct}%`,background:'var(--muted)'}}/></div>
-            </div>}
             {!!bud.rollover?.carried && <small className="muted money">Base {eur(bud.rollover.base)} · Riporto {eur(bud.rollover.carried,true)}</small>}
             {!!(budget.data?.missing_fx || bud.base_missing || bud.rollover?.missing_before) && <small className="neg">Residuo parziale · cambi mancanti</small>}
           </a>

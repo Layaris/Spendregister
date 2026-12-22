@@ -115,7 +115,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 }
 
-/** Temi tra cui scegliere (Personalizza e Altro › Impostazioni): Acqua 1 è la prima versione, Acqua 2 quella della tavola. */
+/** Temi tra cui scegliere (Personalizza e Altro › Aspetto e valuta): Acqua 1 è la prima versione, Acqua 2 quella della tavola. */
 export const THEMES = Object.entries(THEME_NAMES) as Array<[keyof typeof THEME_NAMES, string]>;
 
 /** Colore della fascia della barra di stato (iPhone, Android): uguale alla parte alta della pagina di ogni tema. */

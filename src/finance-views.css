@@ -431,78 +431,6 @@
 .ld-panels > div {
   scroll-margin: 16px;
 }
-.ld-panes .ld-profile {
-  color: var(--ink);
-  font: inherit;
-  font-size: 14px;
-  background: none;
-  border: 0;
-  gap: 10px;
-  text-align: start;
-  width: 100%;
-}
-.ld-profile b {
-  color: var(--accent-deep);
-  white-space: nowrap;
-}
-.ld-tools {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-.ld-tools a,
-.ld-menu button,
-.ld-short {
-  gap: 8px;
-  font: inherit;
-  text-decoration: none;
-  border: 0;
-  text-align: start;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-}
-.ld-tools a {
-  color: var(--ink);
-  background: var(--card);
-  padding: 10px;
-  border-radius: 13px;
-  font-size: 14px;
-  font-weight: 580;
-  min-height: 52px;
-}
-.ld-tools svg,
-.ld-menu svg {
-  color: var(--accent-deep);
-  flex-shrink: 0;
-}
-.ld-tools small,
-.ld-short small {
-  display: block;
-  margin-top: 3px;
-  font-weight: 450;
-}
-.ld-short b {
-  font-size: 18px;
-}
-.ld-menu.card {
-  padding: 9px;
-  gap: 2px;
-}
-.ld-menu button {
-  background: none;
-  width: 100%;
-  color: var(--ink);
-  padding: 11px;
-  font-size: 15px;
-  font-weight: 560;
-  border-radius: 10px;
-  min-height: 43px;
-}
-.ld-menu button[aria-pressed='true'] {
-  background: var(--accent-soft);
-  color: var(--accent-deep);
-}
 @media (min-width: 1024px) {
   .ld-panes {
     grid-template-columns: minmax(245px, 30%) minmax(0, 1fr);
@@ -514,24 +442,6 @@
     top: 16px;
     max-height: calc(100dvh - 40px);
     overflow-y: auto;
-  }
-  .ld-short,
-  .ld-tools:not(.search) a:not([href='#/importa-wallet'], [href='#/cattura']) {
-    display: none;
-  }
-  .ld-tools {
-    grid-template-columns: 1fr;
-  }
-  .ld-tools:not(.search) {
-    order: 1;
-  }
-  .ld-menu {
-    order: -1;
-  }
-}
-@media (max-width: 1023px) {
-  .ld-menu:not(.search) [data-panel='settings'] {
-    display: none;
   }
 }
 .stats-wide:has(.ld-stats) {

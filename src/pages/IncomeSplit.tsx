@@ -1,7 +1,7 @@
 // Statistiche › Ripartizione del reddito (scelta del proprietario del 9 dic 2026): le entrate del periodo divise nelle
 // quote del piano (Casa, Spesa alimentare, Altri essenziali, Sfizi, Risparmio liquido, Investimenti) e il piano stesso.
 // I conti sono in shared/income.ts (uguali sul server e sulla copia del telefono); qui solo come si mostrano.
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { Icon } from '../icons';
 import { setPeriod, usePeriodSpec } from '../period';
@@ -11,6 +11,7 @@ import { ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
 import { countOf, eur, localDay, MONTH_NAMES, periodOf } from '../util';
 import { BLOCKS, DEFAULT_PCT, defaultPlan, formatBp, INCOME_GROUPS, OUT_NAME, parsePercent, type AllocId, type CatAmount, type CatTarget, type GroupDef, type GroupId, type GroupLine, type IncomePlan, type IncomeScope, type IncomeView } from '../../shared/income';
 import { daysBetween, monthStart, shiftDay } from '../../shared/time';
+import { BudgetBar } from './Budget';
 import { catLink, PeriodPicker } from './Stats';
 
 const G = Object.fromEntries(INCOME_GROUPS.map((g) => [g.id, g])) as Record<GroupId, GroupDef>;
@@ -153,9 +154,9 @@ function IncomeBody({ v, title, today, onOpen }: { v: IncomeView; title: string;
       )}
       <div className="income-groups">
         <div className="income-group-column">
-          <BlockHead title="Essenziali" pct={pctOf(s.groups, essIds)} spent={sumOf(s.groups, essIds)} target={s.base_ok ? targetOf(s.groups, essIds) : null} open={s.open} />
+          <BlockHead title="Essenziali" pct={pctOf(s.groups, essIds)} spent={sumOf(s.groups, essIds)} target={s.base_ok ? targetOf(s.groups, essIds) : null} />
           <div className="list">{essIds.map((id) => <SpendRow key={id} l={s.groups.find((x) => x.id === id)!} s={s} onOpen={onOpen} />)}</div>
-          <BlockHead title="Sfizi" pct={pctOf(s.groups, ['fun'])} spent={sumOf(s.groups, ['fun'])} target={s.base_ok ? targetOf(s.groups, ['fun']) : null} open={s.open} />
+          <BlockHead title="Sfizi" pct={pctOf(s.groups, ['fun'])} spent={sumOf(s.groups, ['fun'])} target={s.base_ok ? targetOf(s.groups, ['fun']) : null} />
           <div className="list"><SpendRow l={s.groups.find((x) => x.id === 'fun')!} s={s} onOpen={onOpen} /></div>
           {s.unmapped.count > 0 && (
             <div className="card warn" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: '14px 16px' }}>
@@ -169,9 +170,9 @@ function IncomeBody({ v, title, today, onOpen }: { v: IncomeView; title: string;
           )}
         </div>
         <div className="income-group-column">
-          <BlockHead title="Da mettere via" pct={awayConfigured(s) ? pctOf(s.groups.filter((l) => !isUnset(l)), ['save', 'inv']) : pctOf(s.groups, ['save', 'inv'])} spent={s.saved} target={s.base_ok ? targetOf(s.groups, ['save', 'inv']) : null} open={s.open} alloc unset={!awayConfigured(s)}
+          <BlockHead title="Da mettere via" pct={awayConfigured(s) ? pctOf(s.groups.filter((l) => !isUnset(l)), ['save', 'inv']) : pctOf(s.groups, ['save', 'inv'])} spent={s.saved} target={s.base_ok ? targetOf(s.groups, ['save', 'inv']) : null} unset={!awayConfigured(s)}
             note={awayConfigured(s) ? s.groups.filter(isUnset).map((l) => `${G[l.id].name} da configurare: fuori dal subtotale`).join(' · ') : undefined} />
-          <div className="list">{(['save', 'inv'] as AllocId[]).map((id) => <AllocRow key={id} l={s.groups.find((x) => x.id === id)!} s={s} onOpen={onOpen} />)}</div>
+          <div className="list">{(['save', 'inv'] as AllocId[]).map((id) => <AllocRow key={id} l={s.groups.find((x) => x.id === id)!} onOpen={onOpen} />)}</div>
         </div>
       </div>
       {(moved > 0 || movedBack > 0) && (
@@ -232,14 +233,12 @@ function SummaryCard({ s, v, title, today }: { s: IncomeScope; v: IncomeView; ti
   );
 }
 
-function BlockHead({ title, pct, spent, target, open, alloc = false, unset = false, note }: { title: string; pct: number; spent: number; target: number | null; open: boolean; alloc?: boolean; unset?: boolean; note?: string }) {
-  const diff = target == null ? 0 : target - spent;
+function BlockHead({ title, pct, spent, target, unset = false, note }: { title: string; pct: number; spent: number; target: number | null; unset?: boolean; note?: string }) {
   return (
     <div className="row between" style={{ padding: '0 6px', margin: '10px 0 -4px', alignItems: 'flex-end', gap: 8 }}>
-      <span className="stack" style={{ gap: 0 }}><span className="section-title" style={{ margin: 0, padding: 0 }}>{title}</span><span className="muted" style={{ fontSize: 12.5 }}>obiettivo {formatBp(pct)} · subtotale</span>{note && <span style={{ fontSize: 12.5, color: 'var(--warn)' }}>{note}</span>}</span>
-      <span className="muted num" style={{ fontSize: 12.5, textAlign: 'right', lineHeight: 1.35 }}>
-        {unset ? <b style={{ color: 'var(--warn)' }}>da configurare</b> : target == null ? eur(spent) : <>{eur(spent)} su {eur(target)}<br />
-          {alloc ? <b style={{ color: diff > 0 ? 'var(--blue-ink)' : 'var(--pos)' }}>{diff > 0 ? `mancano ${eur(diff)}` : diff < 0 ? `${eur(-diff)} in più` : 'raggiunto'}</b> : statusText(diff, open)}</>}
+      <span className="stack" style={{ gap: 0 }}><span className="section-title" style={{ margin: 0, padding: 0 }}>{title}</span><span className="muted" style={{ fontSize: 12.5 }}>quota {formatBp(pct)}</span>{note && <span style={{ fontSize: 12.5, color: 'var(--warn)' }}>{note}</span>}</span>
+      <span className="muted num money" style={{ fontSize: 13, textAlign: 'right' }}>
+        {unset ? <b style={{ color: 'var(--warn)' }}>da configurare</b> : target == null ? eur(spent) : `${eur(spent)} su ${eur(target)}`}
       </span>
     </div>
   );
@@ -248,41 +247,35 @@ function BlockHead({ title, pct, spent, target, open, alloc = false, unset = fal
 function Warn({ l }: { l: GroupLine }) {
   if (!l.missing && !l.review) return null;
   const parts = [l.missing ? `${countOf(l.missing, 'movimento', 'movimenti')} senza cambio` : '', l.review ? `${l.review} da rivedere` : ''].filter(Boolean);
-  return <span className="chip warn" style={{ marginLeft: 44, whiteSpace: 'normal', width: 'auto', alignSelf: 'flex-start' }}><Icon name="warn" size={12} /> {parts.join(' · ')}: totale provvisorio</span>;
+  return <span className="chip warn" style={{ whiteSpace: 'normal', width: 'auto', justifySelf: 'start' }}><Icon name="warn" size={12} /> {parts.join(' · ')}: totale provvisorio</span>;
 }
 
-function SpendRow({ l, s, onOpen }: { l: GroupLine; s: IncomeScope; onOpen: (id: GroupId) => void }) {
+/** Una quota in una riga (22 dic 2026): quanto resta, una barra sola e i due importi sotto. Il resto è nel dettaglio. */
+function QuotaRow({ l, status, bar, onOpen }: { l: GroupLine; status: ReactNode; bar?: ReactNode; onOpen: (id: GroupId) => void }) {
   const g = G[l.id];
-  const t = l.target;
-  const diff = t == null ? 0 : t - l.amount;
-  const max = Math.max(t ?? 0, l.amount, 1);
-  const fill = t == null ? 0 : (Math.min(Math.max(l.amount, 0), t) / max) * 100;
-  const over = t != null && l.amount > t ? ((l.amount - t) / max) * 100 : 0;
   return (
-    <button className="lrow" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8, padding: '14px 16px' }} onClick={() => onOpen(l.id)}>
-      <span className="row" style={{ gap: 12 }}>
-        <span className="lrow-ic" style={{ background: `${g.color}22`, color: g.color }}><Icon name={g.icon} size={18} /></span>
-        <span className="grow stack" style={{ gap: 1, minWidth: 0 }}><b style={{ fontSize: 16 }}>{g.name}</b><span className="muted" style={{ fontSize: 13 }}>obiettivo {formatBp(l.pct)}</span></span>
-        <span className="stack" style={{ gap: 1, alignItems: 'flex-end' }}><b className="num money" style={{ fontSize: 16 }}>{eur(l.amount)}</b>
-          {s.base_ok && <span className="muted num" style={{ fontSize: 13 }}>{shareText(l.amount, s.income)} effettivo</span>}</span>
-        <span className="lrow-chev"><Icon name="next" size={16} /></span>
+    <button className="lrow quota-row" onClick={() => onOpen(l.id)}>
+      <span className="lrow-ic" style={{ background: `${g.color}22`, color: g.color }}><Icon name={g.icon} size={18} /></span>
+      <span className="grow quota-body">
+        <span className="row between"><b>{g.name}</b>{status}</span>
+        {bar}
+        <small className="muted num money">{l.target != null ? `${eur(l.amount)} su ${eur(l.target)} · ` : l.count === 0 ? 'Nessuna spesa · ' : ''}quota {formatBp(l.pct)}</small>
+        <Warn l={l} />
       </span>
-      {t != null && (
-        <span style={{ position: 'relative', height: 10, borderRadius: 5, background: 'var(--sunken)', marginLeft: 44 }} aria-hidden="true">
-          <span style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${fill}%`, background: diff >= 0 ? 'var(--pos)' : g.color, borderRadius: over ? '5px 0 0 5px' : 5 }} />
-          {over > 0 && <span style={{ position: 'absolute', left: `${fill}%`, top: 0, bottom: 0, width: `${over}%`, background: 'var(--neg)', borderRadius: '0 5px 5px 0' }} />}
-          <span style={{ position: 'absolute', left: `calc(${((t ?? 0) / max) * 100}% - 1px)`, top: -3, width: 2, height: 16, background: 'var(--ink)', opacity: 0.45, borderRadius: 1 }} />
-        </span>
-      )}
-      {t != null
-        ? <span style={{ fontSize: 14, marginLeft: 44 }}>{eur(l.amount)} spesi su {eur(t)} · {statusText(diff, s.open)}</span>
-        : l.count === 0 ? <span className="muted" style={{ fontSize: 13, marginLeft: 44 }}>Nessuna spesa</span> : null}
-      <Warn l={l} />
+      <span className="lrow-chev"><Icon name="next" size={16} /></span>
     </button>
   );
 }
 
-function AllocRow({ l, s, onOpen }: { l: GroupLine; s: IncomeScope; onOpen: (id: GroupId) => void }) {
+function SpendRow({ l, s, onOpen }: { l: GroupLine; s: IncomeScope; onOpen: (id: GroupId) => void }) {
+  const t = l.target;
+  if (t == null) return <QuotaRow l={l} onOpen={onOpen} status={<b className="num money">{eur(l.amount)}</b>} />;
+  const diff = t - l.amount;
+  return <QuotaRow l={l} onOpen={onOpen} bar={<BudgetBar spent={Math.max(0, l.amount)} amount={t} height={7} />}
+    status={<b className="num money" style={{ color: diff < 0 ? 'var(--neg)' : 'var(--pos)' }}>{diff < 0 ? 'oltre di' : s.open ? 'restano' : 'sotto di'} {eur(Math.abs(diff))}</b>} />;
+}
+
+function AllocRow({ l, onOpen }: { l: GroupLine; onOpen: (id: GroupId) => void }) {
   const g = G[l.id];
   const configured = l.alloc?.configured ?? false;
   const t = l.target;
@@ -300,24 +293,10 @@ function AllocRow({ l, s, onOpen }: { l: GroupLine; s: IncomeScope; onOpen: (id:
       </div>
     );
   }
-  return (
-    <button className="lrow" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8, padding: '14px 16px' }} onClick={() => onOpen(l.id)}>
-      <span className="row" style={{ gap: 12 }}>
-        <span className="lrow-ic" style={{ background: `${g.color}22`, color: g.color }}><Icon name={g.icon} size={18} /></span>
-        <span className="grow stack" style={{ gap: 1, minWidth: 0 }}><b style={{ fontSize: 16 }}>{g.name}</b>
-          <span className="muted" style={{ fontSize: 13 }}>obiettivo {formatBp(l.pct)}{s.base_ok ? ` · ${shareText(l.amount, s.income)} ${s.open ? 'finora' : 'effettivo'}` : ''}</span></span>
-        {t != null && <span className="chip" style={{ background: left > 0 ? 'var(--blue-soft)' : 'var(--pos-soft)', color: left > 0 ? 'var(--blue-ink)' : 'var(--pos)' }}>{left > 0 ? (s.open ? 'In corso' : 'Sotto obiettivo') : 'Raggiunto'}</span>}
-        <span className="lrow-chev"><Icon name="next" size={16} /></span>
-      </span>
-      {t != null && t > 0 && <span className="bar" style={{ height: 10, borderRadius: 5, marginLeft: 44 }}><div style={{ width: `${Math.max(0, Math.min(100, (l.amount / t) * 100))}%`, background: g.color, borderRadius: 5 }} /></span>}
-      <span className="row wrap" style={{ marginLeft: 44, gap: '4px 12px', justifyContent: 'space-between', fontSize: 13 }}>
-        <span className="stack" style={{ gap: 0 }}><span className="muted">Accantonato</span><b className="num money" style={{ fontSize: 15 }}>{eur(l.amount)}</b></span>
-        {t != null && <span className="stack" style={{ gap: 0, alignItems: 'center' }}><span className="muted">Obiettivo</span><b className="num money" style={{ fontSize: 15 }}>{eur(t)}</b></span>}
-        {t != null && <span className="stack" style={{ gap: 0, alignItems: 'flex-end' }}><span className="muted">{left >= 0 ? 'Mancano' : 'In più'}</span><b className="num money" style={{ fontSize: 15, color: left > 0 ? 'var(--blue-ink)' : 'var(--pos)' }}>{eur(Math.abs(left))}</b></span>}
-      </span>
-      <Warn l={l} />
-    </button>
-  );
+  if (t == null) return <QuotaRow l={l} onOpen={onOpen} status={<b className="num money">{eur(l.amount)}</b>} />;
+  return <QuotaRow l={l} onOpen={onOpen}
+    bar={<span className="bar" style={{ height: 7 }}><span style={{ display: 'block', height: '100%', borderRadius: 4, width: `${t > 0 ? Math.max(0, Math.min(100, (l.amount / t) * 100)) : 0}%`, background: g.color }} /></span>}
+    status={<b className="num money" style={{ color: left > 0 ? 'var(--blue-ink)' : 'var(--pos)' }}>{left > 0 ? `mancano ${eur(left)}` : left < 0 ? `${eur(-left)} in più` : 'raggiunto'}</b>} />;
 }
 
 function GroupSheet({ v, id, onClose }: { v: IncomeView; id: GroupId | 'none' | 'out'; onClose: () => void }) {
@@ -340,7 +319,7 @@ function GroupSheet({ v, id, onClose }: { v: IncomeView; id: GroupId | 'none' | 
     <SheetDialog label={name} onClose={onClose}>
       <div className="modal card sheet" role="dialog" aria-modal="true" aria-label={name} onClick={(e) => e.stopPropagation()} style={{ overflowY: 'auto', gap: 10 }}>
         <div className="row between"><span className="stack" style={{ gap: 2 }}><h2 className="h2">{name}</h2>
-          {l && <span className="muted" style={{ fontSize: 13 }}>obiettivo {formatBp(l.pct)} del reddito{l.target != null ? ` · ${eur(l.target)}` : ''}</span>}</span>
+          {l && <span className="muted" style={{ fontSize: 13 }}>obiettivo {formatBp(l.pct)} del reddito{l.target != null ? ` · ${eur(l.target)}` : ''}{s.base_ok && !isUnset(l) ? ` · ${s.open ? 'finora' : 'effettivo'} ${shareText(l.amount, s.income)}` : ''}</span>}</span>
           <button className="btn ghost" onClick={onClose}>Chiudi</button></div>
         {l && l.target != null && !alloc && <div style={{ fontSize: 15 }}>{eur(l.amount)} spesi su {eur(l.target)} · {statusText(l.target - l.amount, s.open)}</div>}
         {id === 'none' && <span className="muted" style={{ fontSize: 13.5 }}>Categorie senza gruppo nel tuo piano. Associale a un gruppo: i movimenti restano come sono.</span>}

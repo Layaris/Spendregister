@@ -8,13 +8,16 @@ import { stripMarks } from '../shared/text';
 
 const foodIcons = new Map([['cat_food_groceries', 'basket'], ['cat_food_bar', 'coffee']]);
 
+/** L'icona di una categoria: due sottotipi di Cibo hanno la loro. */
+export const categoryIcon = (id: string | null | undefined, icon: string) => (icon === 'food' && id ? foodIcons.get(id.split('~')[0]) ?? icon : icon);
+
 export function CategoryIcon({ id, size = 40 }: { id: string | null | undefined; size?: number }) {
   const { cat, parentOf } = useStore();
   const c = cat(id);
   const p = parentOf(id);
   const color = c?.color ?? p?.color ?? '#7D8790';
   const icon = c?.icon ?? p?.icon ?? (id ? 'dots' : 'question');
-  const name = icon === 'food' && id ? foodIcons.get(id.split('~')[0]) ?? icon : icon;
+  const name = categoryIcon(id, icon);
   return (
     <div className="ic category-icon" style={{ width: size, height: size, '--category-color': color, background: `${color}22` } as CSSProperties}>
       <Icon name={name} size={Math.round(size * 0.55)} />
@@ -30,7 +33,7 @@ export function Money({ milli, currency = 'EUR', sign, className }: { milli: num
  * `sub`: pagamento di un abbonamento (pagina Abbonamenti): un'icona accanto al nome. Le rate registrate da Ledgy lo sono sempre.
  * `pick`: la riga si sceglie invece di aprirsi (Movimenti › Seleziona); `locked` se non si può scegliere.
  */
-export function TxRow({ t, inMovements = false, detailed = false, sub = false, pick }: { t: Tx; detailed?: boolean; inMovements?: boolean; sub?: boolean; pick?: { on: boolean; locked?: boolean; toggle: () => void } }) {
+export function TxRow({ t, inMovements = false, detailed = false, sub = false, current = false, pick }: { t: Tx; current?: boolean; detailed?: boolean; inMovements?: boolean; sub?: boolean; pick?: { on: boolean; locked?: boolean; toggle: () => void } }) {
   const {catName,accounts,archived_accounts} = useStore();
   const account = detailed && (accounts.find(a=>a.id===t.account_id) ?? archived_accounts?.find(a=>a.id===t.account_id))?.name;
   const time = t.occurred_at.slice(11,16);
@@ -76,7 +79,7 @@ export function TxRow({ t, inMovements = false, detailed = false, sub = false, p
     </>
   );
   const spent = t.type === 'expense' && t.amount < 0;
-  if (!pick) return <a href={`#/m/${t.id}`} className="txrow" data-expense={spent}>{row}</a>;
+  if (!pick) return <a href={`#/m/${t.id}`} className="txrow" data-expense={spent} aria-current={current || undefined}>{row}</a>;
   return (
     <button type="button" role="checkbox" aria-checked={pick.on} disabled={pick.locked} className="txrow tx-pick" data-expense={spent} onClick={pick.toggle}>
       <i aria-hidden="true">{pick.on && <Icon name="check" size={14} />}</i>{row}
@@ -99,15 +102,15 @@ export function HowItWorks({ open = false, children }: { open?: boolean; childre
 
 /** Schermo da computer: stessa soglia di `.sidenav` in styles.css. Sul telefono la barra laterale non esiste nemmeno nella pagina. */
 const WIDE = '(min-width: 1024px)';
-export function useWide() {
-  const [wide, setWide] = useState(() => typeof matchMedia === 'function' && matchMedia(WIDE).matches);
+export function useWide(query = WIDE) {
+  const [wide, setWide] = useState(() => typeof matchMedia === 'function' && matchMedia(query).matches);
   useEffect(() => {
     if (typeof matchMedia !== 'function') return;
-    const m = matchMedia(WIDE);
+    const m = matchMedia(query);
     const on = () => setWide(m.matches);
     m.addEventListener('change', on);
     return () => m.removeEventListener('change', on);
-  }, []);
+  }, [query]);
   return wide;
 }
 

@@ -89,7 +89,7 @@ export async function checkMovementsAndBudget(browser, base, storageState) {
     await calendar.clock.setFixedTime(new Date('2028-02-29T16:05:00Z'));
     await calendar.reload();
     await calendar.locator('.hero-card .ld-pace').filter({ hasText: 'Giorno' }).waitFor();
-    assert.match(await calendar.locator('.hero-card').innerText(), /Giorno 1 di 31/);
+    assert.match(await calendar.locator('.hero-card').innerText(), /giorno 1 di 31/i);
     // Nel periodo futuro il saldo storico rimane vuoto. Un solo giorno valido ha comunque un saldo.
     const selectRange = async (from, to) => {
       await calendar.evaluate(([from, to]) => sessionStorage.setItem('ledgy-period', JSON.stringify({ kind: 'custom', offset: 0, from, to })), [from, to]);

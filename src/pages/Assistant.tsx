@@ -137,7 +137,8 @@ export function Assistant() {
   return (
     <div className={`stack chat-page ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
       <div className="row between" style={{ gap: 8 }}>
-        <h1 className="page-title" style={{ margin: 0 }}>Assistente</h1>
+        <h1 className="page-title grow" style={{ margin: 0 }}>Assistente</h1>
+        <a className="iconbtn" href="#/altro/ai" aria-label="Configura AI"><Icon name="gear" size={20} /></a>
         {msgs.length > 0 && !confirmClear && (
           <button className="btn ghost small" disabled={busy || savingSet.size > 0} onClick={() => setConfirmClear(true)}>
             <Icon name="trash" size={16} /> Svuota la chat
@@ -159,7 +160,7 @@ export function Assistant() {
           <div className="row wrap" style={{ gap: 6 }}>
             {IDEAS.map((q) => <button key={q} className="btn small" onClick={() => { setMode('ask'); send({ mode: 'ask', text: q }, { role: 'user', text: q }); }}>{q}</button>)}
           </div>
-          <span className="muted" style={{ fontSize: 13 }}>Usa le tue chiavi di Gemini o NanoGPT (Altro › Configura AI). Le foto non si salvano.</span>
+          <span className="muted" style={{ fontSize: 13 }}>Usa le tue chiavi di Gemini o NanoGPT (<a href="#/altro/ai">Configura AI</a>). Le foto non si salvano.</span>
         </section>
       )}
       {editing && <DraftEditor draft={msgs[editing.mi].drafts![editing.di]} close={() => setEditing(null)}
