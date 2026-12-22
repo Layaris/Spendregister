@@ -357,7 +357,7 @@ recurringApi.post('/:id/link', async (c) => {
   // ancora il pagamento proposto (stesso criterio di `recurringView`: nome simile, importo simile, tutte le sue quote).
   // Prima il «Sì» valeva per qualunque spesa: una «Libreria Blu» da 5 € prendeva il nome dell'abbonamento e la rata da
   // 45 € si toglieva (saldo −5 € invece di −50: audit del 19 dic 2026).
-  const whole = groupOccurrences((await db.prepare(`SELECT ${OCC} FROM transactions WHERE user_id = ? AND (id = ? OR split_group = ?) AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL`)
+  const whole = groupOccurrences((await db.prepare(`SELECT ${OCC} FROM transactions WHERE +user_id = ? AND (id = ? OR split_group = ?) AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL`)
     .bind(u, tx.id, tx.split_group ?? tx.id).all<Occurrence & { group: string }>()).results)[0];
   if (!whole || !sameMerchant(tx.merchant, rec.merchant) || !similarAmount(whole, rec, paymentTolerance(rec))) {
     throw new HttpError(409, `Questa spesa è cambiata nel frattempo e non sembra più il pagamento di «${rec.merchant}»: non ho toccato niente`);
@@ -376,7 +376,7 @@ recurringApi.post('/:id/link', async (c) => {
     const always = !same.some((o) => no.has(o.id!) || no.has(o.group)) && groupOccurrences(same).every((o) => similarAmount(o, rec, paymentTolerance(rec)));
     if (always) await mergeMerchants(db, u, rec.merchant, [tx.merchant]);
     else {
-      await db.prepare('UPDATE transactions SET merchant = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL AND (id = ? OR split_group = ?)')
+      await db.prepare('UPDATE transactions SET merchant = ?, updated_at = ? WHERE +user_id = ? AND deleted_at IS NULL AND (id = ? OR split_group = ?)')
         .bind(rec.merchant, nowIso(), u, tx.id, tx.split_group ?? tx.id).run();
     }
     return c.json({ ok: true, merged: always, replaced: (await swap()).replaced });
@@ -632,14 +632,14 @@ export async function replaceAutoTwin(db: D1Database, userId: string, txId: stri
       .bind(userId, twin.split_group ?? twin.id, t.id),
   ];
   const noteAll = db.prepare(`UPDATE transactions SET note = (SELECT r.note FROM transactions r WHERE r.id IN (${twinRows}) AND r.note IS NOT NULL AND r.note <> '' AND r.note <> '${AUTO_NOTE}' ORDER BY r.created_at LIMIT 1), updated_at = ?4
-        WHERE (id = ?3 OR split_group = ?3) AND user_id = ?1 AND deleted_at IS NULL AND (note IS NULL OR note = '')
+        WHERE (id = ?3 OR split_group = ?3) AND +user_id = ?1 AND deleted_at IS NULL AND (note IS NULL OR note = '')
           AND EXISTS (SELECT 1 FROM transactions r WHERE r.id IN (${twinRows}) AND r.note IS NOT NULL AND r.note <> '' AND r.note <> '${AUTO_NOTE}')`)
     .bind(userId, twin.split_group ?? twin.id, t.id, now);
   // La spesa vera prende il nome dell'abbonamento («NETFLIX.COM» → «Netflix»): è il suo pagamento, così la pagina
   // Abbonamenti la mostra come pagata (con il collegamento) e non chiede «È il rinnovo di…?». Il testo della banca
   // resta in merchant_raw. Dopo la divisione: vale anche per le parti nuove (stesso gruppo).
   const rename = lowerKey(t.merchant) !== lowerKey(twinRec.merchant)
-    ? [db.prepare('UPDATE transactions SET merchant = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL AND (id = ? OR split_group = ?)')
+    ? [db.prepare('UPDATE transactions SET merchant = ?, updated_at = ? WHERE +user_id = ? AND deleted_at IS NULL AND (id = ? OR split_group = ?)')
       .bind(twinRec.merchant, now, userId, t.id, t.group)]
     : [];
   const remove = db.prepare(`UPDATE transactions SET deleted_at = ?, updated_at = ?, note = ? WHERE user_id = ? AND deleted_at IS NULL AND ${twin.split_group ? 'split_group = ?' : 'id = ?'}`)

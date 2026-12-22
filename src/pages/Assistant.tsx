@@ -84,7 +84,7 @@ export function Assistant() {
     const r = new Ctor();
     r.lang = 'it-IT';
     r.interimResults = false;
-    r.onresult = (e) => { const said = Array.from(e.results).map((x) => x[0].transcript).join(' '); setText((t) => `${t} ${said}`.trim()); setMode('parse'); };
+    r.onresult = (e) => { const said = Array.from(e.results).map((x) => x[0].transcript).join(' '); setText((t) => `${t} ${said}`.trim().slice(0, 2000)); setMode('parse'); };
     r.onend = () => setListening(false);
     r.onerror = () => setListening(false);
     recRef.current = r;
@@ -159,7 +159,7 @@ export function Assistant() {
           <div className="row wrap" style={{ gap: 6 }}>
             {IDEAS.map((q) => <button key={q} className="btn small" onClick={() => { setMode('ask'); send({ mode: 'ask', text: q }, { role: 'user', text: q }); }}>{q}</button>)}
           </div>
-          <span className="muted" style={{ fontSize: 13 }}>Usa le tue chiavi di Gemini o NanoGPT (Altro › Intelligenza artificiale). Le foto non si salvano.</span>
+          <span className="muted" style={{ fontSize: 13 }}>Usa le tue chiavi di Gemini o NanoGPT (Altro › Configura AI). Le foto non si salvano.</span>
         </section>
       )}
       {editing && <DraftEditor draft={msgs[editing.mi].drafts![editing.di]} close={() => setEditing(null)}
@@ -168,7 +168,7 @@ export function Assistant() {
         <div key={i} className={`bubble ${m.role}`}>
           {m.image && <span className="row" style={{ gap: 6 }}><Icon name="camera" size={16} />{m.text}</span>}
           {!m.image && m.text && <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>}
-          {m.error && <div style={{ color: 'var(--danger)' }}>{m.error}{/chiav/i.test(m.error) && <> · <a href="#/altro">Imposta le chiavi</a></>}</div>}
+          {m.error && <div style={{ color: 'var(--danger)' }}>{m.error}{/chiav/i.test(m.error) && <> · <a href="#/altro/ai">Imposta le chiavi</a></>}</div>}
           {m.drafts && m.drafts.length > 0 && (
             <div className="stack" style={{ gap: 10 }}>
               {m.drafts.map((d, j) => (
@@ -206,7 +206,7 @@ export function Assistant() {
         <div className="row" style={{ gap: 6, alignItems: 'flex-end' }}>
           <button className="iconbtn" aria-label="Foto di uno scontrino o screenshot" onClick={() => fileRef.current?.click()} disabled={busy}><Icon name="camera" size={20} /></button>
           <button className="iconbtn" aria-label={listening ? 'Ferma la dettatura' : 'Detta'} aria-pressed={listening} onClick={dictate} style={listening ? { background: 'var(--accent)', color: '#fff' } : undefined}><Icon name="mic" size={20} /></button>
-          <textarea className="input grow" rows={1} value={text} aria-label={mode === 'ask' ? 'Domanda' : 'Spesa da registrare'}
+          <textarea className="input grow" rows={1} maxLength={2000} value={text} aria-label={mode === 'ask' ? 'Domanda' : 'Spesa da registrare'}
             placeholder={mode === 'ask' ? 'Chiedi delle tue spese…' : 'Es. taxi 50k ieri'}
             onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } }}
             style={{ resize: 'none', minHeight: 44, maxHeight: 120 }} />

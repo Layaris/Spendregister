@@ -210,7 +210,7 @@ async function foreignIds(db: D1Database, table: Owned, ids: unknown[], userId: 
     for (const r of results) out.add(r.id);
     // Già tradotto in un'importazione precedente (id~account): si continua a usare quello, anche se l'account d'origine
     // ha poi tolto la riga e l'id originale è libero (caso 199: la stessa rettifica entrava due volte).
-    const own = await db.prepare(`SELECT id FROM ${table} WHERE user_id = ? AND id IN (${placeholders(part)})`)
+    const own = await db.prepare(`SELECT id FROM ${table} WHERE +user_id = ? AND id IN (${placeholders(part)})`)
       .bind(userId, ...part.map((x) => `${x}~${userId}`)).all<{ id: string }>();
     for (const r of own.results) out.add(r.id.slice(0, -(`~${userId}`).length));
   }
@@ -245,7 +245,7 @@ async function homeIds(db: D1Database, table: Owned, ids: unknown[], userId: str
   }
   const out = new Map<string, string>();
   for (const part of groupsOf([...want.keys()])) {
-    const { results } = await db.prepare(`SELECT id FROM ${table} WHERE user_id = ? AND id IN (${placeholders(part)})`).bind(userId, ...part).all<{ id: string }>();
+    const { results } = await db.prepare(`SELECT id FROM ${table} WHERE +user_id = ? AND id IN (${placeholders(part)})`).bind(userId, ...part).all<{ id: string }>();
     // Il prefisso più lungo vince: `X~B~C` tornato in A dopo due giri si riconosce comunque.
     for (const r of results) for (const x of want.get(r.id) ?? []) if ((out.get(x) ?? '').length < r.id.length) out.set(x, r.id);
   }
@@ -408,14 +408,14 @@ async function removeRows(db: D1Database, table: string, keys: Array<string | [s
       const was = JSON.stringify(Object.fromEntries(part.filter((k) => typeof seen[k] === 'string').map((k) => [k, seen[k]])));
       const still = 'NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE j.key = transactions.id AND j.value <> transactions.updated_at)';
       first.push(
-        db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ? AND id IN (${q}) AND ${still})`).bind(u, ...part, was),
-        db.prepare(`DELETE FROM trip_items WHERE user_id = ? AND transaction_id IN (SELECT id FROM transactions WHERE user_id = ? AND id IN (${q}) AND ${still})`).bind(u, u, ...part, was),
+        db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE +user_id = ? AND id IN (${q}) AND ${still})`).bind(u, ...part, was),
+        db.prepare(`DELETE FROM trip_items WHERE user_id = ? AND transaction_id IN (SELECT id FROM transactions WHERE +user_id = ? AND id IN (${q}) AND ${still})`).bind(u, u, ...part, was),
       );
-      const res = await db.batch([...first, db.prepare(`DELETE FROM transactions WHERE user_id = ? AND id IN (${q}) AND ${still} RETURNING 1`).bind(u, ...part, was)]);
+      const res = await db.batch([...first, db.prepare(`DELETE FROM transactions WHERE +user_id = ? AND id IN (${q}) AND ${still} RETURNING 1`).bind(u, ...part, was)]);
       const n = res[first.length].results?.length ?? 0;
       removed += n;
       if (n < part.length && was !== '{}') {
-        changed.push(...(await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND id IN (${q})`).bind(u, ...part).all<{ id: string }>()).results.map((r) => r.id));
+        changed.push(...(await db.prepare(`SELECT id FROM transactions WHERE +user_id = ? AND id IN (${q})`).bind(u, ...part).all<{ id: string }>()).results.map((r) => r.id));
       }
       continue;
     }
@@ -782,7 +782,7 @@ async function importChunk(c: AppContext): Promise<Response> {
       const mine = new Map<string, number>();
       const whole = new Set<string>();
       for (const part of groupsOf(heads, 45)) {
-        const sql = `SELECT COALESCE(split_group, id) AS g, SUM(ABS(amount)) AS s, MAX(split_group IS NULL) AS whole FROM transactions WHERE user_id = ? AND deleted_at IS NULL AND (id IN (${placeholders(part)}) OR split_group IN (${placeholders(part)})) GROUP BY g`;
+        const sql = `SELECT COALESCE(split_group, id) AS g, SUM(ABS(amount)) AS s, MAX(split_group IS NULL) AS whole FROM transactions WHERE +user_id = ? AND deleted_at IS NULL AND (id IN (${placeholders(part)}) OR split_group IN (${placeholders(part)})) GROUP BY g`;
         for (const r of (await db.prepare(sql).bind(u, ...part, ...part).all<{ g: string; s: number; whole: number }>()).results) {
           mine.set(String(r.g), Number(r.s) || 0);
           if (r.whole) whole.add(String(r.g));
@@ -791,7 +791,7 @@ async function importChunk(c: AppContext): Promise<Response> {
       const ownIds = new Set(out.map((r) => String(r.id)));
       const existing = new Set<string>();
       for (const part of groupsOf([...ownIds])) {
-        for (const r of (await db.prepare(`SELECT id FROM transactions WHERE user_id = ? AND id IN (${placeholders(part)})`).bind(u, ...part).all<{ id: string }>()).results) existing.add(r.id);
+        for (const r of (await db.prepare(`SELECT id FROM transactions WHERE +user_id = ? AND id IN (${placeholders(part)})`).bind(u, ...part).all<{ id: string }>()).results) existing.add(r.id);
       }
       for (const r of out) {
         if (!partOfSplit(r) || existing.has(String(r.id))) continue;

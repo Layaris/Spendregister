@@ -528,7 +528,7 @@ walletApi.post('/prune', async (c) => {
     const res = await db.batch([
       db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (${placeholders(part)}) RETURNING 1`).bind(...part),
       db.prepare(`DELETE FROM trip_items WHERE transaction_id IN (${placeholders(part)}) RETURNING 1`).bind(...part),
-      db.prepare(`DELETE FROM transactions WHERE user_id = ? AND id IN (${placeholders(part)}) RETURNING 1`).bind(u, ...part),
+      db.prepare(`DELETE FROM transactions WHERE +user_id = ? AND id IN (${placeholders(part)}) RETURNING 1`).bind(u, ...part),
       // Il movimento tolto era l'originale di un possibile doppione: la copia resta da rivedere come spesa a sé, come
       // quando si elimina l'originale a mano (caso 105). Prima puntava a un movimento che non c'era più.
       db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = ${orphanReason()}, updated_at = ?

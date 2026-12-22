@@ -105,10 +105,12 @@ function Payments({ range, category, card }: { range: Range; category?: string |
 export function chartTop(values: number[]): { top: number; cut: boolean; mean: number } {
   const sorted = [...values].sort((a, b) => b - a);
   const [peak = 0, second = 0] = sorted;
-  const cut = second > 0 && peak > second * 3;
+  const limit = Math.ceil((second * 1.45) / 10_000) * 10_000;
+  // Con importi piccoli il tetto arrotondato alla decina può superare il picco: allora non c'è niente da tagliare.
+  const cut = second > 0 && peak > second * 3 && limit < peak;
   const rest = cut ? sorted.slice(1) : sorted;
   const mean = rest.length ? Math.round(rest.reduce((a, v) => a + v, 0) / rest.length) : 0;
-  return { top: cut ? Math.ceil((second * 1.45) / 10_000) * 10_000 : peak, cut, mean };
+  return { top: cut ? limit : peak, cut, mean };
 }
 
 function Trend({ s }: { s: Stats }) {

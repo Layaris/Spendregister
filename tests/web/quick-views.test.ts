@@ -7,12 +7,12 @@ import { bulkTargets, pickable } from '../../src/BulkBar';
 import { isEvening, readEvening, themeNow } from '../../src/evening';
 import { runsFast } from '../../src/pages/Budget';
 import { monthRange } from '../../src/pages/Movements';
-import { plainWords } from '../../src/pages/Rules';
+import { plainWords, ruleEffect } from '../../src/pages/Rules';
 import { chartTop } from '../../src/pages/Spending';
 import { monthChange } from '../../src/pages/Stats';
 import { splitTrips } from '../../src/pages/Trips';
-import { accountFor, merchantHints } from '../../src/txForm';
-import { comparison } from '../../src/util';
+import { accountFor, hintAccount, merchantHints } from '../../src/txForm';
+import { comparison, spanText } from '../../src/util';
 
 describe('Statistiche', () => {
   it.each([
@@ -33,10 +33,17 @@ describe('Statistiche', () => {
     expect(comparison(s as never, '2026-12-22')).toMatchObject({ now: { spent: 300 }, before: { spent: 400 }, span: 'dal 1° al 22 nov' });
     expect(comparison({ ...s, previous_same: null } as never, '2026-12-22')).toMatchObject({ now: { spent: 900 }, before: { spent: 5_000 } });
   });
+  it('F1 · confrontando con un altro anno si dice quale', () => {
+    expect(spanText('2025-01-01', '2025-12-23', '2026-12-22')).toBe('dal 1° gen al 22 dic 2025');
+    expect(spanText('2026-12-01', '2026-12-02', '2027-01-01')).toBe('il 1° dic 2026');
+    expect(spanText('2026-12-08', '2026-12-09', '2026-12-22')).toBe('l’8 dic');
+  });
   it('G2 · un picco solo non schiaccia gli altri giorni, giorni simili restano in scala', () => {
     expect(chartTop([600_000, 80_000, 20_000, 0])).toEqual({ top: 120_000, cut: true, mean: 33_333 });
     expect(chartTop([90_000, 80_000, 10_000])).toEqual({ top: 90_000, cut: false, mean: 60_000 });
     expect(chartTop([50_000, 0]).cut).toBe(false);
+    // Importi piccoli: la decina sopra il secondo giorno supera il picco e non c'è niente da tagliare.
+    expect(chartTop([9_500, 3_000, 0])).toEqual({ top: 9_500, cut: false, mean: 4_167 });
   });
   it('G9 · l’ultimo mese intero contro la media dei mesi prima, senza i mesi vuoti prima dell’archivio', () => {
     expect(monthChange([400, 600, 800, 50])).toBe(300);
@@ -69,6 +76,9 @@ describe('Budget, Viaggi, Abbonamenti e Regole', () => {
     expect(plainWords('regex', '\\bgrab\\b|go-?jek')).not.toContain('\\bgrab\\b');
     expect(plainWords('regex', '\\bgrab\\b|gofood')).toEqual(['grab', 'gofood']);
     expect(plainWords('contains', 'a|b')).toEqual(['a|b']);
+    // Con le fasce decidono loro: la categoria di base rimasta sotto non è l'effetto della regola.
+    expect(ruleEffect({ conditions: [], actions: { category_id: 'cibo' }, bands: [{ max: 2, actions: {} }, { min: 2, actions: {} }] }, (id) => id)).toBe('Dipende dall’importo: 2 fasce');
+    expect(ruleEffect({ conditions: [], actions: { category_id: 'cibo' } }, (id) => id)).toBe('cibo');
   });
 });
 
@@ -91,6 +101,13 @@ describe('Movimenti e Aggiungi', () => {
     expect(accountFor('IDR', [past('B', 'cash')], accounts)).toBe('cash');
     expect(accountFor('IDR', [], accounts)).toBe('bca');
     expect(accountFor('CHF', [], accounts)).toBeNull();
+  });
+  it('F6 · il conto dell’ultima volta vale solo se va bene per la valuta che si scrive', () => {
+    const accounts = [{ id: 'cash', currency: 'IDR' }, { id: 'eur', currency: 'EUR' }];
+    expect(hintAccount({ account_id: 'cash', currency: 'IDR' }, 'IDR', accounts)).toBe('cash');
+    expect(hintAccount({ account_id: 'cash', currency: 'IDR' }, 'EUR', accounts)).toBeNull();
+    expect(hintAccount({ account_id: 'eur', currency: 'USD' }, 'USD', accounts)).toBe('eur');
+    expect(hintAccount({ account_id: 'chiuso', currency: 'IDR' }, 'IDR', accounts)).toBeNull();
   });
   it('F6 · negozi già usati: prima chi inizia così, con l’ultima categoria nota', () => {
     const list = [past('Bar Crate', 'a'), past('Crate Cafe', 'a', { category_id: null }), past('crate cafe', 'b', { category_id: 'caffe' }), past('Altro', 'a')];

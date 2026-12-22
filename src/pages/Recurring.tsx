@@ -8,7 +8,7 @@ import { api, ApiError, type Tx } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { AccountOptions, CategoryIcon, CategorySelect, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
-import { draftUnit, eur, formatDayShort, formatMoney, localDay, unitToEur, countOf } from '../util';
+import { draftUnit, eur, formatDayShort, onDay, formatMoney, localDay, unitToEur, countOf } from '../util';
 
 type Period = 'week' | 'month' | 'year';
 /** `day`: giorno del mese della serie quando la data proposta non è il suo (il 31, proposto il 28 febbraio); si rimanda com'è. */
@@ -90,7 +90,7 @@ export function SuggestionCard({ s, onDone }: { s: Suggestion; onDone: () => voi
       <div className="stack" style={{ gap: 3, minWidth: 0 }}>
         <span style={{ fontWeight: 650 }}>{s.merchant}</span>
         <span className="muted" style={{ fontSize: 13 }}>
-          <span className="num money">{eur(-s.amount_eur)}</span> {everyLabel(s.period, s.every)} · {s.count} volte, l’ultima il {formatDayShort(s.last_date)}
+          <span className="num money">{eur(-s.amount_eur)}</span> {everyLabel(s.period, s.every)} · {s.count} volte, l’ultima {onDay(s.last_date)}
         </span>
         <ErrorBox error={error} />
         <div className="row" style={{ gap: 8, marginTop: 5 }}>
@@ -110,16 +110,16 @@ function StateLine({ c }: { c: Confirmed }) {
       return (
         <span className="row wrap" style={{ gap: 6, fontSize: 13 }}>
           <span className="chip ok"><Icon name="check" size={12} />{c.last_id
-            ? <a href={`#/m/${encodeURIComponent(c.last_id)}`} style={{ color: 'inherit' }}>Pagato il {formatDayShort(c.last_date!)}</a>
-            : <>Pagato il {formatDayShort(c.last_date!)}</>}</span>
+            ? <a href={`#/m/${encodeURIComponent(c.last_id)}`} style={{ color: 'inherit' }}>Pagato {onDay(c.last_date!)}</a>
+            : <>Pagato {onDay(c.last_date!)}</>}</span>
           {c.last_auto && <span className="muted">registrato da Ledgy</span>}
           {next && <span className="muted">· prossimo {next}</span>}
         </span>
       );
     case 'due':
-      return <span className="chip">{c.auto_add ? `Lo registra Ledgy: previsto il ${next}` : `Da pagare: previsto il ${next}`}</span>;
+      return <span className="chip">{c.auto_add ? `Lo registra Ledgy: previsto ${onDay(c.next_date!)}` : `Da pagare: previsto ${onDay(c.next_date!)}`}</span>;
     case 'late':
-      return <span className="chip warn">In ritardo: era previsto il {next}. È finito o è cambiato?</span>;
+      return <span className="chip warn">In ritardo: era previsto {onDay(c.next_date!)}. È finito o è cambiato?</span>;
     case 'upcoming':
       return <span className="muted" style={{ fontSize: 13 }}>Prossimo addebito {next}</span>;
     default:
@@ -232,9 +232,9 @@ export function Recurring() {
                   </time>
                   <span className="subscription-name"><CategoryIcon id={c.category_id} size={32} />
                     <span><b>{c.merchant}</b><small>{everyLabel(c.period, c.every)} · {c.auto_add ? 'Automatico' : 'Dalla carta'}</small>
-                      {c.state === 'paid' && c.last_date && <small className="subscription-paid">Pagato il {formatDayShort(c.last_date)}{c.last_auto ? ' · registrato da Ledgy' : ''}</small>}
+                      {c.state === 'paid' && c.last_date && <small className="subscription-paid">Pagato {onDay(c.last_date)}{c.last_auto ? ' · registrato da Ledgy' : ''}</small>}
                       {c.state !== 'paid' && c.state !== 'upcoming' && <StateLine c={c} />}
-                      {c.skipped?.filter(date => date >= localDay()).map(date => <small key={date}>Saltata il {formatDayShort(date)}</small>)}
+                      {c.skipped?.filter(date => date >= localDay()).map(date => <small key={date}>Saltata {onDay(date)}</small>)}
                       {c.paid_on_skip && <small className="finance-warning">Pagamento ricevuto vicino alla rata saltata. Verifica la spesa.</small>}
                       {c.new_amount != null && <small className="finance-warning">Prezzo da verificare</small>}
                     </span>
@@ -256,9 +256,9 @@ export function Recurring() {
                     </select>
                   </span>
                   {!!c.auto_add && c.next_date && c.next_date > localDay() &&
-                    <button className="btn" onClick={() => setException({ id: c.id, name: c.merchant, date: c.next_date!, skip: true })}>Salta il {formatDayShort(c.next_date)}</button>}
+                    <button className="btn" onClick={() => setException({ id: c.id, name: c.merchant, date: c.next_date!, skip: true })}>Salta {onDay(c.next_date)}</button>}
                   {c.skipped?.filter(date => date > localDay()).map(date =>
-                    <button className="btn" key={date} onClick={() => setException({ id: c.id, name: c.merchant, date, skip: false })}>Ripristina il {formatDayShort(date)}</button>)}
+                    <button className="btn" key={date} onClick={() => setException({ id: c.id, name: c.merchant, date, skip: false })}>Ripristina {onDay(date)}</button>)}
                   {c.replaced && (
                     <span className="muted" style={{ fontSize: 13 }}>
                       Il {formatDayShort(c.replaced)} è arrivata la spesa vera: Ledgy ha tolto la sua copia, così non conta due volte.

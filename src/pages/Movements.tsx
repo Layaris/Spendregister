@@ -1,6 +1,6 @@
 import { countryInfo } from '../../shared/countries';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { parseTypedAmount } from '../../shared/money';
+import { displayValue, parseTypedAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
 import { BulkBar, pickable } from '../BulkBar';
 import { Icon } from '../icons';
@@ -9,7 +9,7 @@ import { useApi, useStore } from '../store';
 import { isReturning } from '../router';
 import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow } from '../ui';
 import { subscriptionTest, useRecurring } from './Recurring';
-import { addDays, displayCurrency, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod, MONTH_NAMES, pad, readStored, countOf } from '../util';
+import { addDays, displayCurrency, draftUnit, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod, MONTH_NAMES, pad, readStored, countOf } from '../util';
 
 const PAGE = 60;
 
@@ -288,7 +288,7 @@ export function Movements({ category }: { category?: string }) {
           </div>
         </section>
       ))}
-      {picked && <BulkBar items={chosen} total={eur(chosen.reduce((sum, t) => sum + t.amount_eur, 0))}
+      {picked && <BulkBar items={chosen} total={money(chosen.reduce((sum, t) => sum + displayValue(t, base === displayCurrency() ? base : null, draftUnit().perEur), 0))}
         onAll={() => setPicked(new Set((items ?? []).filter(pickable).map((t) => t.id)))} onKeep={(ids) => setPicked(ids && new Set(ids))} />}
       {months && <MonthSheet value={oneMonth ? filters.from!.slice(0, 7) : null} onClose={() => setMonths(false)}
         onPick={(m) => { setMonths(false); if (m) { const r = monthRange(m); setFilters({ ...filters, from: r.from, to: r.to }); } else drop('period'); }} />}

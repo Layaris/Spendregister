@@ -333,7 +333,7 @@ function Line({ values, first, last }: { values: number[]; first: string; last: 
 }
 
 /** Dove appoggiare l'etichetta di un istogramma: la prima a sinistra, l'ultima a destra, le altre al centro. */
-const edge = (i: number, step: number, n: number): 'left' | 'right' | 'center' => (i === 0 ? 'left' : i + step > n - 1 ? 'right' : 'center');
+const edge = (i: number, step: number, n: number): 'flex-start' | 'flex-end' | 'center' => (i === 0 ? 'flex-start' : i + step > n - 1 ? 'flex-end' : 'center');
 
 function PairBars({ buckets, max }: { buckets: Array<{ label: string; a: number; b: number }>; max: number }) {
   const step = Math.ceil(buckets.length / 6);
@@ -348,7 +348,7 @@ function PairBars({ buckets, max }: { buckets: Array<{ label: string; a: number;
         ))}
       </div>
       <div style={{ display: 'flex', gap: buckets.length > 20 ? 2 : 6 }} className="muted">
-        {buckets.map((x, i) => <span key={i} style={{ flex: 1, minWidth: 0, fontSize: 11, textAlign: edge(i, step, buckets.length), whiteSpace: 'nowrap' }}>{i % step === 0 ? x.label : ''}</span>)}
+        {buckets.map((x, i) => <span key={i} style={{ flex: 1, minWidth: 0, fontSize: 11, display: 'flex', justifyContent: edge(i, step, buckets.length), whiteSpace: 'nowrap' }}>{i % step === 0 ? x.label : ''}</span>)}
       </div>
     </div>
   );

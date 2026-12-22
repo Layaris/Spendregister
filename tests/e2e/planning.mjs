@@ -61,13 +61,13 @@ export async function checkPlanning(browser, base, width = 390) {
     assert.deepEqual((await api('/transactions')).items.filter(t => t.split_group === tx.id).map(t => t.amount).sort(), [-5000, -5010]);
     await go('ricorrenti');
     await p.locator('summary').filter({ hasText: 'Piscina' }).click();
-    await button(/^Salta il/).click();
+    await button(/^Salta (il |l’)/).click();
     await button('Conferma su Ledgy').click();
-    await p.getByText(/^Saltata il/).first().waitFor();
+    await p.getByText(/^Saltata (il |l’)/).first().waitFor();
     assert.equal((await api('/recurring?today=' + day(0))).confirmed[0].next_date, day(9));
-    await button(/^Ripristina il/).click();
+    await button(/^Ripristina (il |l’)/).click();
     await button('Conferma su Ledgy').click();
-    await p.getByText(/^Saltata il/).first().waitFor({ state: 'detached' });
+    await p.getByText(/^Saltata (il |l’)/).first().waitFor({ state: 'detached' });
     assert.equal((await api('/recurring?today=' + day(0))).confirmed[0].next_date, day(2));
     await go('budget');
     await button('Dopo gli impegni').click();

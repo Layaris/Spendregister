@@ -51,6 +51,16 @@ export function plainWords(op: ConditionOp, value: unknown): string[] {
   return words.length ? words : [text];
 }
 
+/** Che cosa fa una regola, a parole. Le fasce vengono prima: quando ci sono decidono loro, non la categoria di base. */
+export function ruleEffect({ actions: a, bands }: RuleDefinition, catName: (id: string) => string): string {
+  if (bands?.length) return `Dipende dall’importo: ${countOf(bands.length, 'fascia', 'fasce')}`;
+  if (a.category_id) return catName(a.category_id);
+  if (a.ask?.length) return `Chiede: ${a.ask.map(catName).join(' o ')}`;
+  if (a.merchant) return `Diventa «${a.merchant}»`;
+  if (a.labels?.length) return `Aggiunge ${a.labels.join(', ')}`;
+  return 'Cambia i dettagli';
+}
+
 export function RulesList() {
   const store = useStore();
   const { data, error, reload } = useApi<{ items: Rule[] }>('/rules');
@@ -66,16 +76,6 @@ export function RulesList() {
     const op = c.op === 'regex' ? 'contiene' : c.op === 'between' ? 'è fra' : OPS.find((o) => o[0] === c.op)?.[1] ?? '';
     return `${FIELDS.find((f) => f[0] === c.field)?.[1].toLowerCase() ?? ''} ${op} ${list}${c.op === 'between' ? ` e ${c.value2}` : ''}`;
   }).join(' · ') || 'Sempre';
-  /** Che cosa fa. */
-  const what = (r: Rule) => {
-    const a = r.definition.actions;
-    if (a.category_id) return store.catName(a.category_id);
-    if (r.definition.bands?.length) return `Dipende dall’importo: ${r.definition.bands.length} ${r.definition.bands.length === 1 ? 'fascia' : 'fasce'}`;
-    if (a.ask?.length) return `Chiede: ${a.ask.map((id) => store.catName(id)).join(' o ')}`;
-    if (a.merchant) return `Diventa «${a.merchant}»`;
-    if (a.labels?.length) return `Aggiunge ${a.labels.join(', ')}`;
-    return 'Cambia i dettagli';
-  };
   return (
     <div className="stack" style={{ gap: 14 }}>
       <TopBar heading title="Regole" backTo="/altro" right={<a className="btn primary" href="#/regole/nuova"><Icon name="plus" size={18} />Nuova</a>} />
@@ -93,11 +93,11 @@ export function RulesList() {
           </summary>
           {g.items.map((r) => (
             <div key={r.id} className="row rule-row">
-              {r.definition.actions.category_id ? <CategoryIcon id={r.definition.actions.category_id} size={36} />
+              {r.definition.actions.category_id && !r.definition.bands?.length ? <CategoryIcon id={r.definition.actions.category_id} size={36} />
                 : <span className="lrow-ic" style={{ width: 36, height: 36 }}><Icon name={r.definition.bands?.length ? 'filters' : 'store'} size={17} /></span>}
               <a href={`#/regole/${r.id}`} className="grow stack" style={{ gap: 2, textDecoration: 'none', color: 'inherit', minWidth: 0, opacity: r.enabled ? 1 : 0.55 }}>
                 <b>{r.name}</b>
-                <span style={{ fontSize: 13.5 }}>{what(r)}</span>
+                <span style={{ fontSize: 13.5 }}>{ruleEffect(r.definition, store.catName)}</span>
                 <span className="muted" style={{ fontSize: 12.5, overflowWrap: 'anywhere' }}>{when(r)}</span>
               </a>
               <Toggle on={r.enabled} label={`Regola ${r.name} attiva`} onChange={() => toggle(r)} />
@@ -247,8 +247,8 @@ export function RuleEditor({ id }: { id: string }) {
         {def.conditions.map((c, i) => (
           <div key={i} className="stack" style={{ gap: 6, paddingBottom: 8, borderBottom: '1px solid var(--line)' }}>
             <div className="row" style={{ gap: 6 }}>
-              <select className="input" value={c.field} onChange={(e) => setCond(i, { field: e.target.value as ConditionField })}>{FIELDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-              <select className="input" value={c.op} onChange={(e) => setCond(i, { op: e.target.value as ConditionOp })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+              <select className="input" aria-label="Cosa guardare" value={c.field} onChange={(e) => setCond(i, { field: e.target.value as ConditionField })}>{FIELDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+              <select className="input" aria-label="Confronto" value={c.op} onChange={(e) => setCond(i, { op: e.target.value as ConditionOp })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
             </div>
             <div className="row" style={{ gap: 6 }}>
               <input className="input" aria-label="Valore" value={String(c.value)} onChange={(e) => setCond(i, { value: e.target.value })} />

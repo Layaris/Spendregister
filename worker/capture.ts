@@ -501,7 +501,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const refs = new Map<string, string | null>();
   const capIds = [...new Set([...wholes.values()].map((w) => w.capture_id).filter((x): x is string => !!x))].slice(0, 90);
   if (bankRef && capIds.length) {
-    for (const r of (await db.prepare(`SELECT id, text FROM captures WHERE user_id = ? AND id IN (${placeholders(capIds)})`).bind(userId, ...capIds)
+    for (const r of (await db.prepare(`SELECT id, text FROM captures WHERE +user_id = ? AND id IN (${placeholders(capIds)})`).bind(userId, ...capIds)
       .all<{ id: string; text: string | null }>()).results) refs.set(r.id, r.text ? bankReference(r.text) : null);
   }
   const distinct = (n: Near) => !!bankRef && !!n.capture_id && !!refs.get(n.capture_id) && refs.get(n.capture_id) !== bankRef;
@@ -990,7 +990,7 @@ export async function markReceiptTwins(db: D1Database, userId: string): Promise<
   const rows = new Map<string, TwinRow>();
   const keep = (list: TwinRow[]) => { for (const t of list) rows.set(t.id, t); };
   for (const part of groupsOf([...new Set(caps.map((k) => k.transaction_id))])) {
-    keep((await db.prepare(`SELECT ${COLS} FROM transactions WHERE user_id = ? AND id IN (${placeholders(part)})`)
+    keep((await db.prepare(`SELECT ${COLS} FROM transactions WHERE +user_id = ? AND id IN (${placeholders(part)})`)
       .bind(userId, ...part).all<TwinRow>()).results);
   }
   // Le altre righe del gruppo: le quote di una spesa divisa e l'altro lato di un prelievo.

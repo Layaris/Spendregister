@@ -95,6 +95,12 @@ export function formatDayShort(day: string): string {
   return `${d} ${MONTHS_SHORT[m - 1]}`;
 }
 
+/** «il 5 nov», «l’8 dic», «l’11 dic», «il 1° dic»: il giorno con l'articolo. */
+export function onDay(day: string): string {
+  const n = Number(day.slice(8, 10));
+  return `${n === 8 || n === 11 ? 'l’' : 'il '}${n === 1 ? '1°' : n} ${MONTHS_SHORT[Number(day.slice(5, 7)) - 1]}`;
+}
+
 export function relativeTime(iso: string | null): string {
   if (!iso) return 'mai';
   const diff = Date.now() - Date.parse(iso);
@@ -221,13 +227,15 @@ export function periodChange(now: number, before: number): number | null {
 
 const from1 = (n: number) => (n === 8 || n === 11 ? `dall’${n}` : `dal ${n === 1 ? '1°' : n}`);
 const to1 = (n: number) => (n === 8 || n === 11 ? `all’${n}` : `al ${n === 1 ? '1°' : n}`);
-/** «dal 1° al 22 nov», «dal 28 ott al 3 nov», «il 5 nov»; fine esclusa. */
-export function spanText(from: string, to: string): string {
+/** «dal 1° al 22 nov», «dal 28 ott al 3 nov», «il 5 nov», con l'anno se non è quello di oggi; fine esclusa. */
+export function spanText(from: string, to: string, today = localDay()): string {
   const last = addDays(to, -1);
   const month = (d: string) => MONTHS_SHORT[Number(d.slice(5, 7)) - 1];
   const [a, b] = [Number(from.slice(8, 10)), Number(last.slice(8, 10))];
-  if (from === last) return `il ${formatDayShort(from)}`;
-  return `${from1(a)}${from.slice(0, 7) === last.slice(0, 7) ? '' : ` ${month(from)}`} ${to1(b)} ${month(last)}`;
+  // Confrontando gli anni «dal 1° gen al 22 dic» sembrava l'anno in corso.
+  const year = last.slice(0, 4) === today.slice(0, 4) ? '' : ` ${last.slice(0, 4)}`;
+  if (from === last) return `${onDay(from)}${year}`;
+  return `${from1(a)}${from.slice(0, 7) === last.slice(0, 7) ? '' : ` ${month(from)}`} ${to1(b)} ${month(last)}${year}`;
 }
 
 /**
@@ -236,10 +244,10 @@ export function spanText(from: string, to: string): string {
  */
 export function comparison(s: Pick<Stats, 'spent' | 'income' | 'daily' | 'previous' | 'previous_same'>, today = localDay()) {
   const same = s.previous_same;
-  if (!same) return { now: { spent: s.spent, income: s.income }, before: s.previous, span: spanText(s.previous.from, s.previous.to) };
+  if (!same) return { now: { spent: s.spent, income: s.income }, before: s.previous, span: spanText(s.previous.from, s.previous.to, today) };
   const past = s.daily.filter((d) => d.day <= today);
   const sum = (k: 'spent' | 'income') => past.reduce((a, d) => a + d[k], 0);
-  return { now: { spent: sum('spent'), income: sum('income') }, before: same, span: spanText(same.from, same.to) };
+  return { now: { spent: sum('spent'), income: sum('income') }, before: same, span: spanText(same.from, same.to, today) };
 }
 
 /** «1 movimento», «3 movimenti»: il numero con la parola al singolare o al plurale. */
