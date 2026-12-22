@@ -44,7 +44,7 @@ export function Categories() {
               <button className="grow row" style={{ background: 'none', border: 0, padding: 0, gap: 10, color: 'inherit', cursor: 'pointer', textAlign: 'left' }}
                 onClick={() => setOpen(open === g.id ? null : g.id)} aria-expanded={open === g.id}>
                 <span className="dot" style={{ background: g.color ?? 'var(--line)', width: 12, height: 12 }} />
-                <span className="grow"><b>{g.name}</b><br /><span className="muted" style={{ fontSize: 13 }}>{kids(g.id).length} sottocategorie · {countOf(total, 'movimento', 'movimenti')}{on ? '' : ' · spenta'}</span></span>
+                <span className="grow"><b>{g.name}</b><br /><span className="muted" style={{ fontSize: 13 }}>{countOf(kids(g.id).length, 'sottocategoria', 'sottocategorie')} · {countOf(total, 'movimento', 'movimenti')}{on ? '' : ' · spenta'}</span></span>
                 <span className="muted" aria-hidden="true">{open === g.id ? '▴' : '▾'}</span>
               </button>
               <Toggle on={on} label={`${on ? 'Spegni' : 'Accendi'} ${g.name}`} onChange={(v) => run(() => api(`/categories/${g.id}/enabled`, { method: 'POST', json: { enabled: v } }), v ? `${g.name} accesa` : `${g.name} spenta`)} />
@@ -125,7 +125,7 @@ function RemoveDialog({ item, items, onClose, onConfirm }: { item: Item; items: 
       <div className="modal card" role="alertdialog" aria-modal="true" aria-labelledby="del-title" onClick={(e) => e.stopPropagation()}>
         <h2 className="h2" id="del-title">Eliminare “{item.name}”?</h2>
         <p style={{ margin: 0 }}>
-          {kids.length > 0 && <>Spariscono anche le sue {kids.length} sottocategorie. </>}
+          {kids.length > 0 && <>{kids.length === 1 ? 'Sparisce anche la sua sottocategoria' : `Spariscono anche le sue ${kids.length} sottocategorie`}. </>}
           {total > 0 ? <>{total === 1 ? 'Il suo movimento non si cancella: scegli dove spostarlo.' : `I suoi ${total} movimenti non si cancellano: scegli dove spostarli.`}</> : 'Non ha movimenti.'}
           {' '}Budget, preferiti e spese ricorrenti di questa categoria passano a quella che scegli (i budget si sommano); senza scelta restano senza categoria e i budget si tolgono.
         </p>

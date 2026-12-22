@@ -1,4 +1,5 @@
 import { Receipt } from './Receipt';
+import { ReviewChecks, openChecks } from '../ReviewChecks';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { TripRowForTx } from './Trips';
 import { RecurringRowForTx } from './Recurring';
@@ -193,6 +194,13 @@ export function TxDetail({ id }: { id: string }) {
 
       <ErrorBox error={err} />
 
+      {t.status === 'review' && openChecks(t).length > 0 && (
+        <section className="card" style={{ gap: 8 }}>
+          <span style={{ fontWeight: 600 }}>{openChecks(t).join(' · ')}</span>
+          <ReviewChecks t={t} save={(json, msg) => void save(json, msg)} className="row" />
+        </section>
+      )}
+
       {suggest && (
         <section className="card" style={{ boxShadow: 'inset 0 0 0 1.5px var(--accent-soft)' }}>
           <span>Metto <b>{store.catName(suggest.category)}</b> anche {suggest.others === 1 ? 'all’altra spesa' : `alle altre ${suggest.others} spese`} di <b>{suggest.merchant}</b>?</span>
@@ -276,6 +284,8 @@ export function TxDetail({ id }: { id: string }) {
               const v = parseTypedAmount(form.amount, t.currency);
               if (v == null) { store.toast(`«${form.amount}» non è un importo in ${t.currency}`); return; }
               if (v && Math.round(v * 1000) !== Math.abs(t.amount)) save({ amount: v }, 'Importo salvato');
+              // Riscritto lo stesso importo: niente da salvare, e il campo torna a seguire il movimento.
+              else { dirty.current.delete('amount'); setForm((f) => ({ ...f, amount: detailForm(t, null).amount })); }
             }} />
           <span className="muted" style={{ fontWeight: 600 }}>{t.currency}</span>
         </label>
@@ -333,7 +343,7 @@ export function TxDetail({ id }: { id: string }) {
         </a>
       </div>
 
-      {t.status === 'review' && t.category_id && (
+      {t.status === 'review' && (t.type === 'transfer' ? !openChecks(t).length : t.category_id) && (
         <button className="btn primary block" onClick={async () => { await api(`/transactions/${t.id}/confirm`, { method: 'POST', json: {}, optimistic: confirmTx(t.id) }); reload(); }}>Conferma</button>
       )}
 

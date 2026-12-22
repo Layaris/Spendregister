@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { drainInbound, pendingHints } from './capture';
 import { isCurrencyCode, MAX_AMOUNT, roundMilli, toMilli } from '../shared/money';
 import { evaluateRules, NATURES, usableDefinition, type Nature, type RuleActions, type RuleDefinition } from '../shared/rules';
-import { isDay, isValidTimeZone } from '../shared/time';
+import { isDay, isValidTimeZone, zonedIso } from '../shared/time';
 import { accountInfo, FEATURE_DEFAULTS } from './auth';
 import { addDismissed } from '../shared/insights';
 import { getEurRate } from './fx';
@@ -13,7 +13,6 @@ import { addWrites, checkWrites } from './quota';
 import { bad, body, getTimeZone, groupsOf, HttpError, newId, notFound, nowIso, optText, parseJson, placeholders, runBatch, runBatchCount, text, uid, utcToday, type AppEnv } from './lib';
 import { checkOwned, convertToEur, defaultNature, insertTransaction, loadRules, reasonList, RULE_REVIEW, ruleInputFromTx, SOLVED_BY_CATEGORY, usableCategory, type TxRow } from './transactions';
 import { foldSearch, foldSql, foldsLikeSql, stringList } from '../shared/text';
-import { zonedIso } from '../shared/time';
 
 /**
  * Crea una riga solo se la stessa (colonne di `same`) non è stata creata da meno di un minuto: un'unica istruzione, quindi
@@ -66,7 +65,7 @@ catalogApi.get('/bootstrap', async (c) => {
   const today = utcToday();
   // I cambi di valute diverse non dipendono l'uno dall'altro: si chiedono insieme, non in fila (è la richiesta di ogni apertura).
   const curs = [...new Set(balances.results.filter((b) => b.currency !== 'EUR').map((b) => b.currency))];
-  const found = await Promise.all(curs.map((cur) => getEurRate(db, cur, today)));
+  const found = await Promise.all(curs.map((cur) => getEurRate(db, cur, today, true)));
   const rates = new Map<string, number | null>(curs.map((cur, i) => [cur, found[i]?.eurPerUnit ?? null]));
   return c.json({
     accounts: accounts.results.map((a) => {

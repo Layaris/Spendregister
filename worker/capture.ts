@@ -397,7 +397,8 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
     }
   }
 
-  const parsed = parseNotification({ app: p.app, title: p.title, text, hint }, await loadParsers(db, userId));
+  const [parsers, timeZone] = await Promise.all([loadParsers(db, userId), getTimeZone(db, userId)]);
+  const parsed = parseNotification({ app: p.app, title: p.title, text, hint }, parsers);
   // Lo stesso tetto degli importi scritti a mano (`MAX_AMOUNT`, U18): oltre è un numero letto male (un telefono, un codice) e
   // rovinerebbe `account_totals` anche dopo l'eliminazione (audit Fable del 9 dic).
   if (!parsed || !(parsed.amount <= MAX_AMOUNT)) {
@@ -405,7 +406,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
     return { status: 'unrecognized', capture_id: captureId };
   }
 
-  const occurred = normalizePostedAt(p.posted_at, await getTimeZone(db, userId));
+  const occurred = normalizePostedAt(p.posted_at, timeZone);
   // Fuso del telefono (comando iPhone): dice dove eri, per il paese della spesa (shared/countries.ts).
   const phoneTz = hasZoneOffset(p.posted_at) ? 1 : null;
   const sign = parsed.direction === 'income' ? 1 : -1;
@@ -416,22 +417,21 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   // Carta e conto imparati per questa fonte (titolo o app), altrimenti il nome dell'app se si conosce.
   const key = sourceKey(p.app, p.title);
   const precise = titleKey(p.app, p.title);
-  // Carta e conto imparati per una chiave (fonte, telefono o carta scritta nella notifica).
-  const learnedFor = (k: string) => db.prepare('SELECT card, account_id FROM capture_sources WHERE user_id = ? AND key = ?').bind(userId, k).first<{ card: string | null; account_id: string | null }>();
+  // Carta e conto imparati per una chiave (fonte, telefono o carta scritta nella notifica), tutti in una lettura.
   // Prima quello imparato per questo telefono: due iPhone con la stessa banca (stesso titolo) ma carte diverse vanno ognuno
   // sul suo conto (caso 253: entrambi finivano su Lavoro).
   // Ancora prima la carta scritta nella notifica: due carte della stessa banca sullo stesso telefono (caso 300).
   const ending = cardEnding(text);
-  const byCard = ending && (precise || key)
-    ? await learnedFor(`card:${precise ?? key}|${ending}`)
-    : null;
-  const byDevice = byCard ?? (deviceId && (precise || key)
-    ? await learnedFor(`dev:${deviceId}|${precise ?? key}`)
-    : null);
-  const general = (precise
-    ? (await learnedFor(precise))
-      ?? (key ? await learnedFor(key) : null)
-    : key ? await learnedFor(key) : null);
+  const from = precise ?? key;
+  const byCardKey = ending && from ? `card:${from}|${ending}` : null;
+  const byDeviceKey = deviceId && from ? `dev:${deviceId}|${from}` : null;
+  const keys = [...new Set([byCardKey, byDeviceKey, precise, key].filter((k): k is string => !!k))];
+  const learned = new Map((keys.length
+    ? (await db.prepare(`SELECT key, card, account_id FROM capture_sources WHERE user_id = ? AND key IN (${placeholders(keys)})`).bind(userId, ...keys)
+      .all<{ key: string; card: string | null; account_id: string | null }>()).results : []).map((r) => [r.key, r]));
+  const firstOf = (...list: Array<string | null | undefined>) => list.map((k) => (k ? learned.get(k) : undefined)).find((r) => !!r) ?? null;
+  const byDevice = firstOf(byCardKey, byDeviceKey);
+  const general = firstOf(precise, key);
   // Il telefono decide il conto; la carta resta quella scelta per la banca (il telefono ne impara solo il conto).
   const source = byDevice ? { card: general?.card ?? null, account_id: byDevice.account_id } : general;
   // Ordine: carta scritta dall'utente per questa fonte ('' = nessuna carta, scelta), poi il lettore per banca, poi l'app.
@@ -1146,15 +1146,30 @@ captureAdminApi.post('/captures/:id/card', async (c) => {
 
 /** Rielabora una notifica (per esempio dopo aver aggiunto un lettore). */
 captureAdminApi.post('/captures/:id/retry', async (c) => {
-  const cap = await c.env.DB.prepare('SELECT * FROM captures WHERE id = ? AND user_id = ?').bind(c.req.param('id'), uid(c)).first<{
-    id: string; device_id: string | null; app: string | null; title: string | null; text: string; hint: string | null; posted_at: string | null; transaction_id: string | null;
-  }>();
-  if (!cap) notFound();
-  if (cap.transaction_id) bad('Questa notifica ha già creato un movimento');
-  const result = await processCapture(c.env.DB, uid(c), cap.device_id, {
-    text: cap.text, title: cap.title, app: cap.app, posted_at: cap.posted_at, hint: cap.hint ? JSON.parse(cap.hint) : null,
-  }, cap.id);
-  return c.json(result);
+  const db = c.env.DB;
+  const u = uid(c);
+  const id = c.req.param('id');
+  // Una riprova per volta, con lo stesso segno «in corso» delle notifiche che arrivano: due tocchi di fila registravano
+  // la spesa due volte (la seconda come possibile doppione, o contata, secondo l'ordine). Audit del 22 dic 2026.
+  const now = nowIso();
+  const took = await db.prepare(`INSERT INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?)
+      ON CONFLICT (user_id, hash) DO UPDATE SET created_at = excluded.created_at WHERE created_at < ? RETURNING 1`)
+    .bind(u, busyKey(id), now, new Date(Date.now() - BUSY_MS).toISOString()).all();
+  if (!took.results.length) throw new HttpError(409, 'Questa notifica è già in elaborazione');
+  try {
+    // Si legge dopo aver preso il segno: chi ha finito un attimo prima ha già scritto il suo movimento.
+    const cap = await db.prepare('SELECT * FROM captures WHERE id = ? AND user_id = ?').bind(id, u).first<{
+      id: string; device_id: string | null; app: string | null; title: string | null; text: string; hint: string | null; posted_at: string | null; transaction_id: string | null;
+    }>();
+    if (!cap) notFound();
+    if (cap.transaction_id) bad('Questa notifica ha già creato un movimento');
+    const result = await processCapture(db, u, cap.device_id, {
+      text: cap.text, title: cap.title, app: cap.app, posted_at: cap.posted_at, hint: cap.hint ? JSON.parse(cap.hint) : null,
+    }, cap.id);
+    return c.json(result);
+  } finally {
+    await releaseCapture(db, u, id);
+  }
 });
 
 /** Prova a mano: incolli una notifica e vedi cosa succederebbe, senza salvare nulla. */

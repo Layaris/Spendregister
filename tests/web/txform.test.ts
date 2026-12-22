@@ -41,3 +41,16 @@ describe('audit Fable medio del 9 dic 2026', () => {
     expect([countOf(1, 'movimento', 'movimenti'), countOf(3, 'movimento', 'movimenti')]).toEqual(['1 movimento', '3 movimenti']);
   });
 });
+
+// Audit del 22 dic 2026: «Riordina la giornata» e l'Assistente davano le 12:00 anche alle 9 del mattino.
+it('una spesa di cui si sa solo il giorno prende mezzogiorno, ma oggi mai un’ora futura', async () => {
+  const { defaultTime } = await import('../../src/util');
+  const at = (h: number, m: number) => new Date(2026, 11, 22, h, m);
+  expect([defaultTime('2026-12-22', at(9, 5)), defaultTime('2026-12-22', at(15, 0)), defaultTime('2026-12-21', at(9, 5))]).toEqual(['09:05', '12:00', '12:00']);
+  // E l'istante ha il fuso del telefono, come in Aggiungi: senza, il server metteva quello del bilancio.
+  const { typedAt } = await import('../../src/util');
+  const zone = process.env.TZ;
+  process.env.TZ = 'Europe/Rome';
+  expect([typedAt('2026-12-21', '10:00'), typedAt('2026-07-01', null)]).toEqual(['2026-12-21T10:00:00+01:00', '2026-07-01T12:00:00+02:00']);
+  if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+});

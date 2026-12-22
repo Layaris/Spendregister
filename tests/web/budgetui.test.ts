@@ -63,3 +63,12 @@ describe('saldo totale con un conto senza cambio', () => {
     ['il conto senza cambio è vuoto', [conto('EUR', 100_000, 100_000), conto('CHF', 0, null)], null],
   ])('%s', (_n, conti, attesa) => expect(partialTotalNote(conti)).toBe(attesa));
 });
+
+describe('Da rivedere: prelievo da un conto sconosciuto (22 dic 2026)', () => {
+  it('in elenco resta il lato che esce, dove si sceglie il conto', async () => {
+    const { withoutArrivals } = await import('../../src/ReviewChecks');
+    const leg = (id: string, amount: number, transfer_group: string, review_reason = 'Scegli il conto da cui hai prelevato') => ({ id, type: 'transfer' as const, amount, transfer_group, review_reason });
+    const rows = [leg('entra', 50, 'a'), leg('esce', -50, 'a'), leg('sola', 20, 'b'), leg('cambio', 30, 'c', 'Cambio non disponibile'), leg('cambio2', -30, 'c', 'Cambio non disponibile')];
+    expect(withoutArrivals(rows).map((r) => r.id)).toEqual(['esce', 'sola', 'cambio', 'cambio2']);
+  });
+});

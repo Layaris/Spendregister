@@ -54,7 +54,7 @@ function TripForm({ initial, onSaved, onCancel }: { initial?: TripRow; onSaved: 
       <label className="field"><span>Nome</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Es. Bangkok" /></label>
       <label className="field"><span>Luogo (facoltativo)</span><input className="input" value={place} onChange={(e) => setPlace(e.target.value)} placeholder="Es. Thailandia" /></label>
       <div className="row" style={{ gap: 8 }}>
-        <label className="field grow"><span>Dal</span><input className="input" type="date" value={start} max={end} onChange={(e) => setStart(e.target.value)} /></label>
+        <label className="field grow"><span>Dal</span><input className="input" type="date" value={start} onChange={(e) => { const day = e.target.value; setStart(day); if (day > end) setEnd(day); }} /></label>
         <label className="field grow"><span>Al</span><input className="input" type="date" value={end} min={start} onChange={(e) => setEnd(e.target.value)} /></label>
       </div>
       <label className="field"><span>Paese</span>

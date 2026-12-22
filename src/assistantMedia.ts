@@ -5,7 +5,8 @@ export async function shrink(file: File): Promise<string> {
     const img = await new Promise<HTMLImageElement>((ok, ko) => {
       const i = new Image();
       i.onload = () => ok(i);
-      i.onerror = ko;
+      // Un messaggio che si legge: l'evento del browser non ne ha uno e lo Scontrino restava muto (22 dic 2026).
+      i.onerror = () => ko(new Error('Non riesco ad aprire questa immagine. Prova con una foto o uno screenshot (JPG o PNG).'));
       i.src = url;
     });
     const scale = Math.min(1, 1600 / Math.max(img.width, img.height));

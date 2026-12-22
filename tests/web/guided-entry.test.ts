@@ -54,4 +54,17 @@ describe('Inserimento guidato e tappe', () => {
     const reversed = visualPattern(text, spans[0], spans[1], null);
     expect(parseNotification({ text, app: 'Banca' }, [{ ...parser, pattern: reversed }])).toBeNull();
   });
+  // Date, ore, riferimenti e saldo cambiano a ogni avviso: col testo dell'esempio fisso il modello leggeva solo quello
+  // (audit del 22 dic 2026). Le ultime cifre della carta invece la distinguono.
+  it.each([
+    ['data e ora', 'Hai pagato 12,50 EUR da BAR ROMA il 20/12/2026 alle 10:33', 'BAR ROMA', 'Hai pagato 7,00 EUR da LIDL il 3/1/2027 alle 9:05', 7],
+    ['mese a parole e riferimento', 'Hai pagato 12,50 EUR da BAR ROMA il 20 dicembre 2026. Rif. 123456789012', 'BAR ROMA', 'Hai pagato 7,00 EUR da LIDL il 3 gennaio 2027. Rif. 998877665544', 7],
+    ['saldo non segnato', 'Carta *1234: Rp 50.000 di WARUNG. Saldo Rp 1.200.000', 'WARUNG', 'Carta *1234: Rp 7.000 di LIDL. Saldo Rp 993.000', 7000],
+    ['ora davanti alla valuta', '10:33 Rp 50.000 di WARUNG', 'WARUNG', '11:05 Rp 7.000 di LIDL', 7000],
+    ['un’altra carta', 'Carta *1234: Rp 50.000 di WARUNG', 'WARUNG', 'Carta *9999: Rp 7.000 di LIDL', null],
+  ])('il modello guidato vale anche per gli avvisi dopo: %s', (_n, example, shop, next, amount) => {
+    const pattern = visualPattern(example, paymentSpans(example)[0], null, [example.indexOf(shop), example.indexOf(shop) + shop.length]);
+    const r = parseNotification({ text: next, app: 'Banca' }, [{ id: '1', name: 'V', app: 'Banca', pattern, default_currency: null, flags: 'i', direction: 'expense' }]);
+    expect(r && [r.amount, r.merchant]).toEqual(amount && [amount, 'LIDL']);
+  });
 });

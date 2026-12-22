@@ -170,10 +170,6 @@ export function detectRecurring(rows: Occurrence[], today: string, skip: Set<str
 }
 
 /**
- * Prossimo addebito di una spesa ricorrente confermata: la data scelta a mano (`anchor`) se è dopo l'ultima spesa del
- * negozio (`lastDay`), altrimenti dall'ultima spesa; senza spese, dalla data scelta a mano, la prima da oggi in poi.
- */
-/**
  * Giorno del mese da tenere: quello della data scelta se il pagamento è caduto a fine mese solo perché il mese è corto
  * (il 31 → 28 febbraio, caso 75); altrimenti quello del pagamento (un addebito arrivato il 10 riparte dal 10).
  */
@@ -185,6 +181,10 @@ export function domFor(anchor: string | null, ref: string | null, period: Period
   return d === monthEnd && want > d ? want : undefined;
 }
 
+/**
+ * Prossimo addebito di una spesa ricorrente confermata: la data scelta a mano (`anchor`) se è dopo l'ultima spesa del
+ * negozio (`lastDay`), altrimenti dall'ultima spesa; senza spese, dalla data scelta a mano, la prima da oggi in poi.
+ */
 export function nextDue(period: Period, every: number, lastDay: string | null, anchor: string | null, today: string, day?: number | null): { next: string | null; fromTx: boolean } {
   const dom = domFor(anchor, lastDay, period, day);
   const anchorDom = anchor && period !== 'week' ? day || Number(anchor.slice(8, 10)) : undefined;
@@ -270,8 +270,6 @@ export const CHECK_DAYS = 45;
 /** Copia di Ledgy sostituita: `external_id` = rec:<ricorrente>:<data> della rata tolta, `day` = suo giorno. */
 export interface ReplacedCopy { external_id: string | null; day: string }
 
-const parseIds = stringList;
-
 /** Le eccezioni restano tali anche se il cron è in ritardo. Non si sposta il giorno pattuito. */
 export function skippedDates(value: string | null | undefined): string[] {
   return [...new Set(stringList(value).filter(isDay))].sort();
@@ -325,7 +323,7 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
     // Col conto archiviato valgono tutti e due: il principale, dove la rata finisce, e quello di prima, dove il
     // pagamento può essere arrivato prima dell'archiviazione (audit del 13 dic: 90 € invece di 45).
     const accs = paymentAccounts(r, defaultAccount, archived);
-    const no = new Set(parseIds(r.rejected_tx));
+    const no = new Set(stringList(r.rejected_tx));
     const own = (mineByName.get(lowerKey(r.merchant)) ?? []).filter((o) => similarAmount(o, r, paymentTolerance(r))
       && (!accs.size || !o.account_id || accs.has(o.account_id)) && !no.has(o.id ?? ''));
     const l = own.length ? own.reduce((a, b) => (b.day >= a.day ? b : a)) : undefined;
@@ -369,7 +367,7 @@ export function recurringView(saved: SavedRecurring[], rows: Occurrence[], mine:
   const checks: Array<{ id: string; merchant: string; tx_id: string; tx_merchant: string; day: string; amount_eur: number; amount: number | null; currency: string | null }> = [];
   for (const c of confirmed) {
     if (c.state === 'paid' && !c.last_auto) continue;
-    const no = new Set(parseIds(saved.find((r) => r.id === c.id)?.rejected_tx));
+    const no = new Set(stringList(saved.find((r) => r.id === c.id)?.rejected_tx));
     const cands = recent.filter((o) => !no.has(o.id!) && (!c.last_date || o.day > c.last_date)
       && sameMerchant(o.merchant, c.merchant) && similarAmount(o, c, paymentTolerance(c)));
     const o = cands.reduce<Occurrence | null>((a, x) => (!a || x.day > a.day || (x.day === a.day && x.id! < a.id!) ? x : a), null);

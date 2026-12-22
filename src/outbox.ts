@@ -122,7 +122,6 @@ export function newClientId(): string {
 }
 
 let owner: string | null = null;
-/** L'account attivo (da /me): le spese in attesa senza proprietario (versioni precedenti) diventano sue. */
 // Ricevute temporanee per questa sessione. Alla disconnessione si svuotano anche i nomi.
 const receipts: Array<{ id: string; name: string; at: string }> = [];
 export const recentReceipts = () => receipts.slice();
@@ -132,6 +131,8 @@ function receipt(id: string, name: string, profile: string | null) {
   if (receipts.length > 20) receipts.pop();
   for (const notify of listeners) notify(pending().length);
 }
+
+/** L'account attivo (da /me): le spese in attesa senza proprietario (versioni precedenti) diventano sue. */
 export function setOutboxOwner(id: string | null) {
   if (id !== owner) receipts.length = 0;
   owner = id;

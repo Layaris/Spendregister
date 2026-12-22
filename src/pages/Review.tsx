@@ -1,6 +1,7 @@
 import { DayReview } from './DayReview';
 import { useState } from 'react';
 import { api, localDetail, type Tx } from '../api';
+import { ReviewChecks, openChecks, withoutArrivals } from '../ReviewChecks';
 import { confirmTx, deleteTx, keepTx, mergeTx } from '../optimistic';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
@@ -16,7 +17,7 @@ export function Review() {
   const [busy, setBusy] = useState(false);
   const items = list.data?.items ?? [];
   const ready: Tx[] = [], decisions: Tx[] = [];
-  for (const t of items) (readyToConfirm(t) ? ready : decisions).push(t);
+  for (const t of withoutArrivals(items)) (readyToConfirm(t) ? ready : decisions).push(t);
   const active = !decisions.length || (showReady && ready.length > 0);
   const total = Math.max(store.review_count, items.length);
   const commonReason = ready.every((t) => t.review_reason === ready[0]?.review_reason) ? ready[0]?.review_reason : null;
@@ -43,7 +44,7 @@ export function Review() {
         <span className="ux-tally">{countOf(total, 'movimento', 'movimenti')}</span>} />
       <ErrorBox error={error ?? list.error} />
       <DayReview items={decisions} reload={list.reload}/>
-      {!list.data ? <Loading /> : !items.length ? <p className="lead">Niente da rivedere.</p> : <>
+      {!list.data ? !list.error && <Loading /> : !items.length ? <p className="lead">Niente da rivedere.</p> : <>
         {total > items.length && <p className="lead">Qui vedi i primi {items.length} movimenti su {total}.</p>}
         <div className="ux-tabs">
           <button aria-pressed={!active} disabled={!decisions.length} onClick={() => setShowReady(false)}>{count('Da decidere', decisions.length)}</button>
@@ -107,7 +108,12 @@ function Decision({ t, onError, reload }: { t: Tx; onError: (error: string | nul
   const [picking, setPicking] = useState(false);
   const act = async (fn: () => Promise<unknown>, msg: string) => {
     onError(null);
-    try { await fn(); toast(msg); reload(); }
+    try {
+      // La risposta dice se resta qualcosa da controllare: «Confermato» con il movimento ancora lì confondeva.
+      const r = await fn() as { status?: string; review_reason?: string | null } | null | undefined;
+      toast(r?.status === 'review' && r.review_reason ? `${msg}. Resta da controllare: ${r.review_reason}` : msg);
+      reload();
+    }
     catch (e) { onError((e as Error).message); }
   };
   const path = `/transactions/${t.id}`;
@@ -140,9 +146,22 @@ function Decision({ t, onError, reload }: { t: Tx; onError: (error: string | nul
   }
 
   const confirm = (id: string) => act(() => api(`${path}/confirm`, { method: 'POST', json: { category_id: id }, optimistic: confirmTx(t.id, id) }), `${t.merchant ?? 'Movimento'} · ${catName(id)}`);
+  const answer = (json: Record<string, unknown>, msg: string) => void act(() => api(path, { method: 'PUT', json }), msg);
+  const discard = <button className="btn ux-other" onClick={() => act(() => api(path, { method: 'DELETE', optimistic: deleteTx(t.id) }), 'Movimento scartato')} aria-label="Scarta il movimento"><Icon name="trash" size={18} /></button>;
+  // Un prelievo o un giroconto non ha categoria: si sceglie il conto, oppure si conferma com'è.
+  if (t.type === 'transfer') return (
+    <section className="card finance-card ux-ask">
+      <ReviewRow t={t} reason={t.review_reason} />
+      <ReviewChecks t={t} save={answer}>
+        {!openChecks(t).length && <button className="btn" onClick={() => act(() => api(`${path}/confirm`, { method: 'POST', json: {}, optimistic: confirmTx(t.id) }), 'Confermato')}>Conferma</button>}
+        {discard}
+      </ReviewChecks>
+    </section>
+  );
   return (
     <section className="card finance-card ux-ask">
       <ReviewRow t={t} reason={t.review_reason === ASK_CATEGORY || t.review_reason === NO_CATEGORY ? null : t.review_reason} />
+      <ReviewChecks t={t} save={answer} />
       {t.review_choices.length > 0 && !picking ? (
         <div className="ux-options">
           {t.review_choices.map((id) => <button key={id} className="btn" onClick={() => confirm(id)}><Icon name={cat(id)?.icon ?? 'dots'} size={17} />{catName(id)}</button>)}
@@ -152,9 +171,9 @@ function Decision({ t, onError, reload }: { t: Tx; onError: (error: string | nul
         <>
           <div className="ux-options">
             <CategorySelect placeholder="Scegli categoria" value={category} onChange={setCategory} kind={t.type === 'income' ? 'income' : 'expense'} />
-            <button className="btn ux-other" onClick={() => act(() => api(path, { method: 'DELETE', optimistic: deleteTx(t.id) }), 'Movimento scartato')} aria-label="Scarta il movimento"><Icon name="trash" size={18} /></button>
+            {discard}
           </div>
-          {category && <button className="btn finance-action" onClick={() => confirm(category)}>Conferma {catName(category)}</button>}
+          {category && !(category === t.category_id && openChecks(t).length > 0) && <button className="btn finance-action" onClick={() => confirm(category)}>Conferma {catName(category)}</button>}
         </>
       )}
     </section>

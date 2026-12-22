@@ -248,7 +248,6 @@ textarea.input { min-height: 90px; resize: vertical; }
 .bstats > div:first-child { border-left: 0; padding-left: 0; }
 .bstats span { font-size: 13px; color: var(--muted); white-space: nowrap; }
 .bstats b { font: 700 18px/1.15 var(--f-display); font-variant-numeric: tabular-nums; white-space: nowrap; letter-spacing: -0.01em; }
-.tiles { display: flex; gap: 10px; overflow-x: auto; scrollbar-width: none; padding: 2px 2px 6px; margin: 0 -2px -6px; }
 .tile { flex: 1 0 calc((100% - 20px) / 3); min-width: 108px; background: var(--tile); border: 1px solid var(--card-border); border-radius: 16px; padding: 12px; display: flex; flex-direction: column; gap: 4px; box-shadow: 0 2px 8px rgba(15, 34, 51, 0.06); color: inherit; text-decoration: none; }
 .tile > svg { color: var(--accent); }
 .tile span { font-size: 13.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -287,7 +286,6 @@ textarea.input { min-height: 90px; resize: vertical; }
 .pill.small { min-height: 36px; padding: 6px 12px; font-size: 14px; background: var(--sunken); }
 .pill.small[aria-pressed='true'] { background: var(--accent); color: var(--accent-ink); }
 .pill.add { background: transparent; color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent-soft); }
-.pill.fav { background: var(--accent-soft); color: var(--accent-deep); }
 
 /* ---- Elenchi a righe in stile iOS (Aggiungi, Dettaglio, Impostazioni) ---- */
 .section-title { font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); padding: 0 6px; margin: 6px 0 -4px; }
@@ -432,7 +430,6 @@ textarea.input { min-height: 90px; resize: vertical; }
 .bstats { display: flex; flex-wrap: wrap; row-gap: 4px; }
 .bstats > div { flex: 1 0 max-content; padding: 0 6px; }
 .bstats span { font-size: 12px; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, max(94px, 28%)), 1fr)); gap: 7px; overflow: visible; padding: 0; margin: 0; }
 .tile { min-width: min-content; padding: 7px 6px; gap: 1px; border-radius: 11px; background: linear-gradient(145deg, var(--card), var(--tile-end)); box-shadow: var(--shadow-card); }
 .tile > svg { height: 19px; width: 19px; margin-bottom: 2px; }
 .tile span { font-size: 12px; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
@@ -764,7 +761,8 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
 .add-page .pad button { border: 0; background: var(--form-bg); min-height: 48px; font-size: 21px; font-weight: 500; }
 .add-page .pad button.fn { font-size: 17px; }
 .add-page .pad .save, .add-page .padsheet .primary { font-weight: 650; background: var(--form-action); color: var(--accent-ink); font-size: 16px; }
-.add-page .pad .save:disabled, .add-page .padsheet .primary:disabled { background: var(--accent-soft); color: var(--form-muted); opacity: 1; }
+/* `.btn.primary`: la Salvia ridipinge i pulsanti principali con una regola più precisa e «Salva spesa» spento restava grigio su verde scuro. */
+.add-page .pad .save:disabled, .add-page .padsheet .btn.primary:disabled { background: var(--accent-soft); color: var(--form-muted); opacity: 1; }
 .add-page :is(.cur-chip, .add-fields .lrow):focus-within { outline: 2px solid var(--form-action); outline-offset: -2px; }
 .add-page button:focus-visible { outline: 2px solid var(--form-action); outline-offset: -2px; }
 
@@ -879,7 +877,6 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
   /* Intestazione col periodo e schede delle viste: sempre a tutta riga (tavola 03, approvata l'11 dic 2026). */
   .stats-wide > :is(h1, p, .error, .empty, .tabs, .row) { column-span: all; }
 
-
   /* Aggiungi: modulo a sinistra, tastierino fisso in un riquadro a destra. */
   .add-page { display: grid; grid-template-columns: minmax(0, 1fr) 380px; column-gap: 28px; align-content: start; padding-bottom: 40px; }
   .add-page.pad-hidden { padding-bottom: 40px; }
@@ -929,24 +926,10 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
   border-bottom: 2.5px solid transparent; margin-bottom: -1px; cursor: pointer; white-space: nowrap; }
 .tabs button[aria-selected='true'] { color: var(--accent-deep); border-bottom-color: var(--accent); }
 
-/* Barra impilata delle quote (Statistiche: peso di ogni categoria). */
-.stack-bar { display: flex; gap: 2px; height: 11px; }
-.stack-bar > i { display: block; border-radius: 3px; min-width: 2px; }
-
 /* Home: saldo a sinistra e andamento a destra nella stessa scheda. */
 .home-balance { display: flex; align-items: center; gap: 12px; }
 .home-balance > .fig { min-width: 0; flex: 1 1 auto; }
 .home-balance > .spark { flex: 0 1 46%; min-width: 96px; }
-
-/* Conti nella Home: due colonne e il colore del conto (tavola 01). */
-.tiles.accounts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; overflow: visible; padding: 0; margin: 0; }
-.tiles.accounts .tile { min-width: 0; background: var(--tile-tint, var(--tile)); gap: 3px; padding: 12px 13px; }
-.tiles.accounts .tile > svg { color: var(--tile-ink, var(--accent)); }
-.tiles.accounts .tile span { white-space: normal; overflow-wrap: anywhere; font-weight: 600; }
-/* Numero dispari di conti: l'ultimo riquadro prende tutta la riga invece di lasciare un buco (audit grafico del 12 dic 2026). */
-.tiles.accounts .tile:last-child:nth-child(odd) { grid-column: 1 / -1; }
-/* Titoletto di un gruppo di voci in Altro (audit grafico del 12 dic 2026). */
-.list-head { margin: 6px 12px 0; font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
 
 /* ---- Ritocchi dell'audit grafico del 12 dic 2026 ---- */
 .howto { padding: 0 4px; }

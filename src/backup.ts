@@ -185,7 +185,6 @@ async function sendAll(b: Backup, onProgress: Progress): Promise<ImportResult> {
   return total;
 }
 
-
 const post: Post = (path, json) => api(path, { method: 'POST', json });
 
 /**

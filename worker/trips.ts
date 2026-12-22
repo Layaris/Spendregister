@@ -44,7 +44,7 @@ tripsApi.get('/', async (c) => {
           AND t.id = i.transaction_id AND t.user_id = tr.user_id AND ${live}
     ), sums AS (SELECT trip, -SUM(eur) AS spent, SUM(missing) AS missing FROM member GROUP BY trip)
     SELECT tr.id, tr.name, tr.place, tr.start_date, tr.end_date, tr.country, tr.stages, COALESCE(s.spent, 0) AS spent, COALESCE(s.missing, 0) AS missing
-    FROM trips tr LEFT JOIN sums s ON s.trip = tr.id WHERE tr.user_id = ?1 ORDER BY tr.start_date DESC`).bind(uid(c)).all();
+    FROM trips tr LEFT JOIN sums s ON s.trip = tr.id WHERE tr.user_id = ?1 ORDER BY tr.start_date DESC, tr.id`).bind(uid(c)).all();
   return c.json({ items: results });
 });
 
@@ -96,7 +96,8 @@ tripsApi.put('/:id', async (c) => {
   // Senza `country` nella richiesta (app di prima) il paese resta quello di prima.
   const r = await c.env.DB.prepare(`UPDATE trips SET name = ?, place = ?, start_date = ?, end_date = ?${v.country !== undefined ? ', country = ?' : ''} WHERE id = ? AND user_id = ? AND stages IS ?`)
     .bind(v.name, v.place, v.start, v.end, ...(v.country !== undefined ? [v.country] : []), c.req.param('id'), uid(c),old.stages).run();
-  if (!r.meta.changes) notFound('Viaggio non trovato');
+  // Il viaggio c'era due righe fa: sono cambiate le tappe nel frattempo, da un'altra scheda.
+  if (!r.meta.changes) throw new HttpError(409, 'Viaggio cambiato. Riaprilo e riprova.');
   return c.json({ ok: true });
 });
 

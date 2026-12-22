@@ -549,3 +549,14 @@ describe('pagina aperta senza rete (audit del 13 dic 2026, blocco 15)', () => {
     expect(again).toBe(1);
   });
 });
+
+describe('risposta interrotta a metà (22 dic 2026)', () => {
+  it('una lettura con il corpo tagliato vale «server non raggiungibile» e tiene la copia di prima', async () => {
+    const { api } = await import('../../src/api');
+    handler = () => ({ status: 200, body: { items: [{ id: 'r1' }] } });
+    expect(await api('/rules')).toEqual({ items: [{ id: 'r1' }] });
+    vi.stubGlobal('fetch', async () => new Response('{"items": [{"id"', { status: 200, headers: { 'content-type': 'application/json' } }));
+    expect(await api('/rules')).toEqual({ items: [{ id: 'r1' }] });
+    await expect(api('/mai-vista')).rejects.toMatchObject({ status: 599 });
+  });
+});

@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import { back } from '../router';
 import { ErrorBox, TopBar } from '../ui';
+import { countOf } from '../util';
 
 type Mode = 'login' | 'register' | 'recover';
 type Choice = 'merge' | 'account' | 'replace' | 'keep' | 'fresh';
@@ -42,8 +43,6 @@ const OPTIONS: Record<'login' | 'register', Array<{ id: Choice; title: string; t
     },
   ],
 };
-
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** Entra, crea un account o recupera la password. Senza account l'app si usa lo stesso: questa pagina è facoltativa. */
 export function Login({ initial = 'login', onDone }: { initial?: Mode; onDone: () => void }) {
@@ -91,8 +90,8 @@ export function Login({ initial = 'login', onDone }: { initial?: Mode; onDone: (
       <div className="stack" style={{ gap: 14 }}>
         <TopBar title="I dati di questo dispositivo" backTo="/altro" />
         <p className="lead" style={{ margin: 0 }}>
-          Senza account su questo dispositivo hai inserito {plural(pending.local.transactions, 'movimento', 'movimenti')}
-          {pending.local.devices > 0 && <> e collegato {plural(pending.local.devices, 'telefono', 'telefoni')}</>}. Cosa vuoi farne?
+          Senza account su questo dispositivo hai inserito {countOf(pending.local.transactions, 'movimento', 'movimenti')}
+          {pending.local.devices > 0 && <> e collegato {countOf(pending.local.devices, 'telefono', 'telefoni')}</>}. Cosa vuoi farne?
         </p>
         {OPTIONS[pending.kind].map((o) => (
           <button key={o.id} className="card" onClick={() => setConfirming(o.id)} disabled={busy}

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Band, Condition, ConditionField, ConditionOp, Rule, RuleActions, RuleDefinition } from '../../shared/rules';
-import { parseAmount } from '../../shared/money';
+import { parseTypedAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
 import { HowItWorks, CategorySelect, ErrorBox, Loading, Toggle, TopBar } from '../ui';
-import { NATURE_LABEL } from '../util';
+import { countOf, NATURE_LABEL } from '../util';
 
 const FIELDS: Array<[ConditionField, string]> = [
   ['merchant', 'Il negozio'], ['text', 'Il testo della notifica'], ['app', "L'app o carta"], ['currency', 'La valuta'],
@@ -38,7 +38,7 @@ export function RulesList() {
       <TopBar heading title="Regole" backTo="/altro" right={<a className="btn primary" href="#/regole/nuova"><Icon name="plus" size={18} />Nuova</a>} />
       <HowItWorks>Si applicano in ordine, dall'alto: la prima che sceglie la categoria vince, le etichette si sommano.</HowItWorks>
       <ErrorBox error={error} />
-      {!data ? <Loading /> : (
+      {!data ? !error && <Loading /> : (
         [{ title: 'Le tue regole', note: 'Vincono sempre.', items: data.items.filter((r) => !r.definition.soft), closed: false },
           { title: 'Predefinite per chi viaggia', note: 'Valgono finché non correggi tu la categoria di quel negozio.', items: data.items.filter((r) => r.definition.soft && !onlyName(r)), closed: false },
           { title: 'Nomi puliti', note: 'Solo il nome: “STARBUCKS 1234 CANGGU” diventa “Starbucks”. Oltre a queste, migliaia di negozi e marche si riconoscono da soli.', items: data.items.filter((r) => r.definition.soft && onlyName(r)), closed: true }]
@@ -80,6 +80,7 @@ export function RuleEditor({ id }: { id: string }) {
   const [preview, setPreview] = useState<{ matched: number; changed: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [applyHistory, setApplyHistory] = useState(false);
+  const [busy, setBusy] = useState(false);
   // Da un movimento (#/regole/nuova?da=<id>): regola già compilata con negozio, categoria e natura.
   const from = isNew ? new URLSearchParams(location.hash.split('?')[1] ?? '').get('da') : null;
   const source = useApi<Tx>(from ? `/transactions/${from}` : null);
@@ -117,12 +118,12 @@ export function RuleEditor({ id }: { id: string }) {
 
   // Soglie scritte come le scrive l'utente («2,50»): un testo che non è un numero ferma il salvataggio (caso 117).
   const num = (v: unknown) => {
-    const a = typeof v === 'number' ? v : parseAmount(String(v ?? ''), 'EUR')?.value;
+    const a = typeof v === 'number' ? v : parseTypedAmount(String(v ?? ''), 'EUR');
     if (a == null || !Number.isFinite(a)) throw new Error(`«${String(v)}» non è un importo`);
     return a;
   };
   const clean = (): RuleDefinition => ({
-    conditions: def.conditions.filter((c) => String(c.value).trim() !== '').map((c) => (['lt', 'lte', 'gt', 'gte', 'between'].includes(c.op)
+    conditions: def.conditions.filter((c) => String(c.value).trim() !== '').map((c) => (['lt', 'lte', 'gt', 'gte', 'between'].includes(c.op) || (c.op === 'equals' && ['amount_eur', 'hour', 'weekday'].includes(c.field))
       ? { ...c, value: num(c.value), ...(c.op === 'between' ? { value2: num(c.value2) } : {}) } : c)),
     actions: Object.fromEntries(Object.entries(def.actions).filter(([, v]) => v !== '' && v != null && !(Array.isArray(v) && !v.length))) as RuleActions,
     // Le soglie restano testo mentre si scrive («2,» non diventa 2 e poi 25) e si convertono qui (caso 271).
@@ -151,7 +152,10 @@ export function RuleEditor({ id }: { id: string }) {
     }
   };
 
+  // Un tocco solo: il secondo, mentre il primo applica la regola al passato, rifaceva tutto da capo.
   const save = async () => {
+    if (busy) return;
+    setBusy(true);
     setError(null);
     try {
       const payload = { name, priority, definition: clean() };
@@ -173,6 +177,8 @@ export function RuleEditor({ id }: { id: string }) {
       go(from ? `/m/${from}` : '/regole');
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -259,7 +265,7 @@ export function RuleEditor({ id }: { id: string }) {
 
       <section className="card">
         <h2 className="h2">Prova sullo storico</h2>
-        {preview ? <p style={{ margin: 0, fontSize: 14 }}>Corrisponde a <b>{preview.matched}</b> movimenti; <b>{preview.changed}</b> cambierebbero categoria o natura. La fascia “chiedimi” non tocca il passato.</p>
+        {preview ? <p style={{ margin: 0, fontSize: 14 }}>Corrisponde a <b>{countOf(preview.matched, 'movimento', 'movimenti')}</b>; <b>{preview.changed}</b> {preview.changed === 1 ? 'cambierebbe' : 'cambierebbero'} categoria o natura. La fascia “chiedimi” non tocca il passato.</p>
           : <p className="muted" style={{ margin: 0, fontSize: 14 }}>Controlla quanti movimenti passati cambierebbero.</p>}
         <div className="row between">
           <button className="btn" onClick={runPreview}>Prova</button>
@@ -268,7 +274,7 @@ export function RuleEditor({ id }: { id: string }) {
       </section>
 
       <ErrorBox error={error} />
-      <button className="btn primary block" disabled={!name.trim()} onClick={save}>Salva regola</button>
+      <button className="btn primary block" disabled={busy || !name.trim()} onClick={save}>{busy ? 'Salvo…' : 'Salva regola'}</button>
       {!isNew && <button className="btn ghost" style={{ color: 'var(--danger)', alignSelf: 'center' }} onClick={remove}>Elimina regola</button>}
     </div>
   );

@@ -1,10 +1,7 @@
 import { Hono } from 'hono';
 import { foldSearch, foldSql } from '../shared/text';
-import { isCurrencyCode, MAX_OFFSET, roundMilli, toMilli } from '../shared/money';
+import { isCurrencyCode, MAX_AMOUNT, MAX_OFFSET, roundMilli, toMilli } from '../shared/money';
 import { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, hasChoices, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY, WALLET_CHANGED } from '../shared/review';
-
-// I motivi di revisione stanno in shared/review.ts (li usa anche l'app): da qui li prendono gli altri file del Worker.
-export { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY };
 import { cleanMerchantName } from '../shared/notification';
 import { canonicalMerchant } from './merchants';
 import { budgetPush } from './push';
@@ -13,14 +10,16 @@ import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type 
 import { getEurRate } from './fx';
 import { civilToday, DEFAULT_TIMEZONE, isDay, isInstant, normalizePostedAt } from '../shared/time';
 import { cleanCard, fxFeeEstimate, learnSource, type CardFx } from './cards';
-import { MAX_AMOUNT } from '../shared/money';
 import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, noChoicesSql, placeholders, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
 import { seedCategory } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
 import { aiCategory, aiMessage, kindOf } from './ai';
-import { COUNTRY_FROM, COUNTRY_TO, isCountryCode } from '../shared/countries';
+import { COUNTRY_FROM, COUNTRY_TO, isCountryCode, isPlaceCode } from '../shared/countries';
 import { countryFilter } from './places';
+
+// I motivi di revisione stanno in shared/review.ts (li usa anche l'app): da qui li prendono gli altri file del Worker.
+export { AMBIGUOUS, ARCHIVED_TARGET, ASK_CATEGORY, DUPLICATE, FX_MISSING, fxMissing, LOW_CONFIDENCE, NO_CATEGORY, ORPHAN, PICK_SOURCE, reasonList, RULE_REVIEW, SOLVED_BY_CATEGORY };
 
 export interface TxRow {
   id: string;
@@ -256,7 +255,6 @@ export async function classify(db: D1Database, userId: string, input: RuleInput,
   return out;
 }
 
-/** Una categoria o un conto indicato dal browser deve essere dell'account. */
 /** Un'entrata prende solo categorie di entrata e una spesa solo di spesa (caso 107), anche creando o modificando a mano. */
 export async function checkKind(db: D1Database, userId: string, categoryId: string | null | undefined, type: string) {
   if (!categoryId || (type !== 'expense' && type !== 'income')) return;
@@ -264,6 +262,7 @@ export async function checkKind(db: D1Database, userId: string, categoryId: stri
   if (k && k.kind !== type) bad(type === 'income' ? 'Per un’entrata scegli una categoria di entrata' : 'Per una spesa scegli una categoria di spesa');
 }
 
+/** Una categoria o un conto indicato dal browser deve essere dell'account. */
 export async function checkOwned(db: D1Database, table: 'categories' | 'accounts', id: string | null | undefined, userId: string) {
   if (!id) return;
   const row = await db.prepare(`SELECT 1 FROM ${table} WHERE id = ? AND user_id = ?`).bind(id, userId).first();
@@ -419,7 +418,7 @@ transactionsApi.get('/', async (c) => {
   if (q.merchant) { where.push('t.merchant = ?'); args.push(q.merchant); }
   if (q.currency && isCurrencyCode(q.currency)) { where.push('t.currency = ?'); args.push(q.currency); }
   // Paese = dove eri quel giorno (shared/countries.ts), come in Statistiche › Paesi.
-  if (isCountryCode(q.country)) {
+  if (isPlaceCode(q.country)) {
     const f = await countryFilter(c.env.DB, uid(c), q.country, q.from || COUNTRY_FROM, q.to || COUNTRY_TO, (col) => `t.${col}`);
     where.push(f.sql); args.push(...f.args);
   }
@@ -523,7 +522,6 @@ interface TxInput {
   client_id?: string;
 }
 
-
 /**
  * Importo scritto dal browser, in unità della valuta: solo un numero vero, finito, non zero e sotto il tetto (U18).
  * `true` valeva 1 €, `[5]` 5 €, `1e300` finiva salvato come REAL e lasciava sbagliato il totale del conto anche dopo
@@ -559,8 +557,7 @@ function checkInput(b: TxInput) {
   if (b.category_id !== undefined) b.category_id = optText(b.category_id, 120, 'Categoria');
 }
 
-/** Prefisso delle spese in coda scartate da «Svuota il bilancio» (in capture_claims). */
-/** Prenotazione di una spesa del telefono scartata (svuotamento del bilancio o eliminata dalla riga provvisoria): il suo invio non la crea. */
+/** Prefisso della prenotazione (in capture_claims) di una spesa del telefono scartata (svuotamento del bilancio o eliminata dalla riga provvisoria): il suo invio non la crea. */
 export const WIPED_CLIENT = 'app-svuotata|';
 
 const testFailed = new Set<string>();
@@ -837,7 +834,7 @@ transactionsApi.put('/:id', async (c) => {
   const before = reasons.length;
   if (b.amount != null) reasons = reasons.filter((r) => r !== AMBIGUOUS);
   if (b.account_id) reasons = reasons.filter((r) => r !== ARCHIVED_TARGET);
-  if (reasons.length < before && status === 'review' && !reasons.length && !row.duplicate_of && !row.review_choices && (b.category_id ?? row.category_id)) status = 'confirmed';
+  if (reasons.length < before && status === 'review' && !reasons.length && !row.duplicate_of && !row.review_choices && (row.type === 'transfer' || (b.category_id ?? row.category_id))) status = 'confirmed';
   const manualMove = row.type === 'transfer' && row.source === 'manual' && !!row.external_id && row.external_id.indexOf('move:') === 0;
   let moveName: { from: string; to: string } | null = null;
   if (row.type === 'transfer' && row.transfer_group && b.account_id !== undefined) {
@@ -953,7 +950,9 @@ transactionsApi.put('/:id', async (c) => {
   // Lo stesso quando la spesa passa a un'altra carta: la carta di prima rimandava a un acquisto non più suo (C57, 19 dic).
   const cardChanged = b.card !== undefined && (b.card?.trim() || null) !== (row.card ?? null);
   if (moneyChanged || cardChanged) await db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(userId, id).run();
-  if (!moneyChanged && row.transfer_group && reason !== row.review_reason) {
+  // Anche riconfermando lo stesso importo: «Separatore ambiguo» si chiude sui due lati.
+  const sameMoney = !moneyChanged || (amount === row.amount && currency === row.currency && occurred === row.occurred_at);
+  if (sameMoney && row.transfer_group && reason !== row.review_reason) {
     await db.prepare('UPDATE transactions SET review_reason = ?, status = ?, updated_at = ? WHERE user_id = ? AND transfer_group = ? AND id <> ? AND deleted_at IS NULL')
       .bind(reason, status, nowIso(), userId, row.transfer_group, id).run();
   }
@@ -1337,6 +1336,8 @@ transactionsApi.post('/:id/confirm', async (c) => {
     if (row.category_id || row.status !== 'review') throw new HttpError(409, 'Spesa già classificata.');
   }
   await checkOwned(db, 'categories', b.category_id, u);
+  // Un prelievo o un giroconto non ha categoria: quella mandata da un'app di prima si ignora.
+  if (row.type === 'transfer') b.category_id = undefined;
   const category = b.category_id ?? row.category_id;
   // Un'entrata prende solo categorie di entrata e una spesa solo di spesa (caso 107).
   await checkKind(db, u, b.category_id, row.type);

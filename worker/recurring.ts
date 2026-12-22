@@ -3,11 +3,10 @@ import { Hono } from 'hono';
 import { afterSkips, chosenDay, skippedDates, domFor, firstDue, groupOccurrences, halfPeriodDays, lowerKey, matchWindowDays, nextDate, paymentsDay, paymentsUntil, paymentTolerance, recurringView, REPLACED_DAYS, REPLACED_NOTE, SAME_PAYMENT,
   similarAmount, type Occurrence, type Period, type ReplacedCopy, type SavedRecurring } from '../shared/recurring';
 import { sameMerchant } from '../shared/merchants';
-import { stringList } from '../shared/text';
-import { mergeMerchants } from './merchants';
+import { nocaseKey, stringList } from '../shared/text';
 import { civilToday, daysBetween, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
 import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, newId, notFound, nowIso, optText, placeholders, text, uid, type AppEnv, type Env } from './lib';
-import { canonicalMerchant } from './merchants';
+import { canonicalMerchant, mergeMerchants } from './merchants';
 import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, liveTx, reasonList, SOLVED_BY_CATEGORY, splitStatements } from './transactions';
 import { isCurrencyCode, MAX_MILLI, roundMilli } from '../shared/money';
 
@@ -57,6 +56,28 @@ async function withSplitParts<T extends Occurrence & { group: string; split_grou
     out.push(...results.filter((r) => !have.has(r.id)));
   }
   return out;
+}
+
+/**
+ * I pagamenti fino a oggi di più abbonamenti dello stesso account, letti insieme: il cron chiedeva a D1 le stesse cose
+ * una volta per abbonamento, e il piano gratuito concede 50 chiamate per giro (con una quindicina di abbonamenti
+ * automatici restavano fuori gli avvisi e la pulizia della notte, 22 dic 2026). Restituisce, per nome, le righe che
+ * leggeva la ricerca di quel negozio, con le quote mancanti delle spese divise.
+ */
+export async function paymentsByMerchant(db: D1Database, userId: string, merchants: string[], today: string) {
+  const rows: Array<Occurrence & { group: string; split_group?: string | null }> = [];
+  for (const part of groupsOf([...new Set(merchants.map(nocaseKey))])) {
+    rows.push(...(await db.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
+        WHERE user_id = ? AND merchant COLLATE NOCASE IN (${placeholders(part)}) AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
+      .bind(userId, ...part, today).all<Occurrence & { group: string }>()).results);
+  }
+  const extra = (await withSplitParts(db, userId, rows)).slice(rows.length);
+  return (merchant: string) => {
+    const mine = rows.filter((r) => nocaseKey(r.merchant) === nocaseKey(merchant));
+    const have = new Set(mine.map((r) => r.id));
+    const groups = new Set(mine.filter((r) => r.split_group).map((r) => r.group));
+    return groups.size ? [...mine, ...[...rows, ...extra].filter((r) => groups.has(r.group) && !have.has(r.id))] : mine;
+  };
 }
 
 recurringApi.get('/', async (c) => {
@@ -168,13 +189,14 @@ recurringApi.post('/', async (c) => {
     if (!any) bad('Scegli la data del prossimo addebito');
   }
   const accountGiven = accountId !== undefined || account !== null;
+  // Riaprendo un contratto chiuso valgono importo e valuta di adesso, anche quando sono in euro: con quelli di prima
+  // Netflix chiuso a 12 USD e riaggiunto a 15 € restava da 12 USD, e il cron registrava quelli (audit del 22 dic 2026).
   const now = nowIso();
   const saved = await db.prepare(`INSERT INTO recurring (id, user_id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, created_at, updated_at, day)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (user_id, merchant) DO UPDATE SET category_id = excluded.category_id, amount_eur = excluded.amount_eur, period = excluded.period, every = excluded.every,
         status = excluded.status, last_date = COALESCE(excluded.last_date, recurring.last_date), day = COALESCE(excluded.day, recurring.day), auto_add = excluded.auto_add,
-        account_id = CASE WHEN ? THEN excluded.account_id ELSE recurring.account_id END, amount = COALESCE(excluded.amount, recurring.amount),
-        currency = COALESCE(excluded.currency, recurring.currency), updated_at = excluded.updated_at, skipped_dates = NULL
+        account_id = CASE WHEN ? THEN excluded.account_id ELSE recurring.account_id END, amount = excluded.amount, currency = excluded.currency, updated_at = excluded.updated_at, skipped_dates = NULL
       WHERE recurring.status <> 'confirmed'
       RETURNING 1`)
     .bind(newId('rec'), u, merchant, cat, -Math.abs(amount), b.period, every, status, anchor, auto, account, original, original ? currency : null, now, now, day, accountGiven ? 1 : 0).all();
@@ -237,15 +259,20 @@ export const SAVED_COLS = 'id, merchant, period, every, status, auto_add, accoun
  * conto della rata, niente «No». Il promemoria «Domani: …» prendeva l'ultima spesa qualsiasi con quel nome (una gift card,
  * un altro conto) e arrivava il giorno sbagliato (audit dell'8 dic sera, A8).
  */
-export async function nextChargeOf(db: D1Database, u: string, r: SavedRecurring, today: string, defaultAccount?: string | null, archived?: string[]) {
-  const occ = paymentsUntil(await withSplitParts(db, u, (await db.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
-      WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
-    .bind(u, r.merchant, today).all<Occurrence & { group: string }>()).results), today);
-  const main = defaultAccount === undefined ? await defaultAccountId(db, u) : defaultAccount;
-  // I conti archiviati li può passare il chiamante: il cron del mattino chiama questa per ogni abbonamento e ripeteva
-  // la stessa lettura una volta per riga.
-  const arch = archived ?? (await db.prepare('SELECT id FROM accounts WHERE user_id = ? AND archived = 1').bind(u).all<{ id: string }>()).results.map((x) => x.id);
-  return recurringView([{ ...r, status: 'confirmed' }], [], occ, today, [], main, arch).confirmed[0];
+export async function nextChargeOf(db: D1Database, u: string, r: SavedRecurring, today: string) {
+  return (await nextCharges(db, u, [r], today))[0];
+}
+
+/** Come `nextChargeOf` per più abbonamenti dello stesso account, nello stesso ordine: le letture si fanno una volta sola. */
+export async function nextCharges(db: D1Database, u: string, list: SavedRecurring[], today: string) {
+  if (!list.length) return [];
+  const [paid, main, arch] = await Promise.all([
+    paymentsByMerchant(db, u, list.map((r) => r.merchant), today),
+    defaultAccountId(db, u),
+    db.prepare('SELECT id FROM accounts WHERE user_id = ? AND archived = 1').bind(u).all<{ id: string }>(),
+  ]);
+  const archived = arch.results.map((x) => x.id);
+  return list.map((r) => recurringView([{ ...r, status: 'confirmed' }], [], paymentsUntil(paid(r.merchant), today), today, [], main, archived).confirmed[0]);
 }
 
 // Eccezione solo per una rata futura. Non si elimina mai un pagamento già arrivato.
@@ -390,32 +417,41 @@ export async function runRecurring(env: Env): Promise<number> {
   const { results } = await db.prepare(`SELECT r.id, r.user_id, r.merchant, r.category_id, r.amount_eur, r.period, r.every, r.last_date, r.account_id, r.amount, r.currency, r.day, r.rejected_tx, r.skipped_dates, u.timezone
       FROM recurring r JOIN users u ON u.id = r.user_id WHERE r.auto_add = 1 AND r.status = 'confirmed'`).all<AutoRec>();
   let created = 0;
-  // Nomi delle ricorrenti confermate di ogni account: un pagamento col nome esatto di un altro contratto è di quello (caso 335).
-  const names = new Map<string, Set<string>>();
+  // Letto una volta per account (il piano gratuito concede 50 chiamate a D1 per giro del cron): i nomi delle ricorrenti
+  // confermate (un pagamento col nome esatto di un altro contratto è di quello, caso 335), i conti attivi nell'ordine di
+  // `defaultAccountId` e i pagamenti di ogni abbonamento automatico.
+  const load = async (userId: string, today: string) => {
+    const [names, active, paid] = await Promise.all([
+      db.prepare("SELECT merchant FROM recurring WHERE user_id = ? AND status = 'confirmed'").bind(userId).all<{ merchant: string }>(),
+      db.prepare('SELECT id FROM accounts WHERE user_id = ? AND archived = 0 ORDER BY position, created_at').bind(userId).all<{ id: string }>(),
+      paymentsByMerchant(db, userId, results.filter((x) => x.user_id === userId).map((x) => x.merchant), today),
+    ]);
+    const open = active.results.map((x) => x.id);
+    return { names: new Set(names.results.map((x) => lowerKey(x.merchant))), open: new Set(open), main: open[0] ?? null, paid };
+  };
+  const loaded = new Map<string, Awaited<ReturnType<typeof load>>>();
   for (const r of results) {
     try {
-      if (!names.has(r.user_id)) {
-        names.set(r.user_id, new Set((await db.prepare("SELECT merchant FROM recurring WHERE user_id = ? AND status = 'confirmed'").bind(r.user_id).all<{ merchant: string }>()).results.map((x) => lowerKey(x.merchant))));
-      }
-      const otherName = (m: string) => lowerKey(m) !== lowerKey(r.merchant) && !!names.get(r.user_id)?.has(lowerKey(m));
+      const tz = r.timezone ?? DEFAULT_TIMEZONE;
+      const today = zonedIso(new Date(), tz).slice(0, 10);
+      const acct = loaded.get(r.user_id) ?? await load(r.user_id, today);
+      loaded.set(r.user_id, acct);
+      const otherName = (m: string) => lowerKey(m) !== lowerKey(r.merchant) && acct.names.has(lowerKey(m));
       // «Conto principale» è il conto principale di adesso: un pagamento da un altro conto non è la rata (caso 336).
       // Conto archiviato: la rata finisce sul conto principale (sotto), quindi i pagamenti si cercano lì (S2).
       // Valgono tutti e due: il conto dove la rata finisce e quello della ricorrente, dove il pagamento può essere
       // arrivato prima che venisse archiviato (audit del 13 dic: 90 € di spese invece di 45).
-      const accs = new Set([(await activeAccount(db, r.user_id, r.account_id)) ?? await defaultAccountId(db, r.user_id), r.account_id].filter((x): x is string => !!x));
+      const archivedAccount = !!r.account_id && !acct.open.has(r.account_id);
+      const target = r.account_id && !archivedAccount ? r.account_id : acct.main;
+      const accs = new Set([target, r.account_id].filter((x): x is string => !!x));
       const sameAccount = (o: { account_id?: string | null }) => !accs.size || !o.account_id || accs.has(o.account_id);
       // Pagamenti per cui hai detto «No, non è il rinnovo»: non saltano la rata (caso 316).
       const no = new Set(rejectedIds(r.rejected_tx));
       const notRejected = (o: { id?: string; group?: string }) => !no.has(o.id ?? '') && !no.has((o as { group?: string }).group ?? '');
-      const tz = r.timezone ?? DEFAULT_TIMEZONE;
-      const today = zonedIso(new Date(), tz).slice(0, 10);
       const every = r.every || 1;
       const w = matchWindowDays(r.period, every);
       // Ultimo pagamento di questo abbonamento fino a oggi: un pagamento futuro non salta le rate di adesso (caso 72).
-      const { results: mine } = await db.prepare(`SELECT ${OCC} FROM transactions INDEXED BY tx_user_merchant
-          WHERE user_id = ? AND merchant = ? COLLATE NOCASE AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at < date(?, '+1 day')`)
-        .bind(r.user_id, r.merchant, today).all<Occurrence & { group: string }>();
-      const own = paymentsUntil(await withSplitParts(db, r.user_id, mine), today).filter((o) => similarAmount(o, r, SAME_PAYMENT) && sameAccount(o) && notRejected(o));
+      const own = paymentsUntil(acct.paid(r.merchant), today).filter((o) => similarAmount(o, r, SAME_PAYMENT) && sameAccount(o) && notRejected(o));
       const lastDay = own.length ? own[own.length - 1].day : null;
       // Confermato senza data e senza giorno: il giorno del mese è quello dei pagamenti veri (`paymentsDay`, come nella
       // pagina), non della rata che Ledgy sta per scrivere. Si salva una volta, così resta anche quando le rate sono
@@ -450,11 +486,11 @@ export async function runRecurring(env: Env): Promise<number> {
             // positivo (backup scritto a mano) non diventa un accredito (audit del 10 dic, D14).
             const rataId = await insertTransaction(db, r.user_id, {
               // Conto della rata archiviato: va sul conto principale, da rivedere (caso 236).
-              type: 'expense', account_id: (await activeAccount(db, r.user_id, r.account_id)) ?? (await defaultAccountId(db, r.user_id)), amount: -Math.abs(original ? r.amount! : r.amount_eur), currency: original ? r.currency! : 'EUR',
+              type: 'expense', account_id: target, amount: -Math.abs(original ? r.amount! : r.amount_eur), currency: original ? r.currency! : 'EUR',
               // Con la natura della sua categoria, come le spese scritte a mano o catturate (U31).
               occurred_at: normalizePostedAt(`${due} 09:00`, tz), merchant: r.merchant, merchant_raw: r.merchant, category_id: r.category_id, nature: await defaultNature(db, r.user_id, r.category_id),
               note: 'Registrata da sola (spesa ricorrente)', source: 'recurring', external_id: code, status: 'confirmed',
-              ...(r.account_id && !(await activeAccount(db, r.user_id, r.account_id)) ? { status: 'review' as const, review_reason: 'Il conto della spesa ricorrente è archiviato: controlla il conto' } : {}),
+              ...(archivedAccount ? { status: 'review' as const, review_reason: 'Il conto della spesa ricorrente è archiviato: controlla il conto' } : {}),
             });
             created++;
             // La notifica della banca può arrivare fra il controllo qui sopra e la scrittura: lei non ha trovato la rata

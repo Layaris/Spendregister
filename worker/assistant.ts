@@ -4,7 +4,7 @@
 // - "image": scontrino o screenshot di un'app bancaria → uno o più movimenti da confermare. La foto non si salva.
 import { Hono } from 'hono';
 import { parseAmount } from '../shared/money';
-import { isDay, shiftDay } from '../shared/time';
+import { isDay, monthStart, shiftDay } from '../shared/time';
 import { everyLabel } from '../shared/recurring';
 import { aiMessage, askAi, jsonFrom } from './ai';
 import { accountInfo } from './auth';
@@ -28,10 +28,11 @@ async function contextFor(db: D1Database, u: string, today: string, display: str
   const conv = (milliEur: number) => Math.round((milliEur / 1000) / rate * 100) / 100;
   const month = today.slice(0, 7);
   const prevMonth = shiftDay(`${month}-01`, -1).slice(0, 7);
+  // Mesi interi, dal 1°: con «365 giorni fa» il mese più vecchio era un pezzo e sembrava quello con meno spese (22 dic 2026).
   const [months, cats, merchants, recent, accounts, recurring, trips, budget] = await Promise.all([
     db.prepare(`SELECT substr(t.occurred_at, 1, 7) AS m, SUM(CASE WHEN t.type = 'expense' THEN -t.amount_eur ELSE 0 END) AS spent,
         SUM(CASE WHEN t.type = 'income' THEN t.amount_eur ELSE 0 END) AS income FROM transactions t
-      WHERE ${LIVE} AND t.type <> 'transfer' AND t.occurred_at >= ?2 AND t.occurred_at < date(?3, '+1 day') GROUP BY m ORDER BY m`).bind(u, shiftDay(today, -365), today).all<{ m: string; spent: number; income: number }>(),
+      WHERE ${LIVE} AND t.type <> 'transfer' AND t.occurred_at >= ?2 AND t.occurred_at < date(?3, '+1 day') GROUP BY m ORDER BY m`).bind(u, monthStart(today, -12), today).all<{ m: string; spent: number; income: number }>(),
     db.prepare(`SELECT substr(t.occurred_at, 1, 7) AS m, COALESCE(p.name || ' › ', '') || COALESCE(c.name, 'Senza categoria') AS cat, -SUM(t.amount_eur) AS total, COUNT(*) AS n
       FROM transactions t LEFT JOIN categories c ON c.id = t.category_id LEFT JOIN categories p ON p.id = c.parent_id
       WHERE ${LIVE} AND t.type = 'expense' AND t.occurred_at >= ?3 || '-01' AND t.occurred_at < date(?4, '+1 day') GROUP BY m, cat ORDER BY m DESC, total DESC, cat`).bind(u, month, prevMonth, today).all<{ m: string; cat: string; total: number; n: number }>(),
@@ -118,6 +119,36 @@ export function cleanDrafts(raw: unknown, today: string, cats: Map<string, strin
   return out;
 }
 
+/**
+ * Righe di uno scontrino o di una giornata, da confermare. Un buono scritto come riga negativa («Sconto −5,00») è uno
+ * sconto, non un articolo da 5 €: esce dalle righe e vale come sconto, se l'AI non ne ha già dato uno.
+ */
+export function cleanLines(raw: unknown[], discount: unknown, today: string, cats: Map<string, string>, cur: string, receipt: boolean) {
+  let off = 0;
+  type Line = { eligible: boolean; add: boolean } & (Draft | { currency: string; amount: null; category_id: null; merchant: string | null; note: string | null });
+  const lines = raw.flatMap((item): Line[] => {
+    const x = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const [row] = cleanDrafts({ transactions: [{ ...x, type: 'expense' }] }, today, cats, cur);
+    if (receipt && row && (typeof x.amount === 'number' ? x.amount < 0 : /^\s*[-−]/.test(String(x.amount)))) {
+      if (row.currency === cur) off += row.amount;
+      return [];
+    }
+    const flags = { eligible: x.eligible !== false, add: x.new === true };
+    if (row) return [{ ...row, ...flags }];
+    // Conserva la descrizione per correggere a mano una cifra illeggibile.
+    return [{
+      ...flags,
+      currency: cur,
+      amount: null,
+      category_id: null,
+      merchant: typeof x.merchant === 'string' ? x.merchant.slice(0, 120) : null,
+      note: typeof x.note === 'string' ? x.note.slice(0, 300) : null,
+    }];
+  });
+  const given = typeof discount === 'number' && discount >= 0 ? discount : null;
+  return { lines, discount: given || (off ? Math.round(off * 1000) / 1000 : given) };
+}
+
 assistantApi.post('/', async (c) => {
   const b = await body<{ mode?: 'ask' | 'parse' | 'image' | 'receipt' | 'day'; currency?: string; text?: string; image?: string; history?: Array<{ role: string; text: string }>; today?: string }>(c);
   const db = c.env.DB;
@@ -169,22 +200,7 @@ assistantApi.post('/', async (c) => {
         if (!Array.isArray(data.transactions) || !data.transactions.length || data.transactions.length > 60)
           bad('Controlla le righe o inseriscile a mano.');
         const keys = new Map(expenses.map((c) => [c.id, c.kind]));
-        const lines = data.transactions.map((item) => {
-          const x = item && typeof item === 'object' ? item : {};
-          const [row] = cleanDrafts({ transactions: [{ ...x, type: 'expense' }] }, today, keys, cur);
-          const flags = { eligible: x.eligible !== false, add: x.new === true };
-          if (row) return { ...row, ...flags };
-          // Conserva la descrizione per correggere a mano una cifra illeggibile.
-          return {
-            ...flags,
-            currency: cur,
-            amount: null,
-            category_id: null,
-            merchant: typeof x.merchant === 'string' ? x.merchant.slice(0, 120) : null,
-            note: typeof x.note === 'string' ? x.note.slice(0, 300) : null,
-          };
-        });
-        return c.json({ lines, discount: typeof data.discount === 'number' && data.discount >= 0 ? data.discount : null });
+        return c.json(cleanLines(data.transactions, data.discount, today, keys, cur, b.mode === 'receipt'));
       }
       const cur = await usualCurrency(db, u, today, info.display_currency);
       const prompt = [

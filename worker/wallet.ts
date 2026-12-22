@@ -10,7 +10,7 @@ import {
 } from '../shared/wallet';
 import { categoryFromKeywords } from '../shared/keywords';
 import { getEurRate } from './fx';
-import { bad, body, getTimeZone, groupsOf, HttpError, newId, nowIso, placeholders, uid, utcToday, type AppContext, type AppEnv, type Env } from './lib';
+import { bad, body, codesOf, getTimeZone, groupsOf, HttpError, newId, nowIso, placeholders, uid, utcToday, type AppContext, type AppEnv, type Env } from './lib';
 import { seedId } from './seed';
 import { convertToEur, FX_MISSING, orphanReason, reasonList } from './transactions';
 import { WALLET_CHANGED } from '../shared/review';
@@ -149,7 +149,14 @@ walletApi.post('/start', async (c) => {
   const u = uid(c);
   const map: Record<string, string> = {};
   const stmts: D1PreparedStatement[] = [];
-  const pos = (await db.prepare('SELECT COALESCE(MAX(position), 0) AS p FROM accounts WHERE user_id = ?').bind(u).first<{ p: number }>())?.p ?? 0;
+  // I conti si leggono in una volta sola, prima e dopo le scritture: con due letture per conto un archivio da 25 conti
+  // superava le 50 chiamate a D1 che il piano gratuito concede a una richiesta (22 dic 2026).
+  type Acc = { id: string; name: string; archived: number; position: number; external_id: string | null };
+  const readAccounts = async () => (await db.prepare('SELECT id, name, archived, position, external_id FROM accounts WHERE user_id = ? ORDER BY archived, created_at').bind(u).all<Acc>()).results;
+  /** Il conto legato a quel conto di Wallet: prima gli attivi, poi il più vecchio. */
+  const holderOf = (list: Acc[], wid: string) => list.find((x) => codesOf(x.external_id).includes(`wallet:${wid}`));
+  const before = await readAccounts();
+  const pos = Math.max(0, ...before.map((x) => x.position));
   let i = 0;
   const created: string[] = [];
   const links: [string, string, string][] = [];
@@ -157,7 +164,7 @@ walletApi.post('/start', async (c) => {
   for (const a of (b.accounts ?? []).slice(0, 2000)) {
     if (!a?.id || a.target === 'skip') continue;
     if (a.target === 'new') {
-      const existing = await db.prepare("SELECT id, archived FROM accounts WHERE user_id = ? AND instr(' ' || COALESCE(external_id, '') || ' ', ?) > 0").bind(u, ` wallet:${a.id} `).first<{ id: string; archived: number }>();
+      const existing = holderOf(before, a.id);
       if (existing && !existing.archived) { map[a.id] = existing.id; continue; }
       // «Conto nuovo» scelto esplicitamente e il conto di prima è archiviato: si crea davvero un conto attivo e il
       // collegamento con Wallet passa a lui (caso 228: le spese finivano nel conto archiviato).
@@ -171,13 +178,12 @@ walletApi.post('/start', async (c) => {
       map[a.id] = id;
       created.push(a.id);
     } else {
-      const own = await db.prepare('SELECT id, external_id FROM accounts WHERE id = ? AND user_id = ?').bind(a.target, u).first<{ id: string; external_id: string | null }>();
+      const own = before.find((x) => x.id === a.target);
       if (!own) bad('Conto non trovato');
       map[a.id] = own.id;
       // Si ricorda l'abbinamento: la prossima importazione propone lo stesso conto invece di crearne uno nuovo (caso 200).
       // Anche se il conto ne ha già uno: due conti di Wallet nello stesso conto si ricordano entrambi (caso 294).
-      const linked = await db.prepare("SELECT id, name, archived FROM accounts WHERE user_id = ? AND instr(' ' || COALESCE(external_id, '') || ' ', ?) > 0 ORDER BY archived, created_at LIMIT 1")
-        .bind(u, ` wallet:${a.id} `).first<{ id: string; name: string; archived: number }>();
+      const linked = holderOf(before, a.id);
       // Il conto di Wallet è già importato in un altro conto attivo: spostarlo qui lascerebbe là movimenti e saldo e
       // l'allineamento conterebbe i soldi due volte (caso 312). Si chiede prima una scelta, senza toccare niente.
       if (linked && linked.id !== own.id && !linked.archived) {
@@ -203,15 +209,15 @@ walletApi.post('/start', async (c) => {
     stmts.push(db.prepare('INSERT INTO labels (id, user_id, name) VALUES (?, ?, ?)').bind(newId('lab'), u, name));
   }
   if (stmts.length) await db.batch(stmts);
+  const after = links.length || created.length ? (await readAccounts()).filter((x) => !x.archived) : [];
   for (const [wid, accId, name] of links) {
-    const holder = await db.prepare("SELECT id, name FROM accounts WHERE user_id = ? AND archived = 0 AND instr(' ' || COALESCE(external_id, '') || ' ', ?) > 0 ORDER BY created_at LIMIT 1")
-      .bind(u, ` wallet:${wid} `).first<{ id: string; name: string }>();
+    const holder = holderOf(after, wid);
     if (holder && holder.id !== accId) {
       throw new HttpError(409, `«${name}» è già importato in «${holder.name}». Scegli «${holder.name}» per aggiornarlo, oppure archivia «${holder.name}» prima di importarlo in un altro conto.`);
     }
   }
   for (const wid of created) {
-    const row = await db.prepare("SELECT id FROM accounts WHERE user_id = ? AND instr(' ' || COALESCE(external_id, '') || ' ', ?) > 0 AND archived = 0 ORDER BY created_at LIMIT 1").bind(u, ` wallet:${wid} `).first<{ id: string }>();
+    const row = holderOf(after, wid);
     if (row) map[wid] = row.id;
   }
   return c.json({ accounts: map, started_at: startedAt });
@@ -319,7 +325,8 @@ walletApi.post('/page', async (c) => {
     // I primi della pagina sono il ripasso di quella prima (OVERLAP): se già importati non si contano di nuovo.
     const reread = offset > 0 && i < OVERLAP;
     const acc = r.accountId ? accounts[r.accountId] : undefined;
-
+    // Il conto su cui scrivere: solo uno di questo account.
+    const ownAccount = acc && accOk.has(acc) ? acc : null;
     // Una data che non si legge salta la riga, non l'intera pagina (prima `toISOString` falliva: errore del server). Anche
     // un giorno che non esiste («31 febbraio»): `Date.parse` lo accettava e la spesa finiva al 3 marzo.
     if (skipWalletRecord(r) || acc === 'skip' || !r.amount || !isInstant(r.recordDate)) {
@@ -358,7 +365,7 @@ walletApi.post('/page', async (c) => {
       // prima la riga teneva per sempre il vecchio controvalore, e con lui euro, statistiche e budget (audit del 13 dic,
       // blocco 12). Si guarda solo il controvalore che Wallet dichiara: quello ricavato dai cambi di Ledgy è già il nostro.
       if (ref && a && when && (a.type !== ref.type || (ref.amount != null && (a.amount !== ref.amount || a.currency !== ref.currency)) || when !== ref.occurred_at
-        || (a.amount_eur != null && ref.amount_eur != null && a.amount_eur !== ref.amount_eur) || (acc ?? null) !== ref.account_id
+        || (a.amount_eur != null && ref.amount_eur != null && a.amount_eur !== ref.amount_eur) || ownAccount !== ref.account_id
         // Anche il codice del giroconto: in Wallet due accrediti possono scambiarsi la coppia senza che cambi nient'altro,
         // e la riga restava legata al lato sbagliato — eliminandone uno spariva l'accredito di un altro giroconto
         // (audit del 13 dic, blocco 13).
@@ -395,7 +402,7 @@ walletApi.post('/page', async (c) => {
             account_id = ?, transfer_group = ?, status = ?, review_reason = ?${setCat}, updated_at = ?
             WHERE id = ? AND user_id = ? AND source = 'wallet' AND deleted_at IS NULL AND split_group IS NULL`)
           .bind(a.type, a.amount, a.currency, nfx?.amount_eur ?? 0, nfx?.fx_rate ?? null, nfx?.fx_date ?? null, when, new Date(r.recordDate).toISOString(),
-            acc ?? null, r.transfer?.transferId ?? null, reason ? 'review' : 'confirmed', reason,
+            ownAccount, r.transfer?.transferId ?? null, reason ? 'review' : 'confirmed', reason,
             ...(kindChanged && upChosen ? [upChosen, upChosen, u] : []), now, old.id, u));
         isTx.push(false);
         txWallet.push(null);
@@ -428,7 +435,7 @@ walletApi.post('/page', async (c) => {
         merchant_raw, merchant, note, category_id, nature, source, status, review_reason, transfer_group, place, lat, lng, external_id, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(c.nature, p.nature) FROM categories c LEFT JOIN categories p ON p.id = c.parent_id AND p.user_id = c.user_id
           WHERE c.id = ? AND c.user_id = ?), 'wallet', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(id, u, amt.type, acc && accOk.has(acc) ? acc : null, amt.amount, amt.currency, fx?.amount_eur ?? 0, fx?.fx_rate ?? null, fx?.fx_date ?? null,
+      .bind(id, u, amt.type, ownAccount, amt.amount, amt.currency, fx?.amount_eur ?? 0, fx?.fx_rate ?? null, fx?.fx_date ?? null,
         occurred, new Date(r.recordDate).toISOString(), merchant, merchant, r.note?.trim().slice(0, 2000) || null, chosen, chosen, u,
         fx ? 'confirmed' : 'review', fx ? null : FX_MISSING, r.transfer?.transferId ?? null, r.place?.name ?? null,
         r.place?.latitude ?? null, r.place?.longitude ?? null, `wallet:${r.id}`, now, now));
@@ -555,18 +562,20 @@ walletApi.post('/finish', async (c) => {
   const blocked = new Map<string, string[]>();
   // Un conto di Wallet senza saldo: la somma sarebbe incompleta, il conto resta com'era e si dice quale manca (caso 165).
   const missing = new Map<string, string[]>();
+  // Valuta dei conti di Ledgy, letta una volta per tutti.
+  const currencyOf = new Map((await db.prepare('SELECT id, currency FROM accounts WHERE user_id = ?').bind(u).all<{ id: string; currency: string }>()).results.map((x) => [x.id, x.currency]));
   for (const [wid, ourId] of Object.entries(b.align ?? {}).slice(0, 2000)) {
     const w = accounts.find((a) => a.id === wid);
     const value = w?.balance?.currentBalance;
     if (!ourId) continue;
     if (typeof value !== 'number') { missing.set(ourId, [...(missing.get(ourId) ?? []), w?.name ?? wid]); continue; }
-    const ours = await accountBalance(db, ourId, u);
-    if (!ours) continue;
-    const from = (w?.currencyCode ?? w?.balance?.currencyCode ?? ours.currency).toUpperCase();
+    const ourCurrency = currencyOf.get(ourId);
+    if (!ourCurrency) continue;
+    const from = (w?.currencyCode ?? w?.balance?.currencyCode ?? ourCurrency).toUpperCase();
     let milli = Math.round(value * 1000);
-    if (from !== ours.currency) {
-      const [a, z] = await Promise.all([from === 'EUR' ? 1 : getEurRate(db, from, today).then((r) => r?.eurPerUnit), ours.currency === 'EUR' ? 1 : getEurRate(db, ours.currency, today).then((r) => r?.eurPerUnit)]);
-      if (!a || !z) { blocked.set(ourId, [...(blocked.get(ourId) ?? []), !a ? from : ours.currency]); continue; }
+    if (from !== ourCurrency) {
+      const [a, z] = await Promise.all([from === 'EUR' ? 1 : getEurRate(db, from, today).then((r) => r?.eurPerUnit), ourCurrency === 'EUR' ? 1 : getEurRate(db, ourCurrency, today).then((r) => r?.eurPerUnit)]);
+      if (!a || !z) { blocked.set(ourId, [...(blocked.get(ourId) ?? []), !a ? from : ourCurrency]); continue; }
       milli = Math.round((milli * a) / z);
     }
     targets.set(ourId, (targets.get(ourId) ?? 0) + milli);
@@ -602,7 +611,7 @@ walletApi.post('/finish', async (c) => {
   for (const [ourId, target] of targets) {
     if (blocked.has(ourId) || missing.has(ourId)) continue;
     if (conflicts.has(ourId)) continue;
-    const cur = (await db.prepare('SELECT currency FROM accounts WHERE id = ? AND user_id = ?').bind(ourId, u).first<{ currency: string }>())?.currency;
+    const cur = currencyOf.get(ourId);
     const gap = cur ? await incompleteBalance(db, ourId, u, cur, now) : null;
     if (gap) { incomplete.set(ourId, gap); continue; }
     const ours = await accountBalance(db, ourId, u, now);

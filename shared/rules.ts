@@ -158,6 +158,9 @@ function matchOne(c: Condition, v: string | number): boolean {
     if (c.op === 'gte') return n >= a;
     return n >= a && n < Number(c.value2);
   }
+  // «È uguale a» su un numero (importo, ora, giorno) confronta i valori, non le cifre: «2,50» è 2.5 e «09» è 9. Prima
+  // una regola così non valeva mai, senza dirlo (22 dic 2026).
+  if (c.op === 'equals' && typeof v === 'number') return String(c.value).trim() !== '' && Number(String(c.value).trim().replace(',', '.')) === v;
   const s = String(v).toLowerCase();
   if (c.op === 'in') return (Array.isArray(c.value) ? c.value : [c.value]).some((x) => String(x).toLowerCase() === s);
   const target = String(c.value).toLowerCase();

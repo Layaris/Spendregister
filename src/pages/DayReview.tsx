@@ -5,7 +5,7 @@ import { newClientId } from '../outbox';
 import { dayMatches } from '../reviewMath';
 import { useStore } from '../store';
 import { CategorySelect, ErrorBox, SheetDialog, AccountOptions } from '../ui';
-import { formatDayShort, formatMoney, localDay, readStored } from '../util';
+import { defaultTime, formatDayShort, formatMoney, localDay, readStored, typedAt } from '../util';
 import { toMilli } from '../../shared/money';
 import { Icon } from '../icons';
 
@@ -170,7 +170,7 @@ export function DayReview({ items, reload }: { items: Tx[]; reload: () => void }
               amount: x.amount,
               currency: x.currency,
               merchant: x.merchant,
-              occurred_at: `${day} ${x.time ?? '12:00'}:00`,
+              occurred_at: typedAt(day, x.time),
             },
           });
         } else {
@@ -315,7 +315,7 @@ export function DayReview({ items, reload }: { items: Tx[]; reload: () => void }
                             type="time"
                             className="input"
                             aria-label="Ora della nuova spesa"
-                            value={x.time ?? '12:00'}
+                            value={x.time ?? defaultTime(day)}
                             onChange={(e) => change(i, { time: e.target.value || null })}
                           />
                         </>

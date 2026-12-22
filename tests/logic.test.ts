@@ -458,6 +458,9 @@ describe('paese di ogni giorno = dove eri', () => {
     ], subs);
     expect(rows.find((r) => r.id === 'nf')!.recurring).toBe(true);
     expect(rows.find((r) => r.id === 'nf2')!.recurring).toBe(false);
+    // Pagamento diviso in quote di valute diverse: conta il totale in euro, non «10 USD + 120.000 IDR» (22 dic 2026).
+    const split = placeRows([src('q1', '2026-10-03', 'USD', 10_000, 9_000, { merchant: 'Netflix', split_group: 'q1' }), src('q2', '2026-10-03', 'IDR', 120_000_000, 6_000, { merchant: 'Netflix', split_group: 'q1' })], subs);
+    expect(split.map((r) => r.recurring)).toEqual([true, true]);
     const v = countriesView(rows, [], '2026-10-01', '2026-11-01');
     expect(v.home).toBe('ID');
     expect(v.countries.map((c) => c.country)).toEqual(['CN']);
@@ -1134,8 +1137,8 @@ describe('copia sul telefono: stessi controlli del server (U19, U09)', () => {
     ['CAFFÈ ROMA', 'Caffè Roma', false],
     ['Caffè Roma', 'CAFFè ROMA', true],
   ])('U09 negozi confrontati come COLLATE NOCASE: %s = %s → %s', async (a, b, want) => {
-    const { nocaseEq } = await import('../shared/local');
-    expect(nocaseEq(a, b)).toBe(want);
+    const { nocaseKey } = await import('../shared/text');
+    expect(nocaseKey(a) === nocaseKey(b)).toBe(want);
   });
   it.each(['2026-13', '2026-00', '1999-12'])('budget con il mese %s: vale il mese di oggi, come sul server', async (month) => {
     const { LocalDb } = await import('../shared/local');
@@ -1649,5 +1652,74 @@ describe('lettura generica: arretrati della PR 19 (20 dic 2026)', () => {
     ]],
   ] as Array<[string, Array<[string, unknown]>]>)('%s', (_n, rows) => {
     expect(rows.map(([text]) => [text, read(text)])).toEqual(rows);
+  });
+});
+
+describe('lettura generica: audit del 22 dic 2026', () => {
+  const read = (t: string) => { const p = parseNotification({ app: 'x', title: '', text: t }, []); return p && [p.direction, p.amount, p.currency, p.merchant]; };
+  it.each([
+    ['tre maiuscole davanti a un numero sono un importo solo se sono una valuta', [
+      ['Pembayaran Rp 50.000 di KFC 24 JAM berhasil', ['expense', 50000, 'IDR', 'KFC 24 JAM']],
+      ['Hai pagato 12,50 EUR presso BAR 21', ['expense', 12.5, 'EUR', 'BAR 21']],
+      ['Transaction of SGD 1.72 at BUS/MRT 12345 was approved', ['expense', 1.72, 'SGD', 'BUS/MRT 12345']],
+      ['You paid $12.00 at TOP 10 Shop', ['expense', 12, 'USD', 'TOP 10 Shop']],
+      ['Hai pagato di TRY 100 da MIGROS', ['expense', 100, 'TRY', 'MIGROS']],
+    ]],
+    ['la sola valuta davanti al numero non è il negozio', [
+      ['Pagamento di Rp 85.000 da WARUNG MADE effettuato', ['expense', 85000, 'IDR', 'WARUNG MADE']],
+      ['Rimborso di SGD 5.60 da UNIQLO', ['income', 5.6, 'SGD', 'UNIQLO']],
+    ]],
+    ['data, ora, esito e conto di partenza chiudono il nome, «del» e «dari» da soli no', [
+      ['Hai speso 20 € da IPERCOOP del 21/12/2026 ore 10:33', ['expense', 20, 'EUR', 'IPERCOOP']],
+      ['Hai speso 20 € da COOP del 21 dicembre', ['expense', 20, 'EUR', 'COOP']],
+      ['Hai pagato 20 € a Bar del Corso', ['expense', 20, 'EUR', 'Bar del Corso']],
+      ['You made a $20.00 transaction with TARGET on Dec 21, 2026 at 10:33AM ET.', ['expense', 20, 'USD', 'TARGET']],
+      ['Pembayaran sebesar Rp 25.000 ke WARUNG MADE telah berhasil pada 21/12/2026', ['expense', 25000, 'IDR', 'WARUNG MADE']],
+      ['Pembayaran Rp 25.000 di KOPI KENANGAN dari Kantong Utama berhasil', ['expense', 25000, 'IDR', 'KOPI KENANGAN']],
+      ['Pembayaran Rp 25.000 di Kopi Dari Hati berhasil', ['expense', 25000, 'IDR', 'Kopi Dari Hati']],
+    ]],
+    ['chi manda i soldi sta prima del verbo o dopo «ricevuta da»', [
+      ['Ricarica di 50 € ricevuta da Paolo', ['income', 50, 'EUR', 'Paolo']],
+      ['Marco Rossi ti ha inviato 12,50 €', ['income', 12.5, 'EUR', 'Marco Rossi']],
+      ['Hai pagato 50 € da Coop. Hai una ricevuta da conservare', ['expense', 50, 'EUR', 'Coop']],
+    ]],
+    ['rinnovo annunciato e pagamento ancora da fare non sono spese', [
+      ['La tua offerta da 9,99 € si rinnova domani', null],
+      ['Menunggu pembayaran Rp 50.000 di Tokopedia', null],
+      ['Hai pagato 9,99 € a Netflix. Il tuo piano si rinnova il 21/01', ['expense', 9.99, 'EUR', 'Netflix']],
+    ]],
+    ['il titolo è il negozio se la riga comincia con l’importo, il nome della banca mai', [
+      ['Esselunga\n23,40 € con Visa ••1234', ['expense', 23.4, 'EUR', 'Esselunga']],
+      ['Revolut\n€12.50 Starbucks', ['expense', 12.5, 'EUR', 'Starbucks']],
+    ]],
+    ['il mio pagamento ricevuto dal negozio è una spesa, quello ricevuto da qualcuno un’entrata', [
+      ['Pembayaran Rp 230.000 di TOKO SARI diterima. Pesananmu diproses penjual', ['expense', 230000, 'IDR', 'TOKO SARI']],
+      ['Payment of $20.00 received from John. Your order is ready', ['income', 20, 'USD', 'John']],
+      ['微信支付 付款金额￥18.00 二维码收款', ['expense', 18, 'CNY', '微信支付 付款金额 二维码收款']],
+      ['微信支付 二维码收款到账￥18.00', ['income', 18, 'CNY', '微信支付 二维码收款到账']],
+    ]],
+    ['abbreviazioni e parole di contorno non entrano nel nome', [
+      ['Trx QRIS berhasil Rp. 20.000 kpd. WARUNG BU OKA', ['expense', 20000, 'IDR', 'WARUNG BU OKA']],
+      ['IDR 540.000 trx di POTATO HEAD dgn Kartu Kredit xxx1234 pd 21/12', ['expense', 540000, 'IDR', 'POTATO HEAD']],
+      ['Addebito di 120,00 euro sul conto 1000/1234 per ENEL ENERGIA', ['expense', 120, 'EUR', 'ENEL ENERGIA']],
+      ['Your GrabFood order from Nasi Ayam is on the way. Total: Rp 95.000', ['expense', 95000, 'IDR', 'Nasi Ayam']],
+      ['Your payment of Rp 186.000 was successful', ['expense', 186000, 'IDR', null]],
+    ]],
+    ['il numero in fondo al nome non prende il simbolo dell’importo', [
+      ['Pizza Hut 2 ฿250', ['expense', 250, 'THB', 'Pizza Hut']],
+      ['12,50 EUR 3 articoli', ['expense', 12.5, 'EUR', 'articoli']],
+    ]],
+  ] as Array<[string, Array<[string, unknown]>]>)('%s', (_n, rows) => {
+    expect(rows.map(([text]) => [text, read(text)])).toEqual(rows);
+  });
+});
+
+describe('regole: «è uguale a» su importo, ora e giorno (22 dic 2026)', () => {
+  it.each([
+    ['amount_eur', '2,50', true], ['amount_eur', 2.5, true], ['amount_eur', '2,51', false],
+    ['hour', '09', true], ['hour', '9', true], ['weekday', '1', true], ['weekday', '', false],
+  ] as const)('%s = %s → %s', (field, value, hit) => {
+    const input: RuleInput = { ...baseInput, amount_eur: -2.5, occurred_at: '2026-12-21T09:15:00+08:00' };
+    expect(evaluateRules([{ id: 'r', name: 'r', enabled: true, priority: 1, definition: { conditions: [{ field, op: 'equals', value }], actions: { category_id: 'x' } } }], input).category_id).toBe(hit ? 'x' : undefined);
   });
 });

@@ -1,6 +1,6 @@
 import { countryInfo } from '../../shared/countries';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { parseAmount } from '../../shared/money';
+import { parseTypedAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { onLocalChange } from '../localcopy';
@@ -46,8 +46,8 @@ function readSaved(): Filters {
 /** Importo scritto nel filtro: numero valido o errore da mostrare (caso 29: «dieci» diventava un filtro che non filtrava). */
 export function amountFilter(text: string | undefined, currency: string): { milli: number | null; error: string | null } {
   if (!text?.trim()) return { milli: null, error: null };
-  const a = parseAmount(text, currency);
-  return a && a.value >= 0 ? { milli: Math.round(a.value * 1000), error: null } : { milli: null, error: `«${text}» non è un importo` };
+  const v = parseTypedAmount(text, currency);
+  return v != null ? { milli: Math.round(v * 1000), error: null } : { milli: null, error: `«${text}» non è un importo` };
 }
 
 /** Etichetta del periodo filtrato, uguale all'intervallo chiesto (caso 20). */
@@ -173,11 +173,13 @@ export function Movements({ category }: { category?: string }) {
 
   // Filtri attivi, come chip che si tolgono con un tocco.
   const chips: Array<[keyof Filters | 'period' | 'amount', string]> = [];
+  // Anche i conti archiviati hanno un nome nello storico.
+  const accountName = (id: string) => [...store.accounts, ...(store.archived_accounts ?? [])].find((a) => a.id === id)?.name ?? 'Conto';
   if (filters.type) chips.push(['type', TYPES.find(([k]) => k === filters.type)?.[1] ?? filters.type]);
   // L'etichetta dice esattamente l'intervallo: senza data finale non c'è «oggi» (caso 20: contava anche il futuro).
   if (filters.from || filters.to) chips.push(['period', periodChip(filters.from, filters.to)]);
   if (filters.category) chips.push(['category', filters.category === '-' ? 'Senza categoria' : store.catName(filters.category)]);
-  if (filters.account) chips.push(['account', store.accounts.find((a) => a.id === filters.account)?.name ?? 'Conto']);
+  if (filters.account) chips.push(['account', accountName(filters.account)]);
   if (filters.type === 'expense' && filters.counted) chips.push(['counted', 'Incluse nelle statistiche']);
   if (filters.notacc) chips.push(['notacc', 'Non dai conti messi via']);
   if (filters.card) chips.push(['card', filters.card === '-' ? 'Senza carta' : filters.card]);
@@ -210,7 +212,7 @@ export function Movements({ category }: { category?: string }) {
       {scoped && (
         <section className="context-banner row between wrap">
           <div className="stack" style={{ gap: 3 }}>
-            <b>{filters.account ? store.accounts.find(a => a.id === filters.account)?.name ?? 'Conto' : 'Periodo selezionato'} · {periodChip(filters.from, filters.to)}</b>
+            <b>{filters.account ? accountName(filters.account) : 'Periodo selezionato'} · {periodChip(filters.from, filters.to)}</b>
             {summary && <>
               <strong className="money">{filters.type === 'expense' ? money(summary.spent) : filters.type === 'income' ? money(summary.income) : countOf(summary.count, 'movimento', 'movimenti')}</strong>
               {filters.type && filters.type !== 'transfer' && <span>{countOf(summary.count, 'movimento', 'movimenti')}</span>}
