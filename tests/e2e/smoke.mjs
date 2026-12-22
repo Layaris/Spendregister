@@ -149,9 +149,9 @@ check((await page.textContent('.amount-card .amount')).trim() === '−25.000' &&
 
 // Statistiche: periodo dal pannello in basso.
 await page.goto(`${BASE}/#/statistiche`);
-await page.click('.periodbar-label');
+await page.click('.period-name');
 await page.click('.sheet-option:has-text("Quest’anno")');
-check((await page.textContent('.periodbar-label')).includes('Quest’anno'), 'cambia il periodo delle statistiche');
+check((await page.textContent('.period-name')).includes('Quest’anno'), 'cambia il periodo delle statistiche');
 // Le quattro viste stanno nella stessa pagina (tavola 03, approvata l'11 dic 2026).
 await page.getByRole('tab', { name: 'Flusso' }).click();
 await page.waitForSelector('text=Sto spendendo meno di quanto guadagno?');

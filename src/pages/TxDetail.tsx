@@ -11,6 +11,7 @@ import { removeLater } from '../deletions';
 import { back } from '../router';
 import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
+import { accountIcon } from '../categoryIcons';
 import { CategoryIcon, CategorySheet, ErrorBox, Loading, RowIcon, TopBar, type CardInfo, AccountOptions } from '../ui';
 import { currencyDecimals, parseTypedAmount } from '../../shared/money';
 import { percentageShares, points, splitByPercent } from '../shares';
@@ -292,7 +293,7 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
           <input className="lrow-input" placeholder="Negozio o persona" value={form.merchant} onChange={(e) => edit('merchant', e.target.value)} onBlur={onBlur('merchant', t.merchant)} />
         </label>
         <label className="lrow">
-          <span className="lrow-ic"><Icon name="wallet" size={18} /></span>
+          <span className="lrow-ic"><Icon name={acc ? accountIcon(acc) : 'wallet'} size={18} /></span>
           <span className="lrow-label">Conto</span>
           <span className="lrow-value set">{acc ? `${acc.name} · ${acc.currency}` : offAcc ? `${offAcc.name} · archiviato` : 'Nessuno'}</span>
           <Icon name="next" size={18} />
@@ -700,7 +701,7 @@ function SplitCard({ t, onSaved, onMove = (id) => { location.hash = `#/m/${id}`;
     return (
       <div className="list">
         <button ref={trigger} className="lrow" onClick={start}>
-          <RowIcon name="inout" />
+          <RowIcon name="split" />
           <span className="grow stack" style={{ gap: 0, textAlign: 'left', minWidth: 0 }}>
             <span style={{ fontWeight: 600 }}>Dividi in più categorie</span>
             <span className="muted" style={{ fontSize: 13 }}>Es. supermercato: una parte cibo, una parte casa</span>

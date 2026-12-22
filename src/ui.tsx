@@ -1,15 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { api, type Tx } from './api';
+import { categoryIcon } from './categoryIcons';
 import { Icon } from './icons';
 import { back } from './router';
 import { useApi, useStore } from './store';
 import { countOf, displayCurrency, formatMoney, missingExchangeRate, movementAmount } from './util';
 import { stripMarks } from '../shared/text';
-
-const foodIcons = new Map([['cat_food_groceries', 'basket'], ['cat_food_bar', 'coffee']]);
-
-/** L'icona di una categoria: due sottotipi di Cibo hanno la loro. */
-export const categoryIcon = (id: string | null | undefined, icon: string) => (icon === 'food' && id ? foodIcons.get(id.split('~')[0]) ?? icon : icon);
 
 export function CategoryIcon({ id, size = 40 }: { id: string | null | undefined; size?: number }) {
   const { cat, parentOf } = useStore();
@@ -135,11 +131,11 @@ export function CategorySelect({ value, onChange, kind = 'expense', id, placehol
   return (
     <>
       <button type="button" id={id} className="input catbtn" onClick={() => setOpen(true)} aria-haspopup="dialog">
-        <span className="dot" style={{ background: c?.color ?? parent?.color ?? 'var(--line)' }} />
+        {c && <CategoryIcon id={c.id} size={26} />}
         <span className="grow" style={{ textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {c ? (parent ? <><span className="muted">{parent.name} › </span>{c.name}</> : c.name) : <span className="muted">{placeholder}</span>}
         </span>
-        <span aria-hidden="true" className="muted">▾</span>
+        <Icon name="down" size={16} />
       </button>
       {open && <CategorySheet value={value} kind={kind} onPick={(v) => { onChange(v); setOpen(false); }} onClose={() => setOpen(false)} />}
     </>
@@ -216,7 +212,7 @@ export function CategorySheet({ value, kind, onPick, onClose }: { value: string 
             return (
               <div key={g.id} className="stack" style={{ gap: 8 }}>
                 <button className="row catgroup" aria-pressed={value === g.id} onClick={() => onPick(g.id)}>
-                  <span className="dot" style={{ background: g.color ?? 'var(--line)', width: 10, height: 10 }} />{g.name}
+                  <CategoryIcon id={g.id} size={28} />{g.name}
                 </button>
                 <div className="row wrap" style={{ gap: 6 }}>
                   {shown.map((c) => <button key={c.id} className="pill small" aria-pressed={value === c.id} onClick={() => onPick(c.id)}>{c.name}</button>)}

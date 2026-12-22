@@ -10,7 +10,7 @@ import { PeriodSheet, periodArrows } from '../PeriodSheet';
 import { go } from '../router';
 import { shiftDay } from '../../shared/time';
 import { useApi, useStore } from '../store';
-import { HowItWorks, ErrorBox, Loading, TopBar, TxRow } from '../ui';
+import { CategoryIcon, HowItWorks, ErrorBox, Loading, TopBar, TxRow } from '../ui';
 import { IncomePage, IncomeTile, PlanEditor } from './IncomeSplit';
 import { bucketize, catLink, displayCurrency, eur, eurRound, formatMoney, formatPercent, localDay, periodOf, periodChange, comparison, countOf, svgPath, formatDayShort } from '../util';
 
@@ -87,7 +87,7 @@ function Overview({ view }: { view: View }) {
           {tab !== 'saldo' && s.missing_fx > 0 && <p className="muted" style={{ margin: 0 }}>Totali parziali: {countOf(s.missing_fx, 'movimento', 'movimenti')} senza cambio {s.missing_fx === 1 ? 'vale' : 'valgono'} 0 € finché il cambio non arriva (Da rivedere).</p>}
           {/* Le analisi che non stanno nelle quattro viste restano qui, chiuse (tavola 03: «Altre analisi»). */}
           <section className="card" style={{ padding: 0, gap: 0 }}>
-            <button className="row between" style={{ background: 'none', border: 0, padding: '14px 18px', color: 'inherit', textAlign: 'left' }}
+            <button className="row between" style={{ background: 'none', border: 0, padding: 14, color: 'inherit', textAlign: 'left' }}
               onClick={() => setMore(!more)} aria-expanded={more}>
               <span className="stack" style={{ gap: 2 }}>
                 <b style={{ fontSize: 17 }}>Altre analisi</b>
@@ -101,7 +101,7 @@ function Overview({ view }: { view: View }) {
                 {ongoing && <Tile to="spese" label="Previsione a fine periodo" value={eur(s.forecast)} note={`Spesa finora ${eur(s.spent_to_date)} in ${s.days.elapsed} di ${s.days.total} giorni${s.planned ? ` · già fissati ${eur(s.planned)} nei prossimi giorni` : ''}`} />}
                 <a href="#/statistiche/mesi" className="card" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, textDecoration: 'none', color: 'inherit', padding: '16px 18px' }}>
                   <span className="grow stack" style={{ gap: 4 }}>
-                    <span className="label">Mese per mese</span>
+                    <span className="h2">Mese per mese</span>
                     <span style={{ fontSize: 15 }}>Ogni categoria negli ultimi 6 mesi: dove la spesa cresce</span>
                   </span>
                   <Icon name="next" size={18} />
@@ -169,7 +169,7 @@ function Cashflow({ s }: { s: StatsData }) {
         {s.income > 0 && <span className="muted" style={{ fontSize: 14 }}>Hai messo da parte il {Math.max(0, Math.round((flow / s.income) * 100))}% di quanto è entrato.</span>}
       </section>
       <section className="card">
-        <span className="label">Andamento</span>
+        <span className="h2">Andamento</span>
         <PairBars buckets={buckets.map((b) => ({ label: b.label, a: b.income, b: b.spent }))} max={max} />
         <div className="row" style={{ gap: 14, fontSize: 13 }}><Legend color="var(--pos)" label="Entrate" /><Legend color="var(--neg)" label="Spese" /></div>
       </section>
@@ -195,12 +195,12 @@ function FlowDetail({ s }: { s: StatsData }) {
           <button aria-pressed={kind === 'expense'} onClick={() => setKind('expense')}>Spese {eur(s.spent)}</button>
           <button aria-pressed={kind === 'income'} onClick={() => setKind('income')}>Entrate {eur(s.income)}</button>
         </div>
-        <span className="label">{kind === 'income' ? 'Entrate' : 'Spese'} per categoria</span>
+        <span className="h2">{kind === 'income' ? 'Entrate' : 'Spese'} per categoria</span>
         {!rows.length && <p className="empty" style={{ padding: 8 }}>{pendingText(s, kind) ?? `${kind === 'income' ? 'Nessuna entrata' : 'Nessuna spesa'} in questo periodo.`}</p>}
         {rows.map((c) => (
           <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, s.from, s.to, kind, kind === 'income')}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
             <span className="row between" style={{ fontSize: 15 }}>
-              <span>{store.catName(c.category_id)} <span className="muted" style={{ fontSize: 13 }}>· {c.count}</span></span>
+              <span className="row" style={{ gap: 9 }}><CategoryIcon id={c.category_id} size={28} /><span>{store.catName(c.category_id)} <span className="muted" style={{ fontSize: 13 }}>· {c.count}</span></span></span>
               <span className="num money" style={{ fontWeight: 600 }}>{eur(c.total)} <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{total ? Math.round((c.total / total) * 100) : 0}%</span></span>
             </span>
             <div className="bar"><div style={{ width: `${(c.total / top) * 100}%`, background: store.cat(c.category_id)?.color ?? color }} /></div>
@@ -208,9 +208,9 @@ function FlowDetail({ s }: { s: StatsData }) {
         ))}
       </section>
       <section className="card">
-        <span className="label">Tutti i movimenti</span>
+        <span className="h2">Tutti i movimenti</span>
         {!txs.data ? <Loading error={txs.error} /> : !txs.data.items.length ? <p className="empty" style={{ padding: 8 }}>Niente in questo periodo.</p>
-          : txs.data.items.map((t) => <TxRow key={t.id} t={t} />)}
+          : <div className="movement-list home-recent">{txs.data.items.map((t) => <TxRow key={t.id} t={t} inMovements />)}</div>}
         {txs.data && txs.data.items.length >= 200 && <span className="muted" style={{ fontSize: 13 }}>Sono i 200 più recenti: gli altri in Movimenti.</span>}
       </section>
     </>
@@ -230,13 +230,13 @@ function Income({ s }: { s: StatsData }) {
         </div>
       </section>
       <section className="card">
-        <span className="label">Per categoria</span>
+        <span className="h2">Per categoria</span>
         {s.income_by_category.length === 0 && <p className="empty" style={{ padding: 8 }}>{pendingText(s, 'income') ?? 'Nessuna entrata in questo periodo.'}</p>}
         {s.income_by_category.length > 0 && pendingText(s, 'income') && <p className="muted" style={{ margin: 0 }}>{pendingText(s, 'income')}</p>}
         {/* Le entrate sono sommate per categoria esatta: la riga del gruppo apre solo i suoi movimenti, non quelli delle figlie (R3). */}
         {s.income_by_category.map((c) => (
           <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, s.from, s.to, 'income', true)}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
-            <span className="row between" style={{ fontSize: 16, fontWeight: 600 }}><span>{store.catName(c.category_id)}</span><span className="num money">{eur(c.total)}</span></span>
+            <span className="row between" style={{ fontSize: 16, fontWeight: 600 }}><span className="row" style={{ gap: 9 }}><CategoryIcon id={c.category_id} size={28} />{store.catName(c.category_id)}</span><span className="num money">{eur(c.total)}</span></span>
             <span className="bar" style={{ height: 12, borderRadius: 6 }}><span style={{ display: 'block', height: '100%', borderRadius: 6, width: `${(c.total / top) * 100}%`, background: 'var(--pos)' }} /></span>
           </a>
         ))}
@@ -360,18 +360,16 @@ function PairBars({ buckets, max }: { buckets: Array<{ label: string; a: number;
  * Il periodo in alto a destra, accanto al titolo della pagina: frecce per scorrere, tocco sul nome per
  * scegliere. Sostituisce la barra sospesa in basso, che copriva i numeri (audit grafico del 12 dic 2026).
  */
-export function PeriodPicker({ compact = false }: { compact?: boolean } = {}) {
+export function PeriodPicker() {
   const spec = usePeriodSpec();
   const period = periodOf(spec);
   const [open, setOpen] = useState(false);
   const arrows = periodArrows(spec.kind);
   return (
-    <div className={compact && arrows ? 'row ux-period-arrows' : 'row'} style={{ gap: 2, marginLeft: 'auto' }}>
-      {(!compact || arrows) && <button className="iconbtn" aria-label="Periodo precedente" disabled={!arrows} onClick={() => setPeriod({ ...spec, offset: spec.offset - 1 })}><Icon name="back" size={18} /></button>}
-      {compact ? <button className="ux-btn ux-picker" aria-haspopup="dialog" onClick={() => setOpen(true)}>
-        <Icon name="calendar" size={17} />{period.label}<Icon name="down" size={16} />
-      </button> : <button className="periodbar-label" style={{ fontSize: 13.5, padding: '6px 8px' }} onClick={() => setOpen(true)} aria-haspopup="dialog">{period.label} <span aria-hidden="true">▾</span></button>}
-      {(!compact || arrows) && <button className="iconbtn" aria-label="Periodo successivo" disabled={!arrows || spec.offset >= 0} onClick={() => setPeriod({ ...spec, offset: spec.offset + 1 })}><Icon name="next" size={18} /></button>}
+    <div className="period-one">
+      {arrows && <button aria-label="Periodo precedente" onClick={() => setPeriod({ ...spec, offset: spec.offset - 1 })}><Icon name="back" size={16} /></button>}
+      <button className="period-name" onClick={() => setOpen(true)} aria-haspopup="dialog">{period.label}<Icon name="down" size={13} /></button>
+      {arrows && <button aria-label="Periodo successivo" disabled={spec.offset >= 0} onClick={() => setPeriod({ ...spec, offset: spec.offset + 1 })}><Icon name="next" size={16} /></button>}
       {open && <PeriodSheet onClose={() => setOpen(false)} />}
     </div>
   );
@@ -386,7 +384,7 @@ function FeesCard({ from, to }: { from: string; to: string }) {
   return (
     <section className="card" style={{ padding: '16px 18px', gap: 10 }}>
       <div className="row between">
-        <span className="label">Costi bancari</span>
+        <span className="h2">Costi bancari</span>
         <b className="num money">{eur(r.data.fees + r.data.fx)}</b>
       </div>
       <span className="muted" style={{ fontSize: 13, marginTop: -4 }}>Commissioni, costo del cambio stimato e contanti prelevati, per carta. Il costo del cambio si stima dalle carte di cui hai scritto un addebito.</span>
@@ -495,7 +493,7 @@ function CountriesTile({ from, to }: { from: string; to: string }) {
   if (list.length < 2) return null;
   return (
     <a href="#/statistiche/paesi" className="card" style={{ textDecoration: 'none', color: 'inherit', padding: '16px 18px', gap: 8 }}>
-      <span className="row between"><span className="label">Per paese</span><Icon name="next" size={18} /></span>
+      <span className="row between"><span className="h2">Per paese</span><Icon name="next" size={18} /></span>
       {list.slice(0, 3).map((c) => (
         <span key={c.country} className="row between" style={{ fontSize: 15 }}>
           <span>{c.flag} {c.name}{c.home ? <span className="muted"> · casa</span> : ''}</span>
@@ -533,7 +531,7 @@ function Countries() {
   );
   return (
     <div className={`workbench finance-page stack ux-paesi${wide ? ' ux-accom' : ''}`}>
-      <TopBar heading title="Per paese" backTo="/statistiche" right={<PeriodPicker compact />} />
+      <TopBar heading title="Per paese" backTo="/statistiche" right={<PeriodPicker />} />
       <ErrorBox error={r.error} />
       <div className="ux-grid ux-countrygrid">
         {!r.data ? !r.error && <Loading /> : !countries.length ? <p className="empty">Nessuna spesa in questo periodo.</p> : (

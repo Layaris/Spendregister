@@ -1,0 +1,31 @@
+{
+  "name": "Ledgy",
+  "short_name": "Ledgy",
+  "description": "Le tue spese, registrate da sole.",
+  "id": "/",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffefec",
+  "theme_color": "#ffefec",
+  "lang": "it",
+  "icons": [
+    {
+      "src": "/brand/app-icon-yuhi-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/app-icon-yuhi-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/app-icon-yuhi-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

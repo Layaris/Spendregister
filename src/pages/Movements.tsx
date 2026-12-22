@@ -283,7 +283,7 @@ export function Movements({ category, Detail }: { category?: string; Detail: Com
           <Icon name="filters" size={18} /><span className="tool-word">Filtri</span>{chips.length ? <span className="chip ok" style={{ padding: '1px 7px', marginLeft: 2 }}>{chips.length}</span> : null}
         </button>
         <button className="btn" aria-label={picked ? 'Fine' : 'Seleziona'} aria-pressed={!!picked} disabled={!picked && !items?.length} onClick={() => setPicked(picked ? null : new Set())}>
-          <Icon name={picked ? 'close' : 'check'} size={18} /><span className="tool-word">{picked ? 'Fine' : 'Seleziona'}</span>
+          <Icon name={picked ? 'close' : 'select'} size={18} /><span className="tool-word">{picked ? 'Fine' : 'Seleziona'}</span>
         </button>
       </div>
       <div className="row movement-tools">

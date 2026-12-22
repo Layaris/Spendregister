@@ -9,6 +9,8 @@ export const ICON_NAMES = [
   'days', 'piggy', 'food', 'bag', 'car', 'scooter', 'heart', 'bank', 'income', 'transfer',
   'question', 'repeat', 'health', 'ticket', 'plane', 'book', 'briefcase', 'family', 'gift', 'paw',
   'wallet', 'calendar', 'note', 'store', 'card', 'tag', 'star', 'coffee',
+  // Sottocategorie e azioni
+  'burger', 'glass', 'box', 'key', 'bulb', 'drop', 'flame', 'wifi', 'wrench', 'washer', 'building', 'taxi', 'bus', 'train', 'boat', 'fuel', 'plug', 'parking', 'shirt', 'laptop', 'sofa', 'palette', 'play', 'love', 'gamepad', 'cloud', 'pill', 'tooth', 'glasses', 'scissors', 'bottle', 'dumbbell', 'mountain', 'bed', 'passport', 'cap', 'split', 'send', 'select', 'info', 'target',
 ];
 
 const available = new Set(ICON_NAMES);

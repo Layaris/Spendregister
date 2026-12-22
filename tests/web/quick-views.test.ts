@@ -1,9 +1,12 @@
 // Proposte grafiche del 22 dic 2026: le regole che decidono cosa si vede, senza browser.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { leftThisMonth } from '../../shared/recurring';
 import { sameDaysBefore } from '../../shared/time';
 import { bulkTargets, pickable } from '../../src/BulkBar';
+import { accountIcon, categoryIcon } from '../../src/categoryIcons';
+import { ICON_NAMES } from '../../src/icons';
+import { THEME_ICON } from '../../shared/themes';
 import { isEvening, readEvening, themeNow } from '../../src/evening';
 import { runsFast } from '../../src/budgetBar';
 import { monthRange } from '../../src/pages/Movements';
@@ -171,5 +174,36 @@ describe('Secondo giro di proposte', () => {
     ] as Parameters<typeof subscriptionGroups>[0], '2026-12-22');
     expect(groups.map((g) => [g.key, g.items.length, g.total])).toEqual([['check', 1, 7_000], ['month', 2, 9_000], ['later', 1, 9_000]]);
     expect(['2026-12-22', '2026-12-23', '2026-12-25', '2026-12-21', null].map((d) => whenDue(d, '2026-12-22'))).toEqual(['oggi', 'domani', 'fra 3 giorni', '', '']);
+  });
+});
+
+describe('Terzo giro di proposte', () => {
+  const sprite = readFileSync('src/assets/ledgy-icons.svg', 'utf8');
+  it('1 · ogni sottocategoria e ogni nome di icona hanno il loro disegno, uno solo', () => {
+    const drawn = [...sprite.matchAll(/<symbol id="ledgy-([^"]+)"/g)].map((m) => m[1]);
+    expect([...drawn].sort()).toEqual([...ICON_NAMES].sort());
+    const seeds = [...readFileSync('worker/seed.ts', 'utf8').matchAll(/\['(cat_\w+)', '/g)].map((m) => m[1]);
+    expect(seeds.length).toBeGreaterThan(80);
+    const used = seeds.map((id) => categoryIcon(`${id}~usr_a~usr_b`, 'dots'));
+    expect(used.filter((name) => !drawn.includes(name))).toEqual([]);
+    expect(categoryIcon('cat_vehicle_fuel~usr_a', 'scooter')).toBe('fuel');
+    expect([categoryIcon('cat_mia', 'food'), categoryIcon(null, 'dots')]).toEqual(['food', 'dots']);
+  });
+  it.each([
+    ['cash', 'Revolut', 'bank'], ['general', 'Contanti IDR', 'cash'], ['savings', 'Conto', 'piggy'], ['general', 'Deposito', 'piggy'],
+    ['general', 'Carta Wise', 'card'], ['general', 'Cartagena', 'bank'], ['investment', 'Conto', 'growth'], ['card', 'Deposito', 'card'],
+  ])('3 · icona del conto: %s «%s»', (type, name, want) => expect(accountIcon({ type, name })).toBe(want));
+  it.each(Object.entries(THEME_ICON))('6 · l’icona dell’app segue il tema del giorno: %s', (theme, icon) => {
+    // La sera cambia i colori, non l'icona.
+    const saved: Record<string, string> = { 'ledgy-theme': theme, 'ledgy-evening': JSON.stringify({ on: true, theme: theme === 'navy' ? 'light' : 'navy' }) };
+    const links: Record<string, string> = {};
+    new Function('document', 'window', 'localStorage', readFileSync('public/theme.js', 'utf8'))({
+      documentElement: { dataset: {} },
+      querySelector: (q: string) => (q.startsWith('link') ? { setAttribute: (_: string, v: string) => { links[q] = v; } } : null),
+    }, { matchMedia: () => ({ matches: true }) }, { getItem: (k: string) => saved[k] ?? null });
+    expect(links['link[rel="apple-touch-icon"]']).toBe(`/brand/apple-touch-icon-${icon}.png`);
+    const manifest = JSON.parse(readFileSync(`public${links['link[rel="manifest"]']}`, 'utf8'));
+    expect(manifest.icons[0].src).toBe(`/brand/app-icon-${icon}-192.png`);
+    for (const file of [links['link[rel="apple-touch-icon"]'], ...manifest.icons.map((x: { src: string }) => x.src)]) expect(existsSync(`public${file}`)).toBe(true);
   });
 });

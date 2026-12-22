@@ -76,7 +76,7 @@ function Payments({ range, category, card }: { range: Range; category?: string |
     <section className="card ld-payments">
       <div className="row between">
         <h2 className="h2">Pagamenti</h2>
-        <a href={`#${href}&counted=1${card === undefined ? '' : '&card=' + encodeURIComponent(card ?? '-')}`}>Apri in Movimenti ›</a>
+        <a href={`#${href}&counted=1${card === undefined ? '' : '&card=' + encodeURIComponent(card ?? '-')}`}>Apri in Movimenti<Icon name="next" size={13} /></a>
       </div>
       <ErrorBox error={error} />
       {rows ? (
@@ -339,7 +339,7 @@ export function Spending({ s, label, delta, warning }: { s: Stats; label: string
   const toggle =
     !store.discreet && !!s.links?.length && !!s.spent ? (
       <button className="ld-link" onClick={() => setGraph(!graph)} aria-expanded={graph}>
-        {graph ? 'Chiudi collegamenti' : selected ? 'Collegamenti' : 'Carte e categorie'} ›
+        {graph ? 'Chiudi collegamenti' : selected ? 'Collegamenti' : 'Carte e categorie'}<Icon name="next" size={14} />
       </button>
     ) : null;
   const categories = (
@@ -348,7 +348,7 @@ export function Spending({ s, label, delta, warning }: { s: Stats; label: string
         <h2 className="h2">Spese per categoria</h2>
         {s.by_category.length > 4 && (
           <button className="ld-link ld-expand" onClick={() => setExpanded(!expanded)}>
-            {expanded ? 'Riduci' : `Tutte e ${s.by_category.length} ›`}
+            {expanded ? 'Riduci' : `Tutte e ${s.by_category.length}`}<Icon name="next" size={14} />
           </button>
         )}
       </div>
@@ -394,7 +394,7 @@ export function Spending({ s, label, delta, warning }: { s: Stats; label: string
       ))}
       {!selected && (
         <a href="#/carte" className="ld-link">
-          Carte e banche ›
+          Carte e banche<Icon name="next" size={14} />
         </a>
       )}
     </section>

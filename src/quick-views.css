@@ -127,14 +127,18 @@
 .list .lrow > .lrow-value.money.two-values { display: grid; justify-items: end; flex: 0 0 auto; margin: 0; line-height: 1.25; }
 .two-values small { font-size: 12.5px; }
 
-/* ---- Un segno solo per tutto ciò che si apre ---- */
+/* ---- Un segno solo per tutto ciò che si apre: la freccia `down` dell'app ---- */
+:root { --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m4 8 8 8 8-8' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
 summary:not(:has(.disclosure-chevron, .rules-chevron)) { list-style: none; cursor: pointer; }
 summary:not(:has(.disclosure-chevron, .rules-chevron))::-webkit-details-marker { display: none; }
-summary:not(:has(.disclosure-chevron, .rules-chevron))::after {
-  content: ''; display: inline-block; flex: none; width: 7px; height: 7px; margin-left: 9px; vertical-align: 3px;
-  border: solid currentColor; border-width: 0 1.6px 1.6px 0; transform: rotate(45deg);
+summary:not(:has(.disclosure-chevron, .rules-chevron))::after { content: ''; display: inline-block; flex: none; margin-left: 7px; }
+.disclosure-chevron, summary:not(:has(.disclosure-chevron, .rules-chevron))::after {
+  width: 15px; height: 15px; border: 0; transform: none; background: currentColor; vertical-align: -3px;
+  -webkit-mask: var(--chevron) center / contain no-repeat; mask: var(--chevron) center / contain no-repeat;
 }
-details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after { transform: rotate(225deg); vertical-align: -1px; }
+.finance-page details[open] > summary .disclosure-chevron, .composition-toggle[aria-expanded='true'] .disclosure-chevron,
+details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .turned > svg { transform: rotate(180deg); }
+.lrow-chev { color: var(--ink); }
 
 /* ---- Statistiche ---- */
 .delta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; }
@@ -209,3 +213,52 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after { 
 /* ---- Altro ---- */
 .ld-single #ld-settings > .card > .h2:first-child { display: none; }
 .device-queue > summary { display: flex; align-items: center; justify-content: space-between; }
+
+/* ==== Terzo giro di proposte (22 dic 2026) ==== */
+.ld-link svg, .periodpill-title svg, a > svg[width='13'] { vertical-align: -2px; margin-left: 3px; }
+/* Il numero accanto all'icona, non sopra */
+.tab .badge { top: -1px; left: calc(50% + 9px); min-width: 16px; text-align: center; box-shadow: 0 0 0 2px var(--card); }
+/* Home: una cornice sola */
+.home .ld-account-list, .home .home-recent, .stats-wide .home-recent { border: 0 !important; box-shadow: none !important; background: none !important; border-radius: 0; margin: 0; padding: 0; }
+.home .ld-account-list .tile { border-width: 0; background: none; box-shadow: none; display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; column-gap: 11px; padding: 9px 0; }
+.home .ld-account-list .tile + .tile { border-top: 1px solid var(--line); }
+.home .ld-account-list .tile svg { width: 34px; height: 34px; padding: 7px; border-radius: 11px; grid-row: 1 / 3; align-self: center; }
+.home .ld-account-list .tile span { grid-row: 1 / 3; font-size: 15px; }
+.home .ld-account-list .tile b { grid-column: 3; grid-row: 1 / 3; }
+.home .ld-account-list .tile:has(small) b { grid-row: 1; }
+.home .ld-account-list .tile small { grid-column: 3; grid-row: 2; text-align: right; font-size: 12px; }
+.home-recent .txrow { background: none; }
+/* Periodo: una pillola sola */
+.period-one { display: flex; align-items: center; margin-left: auto; min-width: 0; background: var(--head-btn); color: var(--head-ink); border-radius: 15px; box-shadow: var(--shadow-card); }
+.period-one button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; min-width: 32px; height: 44px; display: grid; place-items: center; padding: 0; }
+.period-one button:disabled { opacity: .3; }
+.period-one .period-name { display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 14px; font-weight: 700; white-space: nowrap; padding: 0 3px; }
+.income-page > .period-one { align-self: flex-end; }
+.ux-paesi .finance-heading:has(.period-one) { flex-wrap: nowrap; }
+.ux-paesi .finance-heading:has(.period-one) > div { max-width: none; flex-basis: auto; }
+/* Titoli di sezione: uno stile solo */
+.section-title, .list-head, .h2 { font-size: 17px !important; font-weight: 700; letter-spacing: -.015em; text-transform: none; color: var(--ink); font-family: var(--f-display); line-height: 1.25; }
+.section-title { margin: 12px 0 0; }
+.ld-merchants:not([open]) { gap: 0; }
+/* Pillole delle categorie */
+.add-page .pills .pill { display: inline-flex; align-items: center; gap: 6px; padding-left: 6px; }
+.add-page .pills .category-icon { border-radius: 8px; }
+/* Telefoni stretti */
+@media (max-width: 370px) {
+  .month-head { flex-wrap: wrap; gap: 0 12px; }
+  .month-head button { white-space: nowrap; min-height: 32px; }
+  .month-head > span { display: flex; flex-wrap: wrap; gap: 0 12px; width: 100%; text-align: left; }
+  .movement-list .ld-title time, .movement-list .ld-cat b { display: none; }
+  .movement-list .txrow { gap: 9px; }
+  .home-head .periodpill-title { white-space: nowrap; font-size: 12.5px; }
+  .home-head .periodpill .iconbtn { width: 14px; }
+  .home-head .logo { width: 30px; height: 30px; }
+  .home-head { gap: 4px; }
+  .ux-paesi .finance-heading h1 { white-space: nowrap; font-size: 19px !important; }
+  .home-head .head-btn { width: 30px; height: 30px; }
+  .saldo .home-balance { flex-wrap: wrap; }
+  .saldo .home-balance > .spark { flex: 1 1 100%; }
+  .finance-heading h1, .page-title { font-size: 21px !important; letter-spacing: -.03em; }
+  .period-one .period-name { font-size: 12px; }
+  .period-one button { min-width: 26px; }
+}

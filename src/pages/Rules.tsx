@@ -94,7 +94,7 @@ export function RulesList() {
           {g.items.map((r) => (
             <div key={r.id} className="row rule-row">
               {r.definition.actions.category_id && !r.definition.bands?.length ? <CategoryIcon id={r.definition.actions.category_id} size={36} />
-                : <span className="lrow-ic" style={{ width: 36, height: 36 }}><Icon name={r.definition.bands?.length ? 'filters' : 'store'} size={17} /></span>}
+                : <span className="lrow-ic" style={{ width: 36, height: 36 }}><Icon name={r.definition.bands?.length ? 'split' : 'store'} size={17} /></span>}
               <a href={`#/regole/${r.id}`} className="grow stack" style={{ gap: 2, textDecoration: 'none', color: 'inherit', minWidth: 0, opacity: r.enabled ? 1 : 0.55 }}>
                 <b>{r.name}</b>
                 <span style={{ fontSize: 13.5 }}>{ruleEffect(r.definition, store.catName)}</span>

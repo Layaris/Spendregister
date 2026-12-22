@@ -5,6 +5,12 @@
   try { t = localStorage.getItem('ledgy-theme') || 'light'; } catch (e) { /* niente */ }
   // Scuro e Auto sono tolti finché il tema scuro non viene rifatto: chi li aveva vede Salvia.
   if (t === 'dark' || t === 'system') t = 'light';
+  // Icona dell'app nel colore del tema del giorno (la sera non la cambia): il telefono la legge quando si aggiunge alla
+  // schermata Home. Stesso elenco di THEME_ICON in shared/themes.ts.
+  var icon = { light: 'salvia', blue: 'acqua', navy: 'navy', minimal: 'minimal', sakura: 'sakura', aqua1: 'acqua', ossidiana: 'ossidiana', yuhi: 'yuhi' }[t] || 'salvia';
+  var touch = document.querySelector('link[rel="apple-touch-icon"]'), manifest = document.querySelector('link[rel="manifest"]');
+  if (touch) touch.setAttribute('href', '/brand/apple-touch-icon-' + icon + '.png');
+  if (manifest) manifest.setAttribute('href', icon === 'acqua' ? '/manifest.webmanifest' : '/manifest-' + icon + '.webmanifest');
   // Tema della sera, se acceso: stesse regole di src/evening.ts (18:30–6:30 oppure telefono in modalità scura).
   try {
     var e = JSON.parse(localStorage.getItem('ledgy-evening') || '{}');

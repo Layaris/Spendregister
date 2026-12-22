@@ -1,6 +1,6 @@
 import { isTheme } from '../shared/themes';
 import { themeNow } from './evening';
-import { THEME_NAMES } from '../shared/themes';
+import { THEME_ICON, THEME_NAMES } from '../shared/themes';
 import { localSession, onLocalChange, rememberHomeAppearance } from './localcopy';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, isUnreachable, localDetail, retryWhenOnline, unhandledMessage, type Bootstrap, type Category, type HomeAppearance, type Theme } from './api';
@@ -127,8 +127,15 @@ export function setThemeColor(theme: Theme) {
   document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.setAttribute('content', theme === 'navy' || theme === 'ossidiana' || theme === 'dark' || dark ? 'black-translucent' : 'default');
 }
 
+/** Icona dell'app nel colore del tema scelto: vale quando si aggiunge Ledgy alla schermata Home. */
+export function setAppIcon(theme: keyof typeof THEME_ICON) {
+  const icon = THEME_ICON[theme];
+  document.querySelector('link[rel="apple-touch-icon"]')?.setAttribute('href', `/brand/apple-touch-icon-${icon}.png`);
+  document.querySelector('link[rel="manifest"]')?.setAttribute('href', icon === 'acqua' ? '/manifest.webmanifest' : `/manifest-${icon}.webmanifest`);
+}
+
 /** Le vecchie preferenze Scuro e Auto mostrano Salvia anche nel selettore. */
-export function resolvedTheme(chosen: Theme): Theme {
+export function resolvedTheme(chosen: Theme): keyof typeof THEME_NAMES {
   return chosen === 'dark' || chosen === 'system' ? 'light' : chosen;
 }
 
@@ -136,6 +143,7 @@ export function resolvedTheme(chosen: Theme): Theme {
 export function applyTheme(chosen: Theme) {
   const day = resolvedTheme(chosen);
   try { localStorage.setItem('ledgy-theme', day); } catch { /* ignora */ }
+  setAppIcon(day);
   // Di sera vale il tema della sera, se acceso (src/evening.ts): quello scelto resta salvato per il giorno.
   const theme = themeNow(day);
   if (document.documentElement.dataset.theme === theme) return;
