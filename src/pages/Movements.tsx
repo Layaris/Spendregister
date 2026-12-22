@@ -1,5 +1,5 @@
 import { countryInfo } from '../../shared/countries';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type MouseEvent } from 'react';
 import { displayValue, parseTypedAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
 import { BulkBar, pickable } from '../BulkBar';
@@ -7,7 +7,8 @@ import { Icon } from '../icons';
 import { onLocalChange } from '../localcopy';
 import { useApi, useStore } from '../store';
 import { isReturning } from '../router';
-import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow } from '../ui';
+import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow, useWide } from '../ui';
+import type { TxDetail } from './TxDetail';
 import { subscriptionTest, useRecurring } from './Recurring';
 import { addDays, displayCurrency, draftUnit, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod, MONTH_NAMES, pad, readStored, countOf } from '../util';
 
@@ -77,13 +78,50 @@ function movementQuery(search: string, filters: Filters) {
   return params.toString();
 }
 
+const SIDE = 'ledgySide';
+const sideOf = (state: unknown): string | null => {
+  const v = (state as Record<string, unknown> | null)?.[SIDE];
+  return typeof v === 'string' ? v : null;
+};
+/**
+ * Il movimento aperto accanto all'elenco, solo su uno schermo largo. Sta nella cronologia con lo stesso indirizzo: il
+ * tasto Indietro chiude il pannello e, tornando da un'altra pagina, il pannello si ritrova. `key` resta la stessa quando
+ * una spesa in attesa diventa quella vera: è lo stesso movimento e ciò che si sta scrivendo non si perde.
+ */
+function useSidePanel() {
+  const roomy = useWide('(min-width: 1280px)');
+  const [side, setSide] = useState<{ id: string; key: string } | null>(() => { const id = sideOf(history.state); return id ? { id, key: id } : null; });
+  useEffect(() => {
+    const on = () => { const id = sideOf(history.state); setSide((s) => (s?.id === id ? s : id ? { id, key: id } : null)); };
+    window.addEventListener('popstate', on);
+    return () => window.removeEventListener('popstate', on);
+  }, []);
+  const move = (id: string, key = id) => {
+    history[sideOf(history.state) ? 'replaceState' : 'pushState']({ ...(history.state ?? {}), [SIDE]: id }, '');
+    setSide({ id, key });
+  };
+  return {
+    side: roomy ? side : null,
+    close: () => history.back(),
+    move: (id: string) => move(id, side?.key),
+    /** Un tocco semplice su un movimento lo apre qui; con Ctrl, Cmd o Maiusc il browser fa come sempre. */
+    onClick: (e: MouseEvent) => {
+      const a = (e.target as Element).closest?.<HTMLAnchorElement>('a[href^="#/m/"]:not([data-full])');
+      if (!roomy || !a || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      move(decodeURIComponent(a.hash.slice(4)));
+    },
+  };
+}
+
 /**
  * Ricerca e righe caricate dell'ultimo elenco aperto, per riprenderli tornando indietro (per esempio dopo aver
  * eliminato una spesa dal dettaglio): l'elenco si ridisegna da zero e senza queste la posizione salvata non ci sarebbe.
  */
 let lastList: { key: string; q: string; count: number; filters: Filters } | null = null;
 
-export function Movements({ category }: { category?: string }) {
+/** `Detail`: la pagina del movimento, passata da App perché si carica a parte e non pesi sull'avvio. */
+export function Movements({ category, Detail }: { category?: string; Detail: ComponentType<Parameters<typeof TxDetail>[0]> }) {
   const store = useStore();
   const listKey = location.hash;
   const [resume] = useState(() => (isReturning() && lastList?.key === listKey ? lastList : null));
@@ -219,15 +257,11 @@ export function Movements({ category }: { category?: string }) {
     });
   };
 
+  const panel = useSidePanel();
   return (
+    <div className={panel.side ? 'with-side' : undefined} onClick={panel.onClick}>
     <div className={`stack movements-page ${details?'ld-detailed':''} ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
-      <div className="row between movements-top"><h1 className="page-title">{category === '-' ? 'Senza categoria' : category ? store.catName(category) : 'Movimenti'}</h1>
-        <button className="btn small" aria-pressed={!!picked} disabled={!picked && !items?.length} onClick={() => setPicked(picked ? null : new Set())}>{picked ? 'Fine' : 'Seleziona'}</button>
-        <button className="btn small" aria-pressed={details} onClick={()=>{
-          setDetails(!details);
-          try {localStorage.setItem('ledgy-movement-details',JSON.stringify(!details));} catch { /* solo questa sessione */ }
-        }}><Icon name="list" size={16}/><span className="view-word">Vista · </span>{details?'Dettagli':'Elenco'}</button>
-      </div>
+      <div className="row between movements-top"><h1 className="page-title">{category === '-' ? 'Senza categoria' : category ? store.catName(category) : 'Movimenti'}</h1></div>
       {scoped && (
         <section className="context-banner row between wrap">
           <div className="stack" style={{ gap: 3 }}>
@@ -246,8 +280,18 @@ export function Movements({ category }: { category?: string }) {
           <input className="input" type="search" aria-label="Cerca movimenti" placeholder="Cerca negozio, nota, carta…" value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
         <button className="btn" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-label="Filtri">
-          <Icon name="filters" size={18} />Filtri{chips.length ? <span className="chip ok" style={{ padding: '1px 7px', marginLeft: 2 }}>{chips.length}</span> : null}
+          <Icon name="filters" size={18} /><span className="tool-word">Filtri</span>{chips.length ? <span className="chip ok" style={{ padding: '1px 7px', marginLeft: 2 }}>{chips.length}</span> : null}
         </button>
+        <button className="btn" aria-label={picked ? 'Fine' : 'Seleziona'} aria-pressed={!!picked} disabled={!picked && !items?.length} onClick={() => setPicked(picked ? null : new Set())}>
+          <Icon name={picked ? 'close' : 'check'} size={18} /><span className="tool-word">{picked ? 'Fine' : 'Seleziona'}</span>
+        </button>
+      </div>
+      <div className="row movement-tools">
+        {!filtering && store.review_count > 0 && <a className="btn small" href="#/rivedere">Da rivedere · {store.review_count}</a>}
+        <button className="btn small" aria-pressed={details} onClick={() => {
+          setDetails(!details);
+          try { localStorage.setItem('ledgy-movement-details', JSON.stringify(!details)); } catch { /* solo questa sessione */ }
+        }}><Icon name="list" size={16} />Dettagli</button>
       </div>
       {chips.length > 0 && (
         <div className="row wrap" style={{ gap: 6 }}>
@@ -266,7 +310,6 @@ export function Movements({ category }: { category?: string }) {
           {summary.income ? <> · entrate <b className="num money" style={{ color: 'var(--pos)' }}>{money(summary.income)}</b></> : null}
         </span>
       )}
-      {!filtering && store.review_count > 0 && <a className="btn" href="#/rivedere" style={{ alignSelf: 'flex-start' }}>Da rivedere · {store.review_count}</a>}
       {/* Dalla prima pagina, per tutto il filtro (caso 25: prima dipendeva dalle righe caricate). */}
       {summary?.missing_fx ? <p className="muted" style={{ margin: 0 }}>Totali parziali: {countOf(summary.missing_fx, 'movimento', 'movimenti')} senza cambio non {summary.missing_fx === 1 ? 'è contato' : 'sono contati'}.</p> : null}
       <ErrorBox error={error} />
@@ -283,7 +326,7 @@ export function Movements({ category }: { category?: string }) {
             <span>Netto <strong className="num money" style={{ color: (net[day] ?? 0) > 0 ? 'var(--pos)' : (net[day] ?? 0) < 0 ? 'var(--neg)' : undefined }}>{money(net[day] ?? 0)}</strong></span>
           </header>
           <div className="movement-list">
-            {byDay.get(day)!.map((t) => <TxRow key={t.id} t={t} inMovements detailed={details} sub={isSub(t)}
+            {byDay.get(day)!.map((t) => <TxRow key={t.id} t={t} inMovements detailed={details} sub={isSub(t)} current={panel.side?.id === t.id}
               pick={picked ? { on: picked.has(t.id), locked: !pickable(t), toggle: () => setPicked((p) => { const n = new Set(p); if (!n.delete(t.id)) n.add(t.id); return n; }) } : undefined} />)}
           </div>
         </section>
@@ -295,6 +338,14 @@ export function Movements({ category }: { category?: string }) {
       {more && <button className="btn" disabled={busy} onClick={() => load(visibleCount.current)}>{busy ? 'Caricamento…' : 'Carica altri'}</button>}
       {open && <FilterSheet value={filters} lockCategory={!!category} cards={cards.data?.items.map((c) => c.name) ?? []} trips={trips.data?.items ?? []}
         onClose={() => setOpen(false)} onApply={(v) => { if (v.type !== 'expense') delete v.counted; setFilters(v); setOpen(false); }} />}
+    </div>
+    {panel.side && <aside className="side-panel" aria-label="Dettaglio del movimento">
+      <div className="row between">
+        <a className="btn ghost small" data-full href={`#/m/${encodeURIComponent(panel.side.id)}`}>Apri a tutta pagina</a>
+        <button className="iconbtn" aria-label="Chiudi il dettaglio" onClick={panel.close}><Icon name="close" size={20} /></button>
+      </div>
+      <Suspense fallback={<Loading />}><Detail key={panel.side.key} id={panel.side.id} side={panel} /></Suspense>
+    </aside>}
     </div>
   );
 }

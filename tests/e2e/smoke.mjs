@@ -19,6 +19,7 @@ import { checkAudit196 } from './audit-196.mjs';
 import { checkAudit233 } from './audit-233.mjs';
 import { checkAudit287 } from './audit-287.mjs';
 import { checkInstant } from './instant.mjs';
+import { checkSidePanel } from './side-panel.mjs';
 import { checkAssistantClear } from './assistant-clear.mjs';
 import { checkPlacesAndSubscriptions } from './places-subs.mjs';
 import { checkPlanning } from './planning.mjs';
@@ -241,8 +242,9 @@ check((await api('/api/settings')).timezone === 'Asia/Jakarta', 'salva il fuso o
 await page.selectOption('select:near(:text("Fuso orario"))', 'Asia/Makassar');
 await page.waitForTimeout(400);
 
-check(!(await page.isVisible('text=Cambia password')), "l'ospite non vede cambio password e codice di recupero");
 await page.goto(`${BASE}/#/altro/access`);
+await page.waitForSelector('a:has-text("Crea account")');
+check(!(await page.isVisible('text=Cambia password')), "l'ospite non vede cambio password e codice di recupero");
 
 // Crea l'account: con dati sul dispositivo chiede cosa farne e chiede conferma.
 await page.click('a:has-text("Crea account")');
@@ -265,7 +267,7 @@ await page.waitForSelector('.tabbar');
 check((await me()).email === EMAIL, 'crea l’account portando i dati');
 const owned = (await api('/api/transactions?limit=500')).items.length;
 check(owned >= 3, `i dati dell'ospite sono nell'account (${owned} movimenti)`);
-await page.goto(`${BASE}/#/altro/settings`);
+await page.goto(`${BASE}/#/altro/access`);
 await page.waitForSelector('text=Cambia password');
 
 // Codice di recupero: si crea con la password e si vede una volta sola.
@@ -357,10 +359,10 @@ check(!(await page.isVisible('text=Cattura attiva')) && !(await page.isVisible('
 // Budget mensile (tavola 01, approvata l'11 dic 2026): speso, disponibili, confronto fra quota usata e giorno del mese e quanto al giorno.
 await api('/api/budgets', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ category_id: '*', amount: 5_000_000 }) });
 await page.reload();
-await page.waitForSelector('.hero-card >> text=disponibili');
+await page.waitForSelector('.hero-card .hero-today');
 check(await page.isVisible('.hero-card >> text=Budget mensile') && await page.isVisible('.hero-card >> text=Spesi')
-  && await page.locator('.hero-card .ld-pace .bar').count() === 2 && await page.isVisible('.hero-card >> text=Al giorno fino al'),
-  'con il budget il riquadro mostra speso, disponibili, ritmo e quanto al giorno');
+  && await page.isVisible('.hero-card >> text=/^Oggi (puoi ancora spendere|sei oltre di)/') && await page.isVisible('.hero-card >> text=/Restano nel mese|Oltre il budget/'),
+  'con il budget il riquadro dice quanto si può spendere oggi e quanto resta nel mese');
 // Periodo della Home: tocco sul nome → anno, da inizio anno, date a scelta.
 await page.click('.periodpill-label');
 await page.click('[aria-label="Seleziona periodo"] button:has-text("Quest’anno")');
@@ -370,7 +372,7 @@ await page.waitForSelector('.hero-card >> text=a fine anno', { timeout: 8000 }).
 check(await page.isVisible('.hero-card >> text=a fine anno') && (await page.textContent('.periodpill-title')).includes(String(new Date().getFullYear())), 'sceglie l’anno dalla Home, con previsione a fine anno');
 await page.click('.periodpill-label');
 await page.click('[aria-label="Seleziona periodo"] button:has-text("Questo mese")');
-await page.waitForSelector('.hero-card >> text=Disponibili');
+await page.waitForSelector('.hero-card .hero-today');
 await page.goto(`${BASE}/#/altro`);
 check(await page.waitForSelector('a[href="#/cattura"] >> text=/Attiva su|Nessun telefono|nessun segnale/', { timeout: 5000 }).then(() => true, () => false), 'lo stato della cattura è in Altro');
 
@@ -399,6 +401,9 @@ check(true, 'assistente: «Svuota la chat» con conferma e avviso delle bozze no
 await checkPlacesAndSubscriptions(browser, BASE, await page.context().storageState());
 check(true, 'paese di una spesa con un tocco, paese del viaggio proposto dal nome, «È il rinnovo di…?» nella pagina Abbonamenti');
 
+await checkSidePanel(browser, BASE, await page.context().storageState());
+check(true, 'computer: dettaglio accanto ai movimenti, «Indietro», elimina con «Annulla» e tutta pagina');
+
 await checkMovementsAndBudget(browser, BASE, await page.context().storageState());
 check(true, 'movimenti e budget: pagine, fusi, ricerche sovrapposte, tastiera, valuta e ultimo giorno');
 
@@ -406,7 +411,7 @@ check(true, 'movimenti e budget: pagine, fusi, ricerche sovrapposte, tastiera, v
 const accountsBefore = (await api('/api/bootstrap')).accounts.length;
 const txBefore = (await api('/api/transactions?limit=500')).items.length;
 await page.goto(`${BASE}/#/altro`);
-await page.locator('.ld-menu [data-panel="wipe"]').click();
+await page.locator('.ld-menu [data-panel="backup"]').click();
 check(!await page.isVisible('[role=alertdialog]'), 'aprire la sezione dei dati non avvia lo svuotamento');
 const wipe = page.locator('#ld-wipe').getByRole('button', { name: 'Svuota il bilancio' });
 await wipe.click();

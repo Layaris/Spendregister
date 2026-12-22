@@ -2,9 +2,11 @@
    Solo variabili dei temi: gli otto temi non hanno regole proprie qui. */
 
 /* ---- Movimenti ---- */
-.movements-top { gap: 8px; }
 .movements-top .page-title { flex: 1; min-width: 0; }
-.movements-top .btn { flex: none; }
+.movement-search > .btn { flex: none; gap: 6px; }
+.movement-search > .btn[aria-pressed='true'], .movement-tools .btn[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent-deep); border-color: transparent; }
+.movement-tools { gap: 8px; }
+.movement-tools .btn { min-height: 40px; }
 .movement-list .txrow, .ld-detailed .movement-list .txrow { min-height: 52px; padding-block: 7px; }
 .movement-list :is(.ld-title, .ld-cat) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tx-auto { color: var(--accent); margin-left: 5px; vertical-align: -1px; }
@@ -39,20 +41,31 @@
 .month-grid .btn::first-letter { text-transform: uppercase; }
 .month-grid .btn[aria-pressed='true'] { background: var(--accent); color: var(--card); }
 @media (max-width: 480px) {
-  .view-word { display: none; }
+  .movement-search .tool-word { display: none; }
 }
 @media (max-width: 359px) {
-  .movements-top { flex-wrap: wrap; }
-  .movements-top .page-title { flex-basis: 100%; }
   .finance-heading { gap: 8px; }
   .finance-page .finance-heading h1, .finance-heading h1 { font-size: 19.5px; }
 }
-/* Yūhi: il titolo è la fascia illustrata e resta largo quanto la pagina, i pulsanti vanno sotto. */
-[data-theme='yuhi'] .movements-top { flex-wrap: wrap; justify-content: flex-end; }
-[data-theme='yuhi'] .movements-top .page-title { flex-basis: 100%; }
 @media (min-width: 1024px) {
   .bulk-bar { left: calc(50% + var(--side) / 2); right: auto; bottom: 24px; width: 560px; transform: translateX(-50%); }
 }
+
+/* ---- Dettaglio accanto all'elenco (computer largo) ---- */
+.movement-list .txrow[aria-current] { background: var(--accent-soft); }
+.app:has(.side-panel) { max-width: 1240px; }
+.with-side { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 22px; align-items: start; }
+.side-panel { position: sticky; top: 14px; max-height: calc(100dvh - 28px); overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px; padding: 10px 14px 14px; border: 1px solid var(--card-border); border-radius: 20px; background: var(--form-bg); color: var(--ink); }
+.side-panel > .row { position: sticky; top: -10px; z-index: 2; margin: -10px -14px 0; padding: 10px 14px 4px; background: inherit; }
+.side-panel .btn.ghost { padding-inline: 0; }
+.with-side :is(.ld-native, .ld-acc), .with-side .ld-columns span:is(:nth-child(4), :nth-child(5)) { display: none; }
+.with-side .ld-detailed .movement-list .txrow, .with-side .ld-columns { grid-template-columns: 46px 36px minmax(0, 1.3fr) minmax(0, 1.2fr) 0 0 minmax(96px, max-content); }
+.with-side .ld-columns span:last-child { grid-column: 7; }
+/* «Dividi» vuole tutta la larghezza: finché è aperto l'elenco si nasconde, senza perdere il posto. */
+.with-side:has(.side-panel .workbench) { grid-template-columns: minmax(0, 1fr); }
+.with-side:has(.side-panel .workbench) > .movements-page { display: none; }
+.with-side:has(.side-panel .workbench) > .side-panel { position: static; max-height: none; border: 0; padding: 0; background: none; }
+.with-side:has(.side-panel .workbench) > .side-panel > .row { display: none; }
 
 /* ---- Avviso con «Annulla» ---- */
 .toast.with-action { display: flex; align-items: center; gap: 14px; width: max-content; max-width: calc(100vw - 24px); }
@@ -65,13 +78,53 @@
 .tx-head > .tx-name { font-weight: 600; font-size: 18px; overflow-wrap: anywhere; }
 
 /* ---- Da rivedere ---- */
-.ux-quick { flex-wrap: wrap; }
-.ux-quick .btn { flex: 1 1 auto; width: auto; min-width: 0; white-space: nowrap; font-size: 14px; }
-.ux-quick .btn:last-child { flex: 0 0 auto; }
+.ux-ask .ux-quick { gap: 6px; flex-wrap: nowrap; align-items: stretch; }
+.ux-ask .ux-quick .btn { display: grid; justify-items: center; align-content: center; gap: 4px; flex: 1 1 0; width: auto; min-width: 0; min-height: 62px; padding: 6px 2px; font-size: 12px; line-height: 1.15; white-space: normal; overflow-wrap: break-word; hyphens: auto; }
+.ux-ask .ux-quick .btn:last-child { flex: 0 0 52px; }
+.ux-ask .ux-quick .btn svg { display: block; }
+
+@media (max-width: 359px) {
+  .ux-ask .ux-quick .btn { font-size: 11.5px; min-height: 48px; }
+  .ux-ask .ux-quick .btn svg { display: none; }
+}
+
+/* ---- Home: quanto resta oggi ---- */
+.ld-budget > div + div { margin-left: auto; }
+
+/* ---- Ripartizione del reddito: una riga per quota ---- */
+.quota-row { width: 100%; align-items: center; padding: 12px 14px; text-align: left; }
+.quota-row > .lrow-ic { align-self: flex-start; }
+.quota-body { flex: 1 1 0; display: grid; gap: 6px; min-width: 0; }
+.quota-body > .row { gap: 4px 10px; flex-wrap: wrap; font-size: 15px; }
+.quota-body > .row > .money { font-size: 14.5px; }
+.quota-body > small { font-size: 13px; }
 @media (min-width: 1024px) {
   .finance-page:has(.ux-review > .ux-col:only-child) { max-width: 760px; margin-inline: auto; width: 100%; }
   .ux-review > .ux-col:only-child { max-width: none; }
 }
+
+/* ---- Altro: un indice in tre gruppi ---- */
+.ld-menu { display: grid; gap: 10px; min-width: 0; }
+.ld-menu .lrow { min-height: 50px; padding-block: 7px; font: inherit; font-size: 16px; }
+.ld-menu .lrow-label { flex: 0 1 auto; min-width: 0; }
+.ld-menu .lrow-label small { display: block; font-size: 13px; line-height: 1.3; }
+.ld-menu .lrow:has(small) .lrow-value { display: none; }
+.ld-menu .lrow:has(small) .lrow-label { flex: 1; }
+.ld-menu .lrow[aria-pressed='true'] { background: var(--accent-soft); }
+.menu-badge { margin-left: auto; min-width: 24px; padding: 2px 8px; border-radius: 99px; background: var(--warn); color: var(--card); font-size: 13px; font-weight: 700; text-align: center; }
+
+@media (min-width: 1024px) {
+  .app:has(.ld-more) { max-width: 940px; }
+  .ld-menu .lrow { font-size: 15px; }
+}
+
+/* ---- Conti ---- */
+.accounts-total.card { flex-flow: row wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; }
+.accounts-total > small { flex-basis: 100%; }
+.list .lrow:has(> .two-values.money) { display: flex; flex-wrap: nowrap; }
+.list .lrow:has(> .two-values) > .lrow-label { flex: 1 1 0; }
+.list .lrow > .lrow-value.money.two-values { display: grid; justify-items: end; flex: 0 0 auto; margin: 0; line-height: 1.25; }
+.two-values small { font-size: 12.5px; }
 
 /* ---- Un segno solo per tutto ciò che si apre ---- */
 summary:not(:has(.disclosure-chevron, .rules-chevron)) { list-style: none; cursor: pointer; }

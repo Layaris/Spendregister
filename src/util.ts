@@ -280,6 +280,15 @@ export function tripPerDay(t: { spent: number; days: number; start_date: string;
 export const catLink = (id: string | null, from: string, to: string, type?: 'expense' | 'income', exact = false) =>
   `/movimenti/${id ? encodeURIComponent(id) : '-'}?from=${from}&to=${shiftDay(to, -1)}${type ? `&type=${type}` : ''}${exact ? '&exact=1' : ''}`;
 
+/**
+ * Quanto si può ancora spendere oggi restando nel budget del mese: quello che restava stamattina diviso per i giorni
+ * rimasti, oggi compreso, meno lo speso di oggi. `left` negativo = oggi si è già oltre.
+ */
+export function todayBudget(monthLeft: number, spentToday: number, elapsed: number, total: number): { quota: number; left: number } {
+  const quota = Math.round((monthLeft + spentToday) / Math.max(1, total - elapsed + 1));
+  return { quota, left: quota - spentToday };
+}
+
 /** Ore senza segnale dopo le quali un telefono è «fermo»; per lo stesso tempo uno appena collegato aspetta il primo. */
 const SIGNAL_HOURS = 26;
 /**

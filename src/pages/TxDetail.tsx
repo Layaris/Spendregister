@@ -19,7 +19,8 @@ import { movedOccurredAt } from '../../shared/time';
 import { COUNTRY_CHOICES, countryInfo, type PlaceHow } from '../../shared/countries';
 import { countOf, displayCurrency, eur, fitSize, formatMoney, formatPercent, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL } from '../util';
 
-export function TxDetail({ id }: { id: string }) {
+/** `side`: aperto accanto ai Movimenti sul computer. Chiudere o cambiare movimento lo decide l'elenco, non l'indirizzo. */
+export function TxDetail({ id, side }: { id: string; side?: { close: () => void; move: (id: string) => void } }) {
   const store = useStore();
   const { data: t, error, reload } = useApi<Detail>(`/transactions/${id}`);
   const [err, setErr] = useState<string | null>(null);
@@ -41,7 +42,14 @@ export function TxDetail({ id }: { id: string }) {
   const [suggest, setSuggest] = useState<{ merchant: string; others: number; category: string } | null>(null);
 
   // La spesa in attesa è stata registrata: si passa al movimento vero (stesso schermo, indirizzo nuovo).
-  useEffect(() => { if (t && t.id !== id && id.startsWith('attesa-')) location.replace(`#/m/${encodeURIComponent(t.id)}`); }, [t, id]);
+  useEffect(() => {
+    if (!t || t.id === id || !id.startsWith('attesa-')) return;
+    if (side) side.move(t.id); else location.replace(`#/m/${encodeURIComponent(t.id)}`);
+  }, [t, id]);
+  // Nel pannello si passa a un altro movimento mentre il salvataggio è ancora in viaggio: un rifiuto non avrebbe più dove
+  // comparire e la modifica sembrerebbe salvata.
+  const gone = useRef(false);
+  useEffect(() => { gone.current = false; return () => { gone.current = true; }; }, []);
   // Campi toccati e non ancora salvati: un salvataggio di un altro campo che ricarica il movimento non li svuota (caso 14).
   const dirty = useRef(new Set<keyof typeof form>());
   const edit = (key: keyof typeof form, value: string) => { dirty.current.add(key); setForm((f) => ({ ...f, [key]: value })); };
@@ -65,7 +73,7 @@ export function TxDetail({ id }: { id: string }) {
     lastId.current = id;
   }
   const stale = !!t && t.id !== id && !id.startsWith('attesa-');
-  if (!t || stale) return <div className="stack"><TopBar /><ErrorBox error={error} />{!error && <Loading />}</div>;
+  if (!t || stale) return <div className="stack">{!side && <TopBar />}<ErrorBox error={error} />{!error && <Loading />}</div>;
 
   const sendingId = t.id.startsWith('attesa-') && isSending(t.id.slice('attesa-'.length)) ? t.id.slice('attesa-'.length) : null;
   const save = async (patch: Record<string, unknown>, msg = 'Salvato') => {
@@ -95,7 +103,8 @@ export function TxDetail({ id }: { id: string }) {
         store.toast('Modifica salvata sul telefono: parte appena il server risponde');
         return;
       }
-      setErr((e as Error).message);
+      if (gone.current) store.toast(`Non riuscito: ${(e as Error).message}`);
+      else setErr((e as Error).message);
     }
   };
   const applyAll = async () => {
@@ -160,7 +169,7 @@ export function TxDetail({ id }: { id: string }) {
     // Sparisce subito dall'elenco e dai saldi, si torna indietro e per qualche secondo c'è «Annulla» (src/deletions.ts).
     const done = held ? dropHeld(held) : undefined;
     if (!held) removeLater([t.id], store.toast);
-    back('/movimenti');
+    if (side) side.close(); else back('/movimenti');
     return done;
   };
 
@@ -174,7 +183,7 @@ export function TxDetail({ id }: { id: string }) {
 
   return (
     <div className={`stack tx-detail ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
-      <TopBar backTo="/movimenti" />
+      {!side && <TopBar backTo="/movimenti" />}
 
       <section className="card tx-head">
         <CategoryIcon id={t.category_id} size={52} />
@@ -274,7 +283,7 @@ export function TxDetail({ id }: { id: string }) {
       </button>}
       {picking && <CategorySheet value={t.category_id} kind={income ? 'income' : 'expense'} onPick={(v) => { setPicking(false); save({ category_id: v }, 'Categoria salvata'); }} onClose={() => setPicking(false)} />}
 
-      {t.type !== 'transfer' && <SplitCard key={t.id} t={t} onSaved={reload} />}
+      {t.type !== 'transfer' && <SplitCard key={t.id} t={t} onSaved={reload} onMove={side?.move} />}
 
       <span className="section-title">Dettagli</span>
       <div className="list">
@@ -535,7 +544,7 @@ export function splitTotal(parts: Array<{ amount: number; amount_eur: number; cu
   return { amount: parts.reduce((a, p) => a + Math.abs(p.amount_eur), 0), currency: 'EUR' };
 }
 
-function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
+function SplitCard({ t, onSaved, onMove = (id) => { location.hash = `#/m/${id}`; } }: { t: Detail; onSaved: () => void; onMove?: (id: string) => void }) {
   const store = useStore();
   const kind = t.amount < 0 ? 'expense' : 'income';
   const words = splitWords(kind);
@@ -625,7 +634,7 @@ function SplitCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
     try {
       const r = await api<{ id: string }>(`/transactions/${t.id}/unsplit`, { method: 'POST' });
       store.toast(words.joined);
-      if (r.id !== t.id) location.hash = `#/m/${r.id}`;
+      if (r.id !== t.id) onMove(r.id);
       else onSaved();
       await store.refresh();
     } catch (e) { setErr((e as Error).message); }
