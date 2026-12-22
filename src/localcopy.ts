@@ -303,8 +303,16 @@ export function localGet(path: string): unknown | undefined {
 }
 
 // ---- Sincronizzazione ----
+/**
+ * Tempo massimo di una lettura. Senza, una richiesta rimasta appesa (telefono che cambia rete, Wi-Fi senza internet)
+ * teneva occupata la sincronizzazione finché il browser non la chiudeva, e nel frattempo la copia non si aggiornava.
+ * Largo apposta: una pagina di mille movimenti su una rete lenta deve arrivare. Mai sulle scritture.
+ */
+const READ_TIMEOUT_MS = 60_000;
+export const readSignal = (): AbortSignal | undefined => (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(READ_TIMEOUT_MS) : undefined);
+
 async function getJson<T>(path: string): Promise<T> {
-  const res = await fetch(`/api${path}`, { credentials: 'same-origin' });
+  const res = await fetch(`/api${path}`, { credentials: 'same-origin', signal: readSignal() });
   if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
   return (await res.json()) as T;
 }

@@ -1,7 +1,7 @@
 // Accesso all'API del Worker. In caso di 401 (sessione persa) l'app riparte, come ospite se serve.
 // Le letture che la copia completa sul telefono sa fare (src/localcopy.ts) non vanno al server.
 import type { Theme } from '../shared/themes';
-import { clearLocal, confirmedIdFor, localGet, onSyncStatus, optimistic, sync, touched } from './localcopy';
+import { clearLocal, confirmedIdFor, localGet, onSyncStatus, optimistic, readSignal, sync, touched } from './localcopy';
 // outbox.ts importa a sua volta questo file (come localcopy.ts): la sua funzione si usa solo dentro `api()`, mai al caricamento.
 import { supersededEdits } from './outbox';
 import type { Change } from './optimistic';
@@ -168,20 +168,31 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   // Un PUT di un movimento supera le modifiche più vecchie degli stessi campi fatte senza rete e ancora in coda: si
   // guardano prima della richiesta e si tolgono se il server la accetta (audit del 10 dic, secondo giro).
   const superseded = rest.method === 'PUT' ? supersededEdits(path, json) : null;
+  const unreachable = () => new Response(JSON.stringify({ error: 'Server non raggiungibile' }), { status: 599, headers: { 'content-type': 'application/json' } });
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
       credentials: 'same-origin',
       ...(fresh ? { cache: 'no-store' as RequestCache } : {}),
+      ...(!rest.method || rest.method === 'GET' ? { signal: readSignal() } : {}),
       ...rest,
       headers: { ...(json !== undefined ? { 'content-type': 'application/json' } : {}), ...(rest.headers ?? {}) },
       body: json !== undefined ? JSON.stringify(json) : rest.body,
     });
   } catch {
-    res = new Response(JSON.stringify({ error: 'Server non raggiungibile' }), { status: 599, headers: { 'content-type': 'application/json' } });
+    res = unreachable();
   }
   if (res.status === 401 && !AUTH_PATHS.includes(path)) { clearCache(); void clearLocal(); onUnauthorized(); }
-  const data = res.headers.get('content-type')?.includes('json') ? await res.json().catch(() => ({})) : await res.text();
+  const isJson = () => !!res.headers.get('content-type')?.includes('json');
+  let data: any; // risposta del server, forma diversa per ogni indirizzo
+  try {
+    data = isJson() ? await res.json() : await res.text();
+  } catch {
+    // La connessione è caduta a metà risposta. Una lettura vale come server non raggiungibile (la copia sul telefono la
+    // sostituisce): prima diventava un oggetto vuoto, che la schermata mostrava e la copia si teneva (22 dic 2026).
+    if (isGet && res.ok) res = unreachable();
+    data = isGet && res.status === 599 ? { error: 'Server non raggiungibile' } : {};
+  }
   if (!res.ok) {
     shown?.rollback();
     if (isGet && !fresh && res.status >= 500) {

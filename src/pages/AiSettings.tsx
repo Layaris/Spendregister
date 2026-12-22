@@ -25,8 +25,10 @@ export function AiSettings() {
       await api('/ai', { method: 'PUT', json: patch });
       reload();
       store.toast(msg);
+      return true;
     } catch (e) {
       setError((e as Error).message);
+      return false;
     }
   };
   const test = async () => {
@@ -53,7 +55,7 @@ export function AiSettings() {
       <div className="row" style={{ gap: 6 }}>
         <input className="input grow" type="password" autoComplete="off" placeholder={s[which] ? 'Nuova chiave (per cambiarla)' : 'Incolla la chiave'} value={keys[which]}
           onChange={(e) => setKeys({ ...keys, [which]: e.target.value })} />
-        <button className="btn primary" disabled={!keys[which].trim()} onClick={async () => { await put({ [`${which}_key`]: keys[which] }, 'Chiave salvata'); setKeys({ ...keys, [which]: '' }); }}>Salva</button>
+        <button className="btn primary" disabled={!keys[which].trim()} onClick={async () => { if (await put({ [`${which}_key`]: keys[which] }, 'Chiave salvata')) setKeys((k) => ({ ...k, [which]: '' })); }}>Salva</button>
         {s[which] && <button className="btn" onClick={() => put({ [`${which}_key`]: '' }, 'Chiave tolta')}>Togli</button>}
       </div>
       <label className="row" style={{ gap: 8, fontSize: 14 }}>

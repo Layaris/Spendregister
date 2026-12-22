@@ -196,7 +196,7 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
     default: content = <Home />;
   }
   const hideTabs = page === 'aggiungi' || page === 'account';
-  const current = (p: string) => (page ?? '') === p || (p === 'movimenti' && (page === 'm' || page === 'rivedere')) || (p === 'altro' && ['regole', 'cattura', 'assistente', 'categorie', 'carte'].includes(page ?? ''));
+  const current = (p: string) => (page ?? '') === p || (p === 'movimenti' && (page === 'm' || page === 'rivedere')) || (p === 'altro' && ['regole', 'cattura', 'assistente', 'categorie', 'carte', 'negozi', 'budget', 'ricorrenti', 'viaggi', 'importa-wallet'].includes(page ?? ''));
 
   return (
     <>

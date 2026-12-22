@@ -70,3 +70,24 @@ describe('una sola chiamata all’AI per movimento (U23)', () => {
     }
   });
 });
+
+describe('Gemini che non risponde', () => {
+  it('dopo il tempo massimo si passa a NanoGPT invece di aspettare per sempre', async () => {
+    const { vi } = await import('vitest');
+    const { askAi } = await import('../../worker/ai');
+    // Il tempo massimo «scade» subito; senza segnale la richiesta resterebbe appesa e la prova andrebbe in timeout.
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => AbortSignal.abort());
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => (url.includes('nano')
+      ? Promise.resolve(new Response(JSON.stringify({ choices: [{ message: { content: 'eccomi' } }] })))
+      : new Promise<Response>((_ok, fail) => { if (init.signal?.aborted) fail(init.signal.reason); })));
+    try {
+      const db = memoryD1();
+      await db.prepare("INSERT INTO users (id, created_at) VALUES ('u', '2026-12-08')").run();
+      await db.prepare("INSERT INTO ai_settings (user_id, enabled, gemini_key, nanogpt_key, updated_at) VALUES ('u', 1, 'a', 'b', '2026-12-08')").run();
+      expect(await askAi({ DB: db } as never, 'u', 'ciao', { search: true })).toEqual({ text: 'eccomi', provider: 'nanogpt' });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  }, 2000);
+});

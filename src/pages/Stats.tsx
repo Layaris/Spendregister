@@ -61,8 +61,6 @@ function Overview({ view }: { view: View }) {
   const tab = view;
   const setTab = (v: View) => go(`/statistiche/${v}`);
   const [more, setMore] = useState(false);
-  const flow = s ? s.income - s.spent : 0;
-  const prevFlow = s ? s.previous.income - s.previous.spent : 0;
   const ongoing = s ? s.days.elapsed > 0 && s.days.elapsed < s.days.total : false;
   return (
     <div className={`stack stats-wide ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
@@ -82,10 +80,6 @@ function Overview({ view }: { view: View }) {
           {tab === 'spese' ? <Spending key={s.from+s.to} s={s} label={period.label} warning={pendingText(s,'expense')}
             delta={<Delta now={s.spent} before={s.previous.spent} up="bad"/>} /> : tab === 'entrate' ? <Income s={s} />
             : tab === 'flusso' ? <Cashflow s={s} /> : <><Balance series={series} label={period.label} /><ExplainBalance /></>}
-          {/* Il confronto col periodo prima stava nel riquadro del flusso: resta subito sotto i suoi numeri. */}
-          {tab === 'flusso' && prevFlow !== 0 && (
-            <span className="row" style={{ gap: 8, padding: '0 4px', fontSize: 14 }}><span className="muted">Rispetto al periodo precedente</span><Delta now={flow} before={prevFlow} up="good" /></span>
-          )}
           {tab !== 'saldo' && s.missing_fx > 0 && <p className="muted" style={{ margin: 0 }}>Totali parziali: {countOf(s.missing_fx, 'movimento', 'movimenti')} senza cambio {s.missing_fx === 1 ? 'vale' : 'valgono'} 0 € finché il cambio non arriva (Da rivedere).</p>}
           {/* Le analisi che non stanno nelle quattro viste restano qui, chiuse (tavola 03: «Altre analisi»). */}
           <section className="card" style={{ padding: 0, gap: 0 }}>

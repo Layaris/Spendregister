@@ -208,7 +208,6 @@ export function bucketize<T extends { day: string }, K extends keyof T & string>
 /** Linea SVG (`d` di un `<path>`) che passa per i punti dati. */
 export const svgPath = (pts: number[][]): string => pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
 
-/** «1 movimento», «3 movimenti»: il numero con la parola al singolare o al plurale. */
 /**
  * Variazione rispetto al periodo prima, o `null` quando non dice niente: il periodo prima quasi vuoto (sotto 10 €) o
  * una differenza assurda. Stessa regola in Home e in Statistiche, che mostrava «+59900%» (audit del 12 dic 2026).
@@ -219,6 +218,7 @@ export function periodChange(now: number, before: number): number | null {
   return Number.isFinite(pct) && Math.abs(pct) <= 300 ? pct : null;
 }
 
+/** «1 movimento», «3 movimenti»: il numero con la parola al singolare o al plurale. */
 export const countOf = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /**

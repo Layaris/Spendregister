@@ -3,7 +3,7 @@ import { api, type Tx } from './api';
 import { Icon } from './icons';
 import { back } from './router';
 import { useApi, useStore } from './store';
-import { displayCurrency, formatMoney, missingExchangeRate, movementAmount } from './util';
+import { countOf, displayCurrency, formatMoney, missingExchangeRate, movementAmount } from './util';
 import { stripMarks } from '../shared/text';
 
 const foodIcons = new Map([['cat_food_groceries', 'basket'], ['cat_food_bar', 'coffee']]);
@@ -222,7 +222,7 @@ export function CardSheet({ value, onPick, onClose, extra }: { value: string | n
             <button key={c.name} className="lrow" onClick={() => onPick(c.name)}>
               <RowIcon name="card" />
               <span className="grow" style={{ fontWeight: 600 }}>{c.name}</span>
-              {value === c.name ? <Icon name="check" size={20} /> : <span className="muted" style={{ fontSize: 13 }}>{c.count} spese</span>}
+              {value === c.name ? <Icon name="check" size={20} /> : <span className="muted" style={{ fontSize: 13 }}>{countOf(c.count, 'spesa', 'spese')}</span>}
             </button>
           ))}
           {value && (

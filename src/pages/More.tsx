@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { parseSignedAmount } from '../../shared/money';
 import { TIMEZONES } from '../../shared/time';
 import { api, clearCache, pushEndpoint } from '../api';
-import { editsHere, flushEdits, isSending, onOutbox, recentReceipts, resolveField, dropMany, heldHere, newClientId, outboxState, pending, settleSending } from '../outbox';
+import { editsHere, flushEdits, isSending, onOutbox, recentReceipts, resolveField, dropMany, heldHere, newClientId, outboxState, settleSending } from '../outbox';
 import { PreviewChanged, previewRestore, backupToCsv, downloadFile, exportBackup, importBackup, parseBackup, summarize, type Backup } from '../backup';
 import { Icon } from '../icons';
 import { useApi, useStore, THEMES, resolvedTheme } from '../store';
@@ -51,8 +51,9 @@ export function More({ onAuthChange }: { onAuthChange: () => void }) {
   const guest = !store.account.email;
   const capture = useCaptureStatus();
   const logout = async () => {
-    // Le spese in attesa sono di questo account: non si esce finché non sono partite.
-    if (pending().length) { store.toast('Ci sono spese in attesa di invio: esci quando il server risponde'); return; }
+    // Le spese in attesa di questo account: non si esce finché non sono partite. Quelle di un altro profilo restano sue e
+    // qui non partono: contandole, non si poteva più uscire (22 dic 2026).
+    if (heldHere().length) { store.toast('Ci sono spese in attesa di invio: esci quando il server risponde'); return; }
     // Questo telefono smette di ricevere gli avvisi dell'account da cui esce (audit Fable del 9 dic).
     const endpoint = await pushEndpoint();
     if (endpoint) await api('/push/unsubscribe', { method: 'POST', json: { endpoint } }).catch(() => {});

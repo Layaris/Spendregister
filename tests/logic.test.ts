@@ -1134,8 +1134,8 @@ describe('copia sul telefono: stessi controlli del server (U19, U09)', () => {
     ['CAFFÈ ROMA', 'Caffè Roma', false],
     ['Caffè Roma', 'CAFFè ROMA', true],
   ])('U09 negozi confrontati come COLLATE NOCASE: %s = %s → %s', async (a, b, want) => {
-    const { nocaseEq } = await import('../shared/local');
-    expect(nocaseEq(a, b)).toBe(want);
+    const { nocaseKey } = await import('../shared/text');
+    expect(nocaseKey(a) === nocaseKey(b)).toBe(want);
   });
   it.each(['2026-13', '2026-00', '1999-12'])('budget con il mese %s: vale il mese di oggi, come sul server', async (month) => {
     const { LocalDb } = await import('../shared/local');
@@ -1695,5 +1695,15 @@ describe('lettura generica: audit del 22 dic 2026', () => {
     ]],
   ] as Array<[string, Array<[string, unknown]>]>)('%s', (_n, rows) => {
     expect(rows.map(([text]) => [text, read(text)])).toEqual(rows);
+  });
+});
+
+describe('regole: «è uguale a» su importo, ora e giorno (22 dic 2026)', () => {
+  it.each([
+    ['amount_eur', '2,50', true], ['amount_eur', 2.5, true], ['amount_eur', '2,51', false],
+    ['hour', '09', true], ['hour', '9', true], ['weekday', '1', true], ['weekday', '', false],
+  ] as const)('%s = %s → %s', (field, value, hit) => {
+    const input: RuleInput = { ...baseInput, amount_eur: -2.5, occurred_at: '2026-12-21T09:15:00+08:00' };
+    expect(evaluateRules([{ id: 'r', name: 'r', enabled: true, priority: 1, definition: { conditions: [{ field, op: 'equals', value }], actions: { category_id: 'x' } } }], input).category_id).toBe(hit ? 'x' : undefined);
   });
 });

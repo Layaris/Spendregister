@@ -35,6 +35,19 @@ describe('cambi (audit 30 nov)', () => {
     expect((await getEurRate(db, 'SGD', '2026-11-01'))!.source).toContain('ultimo disponibile');
     expect(await getEurRate(db, 'SGD', '2026-10-01')).toBeNull();
   });
+  it('fornitori fermi: la sincronizzazione non li richiama ogni minuto, una spesa sì (22 dic 2026)', async () => {
+    const db = memoryD1();
+    await db.prepare("INSERT INTO fx_rates (date, currency, eur_per_unit, source) VALUES ('2026-10-30', 'THB', 0.026, 'prova')").run();
+    const down = vi.fn(async () => new Response('', { status: 503 }));
+    vi.stubGlobal('fetch', down);
+    await getEurRate(db, 'THB', '2026-11-02', true);
+    const calls = down.mock.calls.length;
+    expect(await getEurRate(db, 'THB', '2026-11-02', true)).toMatchObject({ eurPerUnit: 0.026 });
+    expect(down.mock.calls.length).toBe(calls);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ rate: 0.027, date: '2026-11-02' }))));
+    expect(await getEurRate(db, 'THB', '2026-11-02')).toMatchObject({ eurPerUnit: 0.027 });
+  });
+
   it('un fornitore che non risponde non tiene ferma la richiesta: si passa al cambio salvato', async () => {
     const db = memoryD1();
     await db.prepare("INSERT INTO fx_rates (date, currency, eur_per_unit, source) VALUES ('2026-10-30', 'SGD', 0.62, 'prova')").run();

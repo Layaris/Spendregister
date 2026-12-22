@@ -2985,3 +2985,31 @@ describe('audit del 22 dic 2026', () => {
     expect(await riga()).toMatchObject({ amount_eur: -15_000, amount: null, currency: null });
   });
 });
+
+describe('audit del 22 dic 2026, secondo giro', () => {
+  // Il piano gratuito concede 50 chiamate a D1 per giro del cron (un batch vale una): oltre, quello che resta non si fa.
+  it('cron con 20 abbonamenti automatici: poche chiamate a D1, rate registrate e pulizia fatta', async () => {
+    const g = await guest();
+    for (let i = 0; i < 20; i++) {
+      const r = await g.post('/recurring', { merchant: `Palestra ${'abcdefghijklmnopqrst'[i].repeat(5)}`, period: 'month', every: 1, amount_eur: -10_000 - i * 1000, status: 'confirmed', auto_add: true, next_date: giorno(i < 2 ? 0 : i) });
+      expect(r.status).toBe(200);
+    }
+    await g.db.prepare("INSERT INTO write_quota (day, rows) VALUES ('2020-01-01', 1)").run();
+    const { db, stats } = countingD1(g.db);
+    await worker.scheduled({} as never, env(db), ctx as never);
+    expect((await g.db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE source = 'recurring'").first<{ n: number }>())!.n).toBe(2);
+    expect((await g.db.prepare('SELECT COUNT(*) AS n FROM write_quota').first<{ n: number }>())!.n).toBe(0);
+    expect(stats.queries).toBeLessThanOrEqual(40);
+  });
+
+  it('Assistente: il mese più vecchio mandato all’AI è intero, non un pezzo', async () => {
+    const g = await guest();
+    await g.put('/ai', { gemini_key: 'chiave' });
+    const first = `${shiftDay(`${OGGI.slice(0, 7)}-01`, -360).slice(0, 7)}-01`; // il 1° di dodici mesi fa
+    await g.post('/transactions', { type: 'expense', amount: 100, currency: 'EUR', merchant: 'Affitto', occurred_at: `${first}T09:00:00+08:00` });
+    let prompt = '';
+    vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => { prompt = String(init.body); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] })); });
+    try { expect((await g.post('/assistant', { mode: 'ask', text: 'Quanto ho speso?', today: OGGI })).status).toBe(200); } finally { vi.unstubAllGlobals(); }
+    expect(prompt).toContain(`{\\"mese\\":\\"${first.slice(0, 7)}\\",\\"spese\\":100`);
+  });
+});

@@ -3,7 +3,7 @@
 // le due risposte sullo stesso archivio (tests/integration, "copia completa"). Se cambi una query del server,
 // cambia anche qui.
 import { displayValue, intBetween, isCurrencyCode, MAX_OFFSET, roundMilli } from './money';
-import { foldSearch } from './text';
+import { foldSearch, nocaseKey } from './text';
 import { fxMissingRow } from './review';
 import { addFlow, balanceDetails, balanceRange, balanceSeries } from './balance';
 import { civilToday, daysBetween, DEFAULT_TIMEZONE, historyDays, isDay, lastMonths, monthStart, periodForecast, previousPeriod, shiftDay, zonedIso } from './time';
@@ -69,22 +69,6 @@ function insertOrder(rows: Row[]): Row[] {
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 // Stessa ricerca senza maiuscole del server (shared/text.ts), lettere accentate comprese (caso 37).
 const fold = foldSearch;
-/**
- * `= … COLLATE NOCASE` di SQLite, usato dal server per i negozi di «spesa insolita» e delle ricorrenti: solo le lettere
- * A-Z diventano minuscole, «CAFFÈ» e «Caffè» restano diversi (U09: la copia li univa e le risposte cambiavano).
- */
-// Chiavi già calcolate: lo stesso nome torna su migliaia di movimenti (ricorrenti e «spesa insolita» lo piegano una
-// volta per riga). Si svuota oltre 5.000 nomi, come merchantKey (shared/merchants.ts).
-const nocaseMemo = new Map<string, string>();
-const nocaseKey = (s: string) => {
-  const known = nocaseMemo.get(s);
-  if (known !== undefined) return known;
-  if (nocaseMemo.size >= 5000) nocaseMemo.clear();
-  const key = s.replace(/[A-Z]/g, (c) => c.toLowerCase());
-  nocaseMemo.set(s, key);
-  return key;
-};
-export const nocaseEq = (a: string | null | undefined, b: string | null | undefined) => a != null && b != null && nocaseKey(a) === nocaseKey(b);
 const plusDay = (day: string) => shiftDay(day, 1);
 const parseJson = <T>(s: unknown, fallback: T): T => {
   if (typeof s !== 'string' || !s) return fallback;

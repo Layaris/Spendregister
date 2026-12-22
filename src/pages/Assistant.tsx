@@ -60,8 +60,8 @@ export function Assistant() {
     let image: string;
     try {
       image = await shrink(file);
-    } catch {
-      setMsgs((m) => [...m, { role: 'assistant', error: 'Non riesco ad aprire questa immagine. Prova con una foto o uno screenshot (JPG o PNG).' }]);
+    } catch (e) {
+      setMsgs((m) => [...m, { role: 'assistant', error: (e as Error).message }]);
       return;
     }
     send({ mode: 'image', image }, { role: 'user', text: 'Scontrino o screenshot', image: true });
@@ -88,9 +88,10 @@ export function Assistant() {
     r.onend = () => setListening(false);
     r.onerror = () => setListening(false);
     recRef.current = r;
-    setListening(true);
-    r.start();
+    try { r.start(); setListening(true); } catch { store.toast('Usa il microfono della tastiera per dettare'); }
   };
+  // Uscendo dalla pagina il microfono si spegne.
+  useEffect(() => () => recRef.current?.stop(), []);
 
   const updateDraft = (mi: number, di: number, patch: Partial<Draft> | null) => setMsgs((all) => all.map((m, i) => (i !== mi ? m : {
     ...m, drafts: patch ? m.drafts!.map((d, j) => (j === di ? { ...d, ...patch } : d)) : m.drafts!.filter((_, j) => j !== di),

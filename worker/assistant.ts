@@ -4,7 +4,7 @@
 // - "image": scontrino o screenshot di un'app bancaria → uno o più movimenti da confermare. La foto non si salva.
 import { Hono } from 'hono';
 import { parseAmount } from '../shared/money';
-import { isDay, shiftDay } from '../shared/time';
+import { isDay, monthStart, shiftDay } from '../shared/time';
 import { everyLabel } from '../shared/recurring';
 import { aiMessage, askAi, jsonFrom } from './ai';
 import { accountInfo } from './auth';
@@ -28,10 +28,11 @@ async function contextFor(db: D1Database, u: string, today: string, display: str
   const conv = (milliEur: number) => Math.round((milliEur / 1000) / rate * 100) / 100;
   const month = today.slice(0, 7);
   const prevMonth = shiftDay(`${month}-01`, -1).slice(0, 7);
+  // Mesi interi, dal 1°: con «365 giorni fa» il mese più vecchio era un pezzo e sembrava quello con meno spese (22 dic 2026).
   const [months, cats, merchants, recent, accounts, recurring, trips, budget] = await Promise.all([
     db.prepare(`SELECT substr(t.occurred_at, 1, 7) AS m, SUM(CASE WHEN t.type = 'expense' THEN -t.amount_eur ELSE 0 END) AS spent,
         SUM(CASE WHEN t.type = 'income' THEN t.amount_eur ELSE 0 END) AS income FROM transactions t
-      WHERE ${LIVE} AND t.type <> 'transfer' AND t.occurred_at >= ?2 AND t.occurred_at < date(?3, '+1 day') GROUP BY m ORDER BY m`).bind(u, shiftDay(today, -365), today).all<{ m: string; spent: number; income: number }>(),
+      WHERE ${LIVE} AND t.type <> 'transfer' AND t.occurred_at >= ?2 AND t.occurred_at < date(?3, '+1 day') GROUP BY m ORDER BY m`).bind(u, monthStart(today, -12), today).all<{ m: string; spent: number; income: number }>(),
     db.prepare(`SELECT substr(t.occurred_at, 1, 7) AS m, COALESCE(p.name || ' › ', '') || COALESCE(c.name, 'Senza categoria') AS cat, -SUM(t.amount_eur) AS total, COUNT(*) AS n
       FROM transactions t LEFT JOIN categories c ON c.id = t.category_id LEFT JOIN categories p ON p.id = c.parent_id
       WHERE ${LIVE} AND t.type = 'expense' AND t.occurred_at >= ?3 || '-01' AND t.occurred_at < date(?4, '+1 day') GROUP BY m, cat ORDER BY m DESC, total DESC, cat`).bind(u, month, prevMonth, today).all<{ m: string; cat: string; total: number; n: number }>(),
