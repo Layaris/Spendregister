@@ -168,13 +168,14 @@ recurringApi.post('/', async (c) => {
     if (!any) bad('Scegli la data del prossimo addebito');
   }
   const accountGiven = accountId !== undefined || account !== null;
+  // Riaprendo un contratto chiuso valgono importo e valuta di adesso, anche quando sono in euro: con quelli di prima
+  // Netflix chiuso a 12 USD e riaggiunto a 15 € restava da 12 USD, e il cron registrava quelli (audit del 22 dic 2026).
   const now = nowIso();
   const saved = await db.prepare(`INSERT INTO recurring (id, user_id, merchant, category_id, amount_eur, period, every, status, last_date, auto_add, account_id, amount, currency, created_at, updated_at, day)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (user_id, merchant) DO UPDATE SET category_id = excluded.category_id, amount_eur = excluded.amount_eur, period = excluded.period, every = excluded.every,
         status = excluded.status, last_date = COALESCE(excluded.last_date, recurring.last_date), day = COALESCE(excluded.day, recurring.day), auto_add = excluded.auto_add,
-        account_id = CASE WHEN ? THEN excluded.account_id ELSE recurring.account_id END, amount = COALESCE(excluded.amount, recurring.amount),
-        currency = COALESCE(excluded.currency, recurring.currency), updated_at = excluded.updated_at, skipped_dates = NULL
+        account_id = CASE WHEN ? THEN excluded.account_id ELSE recurring.account_id END, amount = excluded.amount, currency = excluded.currency, updated_at = excluded.updated_at, skipped_dates = NULL
       WHERE recurring.status <> 'confirmed'
       RETURNING 1`)
     .bind(newId('rec'), u, merchant, cat, -Math.abs(amount), b.period, every, status, anchor, auto, account, original, original ? currency : null, now, now, day, accountGiven ? 1 : 0).all();

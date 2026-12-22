@@ -1146,15 +1146,30 @@ captureAdminApi.post('/captures/:id/card', async (c) => {
 
 /** Rielabora una notifica (per esempio dopo aver aggiunto un lettore). */
 captureAdminApi.post('/captures/:id/retry', async (c) => {
-  const cap = await c.env.DB.prepare('SELECT * FROM captures WHERE id = ? AND user_id = ?').bind(c.req.param('id'), uid(c)).first<{
-    id: string; device_id: string | null; app: string | null; title: string | null; text: string; hint: string | null; posted_at: string | null; transaction_id: string | null;
-  }>();
-  if (!cap) notFound();
-  if (cap.transaction_id) bad('Questa notifica ha già creato un movimento');
-  const result = await processCapture(c.env.DB, uid(c), cap.device_id, {
-    text: cap.text, title: cap.title, app: cap.app, posted_at: cap.posted_at, hint: cap.hint ? JSON.parse(cap.hint) : null,
-  }, cap.id);
-  return c.json(result);
+  const db = c.env.DB;
+  const u = uid(c);
+  const id = c.req.param('id');
+  // Una riprova per volta, con lo stesso segno «in corso» delle notifiche che arrivano: due tocchi di fila registravano
+  // la spesa due volte (la seconda come possibile doppione, o contata, secondo l'ordine). Audit del 22 dic 2026.
+  const now = nowIso();
+  const took = await db.prepare(`INSERT INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?)
+      ON CONFLICT (user_id, hash) DO UPDATE SET created_at = excluded.created_at WHERE created_at < ? RETURNING 1`)
+    .bind(u, busyKey(id), now, new Date(Date.now() - BUSY_MS).toISOString()).all();
+  if (!took.results.length) throw new HttpError(409, 'Questa notifica è già in elaborazione');
+  try {
+    // Si legge dopo aver preso il segno: chi ha finito un attimo prima ha già scritto il suo movimento.
+    const cap = await db.prepare('SELECT * FROM captures WHERE id = ? AND user_id = ?').bind(id, u).first<{
+      id: string; device_id: string | null; app: string | null; title: string | null; text: string; hint: string | null; posted_at: string | null; transaction_id: string | null;
+    }>();
+    if (!cap) notFound();
+    if (cap.transaction_id) bad('Questa notifica ha già creato un movimento');
+    const result = await processCapture(db, u, cap.device_id, {
+      text: cap.text, title: cap.title, app: cap.app, posted_at: cap.posted_at, hint: cap.hint ? JSON.parse(cap.hint) : null,
+    }, cap.id);
+    return c.json(result);
+  } finally {
+    await releaseCapture(db, u, id);
+  }
 });
 
 /** Prova a mano: incolli una notifica e vedi cosa succederebbe, senza salvare nulla. */

@@ -309,14 +309,15 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   // Le copie di una riga hanno il suo id più un suffisso per profilo: stanno tutte fra `id~` e `id` + l'ultimo carattere.
   // Ogni ricerca va per chiave primaria (`+x.user_id` toglie al pianificatore l'indice per utente): con un `OR` solo
   // sceglieva quello e scorreva tutti i movimenti dell'account per ogni movimento dell'ospite (2.500 × 2.500: 2,2 s).
-  const seek = (cond: string) => `(SELECT x.id FROM transactions x WHERE ${cond} AND +x.user_id = ?1 LIMIT 1)`;
-  const copies = (stem: string) => seek(`x.id >= ${stem} || '~' AND x.id < ${stem} || char(127)`);
+  const seek = (cond: string, table: string) => `(SELECT x.id FROM ${table} x WHERE ${cond} AND +x.user_id = ?1 LIMIT 1)`;
+  const copies = (stem: string, table: string) => seek(`x.id >= ${stem} || '~' AND x.id < ${stem} || char(127)`, table);
   // Il movimento dell'account che è lo stesso di quello dell'ospite: quello da cui l'ospite l'ha preso (id senza i
   // suffissi), un'altra copia della stessa origine (l'account l'ha preso dallo stesso backup, o da un terzo profilo),
   // o la copia che l'account ha preso dall'ospite. Prima valeva solo il primo caso: la stessa rettifica aggiunta nei due
   // profili, o il backup dell'ospite già aggiunto all'account, contavano due volte (audit del 19 dic 2026, S06).
   const tailed = (col: string, find: (stem: string) => string) => tailList.map((_, i) => `CASE WHEN substr(${col}, -length(?${i + 3})) = ?${i + 3} THEN ${find(strip(col, i))} END`);
-  const origin = (col: string) => `COALESCE(${[...tailed(col, (stem) => seek(`x.id = ${stem}`)), ...tailed(col, copies), copies(col)].join(',\n      ')})`;
+  const origin = (col: string, table = 'transactions') =>
+    `COALESCE(${[...tailed(col, (stem) => seek(`x.id = ${stem}`, table)), ...tailed(col, (stem) => copies(stem, table)), copies(col, table)].join(',\n      ')})`;
   const fromAccount = (col: string) => `(${origin(col)} IS NOT NULL)`;
   const twinOf = (col: string) => `COALESCE(${origin(col)},
       (SELECT x.id FROM transactions x JOIN transactions h ON h.external_id = x.external_id WHERE h.id = ${col} AND h.user_id = ?2 AND x.user_id = ?1))`;
@@ -324,19 +325,28 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     OR (h.external_id IS NOT NULL AND EXISTS (SELECT 1 FROM transactions x WHERE x.user_id = ?1 AND x.external_id = h.external_id))))`;
   stmts.push(db.prepare(`INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ${twinOf('tl.transaction_id')}, tl.label_id FROM transaction_labels tl WHERE tl.transaction_id IN ${dupes}`).bind(a, g, ...tailList));
   stmts.push(db.prepare(`UPDATE OR IGNORE trip_items SET transaction_id = ${twinOf('trip_items.transaction_id')} WHERE user_id = ?2 AND transaction_id IN ${dupes}`).bind(a, g, ...tailList));
+  stmts.push(db.prepare(`UPDATE captures SET transaction_id = ${twinOf('captures.transaction_id')} WHERE user_id = ?2 AND transaction_id IN ${dupes}`).bind(a, g, ...tailList));
   // Le altre quote di una spesa divisa il cui originale l'account ha già restano con lui: l'account conta già il
   // pagamento intero (caso 164: 100 CHF più altri 40). L'originale si riconosce dall'id esterno ma anche dall'id tornato
   // a casa: la spesa da 80 € arrivata all'ospite con un backup dell'account e divisa lì 60+20 lasciava all'account i suoi
   // 80 € più la quota da 20 € dell'ospite, appesa a un gruppo che non esiste più (audit del 19 dic 2026: −100 € invece di −80).
   stmts.push(db.prepare(`UPDATE OR IGNORE transactions SET user_id = ?1 WHERE user_id = ?2 AND NOT ${fromAccount('transactions.id')}
       AND NOT (split_group IS NOT NULL AND split_group IN ${dupes})`).bind(a, g, ...tailList));
-  for (const t of ['devices', 'parsers', 'captures']) stmts.push(move(t));
+  // Telefoni, lettori, notifiche, preferiti e viaggi arrivati all'ospite con un backup dell'account sono le stesse righe
+  // dell'account, come i movimenti: restano all'ospite e si cancellano con lui. Prima passavano tutte e l'account si
+  // ritrovava due viaggi, due preferiti e due telefoni uguali (audit del 22 dic 2026). Un telefono ricollegato
+  // dall'ospite («Nuovo indirizzo») ha un indirizzo che funziona e passa comunque.
+  const moveNew = (t: string, also = '') => db.prepare(`UPDATE ${t} SET user_id = ?1 WHERE user_id = ?2 AND (${origin(`${t}.id`, t)} IS NULL${also})`).bind(a, g, ...tailList);
+  stmts.push(moveNew('devices', " OR instr(token_hash, 'ripristino:') <> 1"));
+  stmts.push(db.prepare(`UPDATE captures SET device_id = COALESCE(${origin('captures.device_id', 'devices')}, device_id)
+      WHERE user_id = ?2 AND device_id IN (SELECT id FROM devices WHERE user_id = ?2)`).bind(a, g, ...tailList));
+  for (const t of ['parsers', 'captures']) stmts.push(moveNew(t));
   // Chiavi dell'AI: passano all'account solo se l'account non ne ha già.
   stmts.push(aiCopy(db, g, a));
   // Preferiti: con categorie e conti tradotti come i movimenti.
   for (const [from, to] of catMap) stmts.push(db.prepare('UPDATE favorites SET category_id = ? WHERE user_id = ? AND category_id = ?').bind(to, g, from));
   for (const [from, to] of accMap) stmts.push(db.prepare('UPDATE favorites SET account_id = ? WHERE user_id = ? AND account_id = ?').bind(to, g, from));
-  stmts.push(move('favorites'));
+  stmts.push(moveNew('favorites'));
   // Carte riconosciute: se l'account ne ha già una per la stessa fonte vince quella dell'account.
   for (const [from, to] of accMap) {
     stmts.push(db.prepare('UPDATE capture_sources SET account_id = ? WHERE user_id = ? AND account_id = ?').bind(to, g, from));
@@ -363,7 +373,10 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
       );
     }
   }
-  for (const t of ['trips', 'trip_items']) stmts.push(move(t));
+  // Le spese messe o tolte a mano da un viaggio che l'account ha già passano al suo viaggio; se la scelta c'è già vale la sua.
+  stmts.push(db.prepare(`UPDATE OR IGNORE trip_items SET trip_id = COALESCE(${origin('trip_items.trip_id', 'trips')}, trip_id) WHERE user_id = ?2`).bind(a, g, ...tailList));
+  stmts.push(moveNew('trips'));
+  stmts.push(db.prepare('UPDATE trip_items SET user_id = ?1 WHERE user_id = ?2 AND trip_id IN (SELECT id FROM trips WHERE user_id = ?1)').bind(a, g));
   // Ricarichi delle carte e nomi uniti dei negozi: se l'account ne ha già uno uguale vince quello dell'account.
   for (const t of ['card_settings', 'merchant_aliases']) stmts.push(db.prepare(`UPDATE OR IGNORE ${t} SET user_id = ? WHERE user_id = ?`).bind(a, g));
   stmts.push(push);

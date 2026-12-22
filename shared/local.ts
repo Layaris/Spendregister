@@ -903,7 +903,7 @@ export class LocalDb {
   }
 
   trips() {
-    const trips = this.rows('trips').sort((a, b) => cmp(b.start_date, a.start_date));
+    const trips = this.rows('trips').sort((a, b) => cmp(b.start_date, a.start_date) || cmp(a.id, b.id));
     const choices = this.tripChoices();
     // Per un viaggio solo, se /bootstrap non ha già preparato l'indice, evitiamo di ordinare tutto lo storico.
     const indexed = this.byTime != null || trips.length > 1;

@@ -56,6 +56,21 @@ export function localIso(d = new Date()): string {
   return `${localDay(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
 }
 
+/**
+ * Ora da dare a un movimento di cui si sa solo il giorno: mezzogiorno, ma oggi mai più tardi di adesso. Al mattino le
+ * 12:00 erano nel futuro e la spesa restava fuori dal saldo «fino a ora» usato per correggere un conto (22 dic 2026).
+ */
+export function defaultTime(day: string, now = new Date()): string {
+  const at = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  return day === localDay(now) && at < '12:00' ? at : '12:00';
+}
+
+/**
+ * Giorno e ora scritti a mano, col fuso del telefono come in Aggiungi. Senza fuso il server usava quello del bilancio: in
+ * viaggio in Italia le 10:00 dettate all'Assistente valevano le 3 di notte e finivano prima di una notifica delle 9:30.
+ */
+export const typedAt = (day: string, time: string | null | undefined) => localIso(new Date(`${day}T${time ?? defaultTime(day)}`));
+
 export interface Period { from: string; to: string; label: string }
 
 export function monthPeriod(offset = 0, base = new Date()): Period {

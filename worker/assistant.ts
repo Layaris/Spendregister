@@ -118,6 +118,36 @@ export function cleanDrafts(raw: unknown, today: string, cats: Map<string, strin
   return out;
 }
 
+/**
+ * Righe di uno scontrino o di una giornata, da confermare. Un buono scritto come riga negativa («Sconto −5,00») è uno
+ * sconto, non un articolo da 5 €: esce dalle righe e vale come sconto, se l'AI non ne ha già dato uno.
+ */
+export function cleanLines(raw: unknown[], discount: unknown, today: string, cats: Map<string, string>, cur: string, receipt: boolean) {
+  let off = 0;
+  type Line = { eligible: boolean; add: boolean } & (Draft | { currency: string; amount: null; category_id: null; merchant: string | null; note: string | null });
+  const lines = raw.flatMap((item): Line[] => {
+    const x = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const [row] = cleanDrafts({ transactions: [{ ...x, type: 'expense' }] }, today, cats, cur);
+    if (receipt && row && (typeof x.amount === 'number' ? x.amount < 0 : /^\s*[-−]/.test(String(x.amount)))) {
+      if (row.currency === cur) off += row.amount;
+      return [];
+    }
+    const flags = { eligible: x.eligible !== false, add: x.new === true };
+    if (row) return [{ ...row, ...flags }];
+    // Conserva la descrizione per correggere a mano una cifra illeggibile.
+    return [{
+      ...flags,
+      currency: cur,
+      amount: null,
+      category_id: null,
+      merchant: typeof x.merchant === 'string' ? x.merchant.slice(0, 120) : null,
+      note: typeof x.note === 'string' ? x.note.slice(0, 300) : null,
+    }];
+  });
+  const given = typeof discount === 'number' && discount >= 0 ? discount : null;
+  return { lines, discount: given || (off ? Math.round(off * 1000) / 1000 : given) };
+}
+
 assistantApi.post('/', async (c) => {
   const b = await body<{ mode?: 'ask' | 'parse' | 'image' | 'receipt' | 'day'; currency?: string; text?: string; image?: string; history?: Array<{ role: string; text: string }>; today?: string }>(c);
   const db = c.env.DB;
@@ -169,22 +199,7 @@ assistantApi.post('/', async (c) => {
         if (!Array.isArray(data.transactions) || !data.transactions.length || data.transactions.length > 60)
           bad('Controlla le righe o inseriscile a mano.');
         const keys = new Map(expenses.map((c) => [c.id, c.kind]));
-        const lines = data.transactions.map((item) => {
-          const x = item && typeof item === 'object' ? item : {};
-          const [row] = cleanDrafts({ transactions: [{ ...x, type: 'expense' }] }, today, keys, cur);
-          const flags = { eligible: x.eligible !== false, add: x.new === true };
-          if (row) return { ...row, ...flags };
-          // Conserva la descrizione per correggere a mano una cifra illeggibile.
-          return {
-            ...flags,
-            currency: cur,
-            amount: null,
-            category_id: null,
-            merchant: typeof x.merchant === 'string' ? x.merchant.slice(0, 120) : null,
-            note: typeof x.note === 'string' ? x.note.slice(0, 300) : null,
-          };
-        });
-        return c.json({ lines, discount: typeof data.discount === 'number' && data.discount >= 0 ? data.discount : null });
+        return c.json(cleanLines(data.transactions, data.discount, today, keys, cur, b.mode === 'receipt'));
       }
       const cur = await usualCurrency(db, u, today, info.display_currency);
       const prompt = [

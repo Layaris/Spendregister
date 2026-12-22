@@ -60,7 +60,12 @@
   overflow-wrap: anywhere;
 }
 .ld-stage span:last-child {
+  min-width: 0;
   text-align: end;
+}
+/* Una tappa con più valute va a capo invece di uscire dalla scheda (390 px). */
+.ld-stage .money {
+  white-space: normal;
 }
 .ld-stage small {
   display: block;
@@ -339,10 +344,6 @@
   padding-block: 8px;
 }
 .ld-detailed .tx-description {
-  overflow-wrap: anywhere;
-}
-.ld-detailed .movement-list .amt {
-  max-width: 45%;
   overflow-wrap: anywhere;
 }
 @media (min-width: 1080px) {

@@ -258,6 +258,8 @@ export interface Tx {
   country?: string | null;
   /** Quote di una spesa divisa: lo stesso codice (id della prima). */
   split_group?: string | null;
+  /** I due lati di un giroconto o di un prelievo: lo stesso codice. */
+  transfer_group?: string | null;
 }
 
 export type { CardFx };

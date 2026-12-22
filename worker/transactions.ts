@@ -837,7 +837,7 @@ transactionsApi.put('/:id', async (c) => {
   const before = reasons.length;
   if (b.amount != null) reasons = reasons.filter((r) => r !== AMBIGUOUS);
   if (b.account_id) reasons = reasons.filter((r) => r !== ARCHIVED_TARGET);
-  if (reasons.length < before && status === 'review' && !reasons.length && !row.duplicate_of && !row.review_choices && (b.category_id ?? row.category_id)) status = 'confirmed';
+  if (reasons.length < before && status === 'review' && !reasons.length && !row.duplicate_of && !row.review_choices && (row.type === 'transfer' || (b.category_id ?? row.category_id))) status = 'confirmed';
   const manualMove = row.type === 'transfer' && row.source === 'manual' && !!row.external_id && row.external_id.indexOf('move:') === 0;
   let moveName: { from: string; to: string } | null = null;
   if (row.type === 'transfer' && row.transfer_group && b.account_id !== undefined) {
@@ -953,7 +953,9 @@ transactionsApi.put('/:id', async (c) => {
   // Lo stesso quando la spesa passa a un'altra carta: la carta di prima rimandava a un acquisto non più suo (C57, 19 dic).
   const cardChanged = b.card !== undefined && (b.card?.trim() || null) !== (row.card ?? null);
   if (moneyChanged || cardChanged) await db.prepare('UPDATE card_settings SET sample_tx_id = NULL WHERE user_id = ? AND sample_tx_id = ?').bind(userId, id).run();
-  if (!moneyChanged && row.transfer_group && reason !== row.review_reason) {
+  // Anche riconfermando lo stesso importo: «Separatore ambiguo» si chiude sui due lati.
+  const sameMoney = !moneyChanged || (amount === row.amount && currency === row.currency && occurred === row.occurred_at);
+  if (sameMoney && row.transfer_group && reason !== row.review_reason) {
     await db.prepare('UPDATE transactions SET review_reason = ?, status = ?, updated_at = ? WHERE user_id = ? AND transfer_group = ? AND id <> ? AND deleted_at IS NULL')
       .bind(reason, status, nowIso(), userId, row.transfer_group, id).run();
   }
@@ -1337,6 +1339,8 @@ transactionsApi.post('/:id/confirm', async (c) => {
     if (row.category_id || row.status !== 'review') throw new HttpError(409, 'Spesa già classificata.');
   }
   await checkOwned(db, 'categories', b.category_id, u);
+  // Un prelievo o un giroconto non ha categoria: quella mandata da un'app di prima si ignora.
+  if (row.type === 'transfer') b.category_id = undefined;
   const category = b.category_id ?? row.category_id;
   // Un'entrata prende solo categorie di entrata e una spesa solo di spesa (caso 107).
   await checkKind(db, u, b.category_id, row.type);

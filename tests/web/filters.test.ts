@@ -11,6 +11,8 @@ describe('filtri dei movimenti', () => {
   it('29 · un importo scritto in lettere è un errore, non un filtro che non filtra', () => {
     expect(amountFilter('dieci', 'EUR')).toEqual({ milli: null, error: '«dieci» non è un importo' });
     expect(amountFilter('10,50', 'EUR')).toEqual({ milli: 10_500, error: null });
+    // Un decimale di troppo non è un importo, come negli altri campi: valeva 9.999 € (audit del 22 dic 2026).
+    expect(amountFilter('9,999', 'EUR').error).toContain('non è un importo');
     expect(amountFilter('', 'EUR')).toEqual({ milli: null, error: null });
   });
 });

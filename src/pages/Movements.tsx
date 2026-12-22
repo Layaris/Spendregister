@@ -1,6 +1,6 @@
 import { countryInfo } from '../../shared/countries';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { parseAmount } from '../../shared/money';
+import { parseTypedAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { onLocalChange } from '../localcopy';
@@ -46,8 +46,8 @@ function readSaved(): Filters {
 /** Importo scritto nel filtro: numero valido o errore da mostrare (caso 29: «dieci» diventava un filtro che non filtrava). */
 export function amountFilter(text: string | undefined, currency: string): { milli: number | null; error: string | null } {
   if (!text?.trim()) return { milli: null, error: null };
-  const a = parseAmount(text, currency);
-  return a && a.value >= 0 ? { milli: Math.round(a.value * 1000), error: null } : { milli: null, error: `«${text}» non è un importo` };
+  const v = parseTypedAmount(text, currency);
+  return v != null ? { milli: Math.round(v * 1000), error: null } : { milli: null, error: `«${text}» non è un importo` };
 }
 
 /** Etichetta del periodo filtrato, uguale all'intervallo chiesto (caso 20). */

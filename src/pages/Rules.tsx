@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Band, Condition, ConditionField, ConditionOp, Rule, RuleActions, RuleDefinition } from '../../shared/rules';
-import { parseAmount } from '../../shared/money';
+import { parseTypedAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { go } from '../router';
@@ -117,7 +117,7 @@ export function RuleEditor({ id }: { id: string }) {
 
   // Soglie scritte come le scrive l'utente («2,50»): un testo che non è un numero ferma il salvataggio (caso 117).
   const num = (v: unknown) => {
-    const a = typeof v === 'number' ? v : parseAmount(String(v ?? ''), 'EUR')?.value;
+    const a = typeof v === 'number' ? v : parseTypedAmount(String(v ?? ''), 'EUR');
     if (a == null || !Number.isFinite(a)) throw new Error(`«${String(v)}» non è un importo`);
     return a;
   };

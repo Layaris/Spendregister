@@ -764,7 +764,8 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
 .add-page .pad button { border: 0; background: var(--form-bg); min-height: 48px; font-size: 21px; font-weight: 500; }
 .add-page .pad button.fn { font-size: 17px; }
 .add-page .pad .save, .add-page .padsheet .primary { font-weight: 650; background: var(--form-action); color: var(--accent-ink); font-size: 16px; }
-.add-page .pad .save:disabled, .add-page .padsheet .primary:disabled { background: var(--accent-soft); color: var(--form-muted); opacity: 1; }
+/* `.btn.primary`: la Salvia ridipinge i pulsanti principali con una regola più precisa e «Salva spesa» spento restava grigio su verde scuro. */
+.add-page .pad .save:disabled, .add-page .padsheet .btn.primary:disabled { background: var(--accent-soft); color: var(--form-muted); opacity: 1; }
 .add-page :is(.cur-chip, .add-fields .lrow):focus-within { outline: 2px solid var(--form-action); outline-offset: -2px; }
 .add-page button:focus-visible { outline: 2px solid var(--form-action); outline-offset: -2px; }
 

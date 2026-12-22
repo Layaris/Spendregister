@@ -49,8 +49,11 @@ export function Capture() {
     fetch('/ledgy.shortcut', { method: 'HEAD' }).then((r) => setHasShortcut(r.ok && !r.headers.get('content-type')?.includes('html'))).catch(() => {});
   }, []);
 
+  // Un tocco solo: due di fila collegavano due telefoni uguali, e uno restava «in attesa» per sempre (22 dic 2026).
+  const [creating, setCreating] = useState(false);
   const create = async () => {
-    if (!connect) return;
+    if (!connect || creating) return;
+    setCreating(true);
     setError(null);
     try {
       const r = await api<{ url: string }>('/capture/devices', { method: 'POST', json: { name: name || (connect.platform === 'ios' ? 'iPhone' : 'Android'), platform: connect.platform, method: connect.platform === 'ios' ? 'shortcut' : 'macrodroid' } });
@@ -58,6 +61,8 @@ export function Capture() {
       devices.reload();
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -127,7 +132,7 @@ export function Capture() {
           <div className="stack" style={{ gap: 10 }}>
             <label className="field"><span>Nome del telefono</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={connect.platform === 'ios' ? 'Es. iPhone 16 Pro' : 'Es. Galaxy S25'} /></label>
             <div className="row" style={{ gap: 8 }}>
-              <button className="btn primary grow" onClick={create}>Crea l'indirizzo privato</button>
+              <button className="btn primary grow" disabled={creating} onClick={create}>Crea l'indirizzo privato</button>
               <button className="btn" onClick={() => setConnect(null)}>Annulla</button>
             </div>
           </div>

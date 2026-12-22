@@ -9,7 +9,7 @@ import { useStore } from '../store';
 import { parseTypedAmount } from '../../shared/money';
 import { isDay } from '../../shared/time';
 import { AccountOptions, SheetDialog, CategorySelect } from '../ui';
-import { formatDayShort, formatMoney, localDay, readStored } from '../util';
+import { formatDayShort, formatMoney, localDay, readStored, typedAt } from '../util';
 
 interface Draft { /** Invio tentato: l'esito può essere incerto, la bozza non si modifica più. */ tried?: boolean; account_id?: string | null; type: 'expense' | 'income'; amount: number; currency: string; merchant: string | null; date: string; time: string | null; note: string | null; category_id: string | null; cid?: string; done?: boolean }
 interface Msg { role: 'user' | 'assistant'; text?: string; image?: boolean; drafts?: Draft[]; saved?: number; error?: string }
@@ -116,7 +116,7 @@ export function Assistant() {
           // bastava il codice, dato a tutte all'inizio: dopo un errore sulla seconda anche la terza, mai partita,
           // non si poteva più correggere (audit del 19 dic 2026, A3).
           setMsgs((all) => all.map((m, i) => (i !== mi ? m : { ...m, drafts: m.drafts!.map((x) => (x.cid === d.cid ? { ...x, tried: true } : x)) })));
-          await api('/transactions', { method: 'POST', json: { type: d.type, amount: d.amount, currency: d.currency, merchant: d.merchant, account_id: d.account_id, note: d.note, category_id: d.category_id, occurred_at: `${d.date} ${d.time ?? '12:00'}:00`, client_id: d.cid } });
+          await api('/transactions', { method: 'POST', json: { type: d.type, amount: d.amount, currency: d.currency, merchant: d.merchant, account_id: d.account_id, note: d.note, category_id: d.category_id, occurred_at: typedAt(d.date, d.time), client_id: d.cid } });
           // Per codice, non per posizione: le posizioni cambiano se una bozza si toglie.
           setMsgs((all) => all.map((m, i) => (i !== mi ? m : { ...m, drafts: m.drafts!.map((x) => (x.cid === d.cid ? { ...x, done: true } : x)) })));
         }

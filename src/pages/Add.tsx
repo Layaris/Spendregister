@@ -287,7 +287,8 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
         {currency !== displayCurrency() && preview && <span className="amount-preview num">≈ {preview} al tasso di oggi</span>}
         <label className="lrow ld-account">
           <span className="lrow-ic"><Icon name="bank" size={18} /></span>
-          <span className="lrow-label">{stage ? stage.name : 'Conto'}</span>
+          {/* Il nome della tappa finché il conto è il suo e si scrive una spesa: con un altro conto diceva ancora «Bangkok». */}
+          <span className="lrow-label">{stage && kind === 'expense' && (!stage.account_id || stage.account_id === account) ? stage.name : 'Conto'}</span>
           <span className="lrow-value set">{acc ? `${acc.name} · ${acc.currency}` : 'Nessuno'}</span>
           <Icon name="next" size={18} />
           <select className="overlay" aria-label="Conto" value={account} onChange={(e) => setAccount(e.target.value)}>

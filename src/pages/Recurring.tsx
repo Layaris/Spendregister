@@ -2,7 +2,7 @@
 // di adesso, la prossima data e i totali; «È il rinnovo di…?» per i pagamenti con un nome simile.
 import { fxMissing } from '../../shared/review';
 import { useState } from 'react';
-import { parseAmount } from '../../shared/money';
+import { parseTypedAmount } from '../../shared/money';
 import { everyLabel, FREQUENCIES, nextDate, subscriptionMatcher, type SubscriptionState } from '../../shared/recurring';
 import { api, ApiError, type Tx } from '../api';
 import { Icon } from '../icons';
@@ -311,13 +311,14 @@ function AddRecurring({ open, unit, onClose, onDone }: { open: boolean; unit: Re
   const [error, setError] = useState<string | null>(null);
   const save = async () => {
     setError(null);
-    const v = parseAmount(f.amount, unit.currency);
+    // Stessa lettura degli altri campi: «9,999» in euro è un decimale di troppo, non 9.999 € al mese (audit del 22 dic).
+    const v = parseTypedAmount(f.amount, unit.currency);
     if (!f.merchant.trim()) { setError('Scrivi il nome (es. Netflix): è anche il negozio delle spese future'); return; }
-    if (!v || v.value <= 0) { setError('Scrivi l’importo'); return; }
+    if (!v || v <= 0) { setError(f.amount.trim() ? `«${f.amount.trim()}» non è un importo in ${unit.currency}` : 'Scrivi l’importo'); return; }
     const [period, every] = f.freq.split(':');
     try {
       await api('/recurring', { method: 'POST', json: {
-        new: true, merchant: f.merchant.trim(), period, every: Number(every), amount_eur: unitToEur(Math.round(v.value * 1000), unit), amount: Math.round(v.value * 1000), currency: unit.currency,
+        new: true, merchant: f.merchant.trim(), period, every: Number(every), amount_eur: unitToEur(Math.round(v * 1000), unit), amount: Math.round(v * 1000), currency: unit.currency,
         category_id: f.category, next_date: f.next, status: 'confirmed', auto_add: f.auto, account_id: f.auto ? f.account : null,
       } });
       store.toast(`${f.merchant.trim()}: aggiunta`);
