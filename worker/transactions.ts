@@ -15,7 +15,7 @@ import { seedCategory } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
 import { aiCategory, aiMessage, kindOf } from './ai';
-import { COUNTRY_FROM, COUNTRY_TO, isCountryCode } from '../shared/countries';
+import { COUNTRY_FROM, COUNTRY_TO, isCountryCode, isPlaceCode } from '../shared/countries';
 import { countryFilter } from './places';
 
 // I motivi di revisione stanno in shared/review.ts (li usa anche l'app): da qui li prendono gli altri file del Worker.
@@ -418,7 +418,7 @@ transactionsApi.get('/', async (c) => {
   if (q.merchant) { where.push('t.merchant = ?'); args.push(q.merchant); }
   if (q.currency && isCurrencyCode(q.currency)) { where.push('t.currency = ?'); args.push(q.currency); }
   // Paese = dove eri quel giorno (shared/countries.ts), come in Statistiche › Paesi.
-  if (isCountryCode(q.country)) {
+  if (isPlaceCode(q.country)) {
     const f = await countryFilter(c.env.DB, uid(c), q.country, q.from || COUNTRY_FROM, q.to || COUNTRY_TO, (col) => `t.${col}`);
     where.push(f.sql); args.push(...f.args);
   }

@@ -1,8 +1,9 @@
-import { readStages } from '../shared/stages';
 // Uso senza account: chi apre l'app riceve un account "ospite" (senza email) e può usarla subito,
 // anche con la cattura dal telefono. Quando entra in un account esistente sceglie cosa fare dei dati.
+import { readStages } from '../shared/stages';
 import { markReceiptTwins } from './capture';
-import { marksToKeep, openingToAdd, otherWallet, runBatch, sameAccountAs } from './lib';
+import { marksToKeep, nowIso, openingToAdd, otherWallet, runBatch, sameAccountAs } from './lib';
+import { orphanReason } from './transactions';
 
 export type LoginChoice = 'account' | 'merge' | 'replace';
 export type RegisterChoice = 'keep' | 'fresh';
@@ -116,22 +117,6 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   const norm = (s: string) => s.trim().toLowerCase();
   const stmts: D1PreparedStatement[] = [];
 
-  // Categorie: stesso id iniziale, oppure stesso nome, tipo e categoria madre.
-  const aCatIds = new Set(aCats.map((c) => c.id));
-  const aCatName = new Map(aCats.map((c) => [c.id, c.name]));
-  const catKey = (kind: string, parentName: string, name: string) => `${kind}|${norm(parentName)}|${norm(name)}`;
-  const aCatByKey = new Map(aCats.map((c) => [catKey(c.kind, c.parent_id ? aCatName.get(c.parent_id) ?? '' : '', c.name), c.id]));
-  const gCatName = new Map(gCats.map((c) => [c.id, c.name]));
-  const catMap = new Map<string, string>();
-  for (const c of gCats) {
-    const same = swap(c.id, g, a);
-    const target = (same !== c.id && aCatIds.has(same) ? same : null)
-      ?? aCatByKey.get(catKey(c.kind, c.parent_id ? gCatName.get(c.parent_id) ?? '' : '', c.name));
-    if (target) catMap.set(c.id, target);
-    else stmts.push(db.prepare('UPDATE categories SET user_id = ?, parent_id = ? WHERE id = ?')
-      .bind(a, c.parent_id ? catMap.get(c.parent_id) ?? c.parent_id : null, c.id));
-  }
-
   // Una riga arrivata all'ospite da un backup dell'account ha l'id dell'account con un suffisso `~profilo` per ogni
   // profilo da cui il file e' passato: `acc` → `acc~ospite`, ma anche `acc~altro~ospite` se il backup e' stato
   // ripristinato in un altro profilo e riesportato da li'. Si tolgono i suffissi uno alla volta finche' l'id e' uno
@@ -148,6 +133,22 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     }
     return null;
   };
+
+  // Categorie: stesso id iniziale o arrivato da un backup dell'account, oppure stesso nome, tipo e categoria madre.
+  const aCatIds = new Set(aCats.map((c) => c.id));
+  const aCatName = new Map(aCats.map((c) => [c.id, c.name]));
+  const catKey = (kind: string, parentName: string, name: string) => `${kind}|${norm(parentName)}|${norm(name)}`;
+  const aCatByKey = new Map(aCats.map((c) => [catKey(c.kind, c.parent_id ? aCatName.get(c.parent_id) ?? '' : '', c.name), c.id]));
+  const gCatName = new Map(gCats.map((c) => [c.id, c.name]));
+  const catMap = new Map<string, string>();
+  for (const c of gCats) {
+    const same = swap(c.id, g, a);
+    const target = (same !== c.id && aCatIds.has(same) ? same : null) ?? homeOf(c.id, aCatIds)
+      ?? aCatByKey.get(catKey(c.kind, c.parent_id ? gCatName.get(c.parent_id) ?? '' : '', c.name));
+    if (target) catMap.set(c.id, target);
+    else stmts.push(db.prepare('UPDATE categories SET user_id = ?, parent_id = ? WHERE id = ?')
+      .bind(a, c.parent_id ? catMap.get(c.parent_id) ?? c.parent_id : null, c.id));
+  }
 
   // Conti ed etichette: stesso id iniziale o stesso nome.
   // Codici esterni già usati dai conti dell'account (Wallet, `app:<codice>`): un codice sta su un conto solo.
@@ -166,7 +167,11 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
     // Un conto dell'account riceve al massimo un conto dell'ospite: due «Banca» dell'ospite non finiscono nello stesso
     // conto (caso 292: tre spese e un saldo iniziale solo). Le etichette invece si uniscono tutte per nome.
     const taken = new Set<string>();
-    for (const r of gRows) {
+    const coded = (r: Named) => (table === 'accounts' ? sameAccountAs(r, aRows.filter((x) => !x.currency || !r.currency || x.currency === r.currency))?.id : undefined);
+    // Prima i conti che sono gli stessi dell'account (id o codici), poi quelli che hanno solo lo stesso nome: un omonimo
+    // si prendeva il conto e la sua copia vera restava accanto, con l'apertura contata due volte (22 dic 2026).
+    const known = new Set(gRows.filter((r) => homeOf(r.id, ids) || coded(r)));
+    for (const r of [...known, ...gRows.filter((x) => !known.has(x))]) {
       // Lo stesso conto di partenza si riconosce in due modi: un conto iniziale ha lo stesso id con il suffisso
       // dell'ospite al posto di quello dell'account (`acc~ospite` → `acc~account`); un conto creato dall'utente e
       // arrivato qui da un backup dell'account ha l'id dell'account con un suffisso in più (`acc` → `acc~ospite`).
@@ -187,7 +192,7 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
       // che ha gia' assorbito l'altro in un «Aggiungi»). Rinominato nell'ospite non si ritrovava piu' e restava un
       // secondo conto con la sua apertura intera (audit del 19 dic 2026: 420 € diventavano 920 €). Quanta apertura
       // sommare lo decide `openingToAdd`, che legge gli stessi codici.
-      const viaCode = table === 'accounts' ? sameAccountAs(r, aRows.filter((x) => !x.currency || !r.currency || x.currency === r.currency))?.id : undefined;
+      const viaCode = coded(r);
       const named = r.archived ? archivedNames.get(nameKey(r)) ?? names.get(nameKey(r)) : names.get(nameKey(r));
       // Per nome mai due conti di Wallet diversi (`otherWallet`).
       const found = (sameOrigin ? same : null) ?? viaCode ?? (named && !(table === 'accounts' && otherWallet(r, aById.get(named))) ? named : undefined);
@@ -238,14 +243,16 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   const accMap = byName(gAcc, aAcc, 'accounts');
   const labMap = byName(gLab, aLab, 'labels');
 
-  // Regole: quelle iniziali che l'account ha già si uniscono; le altre passano, con categorie e conti tradotti.
+  // Regole: quelle che l'account ha già (iniziali, o tornate da un suo backup: raddoppiavano tutte, 22 dic 2026) si
+  // uniscono; le altre passano, con categorie e conti tradotti.
   const ids = new Map([...catMap, ...accMap]);
   const translate = (json: string) => json.replace(/"([^"\\]+)"/g, (m, s: string) => (ids.has(s) ? `"${ids.get(s)}"` : m));
   const aRuleIds = new Set(aRules.map((r) => r.id));
   const ruleMap = new Map<string, string>();
   for (const r of gRules) {
-    const same = swap(r.id, g, a);
-    if (same !== r.id && aRuleIds.has(same)) ruleMap.set(r.id, same);
+    const seed = swap(r.id, g, a);
+    const same = seed !== r.id && aRuleIds.has(seed) ? seed : homeOf(r.id, aRuleIds);
+    if (same) ruleMap.set(r.id, same);
     else stmts.push(db.prepare('UPDATE rules SET user_id = ?, definition = ? WHERE id = ?').bind(a, translate(r.definition), r.id));
   }
 
@@ -326,6 +333,11 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   stmts.push(db.prepare(`INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT ${twinOf('tl.transaction_id')}, tl.label_id FROM transaction_labels tl WHERE tl.transaction_id IN ${dupes}`).bind(a, g, ...tailList));
   stmts.push(db.prepare(`UPDATE OR IGNORE trip_items SET transaction_id = ${twinOf('trip_items.transaction_id')} WHERE user_id = ?2 AND transaction_id IN ${dupes}`).bind(a, g, ...tailList));
   stmts.push(db.prepare(`UPDATE captures SET transaction_id = ${twinOf('captures.transaction_id')} WHERE user_id = ?2 AND transaction_id IN ${dupes}`).bind(a, g, ...tailList));
+  // Anche il possibile doppione e il campione del ricarico puntano al movimento dell'account: il doppione restava appeso
+  // a una riga cancellata con l'ospite, fuori dai totali e senza più modo di deciderlo (22 dic 2026).
+  for (const [t, col] of [['transactions', 'duplicate_of'], ['card_settings', 'sample_tx_id']]) {
+    stmts.push(db.prepare(`UPDATE ${t} SET ${col} = COALESCE(${twinOf(`${t}.${col}`)}, ${col}) WHERE user_id = ?2 AND ${col} IN ${dupes}`).bind(a, g, ...tailList));
+  }
   // Le altre quote di una spesa divisa il cui originale l'account ha già restano con lui: l'account conta già il
   // pagamento intero (caso 164: 100 CHF più altri 40). L'originale si riconosce dall'id esterno ma anche dall'id tornato
   // a casa: la spesa da 80 € arrivata all'ospite con un backup dell'account e divisa lì 60+20 lasciava all'account i suoi
@@ -385,6 +397,11 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   // passate all'account (`trip_items` non ha chiave esterna): restava una riga che punta a un movimento che non esiste
   // più, per sempre, anche nel backup e nella copia sul telefono (audit del 12 dic 2026, terzo giro).
   stmts.push(db.prepare('DELETE FROM trip_items WHERE user_id = ? AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = trip_items.transaction_id AND t.user_id = ?)').bind(a, a));
+  // Se l'originale di un possibile doppione non c'è più (una quota rimasta all'ospite, o un movimento che l'account aveva
+  // eliminato), la copia torna una spesa a sé da rivedere, come quando lo si elimina a mano.
+  stmts.push(db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = ${orphanReason()}, updated_at = ?2
+      WHERE user_id = ?1 AND deleted_at IS NULL AND duplicate_of IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM transactions x WHERE x.id = transactions.duplicate_of AND x.user_id = ?1 AND x.deleted_at IS NULL)`).bind(a, nowIso()));
   await runBatch(db, stmts);
   // La stessa ricevuta registrata nei due profili: la copia dell'ospite diventa un possibile doppione (caso 329).
   await markReceiptTwins(db, a);

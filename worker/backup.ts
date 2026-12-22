@@ -16,7 +16,7 @@ import { isCountryCode } from '../shared/countries';
 import { isCurrencyCode, MAX_MILLI } from '../shared/money';
 import { readStages } from '../shared/stages';
 import { stringList } from '../shared/text';
-import { bad, body, codesOf, groupsOf, markKey, marksToKeep, openingToAdd, otherWallet, sameAccountAs, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { bad, body, codesOf, groupsOf, markKey, marksToKeep, openingToAdd, openMarks, originId, otherWallet, sameAccountAs, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc, WIPED_CLIENT } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
@@ -172,7 +172,7 @@ function parseList(v: unknown): string[] {
 }
 
 /** Gli id di categorie o conti che l'account ha adesso. */
-async function ownIdsOf(db: D1Database, table: 'categories' | 'accounts', u: string): Promise<Set<string>> {
+async function ownIdsOf(db: D1Database, table: 'categories' | 'accounts' | 'rules', u: string): Promise<Set<string>> {
   return new Set((await db.prepare(`SELECT id FROM ${table} WHERE user_id = ?`).bind(u).all<{ id: string }>()).results.map((x) => x.id));
 }
 
@@ -606,7 +606,7 @@ async function importChunk(c: AppContext): Promise<Response> {
       .bind(u).all<{ id: string; name: string; parent_id?: string | null; archived?: number; external_id?: string | null }>()).results;
     // Conti del file già assorbiti da un conto omonimo in un «Aggiungi» di prima: il segno resta in `external_id`, così
     // ricaricare lo stesso file non somma una seconda volta la loro apertura.
-    const absorbed = new Set(existing.flatMap((e) => codesOf(e.external_id).filter((x) => x.startsWith('bk:')).map((x) => `${e.id}|${markKey(x)}`)));
+    const absorbed = new Set(existing.flatMap((e) => [...openMarks(e.external_id).keys()].map((from) => `${e.id}|${from}`)));
     const byIdRow = new Map(existing.map((e) => [e.id, e]));
     const usedCodes = new Set(existing.flatMap((e) => codesOf(e.external_id)));
     const byId = new Set(existing.map((e) => e.id));
@@ -640,7 +640,7 @@ async function importChunk(c: AppContext): Promise<Response> {
         // saldo restava −10 €). Come nell'unione dell'ospite. Per id è lo stesso conto: l'apertura è una sola.
         // Non sempre tutta: l'apertura che il conto del file ha preso da questo stesso conto in un «Aggiungi» di prima
         // è già qui, e sommarla di nuovo gonfiava il saldo a ogni giro fra due profili (audit del 13 dic).
-        if (table === 'accounts' && !byId.has(id) && !absorbed.has(`${found}|bk:${original}`)) {
+        if (table === 'accounts' && !byId.has(id) && !absorbed.has(`${found}|${originId(original)}`)) {
           const add = openingToAdd({ ...r, id: original }, byIdRow.get(found) ?? { id: found });
           // Il segno si scrive anche con un'apertura di zero, e il conto prende il collegamento a Wallet di quello che
           // assorbe, se nessun altro conto ce l'ha: rinominato dopo, lo stesso file o la stessa banca lo ritrovano
@@ -650,7 +650,7 @@ async function importChunk(c: AppContext): Promise<Response> {
           const codes = codesOf(r.external_id).filter((x) => x.startsWith('wallet:') && !usedCodes.has(x));
           for (const x of codes) usedCodes.add(x);
           opened.push([found, add, [...marksToKeep({ ...r, id: original }, byIdRow.get(found) ?? { id: found }), ...codes].join(' ')]);
-          absorbed.add(`${found}|bk:${original}`);
+          absorbed.add(`${found}|${originId(original)}`);
         }
         map[original] = found; claimed.add(found); skipped++; continue;
       }
@@ -682,7 +682,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     const acc = await accTr(refs.flatMap((x) => x.accs));
     const id = await translator(db, 'rules', rows.map((r) => r.id), u);
     // Regole iniziali (id "base~account"): se questo account ha già la sua copia, non se ne aggiunge un'altra (caso 92).
-    const mine = new Set((await db.prepare('SELECT id FROM rules WHERE user_id = ?').bind(u).all<{ id: string }>()).results.map((r) => r.id));
+    const mine = await ownIdsOf(db, 'rules', u);
     const seeded = (rid: unknown) => typeof rid === 'string' && rid.includes('~') && mine.has(`${rid.split('~')[0]}~${u}`);
     out = rows.filter((r) => !(merge && seeded(r.id))).map((r) => ({ ...r, id: id(r.id), definition: remapDefinition(r.definition, cat, acc) }));
   } else if (table === 'parsers' || table === 'devices') {
@@ -721,7 +721,10 @@ async function importChunk(c: AppContext): Promise<Response> {
     const ruleIdsIn = rows.map((r) => parseList(r.rule_ids));
     const cat = await catTr([...rows.map((r) => r.category_id), ...choices.flat()]);
     const acc = await accTr(rows.map((r) => r.account_id));
-    const rul = await translator(db, 'rules', ruleIdsIn.flat(), u);
+    const rulTr = await translator(db, 'rules', ruleIdsIn.flat(), u);
+    // Regola iniziale di un altro profilo: non si aggiunge (caso 92), quindi il movimento indica la copia di questo account.
+    const own = merge && ruleIdsIn.some((l) => l.length) ? await ownIdsOf(db, 'rules', u) : new Set<string>();
+    const rul = (x: string) => (x.includes('~') && own.has(`${x.split('~')[0]}~${u}`) ? `${x.split('~')[0]}~${u}` : rulTr(x));
     // Rata registrata da sola (`rec:<ricorrente>:<data>`): l'id della ricorrente cambia come quello della riga di
     // `recurring`, se no la spesa vera non la riconosce e il pagamento si conta due volte (caso 287).
     const recOf = (x: unknown) => (typeof x === 'string' ? /^rec:([^:]+):(.+)$/.exec(x) : null);

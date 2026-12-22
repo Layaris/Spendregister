@@ -162,6 +162,14 @@ export const codesOf = (externalId: unknown) => String(externalId ?? '').split('
 /** Segno «l'apertura di questo conto comprende quella del conto <id> di un altro profilo, che valeva <amount>». */
 export const openMark = (id: string, amount: number) => `bk:${id}:${amount}`;
 
+/**
+ * Il conto da cui vengono tutte le copie di `id`: passando da un profilo all'altro con un backup l'id prende un suffisso
+ * per profilo (`acc_x` → `acc_x~usr_b` → `acc_x~usr_b~usr_c`). Il conto iniziale nasce già con quello del suo profilo.
+ * I segni si confrontano così: cercando l'id esatto, la copia di un conto già assorbito sembrava un conto nuovo e la
+ * sua apertura si sommava un'altra volta (22 dic 2026: 1.304 $ diventavano 2.260).
+ */
+export const originId = (id: string) => id.split('~').slice(0, id.startsWith('acc_cash~') ? 2 : 1).join('~');
+
 /** La parte di segno che individua il conto d'origine, senza l'importo: due importazioni dello stesso file si riconoscono. */
 export const markKey = (code: string) => code.split(':').slice(0, 2).join(':');
 
@@ -182,25 +190,34 @@ export function openingToAdd(row: { id?: string; initial_balance?: unknown; exte
   const theirs = openMarks(target.external_id), mine = openMarks(row.external_id);
   // `target` ha gia' assorbito `row`: di lui c'e' gia' tutto quello che valeva allora, comprese le aperture che a sua
   // volta aveva preso da altri (anche da `target` stesso). Resta solo quello che e' cresciuto dopo.
-  if (row.id && theirs.has(row.id)) return total - (theirs.get(row.id) ?? total);
+  const rowId = row.id && originId(row.id);
+  if (rowId && theirs.has(rowId)) return total - (theirs.get(rowId) ?? total);
   // Altrimenti si tolgono le aperture che `row` ha preso da `target` o da un conto che anche `target` ha gia' preso:
   // due profili che hanno aggiunto lo stesso backup e poi si uniscono contano quell'apertura una volta sola (audit del
   // 19 dic 2026, S01/S08: 590 € diventavano 690 €).
   let derived = 0;
-  for (const [id, amount] of mine) if (id === target.id || theirs.has(id)) derived += amount ?? total;
+  for (const [id, amount] of mine) if (id === originId(target.id) || theirs.has(id)) derived += amount ?? total;
   return total - derived;
 }
 
-/** I segni `bk:` di un conto: conto d'origine → importo assorbito (`null` per un segno vecchio, senza importo). */
+/**
+ * I segni `bk:` di un conto: conto d'origine (`originId`) → importo assorbito (`null` per un segno vecchio, senza
+ * importo). Due copie dello stesso conto sono la stessa apertura: vale la più grande, non la somma.
+ */
 export function openMarks(externalId: unknown): Map<string, number | null> {
-  const out = new Map<string, number | null>();
+  const byId = new Map<string, number | null>();
   for (const c of codesOf(externalId)) {
     if (!c.startsWith('bk:')) continue;
     // L'id del conto puo' contenere «:»? No: gli id sono `acc_…`, con eventuali suffissi `~usr_…`.
     const [, id, amount] = c.split(':');
     const n = amount === undefined ? NaN : Number(amount);
-    const before = out.get(id);
-    out.set(id, Number.isFinite(n) && before !== null ? (before ?? 0) + n : null);
+    const before = byId.get(id);
+    byId.set(id, Number.isFinite(n) && before !== null ? (before ?? 0) + n : null);
+  }
+  const out = new Map<string, number | null>();
+  for (const [id, n] of byId) {
+    const o = originId(id), before = out.get(o);
+    out.set(o, n === null || before === null ? null : Math.max(before ?? n, n));
   }
   return out;
 }
@@ -211,10 +228,10 @@ export function openMarks(externalId: unknown): Map<string, number | null> {
  */
 export function marksToKeep(row: { id: string; initial_balance?: unknown; external_id?: unknown }, target: { id: string; external_id?: unknown }): string[] {
   const has = openMarks(target.external_id);
-  const out = has.has(row.id) ? [] : [openMark(row.id, Number(row.initial_balance) || 0)];
+  const out = has.has(originId(row.id)) ? [] : [openMark(row.id, Number(row.initial_balance) || 0)];
   for (const c of codesOf(row.external_id)) {
-    const id = c.startsWith('bk:') ? c.split(':')[1] : '';
-    if (id && id !== target.id && !has.has(id) && !out.some((x) => x.split(':')[1] === id)) out.push(c);
+    const id = c.startsWith('bk:') ? originId(c.split(':')[1]) : '';
+    if (id && id !== originId(target.id) && !has.has(id) && !out.some((x) => originId(x.split(':')[1]) === id)) out.push(c);
   }
   return out;
 }
@@ -228,8 +245,10 @@ export function marksToKeep(row: { id: string; initial_balance?: unknown; extern
 export function sameAccountAs<T extends { id: string; external_id?: unknown }>(row: { id: string; external_id?: unknown }, rows: T[]): T | undefined {
   const mine = codesOf(row.external_id);
   const codes = new Set(mine.filter((c) => !c.startsWith('bk:')));
-  const marks = new Set(mine.filter((c) => c.startsWith('bk:')).map(markKey));
-  return rows.find((x) => x.id !== row.id && (marks.has(`bk:${x.id}`) || codesOf(x.external_id).some((c) => (c.startsWith('bk:') ? markKey(c) === `bk:${row.id}` : codes.has(c)))));
+  const marks = openMarks(row.external_id);
+  const from = originId(row.id);
+  return rows.find((x) => x.id !== row.id && (marks.has(originId(x.id)) || openMarks(x.external_id).has(from)
+    || codesOf(x.external_id).some((c) => !c.startsWith('bk:') && codes.has(c))));
 }
 
 /**

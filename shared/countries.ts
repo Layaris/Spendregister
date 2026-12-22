@@ -10,6 +10,7 @@
 // Gli acquisti online fatti sul posto (Tokopedia a Bali, Amazon a Dubai) restano del paese in cui eri.
 // Stesso codice sul server (worker/stats.ts, worker/transactions.ts) e nella copia sul telefono (shared/local.ts).
 
+import { isCurrencyCode } from './money';
 import { fxMissing } from './review';
 import { stripMarks } from './text';
 import { dayNumber, shiftDay } from './time';
@@ -78,6 +79,12 @@ const flagOf = (code: string) => (/^[A-Z]{2}$/.test(code) ? String.fromCodePoint
 export function isCountryCode(code: unknown): code is string {
   return typeof code === 'string' && Object.prototype.hasOwnProperty.call(DEFS, code);
 }
+
+/**
+ * Paese come lo scrive la pagina Paesi, per filtrare le spese: anche il codice di una valuta senza paese conosciuto
+ * («KZT»). Prima lì «Vedi le spese» ignorava il filtro e mostrava tutto (22 dic 2026).
+ */
+export const isPlaceCode = (code: unknown): code is string => isCountryCode(code) || (isCurrencyCode(code) && !CURRENCIES[code]);
 
 /** Nome e bandiera di un paese; una valuta senza paese (es. «XYZ») resta col suo codice. */
 export function countryInfo(code: string): Country & { code: string; currency: string } {

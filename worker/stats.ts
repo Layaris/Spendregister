@@ -8,7 +8,7 @@ import { feesView } from '../shared/cardfx';
 import { monthsView, statsSums } from '../shared/stats';
 import { bad, fxMissingSql, intBetween, placeholders, requestDay, uid, utcToday, type AppContext, type AppEnv } from './lib';
 import { computeIncome, defaultPlan, incomeRange, readPlan, resolvePlan, type AccRow, type CatRow, type IncomeRow, type TransferRow } from '../shared/income';
-import { countriesView, isCountryCode, placeView } from '../shared/countries';
+import { countriesView, isPlaceCode, placeView } from '../shared/countries';
 import { countryFilter, loadPlaces } from './places';
 import { civilToday, DEFAULT_TIMEZONE, isDay, lastMonths, periodForecast, previousPeriod, shiftDay } from '../shared/time';
 
@@ -30,7 +30,7 @@ statsApi.get('/', async (c) => {
   // Solo le spese in una valuta (`currency=THB`, app di prima) o in un paese (`country=TH`: dove eri quel giorno,
   // shared/countries.ts; giorni calcolati una volta per il periodo e quello prima).
   const cur = isCurrencyCode(c.req.query('currency')) ? c.req.query('currency')! : null;
-  const code = isCountryCode(c.req.query('country')) ? c.req.query('country')! : null;
+  const code = isPlaceCode(c.req.query('country')) ? c.req.query('country')! : null;
   const [prevFrom, prevTo] = previousPeriod(from, to);
   const place = code ? await countryFilter(db, u, code, prevFrom, to) : null;
   const base = `user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND type <> 'transfer' AND occurred_at >= ? AND occurred_at < ?${cur ? ' AND currency = ?' : ''}${place ? ` AND ${place.sql}` : ''}`;
