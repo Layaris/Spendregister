@@ -149,6 +149,14 @@ describe('valori del browser: 400 invece di dati sbagliati (confronto fra quattr
 
 describe('audit Opus medio dell’8 dic (sera)', () => {
   // A4: con il filtro paese una data illeggibile arrivava a placeWindow e new Date(NaN) rispondeva 500.
+  // Una valuta senza paese conosciuto in Paesi resta col suo codice: «Vedi le spese» mostrava tutte le spese (22 dic 2026).
+  it('le spese di un paese che Ledgy conosce solo per valuta (KZT) si filtrano', async () => {
+    const g = await guest();
+    await g.post('/transactions', { amount: 500, currency: 'KZT', merchant: 'Bazar', occurred_at: '2026-12-01 09:00:00' });
+    await g.post('/transactions', { amount: 9, currency: 'EUR', merchant: 'Bar', occurred_at: '2026-06-01 09:00:00' });
+    const q = 'country=KZT&from=2026-01-01&to=2027-01-01';
+    expect([(await g.get('/stats/countries?from=2026-12-01&to=2027-01-01')).json.countries.map((x: any) => x.country), (await g.get(`/transactions?${q}`)).json.items.map((x: any) => x.merchant), (await g.get(`/stats?${q}`)).json.count]).toEqual([['KZT'], ['Bazar'], 1]);
+  });
   it.each([['from', '?country=ID&from=abc'], ['to', '?country=ID&to=2026-02-31'], ['senza paese', '?from=boh']])('A4 GET /transactions con data non valida (%s) è 400', async (_n, qs) => {
     const g = await guest();
     expect((await g.get(`/transactions${qs}`)).status).toBe(400);
@@ -1578,8 +1586,11 @@ describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
     const suo = ((await C.get('/bootstrap')).json.accounts as { id: string; name: string }[]).find((x) => x.name === 'Alfa')!;
     if (nuovoNome) await C.put(`/accounts/${suo.id}`, { name: nuovoNome });
     await C.post('/transactions', { amount: 7, currency: 'EUR', merchant: 'Spesa C', account_id: suo.id, occurred_at: '2026-12-02 10:00:00' });
+    const regole = (await tableRows(db, 'rules', A.user)).length;
     expect((await C.post('/login', { email: 'a@test.it', password: 'password123', choice: 'merge' })).status).toBe(200);
     expect(((await C.get('/bootstrap')).json.accounts as { name: string; balance: number }[]).filter((x) => x.balance).map((x) => [x.name, x.balance])).toEqual([['Alfa', 83_000]]);
+    // Anche le regole tornano quelle: raddoppiavano tutte (22 dic 2026).
+    expect((await tableRows(db, 'rules', A.user)).length).toBe(regole);
   });
 
   // Un conto arrivato nell'ospite da un backup dell'account resta quel conto anche se qui viene rinominato: la sua
@@ -1648,6 +1659,50 @@ describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
     await B.post('/transactions', { amount: 2, currency: 'EUR', merchant: 'Spesa B', account_id: accB.id, occurred_at: '2026-12-02 10:00:00' });
     expect((await B.post('/login', { ...login, choice: 'merge' })).status).toBe(200);
     expect(await B.saldo('Cassa')).toBe(298_000);
+  });
+
+  // 22 dic 2026: C ha il file di B, B entra nell'account e poi entra anche C. La copia arrivata in C ha un suffisso in
+  // più del conto già assorbito e sembrava un conto nuovo; con un omonimo in C, l'omonimo si prendeva il conto e la copia
+  // restava accanto.
+  it.each([
+    ['l’account ha un omonimo', 100, 0, 300_000],
+    ['C ha un omonimo archiviato', 0, 30, 230_000],
+  ])('il conto di B arrivato da due strade conta una volta (%s)', async (_n, diA, diC, atteso) => {
+    const db = memoryD1();
+    const [A, B, C] = [await guest(db), await guest(db), await guest(db)];
+    await A.post('/register', login);
+    if (diA) await A.post('/accounts', { name: 'Cassa', currency: 'EUR', initial_balance: diA });
+    await B.post('/accounts', { name: 'Cassa', currency: 'EUR', initial_balance: 200 });
+    if (diC) await C.put(`/accounts/${(await C.post('/accounts', { name: 'Cassa', currency: 'EUR', initial_balance: diC })).json.id}`, { archived: true });
+    await aggiungi(C, await file(db, B));
+    for (const g of [B, C]) expect((await g.post('/login', { ...login, choice: 'merge' })).status).toBe(200);
+    expect((await tableRows(db, 'accounts', A.user)).filter((x) => x.name === 'Cassa').reduce((s, x) => s + Number(x.initial_balance), 0)).toBe(atteso);
+  });
+
+  // 22 dic 2026: il doppione segnato nell'ospite puntava alla sua copia dell'originale, cancellata con lui: restava fuori
+  // dai totali senza più modo di deciderlo. Senza originale (eliminato nell'account) la copia torna una spesa a sé.
+  it.each([['c’è ancora', false], ['è stato eliminato nell’account', true]])('unendo i profili il possibile doppione segue l’originale, che %s', async (_n, eliminato) => {
+    const db = memoryD1();
+    const A = await guest(db);
+    await A.post('/register', login);
+    const paga = async (g: Guest, merchant: string) => (await g.post('/transactions', { amount: 20, currency: 'EUR', merchant, occurred_at: '2026-12-01 10:00:00' })).json.id as string;
+    const originale = await paga(A, 'Bar');
+    const B = await guest(db);
+    await sostituisci(B, await esporta(A));
+    const copia = await paga(B, 'Bar Centrale');
+    await db.prepare("UPDATE transactions SET duplicate_of = ?, status = 'review' WHERE id = ?").bind(`${originale}~${B.user}`, copia).run();
+    if (eliminato) await A.del(`/transactions/${originale}`);
+    expect((await B.post('/login', { ...login, choice: 'merge' })).status).toBe(200);
+    const t = (await B.get(`/transactions/${copia}`)).json;
+    expect([t.duplicate_of, t.status, t.review_reason]).toEqual(eliminato ? [null, 'review', ORPHAN] : [originale, 'review', null]);
+  });
+
+  it('«Aggiungi»: la regola iniziale applicata a una spesa è quella di questo account', async () => {
+    const [A, B] = [await guest(), await guest()];
+    const id = (await A.post('/transactions', { amount: 20, currency: 'EUR', merchant: 'Bar', occurred_at: '2026-12-01 10:00:00' })).json.id;
+    await A.db.prepare('UPDATE transactions SET rule_ids = ? WHERE id = ?').bind(JSON.stringify([`rule_t_ai~${A.user}`]), id).run();
+    await aggiungi(B, await file(A.db, A));
+    expect(JSON.parse(String((await tableRows(B.db, 'transactions', B.user))[0].rule_ids))).toEqual([`rule_t_ai~${B.user}`]);
   });
 
   // S26: l'unione scrive a blocchi; fermata fra il primo e il secondo e poi rifatta, sommava l'apertura due volte.
@@ -3040,5 +3095,33 @@ describe('proposte del 22 dic 2026: server e copia sul telefono', () => {
     expect(s.previous.spent).toBe(100_000);
     expect(s.previous_same).toMatchObject({ from: '2026-11-01', to: '2026-11-23', spent: 10_000 });
     expect((await both(g, '/stats?from=2026-11-01&to=2026-12-01&today=2026-12-22')).previous_same).toBeNull();
+  });
+});
+
+describe('audit del 22 dic 2026, secondo giro', () => {
+  // Il piano gratuito concede 50 chiamate a D1 per giro del cron (un batch vale una): oltre, quello che resta non si fa.
+  it('cron con 20 abbonamenti automatici: poche chiamate a D1, rate registrate e pulizia fatta', async () => {
+    const g = await guest();
+    for (let i = 0; i < 20; i++) {
+      const r = await g.post('/recurring', { merchant: `Palestra ${'abcdefghijklmnopqrst'[i].repeat(5)}`, period: 'month', every: 1, amount_eur: -10_000 - i * 1000, status: 'confirmed', auto_add: true, next_date: giorno(i < 2 ? 0 : i) });
+      expect(r.status).toBe(200);
+    }
+    await g.db.prepare("INSERT INTO write_quota (day, rows) VALUES ('2020-01-01', 1)").run();
+    const { db, stats } = countingD1(g.db);
+    await worker.scheduled({} as never, env(db), ctx as never);
+    expect((await g.db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE source = 'recurring'").first<{ n: number }>())!.n).toBe(2);
+    expect((await g.db.prepare('SELECT COUNT(*) AS n FROM write_quota').first<{ n: number }>())!.n).toBe(0);
+    expect(stats.queries).toBeLessThanOrEqual(40);
+  });
+
+  it('Assistente: il mese più vecchio mandato all’AI è intero, non un pezzo', async () => {
+    const g = await guest();
+    await g.put('/ai', { gemini_key: 'chiave' });
+    const first = `${shiftDay(`${OGGI.slice(0, 7)}-01`, -360).slice(0, 7)}-01`; // il 1° di dodici mesi fa
+    await g.post('/transactions', { type: 'expense', amount: 100, currency: 'EUR', merchant: 'Affitto', occurred_at: `${first}T09:00:00+08:00` });
+    let prompt = '';
+    vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => { prompt = String(init.body); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] })); });
+    try { expect((await g.post('/assistant', { mode: 'ask', text: 'Quanto ho speso?', today: OGGI })).status).toBe(200); } finally { vi.unstubAllGlobals(); }
+    expect(prompt).toContain(`{\\"mese\\":\\"${first.slice(0, 7)}\\",\\"spese\\":100`);
   });
 });

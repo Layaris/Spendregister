@@ -54,8 +54,16 @@ export function configureFixedRates(spec: string | undefined) {
   fixed = Object.fromEntries(spec.split(',').map((p) => p.split(':')).filter((p) => p.length === 2).map(([c, r]) => [c.trim().toUpperCase(), Number(r)]));
 }
 
-/** Euro per una unità di `currency` alla data indicata (YYYY-MM-DD). */
-export async function getEurRate(db: D1Database, currency: string, date: string): Promise<FxRate | null> {
+/** Fornitori che non hanno risposto da poco (`<giorno>|<valuta>` → quando), in questa copia del Worker. */
+const failedAt = new Map<string, number>();
+const FX_RETRY_MS = 60_000;
+
+/**
+ * Euro per una unità di `currency` alla data indicata (YYYY-MM-DD). `soft` = lettura che si ripete da sola (apertura e
+ * sincronizzazione, una al minuto): coi fornitori fermi non li aspetta di nuovo a ogni giro, fino a 12 secondi per
+ * valuta, ma usa subito l'ultimo cambio salvato. Chi registra una spesa invece li prova sempre.
+ */
+export async function getEurRate(db: D1Database, currency: string, date: string, soft = false): Promise<FxRate | null> {
   const cur = String(currency).toUpperCase();
   // Valuta e data finiscono negli indirizzi dei fornitori (anche nel nome del server della riserva) e nella tabella dei
   // cambi condivisa: valgono solo un codice di tre lettere e un giorno vero, altrimenti il cambio non c'è.
@@ -73,12 +81,20 @@ export async function getEurRate(db: D1Database, currency: string, date: string)
   if (cached) return { eurPerUnit: cached.eur_per_unit, date: cached.rate_date ?? day, source: cached.source };
 
   let rate: FxRate | null = null;
-  try {
-    rate = await fetchFrankfurter(cur, day);
-  } catch {
-    rate = null;
+  const key = `${day}|${cur}`;
+  if (!soft || Date.now() - (failedAt.get(key) ?? 0) > FX_RETRY_MS) {
+    try {
+      rate = await fetchFrankfurter(cur, day);
+    } catch {
+      rate = null;
+    }
+    if (!rate) rate = await fetchFawaz(cur, day);
+    if (rate) failedAt.delete(key);
+    else {
+      if (failedAt.size > 200) failedAt.clear();
+      failedAt.set(key, Date.now());
+    }
   }
-  if (!rate) rate = await fetchFawaz(cur, day);
   if (!rate) {
     // Ultima risorsa: il tasso più recente già salvato ma non successivo al giorno del movimento (caso 41): una
     // quotazione di novembre non vale per una spesa di settembre. Senza quotazioni precedenti il cambio manca.

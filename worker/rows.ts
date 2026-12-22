@@ -1,10 +1,12 @@
 // Solo per le prove (variabile D1_ROWS): conta le righe lette da D1 in una richiesta e le scrive
-// nell'intestazione x-d1-rows, così si misura quanto pesa ogni schermata sul limite giornaliero.
-type Counter = { rows: number; verbose?: boolean };
+// nell'intestazione x-d1-rows, così si misura quanto pesa ogni schermata sul limite giornaliero. In x-d1-queries le
+// chiamate a D1 (un batch vale una): il piano gratuito ne concede 50 per richiesta o giro del cron.
+type Counter = { rows: number; queries: number; verbose?: boolean };
 
 function wrapStmt(s: D1PreparedStatement, n: Counter, sql = ''): D1PreparedStatement {
   const add = <T extends { meta?: { rows_read?: number } }>(r: T) => {
     n.rows += r.meta?.rows_read ?? 0;
+    n.queries++;
     // D1_ROWS=verbose: scrive nel log del Worker le query che leggono più di 200 righe.
     if (n.verbose && (r.meta?.rows_read ?? 0) > 200) console.log(`[d1-rows] ${r.meta?.rows_read} ${sql.replace(/\s+/g, ' ').slice(0, 160)}`);
     return r;
@@ -29,7 +31,7 @@ export function countingDb(db: D1Database, n: Counter): D1Database {
       if (prop === 'prepare') return (sql: string) => wrapStmt(target.prepare(sql), n, sql);
       if (prop === 'batch') {
         return (stmts: D1PreparedStatement[]) => target.batch(stmts.map((s) => (s as unknown as { __inner?: D1PreparedStatement }).__inner ?? s))
-          .then((rs) => { for (const r of rs) n.rows += r.meta?.rows_read ?? 0; return rs; });
+          .then((rs) => { n.queries++; for (const r of rs) n.rows += r.meta?.rows_read ?? 0; return rs; });
       }
       const v = Reflect.get(target, prop);
       return typeof v === 'function' ? v.bind(target) : v;

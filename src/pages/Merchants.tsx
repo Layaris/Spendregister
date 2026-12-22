@@ -71,7 +71,7 @@ export function Merchants() {
       <TopBar heading title="Negozi" backTo="/altro" />
       <HowItWorks>Lo stesso negozio può arrivare con nomi diversi. Uniscili: i movimenti passati prendono il nome scelto e quelli nuovi lo ricevono da soli, con la sua categoria.</HowItWorks>
       <ErrorBox error={error ?? err} />
-      {!data ? <Loading /> : (
+      {!data ? !error && <Loading /> : (
         <>
           <span className="section-title">Da unire?</span>
           {!suggestions.length ? (

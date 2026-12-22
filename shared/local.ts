@@ -3,12 +3,12 @@
 // le due risposte sullo stesso archivio (tests/integration, "copia completa"). Se cambi una query del server,
 // cambia anche qui.
 import { displayValue, intBetween, isCurrencyCode, MAX_OFFSET, roundMilli } from './money';
-import { foldSearch } from './text';
+import { foldSearch, nocaseKey } from './text';
 import { fxMissingRow } from './review';
 import { addFlow, balanceDetails, balanceRange, balanceSeries } from './balance';
 import { civilToday, daysBetween, DEFAULT_TIMEZONE, historyDays, isDay, lastMonths, monthStart, periodForecast, previousPeriod, sameDaysBefore, shiftDay, zonedIso } from './time';
 import { cardsView, feesView, fxFeeEstimate, type CardFx } from './cardfx';
-import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isCountryCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceSource, type PlaceTrip } from './countries';
+import { COUNTRY_FROM, COUNTRY_TO, countriesView, daysIn, isPlaceCode, isPlaceSource, placeDays, placeRows, placeView, placeWindow, type PlaceRow, type PlaceSource, type PlaceTrip } from './countries';
 import { fixedPayments } from './trips';
 import { budgetRanges, computeBudget, isMonth, type BudgetRow, type SpendSums } from './budget';
 import { budgetAlerts, findDuplicates, hideDismissed, monthForecast, silentDevices, type Alert } from './insights';
@@ -70,22 +70,6 @@ function insertOrder(rows: Row[]): Row[] {
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 // Stessa ricerca senza maiuscole del server (shared/text.ts), lettere accentate comprese (caso 37).
 const fold = foldSearch;
-/**
- * `= … COLLATE NOCASE` di SQLite, usato dal server per i negozi di «spesa insolita» e delle ricorrenti: solo le lettere
- * A-Z diventano minuscole, «CAFFÈ» e «Caffè» restano diversi (U09: la copia li univa e le risposte cambiavano).
- */
-// Chiavi già calcolate: lo stesso nome torna su migliaia di movimenti (ricorrenti e «spesa insolita» lo piegano una
-// volta per riga). Si svuota oltre 5.000 nomi, come merchantKey (shared/merchants.ts).
-const nocaseMemo = new Map<string, string>();
-const nocaseKey = (s: string) => {
-  const known = nocaseMemo.get(s);
-  if (known !== undefined) return known;
-  if (nocaseMemo.size >= 5000) nocaseMemo.clear();
-  const key = s.replace(/[A-Z]/g, (c) => c.toLowerCase());
-  nocaseMemo.set(s, key);
-  return key;
-};
-export const nocaseEq = (a: string | null | undefined, b: string | null | undefined) => a != null && b != null && nocaseKey(a) === nocaseKey(b);
 const plusDay = (day: string) => shiftDay(day, 1);
 const parseJson = <T>(s: unknown, fallback: T): T => {
   if (typeof s !== 'string' || !s) return fallback;
@@ -417,7 +401,7 @@ export class LocalDb {
     const val = (t: Row) => displayValue(t as { currency: string; amount: number; amount_eur: number }, base, perEur);
     const unknown = (t: Row) => fxMissingRow(t) && t.currency !== base;
     const trip = q.trip ? this.inTrip(q.trip) : null;
-    const inCountry = isCountryCode(q.country) ? this.inCountry(q.country, q.from || COUNTRY_FROM, q.to || COUNTRY_TO) : null;
+    const inCountry = isPlaceCode(q.country) ? this.inCountry(q.country, q.from || COUNTRY_FROM, q.to || COUNTRY_TO) : null;
     const min = q.min && Number.isFinite(Number(q.min)) ? Number(q.min) : null;
     const max = q.max && Number.isFinite(Number(q.max)) ? Number(q.max) : null;
     // Filtri validi decisi una volta, non per ogni movimento.
@@ -497,7 +481,7 @@ export class LocalDb {
   stats(from: string, to: string, currency: string | undefined, today: string, country?: string, includeLinks=false) {
     const cur = isCurrencyCode(currency) ? currency! : null;
     const [prevFrom, prevTo] = previousPeriod(from, to);
-    const inCountry = isCountryCode(country) ? this.inCountry(country, prevFrom, to) : null;
+    const inCountry = isPlaceCode(country) ? this.inCountry(country, prevFrom, to) : null;
     const inBase = (t: Row) => live(t) && t.type !== 'transfer' && (!cur || t.currency === cur) && (!inCountry || inCountry(t));
     const rows = this.period(from, to).filter(inBase);
     const parentOf = this.parentOf();

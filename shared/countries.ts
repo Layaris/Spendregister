@@ -10,6 +10,7 @@
 // Gli acquisti online fatti sul posto (Tokopedia a Bali, Amazon a Dubai) restano del paese in cui eri.
 // Stesso codice sul server (worker/stats.ts, worker/transactions.ts) e nella copia sul telefono (shared/local.ts).
 
+import { isCurrencyCode } from './money';
 import { fxMissing } from './review';
 import { stripMarks } from './text';
 import { dayNumber, shiftDay } from './time';
@@ -78,6 +79,12 @@ const flagOf = (code: string) => (/^[A-Z]{2}$/.test(code) ? String.fromCodePoint
 export function isCountryCode(code: unknown): code is string {
   return typeof code === 'string' && Object.prototype.hasOwnProperty.call(DEFS, code);
 }
+
+/**
+ * Paese come lo scrive la pagina Paesi, per filtrare le spese: anche il codice di una valuta senza paese conosciuto
+ * («KZT»). Prima lì «Vedi le spese» ignorava il filtro e mostrava tutto (22 dic 2026).
+ */
+export const isPlaceCode = (code: unknown): code is string => isCountryCode(code) || (isCurrencyCode(code) && !CURRENCIES[code]);
 
 /** Nome e bandiera di un paese; una valuta senza paese (es. «XYZ») resta col suo codice. */
 export function countryInfo(code: string): Country & { code: string; currency: string } {
@@ -372,11 +379,12 @@ export const isPlaceSource = (t: { type: string; source: string; transfer_group?
 export function placeRows(txs: PlaceSource[], subs: SubscriptionRef[]): PlaceRow[] {
   const isSubscription = subscriptionMatcher(subs);
   const missingFx = (t: PlaceSource) => fxMissing(t);
-  const groups = new Map<string, { amount_eur: number; amount: number; currency: string; fx_missing: number }>();
+  const groups = new Map<string, { amount_eur: number; amount?: number; currency: string; fx_missing: number }>();
   for (const t of txs) {
     const g = t.split_group ?? t.id;
     const x = groups.get(g);
-    if (x) { x.amount_eur += t.amount_eur; x.amount += t.amount; x.fx_missing = Math.max(x.fx_missing, missingFx(t) ? 1 : 0); }
+    // Quote in valute diverse: l'importo originale non c'è e il confronto cade sugli euro (come `groupOccurrences`).
+    if (x) { x.amount_eur += t.amount_eur; x.amount = x.currency === t.currency && x.amount != null ? x.amount + t.amount : undefined; x.fx_missing = Math.max(x.fx_missing, missingFx(t) ? 1 : 0); }
     else groups.set(g, { amount_eur: t.amount_eur, amount: t.amount, currency: t.currency, fx_missing: missingFx(t) ? 1 : 0 });
   }
   return txs.map((t) => {

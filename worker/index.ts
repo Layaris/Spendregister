@@ -29,10 +29,11 @@ const app = new Hono<AppEnv>();
 app.use('*', async (c, next) => {
   configureFixedRates(c.env.FX_FIXED);
   if (!c.env.D1_ROWS) return next();
-  const n = { rows: 0, verbose: c.env.D1_ROWS === 'verbose' };
+  const n = { rows: 0, queries: 0, verbose: c.env.D1_ROWS === 'verbose' };
   c.env = { ...c.env, DB: countingDb(c.env.DB, n) };
   await next();
   c.res.headers.set('x-d1-rows', String(n.rows));
+  c.res.headers.set('x-d1-queries', String(n.queries));
 });
 
 /**

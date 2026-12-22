@@ -45,7 +45,7 @@ async function extras(db: D1Database, u: string) {
   const rates: Record<string, number | null> = {};
   // Insieme, non in fila (ogni sincronizzazione passa di qui); l'ordine delle chiavi resta quello di prima.
   const wanted = [...new Set([...curs.map((x) => x.currency), info.display_currency])].filter((cur) => cur && cur !== 'EUR');
-  const found = await Promise.all(wanted.map((cur) => getEurRate(db, cur, today)));
+  const found = await Promise.all(wanted.map((cur) => getEurRate(db, cur, today, true)));
   const rate_dates: Record<string, string> = {};
   wanted.forEach((cur, i) => {
     const rate = found[i];

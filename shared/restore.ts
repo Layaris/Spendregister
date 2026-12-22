@@ -99,12 +99,12 @@ export function rollbackTarget(before: BackupLike, backup: BackupLike, now: Back
   return { ...before, tables };
 }
 
-/** Colonna che identifica una riga dentro l'account (di base `id`). */
 /**
  * Tabelle le cui righe hanno una versione (`updated_at`) e si cambiano a mano: «Sostituisci» tocca solo le righe rimaste
  * alla versione che il browser ha confrontato. Prima solo i movimenti; dal 20 dic 2026 anche regole, abbonamenti e budget.
  */
 export const VERSIONED = new Set(['transactions', 'rules', 'recurring', 'budgets']);
+/** Colonna che identifica una riga dentro l'account (di base `id`). */
 export const KEY_COLUMN: Record<string, string> = { budgets: 'category_id', capture_sources: 'key', card_settings: 'card', merchant_aliases: 'alias' };
 /** Tabelle con chiave doppia: si mandano come coppie. */
 export const PAIR_KEY: Record<string, [string, string]> = { transaction_labels: ['transaction_id', 'label_id'], trip_items: ['trip_id', 'transaction_id'] };

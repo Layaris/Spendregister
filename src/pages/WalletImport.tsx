@@ -38,7 +38,7 @@ export function WalletImport() {
     setBusy(true);
     try {
       const p = await api<Prep & { retry_after?: number }>('/import/wallet/prepare', { method: 'POST', json: { token } });
-      if (p.retry_after) throw new Error(`Wallet chiede una pausa: riprova tra ${Math.ceil(p.retry_after / 60)} minuti.`);
+      if (p.retry_after) throw new Error(`Wallet chiede una pausa: riprova tra ${countOf(Math.ceil(p.retry_after / 60), 'minuto', 'minuti')}.`);
       setPrep(p);
       setAccounts(Object.fromEntries(p.accounts.map((a) => [a.id, a.archived && a.suggest === 'new' ? 'skip' : a.suggest])));
       setCategories(Object.fromEntries(p.categories.map((c) => [c.id, c.suggest])));
@@ -145,7 +145,7 @@ export function WalletImport() {
           break;
         }
       }
-      if (unmapped) notes.push(`${unmapped} movimenti di conti Wallet non scelti non sono stati importati.`);
+      if (unmapped) notes.push(`${countOf(unmapped, 'movimento di un conto Wallet non scelto non è stato importato', 'movimenti di conti Wallet non scelti non sono stati importati')}.`);
       // Le righe divise a mano non si riscrivono: l\u2019utente le guarda in Da rivedere e decide lui (audit del 18 dic 2026).
       if (conflicts) notes.push(`${countOf(conflicts, 'movimento che avevi diviso a mano \u00e8 cambiato', 'movimenti che avevi diviso a mano sono cambiati')} in Wallet: ${conflicts === 1 ? 'lo trovi' : 'li trovi'} in Da rivedere, con le parti intatte.`);
       setToken('');

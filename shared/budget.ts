@@ -164,7 +164,6 @@ export function budgetRanges(month: string, rows: BudgetRow[]) {
   return { from, to, yearStart, before, lo, needsIncome: totalOf(rows, month)?.percent != null, base: prevMonth(month) };
 }
 
-
 export function computeBudget(month: string, today: string, rows: BudgetRow[], sums: SpendSums[], children: Array<{ id: string; parent_id: string | null }>,
   income: { income: number; missing: number } | null): BudgetView {
   const { from, to, yearStart, base } = budgetRanges(month, rows);

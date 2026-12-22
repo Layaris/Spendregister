@@ -48,7 +48,7 @@ export function Review() {
         <span className="ux-tally">{countOf(total, 'movimento', 'movimenti')}</span>} />
       <ErrorBox error={error ?? list.error} />
       <DayReview items={decisions} reload={list.reload}/>
-      {!list.data ? <Loading /> : !items.length ? <p className="lead">Niente da rivedere.</p> : <>
+      {!list.data ? !list.error && <Loading /> : !items.length ? <p className="lead">Niente da rivedere.</p> : <>
         {total > items.length && <p className="lead">Qui vedi i primi {items.length} movimenti su {total}.</p>}
         <div className="ux-tabs">
           <button aria-pressed={!active} disabled={!decisions.length} onClick={() => setShowReady(false)}>{count('Da decidere', decisions.length)}</button>

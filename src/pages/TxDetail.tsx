@@ -304,6 +304,8 @@ export function TxDetail({ id }: { id: string }) {
               const v = parseTypedAmount(form.amount, t.currency);
               if (v == null) { store.toast(`«${form.amount}» non è un importo in ${t.currency}`); return; }
               if (v && Math.round(v * 1000) !== Math.abs(t.amount)) save({ amount: v }, 'Importo salvato');
+              // Riscritto lo stesso importo: niente da salvare, e il campo torna a seguire il movimento.
+              else { dirty.current.delete('amount'); setForm((f) => ({ ...f, amount: detailForm(t, null).amount })); }
             }} />
           <span className="muted" style={{ fontWeight: 600 }}>{t.currency}</span>
         </label>

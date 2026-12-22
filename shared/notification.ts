@@ -116,6 +116,14 @@ const OUT_WORDS = /\b(?:hai|ho|abbiamo|avete)\s+(?:\w+\s+){0,2}(?:inviat[oi]|man
 /** Ricevere, senza dire chi: in un pagamento che parte da qui il soggetto è l'altro. */
 const GENERIC_IN = /\b(?:ricevut[oi]|received|diterima|menerima|incassat[oi])\b/gi;
 
+/**
+ * «Pembayaran Rp 230.000 diterima. Pesananmu diproses», «Payment of IDR 1.250.000 received. Your e-ticket is ready»: il
+ * negozio dice di aver ricevuto il mio pagamento, i soldi sono usciti (22 dic 2026: +230.000 invece di −230.000). Vale
+ * solo se si parla di un mio ordine o biglietto e non c'è chi manda («diterima dari Budi»).
+ */
+const MY_ORDER = /\b(?:pesanan(?:mu| anda| kamu)|your (?:order|booking|e-?ticket|tickets?|reservation)|e-?tiket|tiket(?:mu| anda)|il tuo (?:ordine|biglietto)|la tua prenotazione)\b/i;
+const SHOP_GOT_IT = /\b(?:payment|pembayaran|pagamento)\b(?:[^.!?\n]|\.\d){0,60}\b(?:received|diterima|ricevuto)\b(?! (?:from|dari|da)\b)/i;
+
 /** Entrata o spesa dal testo della notifica. */
 export function directionOf(text: string): Direction {
   // In un pagamento la frase del cashback («Hai ricevuto 0,40 EUR di cashback») non fa diventare entrata l'acquisto (caso 216).
@@ -123,7 +131,8 @@ export function directionOf(text: string): Direction {
   const body = PAYMENT_WORDS.test(text) && parts.some((p) => !CASHBACK.test(p)) ? parts.filter((p) => !CASHBACK.test(p)).join('. ') : text;
   // «收款方» è il beneficiario di un pagamento, non un accredito (caso 218); «收款账户» è il conto che incassa e
   // «对方已收款» vuol dire che ha incassato l'altro (T4, audit del 12 dic di Codex).
-  const cjk0 = body.replace(/收款(方|人|商户|商家|单位|账户|帐户)/g, '').replace(/对方(已)?(收款|到账)/g, '');
+  // «付款金额￥18.00 … 二维码收款»: ho pagato io, il codice QR è di chi incassa (22 dic 2026).
+  const cjk0 = body.replace(/收款(方|人|商户|商家|单位|账户|帐户)/g, '').replace(/对方(已)?(收款|到账)/g, '').replace(/付款金额|二维码收款/g, (w, _i, all: string) => (w === '二维码收款' && all.includes('付款金额') ? '' : w));
   // In un trasferimento che parte da qui l'arrivo dei soldi è dalla parte dell'altro: resta entrata solo se il testo
   // lo dice con una parola sua («退款», «收入»).
   // «若需退款，请联系商家» (se serve un rimborso, contatta il negozio) dice cosa fare, non che un rimborso è arrivato
@@ -133,7 +142,7 @@ export function directionOf(text: string): Direction {
   // Il nome del negozio non decide il verso: «Hai pagato 24,00 EUR presso Salary Man Ramen» è una spesa (caso 298).
   const shop = findMerchant(body)?.name;
   const named0 = shop && PAYMENT_WORDS.test(body) ? body.replace(shop, ' ') : body;
-  const named = OUT_WORDS.test(named0) ? named0.replace(GENERIC_IN, ' ') : named0;
+  const named = OUT_WORDS.test(named0) || (MY_ORDER.test(named0) && SHOP_GOT_IT.test(named0)) ? named0.replace(GENERIC_IN, ' ') : named0;
   // «Masuk ke aplikasi» è l'invito ad accedere all'app, non «dana masuk» (caso 311).
   // «Il destinatario ha ricevuto il pagamento», «Dana sudah diterima oleh penerima»: a incassare è l'altro, la frase
   // non rende entrata il pagamento (T4, audit del 12 dic di Codex). Vale solo se resta un'altra frase.
@@ -206,7 +215,7 @@ export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL
 // GoPay», «menggunakan Kartu Debit», «sul conto *9012»), di «for», «in data», «was/is», «Ref», di un'ora o una data
 // («tgl 09/12»), di «·», « - », «(» e di «: »; un punto chiude il nome solo a fine frase («Netflix.com», «APPLE.COM/BILL»
 // restano interi).
-const MERCHANT_PREP = 'a favore di|c\\/o|verso|al|alla|allo|a|at|to|presso|da|di|ke|kepada|pada|from|merchant:?|a\\.n\\.?|a\\/n|atas nama|transaction with';
+const MERCHANT_PREP = 'a favore di|c\\/o|verso|al|alla|allo|a|at|to|presso|da|di|ke|kepada|kpd\\.?|pada|from|merchant:?|a\\.n\\.?|a\\/n|atas nama|transaction with';
 // Il nome finisce anche prima dell'importo in rupie scritto subito dopo («a.n. KETUT Rp. 500.000,00»: il punto di «Rp.»
 // chiudeva il nome a «KETUT Rp», D3).
 // Il nome finisce prima di «del 21/12», «del 21 dicembre», «ore 10:33», «pukul 10.33» e del conto di partenza («di KOPI
@@ -214,7 +223,7 @@ const MERCHANT_PREP = 'a favore di|c\\/o|verso|al|alla|allo|a|at|to|presso|da|di
 // Hati»). Audit del 22 dic 2026.
 const MONTH = '(?:gen|jan|feb|mar|apr|mag|may|mei|giu|jun|lug|jul|ago|aug|agu|set|sep|ott|oct|okt|nov|dic|dec|des)[a-z]{0,7}';
 const MERCHANT_RE = new RegExp(
-  `(?:\\b(?:${MERCHANT_PREP})\\s+)([A-Za-z0-9*][^\\n,;]*?)(?=\\s+(?:con|with|using|via|on|il|per|dengan|sebesar|tanggal|tgl|pada|alle|at\\s+\\d|pakai|menggunakan|melalui|sul(?:la)?\\s+(?:conto|carta)|for|in data|was|has been|ref|rif|completed|telah|berhasil|sukses|successful|tidak|could not)\\b|\\s+(?:Rp\\.?|IDR)\\s?\\d|\\s+\\d{1,2}[/:.]\\d|\\s+del\\s+\\d{1,2}(?:[/.-]\\d|\\s+${MONTH}\\b)|\\s+(?:ore|pukul|jam)\\s+\\d{1,2}[:.]\\d|\\s+(?:dari\\s+(?:kantong|rekening|rek|saldo|tabungan|kartu)|dal(?:la)?\\s+(?:conto|carta|tuo|tua)|from\\s+(?:your|my))\\b|\\s+[·|(]|\\s*\\(|\\s+[-–—]\\s|[,;\\n]|[.:](?:\\s|$)|$)`, 'i');
+  `(?:\\b(?:${MERCHANT_PREP})\\s+)([A-Za-z0-9*][^\\n,;]*?)(?=\\s+(?:con|with|using|via|on|il|per|dengan|dgn|pd|kpd|sebesar|tanggal|tgl|pada|alle|at\\s+\\d|pakai|menggunakan|melalui|sul(?:la)?\\s+(?:conto|carta)|for|in data|was|has been|is\\s+(?:on|being|ready)|ref|rif|completed|telah|berhasil|sukses|successful|tidak|could not)\\b|\\s+(?:Rp\\.?|IDR)\\s?\\d|\\s+\\d{1,2}[/:.]\\d|\\s+del\\s+\\d{1,2}(?:[/.-]\\d|\\s+${MONTH}\\b)|\\s+(?:ore|pukul|jam)\\s+\\d{1,2}[:.]\\d|\\s+(?:dari\\s+(?:kantong|rekening|rek|saldo|tabungan|kartu)|dal(?:la)?\\s+(?:conto|carta|tuo|tua)|from\\s+(?:your|my))\\b|\\s+[·|(]|\\s*\\(|\\s+[-–—]\\s|[,;\\n]|[.:](?:\\s|$)|$)`, 'i');
 // «dari» (da, in indonesiano) introduce chi manda («+Rp 50.000 dari BUDI», U11), ma nei pagamenti è il conto di partenza
 // («dari rekening 1234 ke TOKO»): si prova solo se le altre preposizioni non trovano un nome.
 const MERCHANT_DARI = new RegExp(MERCHANT_RE.source.replace(MERCHANT_PREP, 'dari'), 'i');
@@ -245,7 +254,7 @@ function hasAmount(name: string): boolean {
 // davanti non sono un rifiuto né un'attesa riconosciuta, l'avviso si registra, e il nome «Tech Store pending» non era
 // quello della ricevuta «completed» arrivata oltre i tre minuti (audit del 19 dic 2026: ancora −160 €).
 // «complete» e «done» solo dopo il verbo («Mario Rossi is complete», D4): da soli possono essere il nome («Well Done»).
-const STATUS_TAIL = /(?:\s+(?:(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|processed|approved|accepted|confirmed|credited|disetujui|selesai|eseguit[oa]|riuscit[oa]|completat[oa]|accettat[oa]|confermat[oa]|effettuat[oa]|pending|processing|authori[sz]ed|diproses|menunggu|in corso|in attesa|in elaborazione)|(?:was|is|has been)\s+(?:complete|done)))+$/i;
+const STATUS_TAIL = /(?:\s+(?:(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|processed|approved|accepted|confirmed|credited|disetujui|selesai|eseguit[oa]|riuscit[oa]|completat[oa]|accettat[oa]|confermat[oa]|effettuat[oa]|diterima|received|pending|processing|authori[sz]ed|diproses|menunggu|in corso|in attesa|in elaborazione)|(?:was|is|has been)\s+(?:complete|done)))+$/i;
 
 // Nemmeno il numero del conto («ke rekening 1234567890 a.n. KADEK»: il nome è dopo «a.n.») né l'inizio di una frase
 // inglese con l'articolo («A transaction of SGD 5.60 … at 7-ELEVEN»).
@@ -328,7 +337,7 @@ const MERCHANT_CJK = /(?:(?:商户名称|商户|商家|收款方)(?:\s*[:：]\s*
 const FILLER = new Set(('you paid spent payment purchase card debit credit transaction successful success completed approved accepted confirmed charged ' +
   'hai pagato speso pagamento acquisto carta addebito transazione completato riuscito eseguito accettato confermato ' +
   'anda membayar pembayaran transaksi berhasil sukses disetujui selesai kartu bayar bertambah ' +
-  'has pagado pago compra tarjeta vous avez payé paiement achat carte sie haben bezahlt zahlung kauf karte ' +
+  'was sul conto has pagado pago compra tarjeta vous avez payé paiement achat carte sie haben bezahlt zahlung kauf karte ' +
   'a at to for per di da ke ke: with con on via il la lo le the of de en sur bei an mit oleh untuk ok in at: from your tua il tuo ' +
   'amount importo jumlah total totale sebesar rp cashback visa mastercard maestro amex qris sent saldo balance bal trx accreditato accreditati').split(/\s+/));
 

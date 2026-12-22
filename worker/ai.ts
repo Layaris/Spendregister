@@ -57,11 +57,19 @@ export function jsonFrom(text: string): Record<string, unknown> {
 /** Opzioni di una richiesta: ricerca sul web, lunghezza massima della risposta, un'immagine (scontrino o screenshot). */
 export interface AskOpts { search?: boolean; maxTokens?: number; image?: { mime: string; data: string } }
 
+/**
+ * Quanto si aspetta un fornitore prima di passare al successivo: senza limite una risposta di Gemini che non arriva
+ * mai non lasciava provare NanoGPT, e l'Assistente restava in attesa (22 dic 2026). La categoria si cerca sul web dopo la
+ * risposta al telefono, dove Cloudflare concede 30 secondi in tutto: lì si aspetta meno.
+ */
+const patience = (search: boolean) => AbortSignal.timeout(search ? 20_000 : 45_000);
+
 async function callGemini(env: Env, key: string, model: string, prompt: string, search: boolean, o: AskOpts = {}): Promise<string> {
   let res: Response;
   try {
     res = await fetch(endpoints(env).gemini(model), {
       method: 'POST',
+      signal: patience(search),
       headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: prompt }, ...(o.image ? [{ inline_data: { mime_type: o.image.mime, data: o.image.data } }] : [])] }],
@@ -92,6 +100,7 @@ async function callNanoGpt(env: Env, key: string, model: string, prompt: string,
   try {
     res = await fetch(endpoints(env).nanogpt, {
       method: 'POST',
+      signal: patience(search),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
       // ":online" chiede a NanoGPT una ricerca sul web prima di rispondere.
       body: JSON.stringify({

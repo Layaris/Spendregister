@@ -36,3 +36,19 @@ export function stringList(s: string | null | undefined): string[] {
 
 /** Senza accenti e altri segni sopra o sotto le lettere («Caffè» → «Caffe»), per confrontare nomi scritti in modi diversi. */
 export const stripMarks = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '');
+
+// Chiavi già calcolate: lo stesso nome torna su migliaia di movimenti (abbonamenti e «spesa insolita» lo piegano una
+// volta per riga). Si svuota oltre 5.000 nomi, come merchantKey (shared/merchants.ts).
+const nocaseMemo = new Map<string, string>();
+/**
+ * Il nome come lo confronta `COLLATE NOCASE` di SQLite, usato dal server per i negozi: solo le lettere A-Z diventano
+ * minuscole, «CAFFÈ» e «Caffè» restano diversi (U09: la copia li univa e le risposte cambiavano).
+ */
+export const nocaseKey = (s: string): string => {
+  const known = nocaseMemo.get(s);
+  if (known !== undefined) return known;
+  if (nocaseMemo.size >= 5000) nocaseMemo.clear();
+  const key = s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  nocaseMemo.set(s, key);
+  return key;
+};
