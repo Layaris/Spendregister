@@ -1,3 +1,5 @@
+import { isTheme } from '../shared/themes';
+import { themeNow } from './evening';
 import { THEME_NAMES } from '../shared/themes';
 import { localSession, onLocalChange, rememberHomeAppearance } from './localcopy';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -132,10 +134,20 @@ export function resolvedTheme(chosen: Theme): Theme {
 
 /** Applica il tema e lo ricorda per il prossimo avvio (public/theme.js lo legge prima del primo disegno). */
 export function applyTheme(chosen: Theme) {
-  const theme = resolvedTheme(chosen);
+  const day = resolvedTheme(chosen);
+  try { localStorage.setItem('ledgy-theme', day); } catch { /* ignora */ }
+  // Di sera vale il tema della sera, se acceso (src/evening.ts): quello scelto resta salvato per il giorno.
+  const theme = themeNow(day);
+  if (document.documentElement.dataset.theme === theme) return;
   document.documentElement.dataset.theme = theme;
   setThemeColor(theme);
-  try { localStorage.setItem('ledgy-theme', theme); } catch { /* ignora */ }
+}
+
+/** Tema giusto per quest'ora: lo richiama `watchEvening` mentre l'app è aperta. */
+export function refreshTheme() {
+  let day: string | null = null;
+  try { day = localStorage.getItem('ledgy-theme'); } catch { /* niente */ }
+  applyTheme(isTheme(day) ? day : 'light');
 }
 
 export function useStore(): Store {

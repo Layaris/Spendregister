@@ -4,14 +4,15 @@ import { readStages } from '../shared/stages';
 import { Hono } from 'hono';
 import { createOnce } from './catalog';
 import { HttpError, bad, body, fxMissingSql, newId, notFound, optText, text, uid, type AppEnv } from './lib';
+import { loadFixed } from './places';
 import { isCountryCode } from '../shared/countries';
 import { daysBetween, historyDays, isDay, shiftDay } from '../shared/time';
 
 export const tripsApi = new Hono<AppEnv>();
 
-/** Condizione SQL "il movimento t fa parte del viaggio ?" (4 parametri: id del viaggio ripetuto). */
+/** Condizione SQL "il movimento t fa parte del viaggio ?1"; ?3 = pagamenti degli abbonamenti (`loadFixed`), fuori se non contati a mano. */
 export const IN_TRIP = `((t.occurred_at >= (SELECT start_date FROM trips WHERE id = ?1 AND user_id = t.user_id) AND t.occurred_at < (SELECT date(end_date, '+1 day') FROM trips WHERE id = ?1 AND user_id = t.user_id)
-  AND t.id NOT IN (SELECT transaction_id FROM trip_items WHERE trip_id = ?1 AND mode = 'out'))
+  AND t.id NOT IN (SELECT transaction_id FROM trip_items WHERE trip_id = ?1 AND mode = 'out') AND t.id NOT IN (SELECT value FROM json_each(?3)))
   OR t.id IN (SELECT transaction_id FROM trip_items WHERE trip_id = ?1 AND mode = 'in' AND user_id = t.user_id))`;
 const BASE = "t.user_id = ?2 AND t.deleted_at IS NULL AND t.duplicate_of IS NULL";
 
@@ -32,11 +33,13 @@ function check(b: { name?: unknown; place?: unknown; start_date?: string; end_da
 // scritto (prima i viaggi, poi le loro spese): con JOIN SQLite partiva da tutti i movimenti dell'utente.
 tripsApi.get('/', async (c) => {
   const live = "t.deleted_at IS NULL AND t.duplicate_of IS NULL AND t.type = 'expense'";
+  const fixed = await loadFixed(c.env.DB, uid(c));
   const { results } = await c.env.DB.prepare(`WITH member AS (
       SELECT tr.id AS trip, t.amount_eur AS eur, (${fxMissingSql('t')}) AS missing
         FROM trips tr CROSS JOIN transactions t INDEXED BY tx_user_occurred
         WHERE tr.user_id = ?1 AND t.user_id = tr.user_id AND t.occurred_at >= tr.start_date AND t.occurred_at < date(tr.end_date, '+1 day')
           AND ${live} AND NOT EXISTS (SELECT 1 FROM trip_items i WHERE i.trip_id = tr.id AND i.transaction_id = t.id)
+          AND t.id NOT IN (SELECT value FROM json_each(?2))
       UNION ALL
       SELECT tr.id, t.amount_eur, (${fxMissingSql('t')})
         FROM trips tr CROSS JOIN trip_items i CROSS JOIN transactions t
@@ -44,7 +47,7 @@ tripsApi.get('/', async (c) => {
           AND t.id = i.transaction_id AND t.user_id = tr.user_id AND ${live}
     ), sums AS (SELECT trip, -SUM(eur) AS spent, SUM(missing) AS missing FROM member GROUP BY trip)
     SELECT tr.id, tr.name, tr.place, tr.start_date, tr.end_date, tr.country, tr.stages, COALESCE(s.spent, 0) AS spent, COALESCE(s.missing, 0) AS missing
-    FROM trips tr LEFT JOIN sums s ON s.trip = tr.id WHERE tr.user_id = ?1 ORDER BY tr.start_date DESC, tr.id`).bind(uid(c)).all();
+    FROM trips tr LEFT JOIN sums s ON s.trip = tr.id WHERE tr.user_id = ?1 ORDER BY tr.start_date DESC, tr.id`).bind(uid(c), fixed).all();
   return c.json({ items: results });
 });
 
@@ -124,31 +127,38 @@ tripsApi.get('/:id', async (c) => {
   const days = daysBetween(trip.start_date, trip.end_date) + 1;
   // "Normale": la spesa media al giorno nei 90 giorni prima del viaggio, senza i movimenti di questo viaggio.
   const before = shiftDay(trip.start_date, -90);
-  const [tot, byCat, byCur, normal, dups, first] = await Promise.all([
+  const fixed = await loadFixed(db, u);
+  const [tot, byCat, byCur, normal, dups, first, home] = await Promise.all([
     db.prepare(`SELECT COUNT(*) AS count, COALESCE(-SUM(CASE WHEN t.type = 'expense' THEN t.amount_eur END), 0) AS spent,
-        COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount_eur END), 0) AS income FROM transactions t WHERE ${where}`).bind(id, u).first<{ count: number; spent: number; income: number }>(),
+        COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount_eur END), 0) AS income FROM transactions t WHERE ${where}`).bind(id, u, fixed).first<{ count: number; spent: number; income: number }>(),
     db.prepare(`SELECT t.category_id, -SUM(t.amount_eur) AS total, COUNT(*) AS count FROM transactions t WHERE ${where} AND t.type = 'expense'
-        GROUP BY t.category_id ORDER BY total DESC, t.category_id`).bind(id, u).all<{ category_id: string | null; total: number; count: number }>(),
+        GROUP BY t.category_id ORDER BY total DESC, t.category_id`).bind(id, u, fixed).all<{ category_id: string | null; total: number; count: number }>(),
     // Per valuta, con quante spese non hanno ancora il cambio (caso 136: 50 CHF non sono 0 €).
     db.prepare(`SELECT t.currency, -SUM(t.amount) AS amount, -SUM(t.amount_eur) AS eur, SUM(CASE WHEN (${fxMissingSql('t')}) THEN 1 ELSE 0 END) AS missing,
         -SUM(CASE WHEN (${fxMissingSql('t')}) THEN t.amount ELSE 0 END) AS pending FROM transactions t WHERE ${where} AND t.type = 'expense'
-        GROUP BY t.currency ORDER BY eur DESC, t.currency`).bind(id, u).all<{ currency: string; amount: number; eur: number; missing: number; pending: number }>(),
+        GROUP BY t.currency ORDER BY eur DESC, t.currency`).bind(id, u, fixed).all<{ currency: string; amount: number; eur: number; missing: number; pending: number }>(),
     db.prepare(`SELECT COALESCE(-SUM(t.amount_eur), 0) AS spent FROM transactions t WHERE ${BASE} AND t.type = 'expense'
-        AND t.occurred_at >= ?3 AND t.occurred_at < ?4 AND NOT ${IN_TRIP}`).bind(id, u, before, trip.start_date).first<{ spent: number }>(),
+        AND t.occurred_at >= ?4 AND t.occurred_at < ?5 AND t.id NOT IN (SELECT value FROM json_each(?3)) AND NOT ${IN_TRIP}`).bind(id, u, fixed, before, trip.start_date).first<{ spent: number }>(),
     // Possibili doppioni nelle date del viaggio: esclusi dai totali, ma l'elenco li mostra (caso 133).
-    db.prepare(`SELECT COUNT(*) AS n FROM transactions t WHERE t.user_id = ?2 AND t.deleted_at IS NULL AND t.duplicate_of IS NOT NULL AND ${IN_TRIP}`).bind(id, u).first<{ n: number }>(),
+    db.prepare(`SELECT COUNT(*) AS n FROM transactions t WHERE t.user_id = ?2 AND t.deleted_at IS NULL AND t.duplicate_of IS NOT NULL AND ${IN_TRIP}`).bind(id, u, fixed).first<{ n: number }>(),
     // Primo movimento del bilancio: la media «normale» si fa sui giorni di storico che ci sono davvero, non sempre su 90
     // (con un bilancio cominciato da poco i giorni normali sembravano costare una frazione del vero).
     db.prepare(`SELECT t.occurred_at AS first FROM transactions t WHERE ${BASE} ORDER BY t.occurred_at LIMIT 1`).bind(id, u).first<{ first: string | null }>(),
+    // Le spese fisse di casa lasciate fuori, senza una scelta a mano: la pagina le elenca con «Conta nel viaggio».
+    fixed === '[]' ? null : db.prepare(`SELECT t.id, t.merchant, substr(t.occurred_at, 1, 10) AS day, -t.amount_eur AS spent, t.category_id FROM transactions t
+        WHERE ${BASE} AND t.id IN (SELECT value FROM json_each(?3)) AND t.occurred_at >= ?4 AND t.occurred_at < date(?5, '+1 day')
+          AND NOT EXISTS (SELECT 1 FROM trip_items i WHERE i.trip_id = ?1 AND i.transaction_id = t.id) ORDER BY t.occurred_at, t.id`)
+      .bind(id, u, fixed, trip.start_date, trip.end_date).all<{ id: string; merchant: string; day: string; spent: number; category_id: string | null }>(),
   ]);
   const normalDays = historyDays(first?.first, trip.start_date, 90);
   const spent = tot?.spent ?? 0;
   const stage_days = trip.stages ? (await db.prepare(`SELECT substr(t.occurred_at,1,10) AS day,t.currency,
     -SUM(t.amount) AS amount,-SUM(t.amount_eur) AS eur,SUM(${fxMissingSql('t')}) AS missing
     FROM transactions t WHERE ${where} AND t.type='expense' GROUP BY day,t.currency ORDER BY day,t.currency`)
-    .bind(id,u).all()).results : undefined;
+    .bind(id,u,fixed).all()).results : undefined;
   return c.json({
     ...trip, stage_days, days, count: tot?.count ?? 0, spent, income: tot?.income ?? 0, per_day: Math.round(spent / days),
+    fixed: home?.results ?? [],
     normal_per_day: normal?.spent && normalDays ? Math.round(normal.spent / normalDays) : null,
     by_category: byCat.results, by_currency: byCur.results, duplicates: dups?.n ?? 0, missing: byCur.results.reduce((a, r) => a + r.missing, 0),
   });
@@ -164,8 +174,9 @@ tripsApi.get('/of/:txId', async (c) => {
       (SELECT mode FROM trip_items WHERE trip_id = tr.id AND transaction_id = ?) AS mode,
       (substr(?, 1, 10) BETWEEN tr.start_date AND tr.end_date) AS in_dates
     FROM trips tr WHERE tr.user_id = ?`).bind(tx.id, tx.occurred_at, u).all<{ id: string; name: string; mode: string | null; in_dates: number }>();
+  const home = results.some((r) => r.in_dates && !r.mode) && (JSON.parse(await loadFixed(db, u)) as string[]).includes(tx.id);
   // Viaggi sovrapposti: il movimento conta in tutti quelli che lo includono, e il dettaglio li dice tutti (caso 137).
-  const all = results.filter((r) => r.mode === 'in' || (r.in_dates && r.mode !== 'out')).map((r) => ({ id: r.id, name: r.name }));
+  const all = results.filter((r) => r.mode === 'in' || (r.in_dates && r.mode !== 'out' && !home)).map((r) => ({ id: r.id, name: r.name }));
   return c.json({ trip: all[0] ?? null, trips: all });
 });
 

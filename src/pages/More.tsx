@@ -8,7 +8,8 @@ import { Icon } from '../icons';
 import { useApi, useStore, THEMES, resolvedTheme } from '../store';
 import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
-import { ErrorBox, Loading, RowIcon, Toggle } from '../ui';
+import { go } from '../router';
+import { ErrorBox, Loading, RowIcon, Toggle, TopBar, useWide } from '../ui';
 import { CURRENCIES, deviceSignal, displayCurrency, formatMoney, localDay, relativeTime, countOf } from '../util';
 
 const DISPLAY_CURRENCIES: Array<[string, string]> = [
@@ -46,7 +47,9 @@ function useCaptureStatus(): { text: string; warn: boolean } | null {
   return { text: `Attiva su ${countOf(items.length, 'dispositivo', 'dispositivi')} · ultima spesa ${relativeTime(last)}`, warn: false };
 }
 
-export function More({ onAuthChange }: { onAuthChange: () => void }) {
+/** Sul telefono si vede l'elenco oppure una sezione sola, con il suo indirizzo (`#/altro/backup`): prima erano tutte in fila
+ * e la pagina era lunga dodici schermi (G7). Sul computer elenco e sezione stanno affiancati. */
+export function More({ section: opened, onAuthChange }: { section?: string; onAuthChange: () => void }) {
   const store = useStore();
   const guest = !store.account.email;
   const capture = useCaptureStatus();
@@ -61,10 +64,13 @@ export function More({ onAuthChange }: { onAuthChange: () => void }) {
     onAuthChange();
   };
   const [query, setQuery] = useState('');
-  const [section, setSection] = useState(location.hash === '#/altro/conti' ? 'conti' : 'settings');
+  const wide = useWide();
+  const [section, setSection] = useState(opened ?? 'settings');
   useEffect(() => {
-    if (location.hash === '#/altro/conti') document.getElementById('ld-conti')?.scrollIntoView({ block: 'start' });
-  }, []);
+    if (!opened) return;
+    setSection(opened);
+    document.getElementById('ld-' + opened)?.scrollIntoView({ block: 'start' });
+  }, [opened, wide]);
   const { settings } = store;
   const theme = THEMES.find(([k]) => k === resolvedTheme(settings.theme))?.[1];
   const zone = TIMEZONES.find(([id]) => id === settings.timezone)?.[1] ?? settings.timezone;
@@ -127,10 +133,18 @@ export function More({ onAuthChange }: { onAuthChange: () => void }) {
   const filtered = controls.filter((x) => match(x.name + ' ' + x.tags));
   const active = filtered.find((x) => x.id === section) ?? filtered[0];
   const show = (id: string) => {
+    if (!wide) { go(`/altro/${id}`); return; }
     setSection(id);
     setQuery('');
     requestAnimationFrame(() => document.getElementById('ld-' + id)?.scrollIntoView({ block: 'start' }));
   };
+  const single = wide ? undefined : controls.find((x) => x.id === opened);
+  if (single) return (
+    <div className="ld-more stack">
+      <TopBar heading title={single.name.split(' · ')[0]} backTo="/altro" />
+      <div className="ld-panes"><div className="stack ld-panels"><div id={'ld-' + single.id} className="stack">{single.body}</div></div></div>
+    </div>
+  );
   return (
     <div className="ld-more stack">
       <div className="ld-search row between">
@@ -180,7 +194,7 @@ export function More({ onAuthChange }: { onAuthChange: () => void }) {
           {!!filtered.length && (
             <div className={'card ld-menu' + (query ? ' search' : '')}>
               {filtered.map((x) => (
-                <button key={x.id} className="row" data-panel={x.id} aria-pressed={active?.id === x.id} onClick={() => show(x.id)}>
+                <button key={x.id} className="row" data-panel={x.id} aria-pressed={wide ? active?.id === x.id : undefined} onClick={() => show(x.id)}>
                   <Icon name={x.icon} size={18} />
                   <span className="grow">{x.name}</span>
                   <Icon name="next" size={15} />
@@ -195,7 +209,7 @@ export function More({ onAuthChange }: { onAuthChange: () => void }) {
             </button>
           )}
         </div>
-        <div className="stack ld-panels">
+        {wide && <div className="stack ld-panels">
           {controls.map((x) => (
             <div
               key={x.id}
@@ -206,7 +220,7 @@ export function More({ onAuthChange }: { onAuthChange: () => void }) {
               {x.body}
             </div>
           ))}
-        </div>
+        </div>}
       </div>
     </div>
   );

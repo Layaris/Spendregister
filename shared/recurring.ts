@@ -258,6 +258,24 @@ export function subscriptionMatcher(subs: Array<{ merchant: string; amount_eur: 
     !!merchant && byName.size > 0 && !!byName.get(keyOf(merchant))?.some((r) => similarAmount(pay, r, paymentTolerance(r)));
 }
 
+/**
+ * Addebiti confermati che devono ancora arrivare nel mese di `today` (F4), compresi quelli del mese già scaduti e senza
+ * riscontro. Un settimanale conta ogni volta; le rate saltate no. `next_date` è già al netto dei pagamenti riconosciuti.
+ */
+export function leftThisMonth(subs: Array<{ next_date: string | null; period: Period; every: number; day?: number | null; skipped?: string[]; amount_eur: number }>, today: string): { total: number; count: number } {
+  const month = today.slice(0, 7);
+  let total = 0;
+  let count = 0;
+  for (const c of subs) {
+    let day = c.next_date;
+    for (let i = 0; day && day.slice(0, 7) <= month && i < 600; i++) {
+      if (day.slice(0, 7) === month && !c.skipped?.includes(day)) { total += Math.abs(c.amount_eur); count++; }
+      day = nextDate(day, c.period, c.every, domFor(null, day, c.period, c.day));
+    }
+  }
+  return { total, count };
+}
+
 /** Stato dell'addebito attuale: pagata, in attesa (data passata da poco), mancante (in ritardo), in arrivo, senza data. */
 export type SubscriptionState = 'paid' | 'due' | 'late' | 'upcoming' | 'unknown';
 

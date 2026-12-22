@@ -12,7 +12,7 @@ import { shiftDay } from '../../shared/time';
 import { useApi, useStore } from '../store';
 import { HowItWorks, ErrorBox, Loading, TopBar, TxRow } from '../ui';
 import { IncomePage, IncomeTile, PlanEditor } from './IncomeSplit';
-import { bucketize, catLink, displayCurrency, eur, eurRound, formatMoney, formatPercent, localDay, periodOf, periodChange, countOf, svgPath, formatDayShort } from '../util';
+import { bucketize, catLink, displayCurrency, eur, eurRound, formatMoney, formatPercent, localDay, periodOf, periodChange, comparison, countOf, svgPath, formatDayShort } from '../util';
 
 const GREY = '#A9B6C7';
 
@@ -29,13 +29,16 @@ function useStatsData() {
 }
 
 /** Variazione rispetto al periodo precedente; `up` dice se salire è un bene (entrate) o un male (spese). */
-function Delta({ now, before, up }: { now: number; before: number; up: 'good' | 'bad' }) {
+function Delta({ now, before, up, span }: { now: number; before: number; up: 'good' | 'bad'; span: string }) {
   const pct = periodChange(now, before);
   if (pct == null) return null;
   const good = pct === 0 ? null : (pct > 0) === (up === 'good');
   return (
+    <span className="delta">
     <span className="chip num" style={{ background: good == null ? 'var(--sunken)' : good ? 'var(--pos-soft)' : 'var(--neg-soft)', color: good == null ? 'var(--muted)' : good ? 'var(--pos)' : 'var(--neg)', fontSize: 13 }}>
       {pct > 0 ? '+' : ''}{pct}%
+    </span>
+    <small className="muted">su <span className="money">{eur(before)}</span> {span}</small>
     </span>
   );
 }
@@ -61,8 +64,7 @@ function Overview({ view }: { view: View }) {
   const tab = view;
   const setTab = (v: View) => go(`/statistiche/${v}`);
   const [more, setMore] = useState(false);
-  const flow = s ? s.income - s.spent : 0;
-  const prevFlow = s ? s.previous.income - s.previous.spent : 0;
+  const cmp = s ? comparison(s) : null;
   const ongoing = s ? s.days.elapsed > 0 && s.days.elapsed < s.days.total : false;
   return (
     <div className={`stack stats-wide ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 72 }}>
@@ -80,12 +82,8 @@ function Overview({ view }: { view: View }) {
       {!s ? <Loading /> : (
         <>
           {tab === 'spese' ? <Spending key={s.from+s.to} s={s} label={period.label} warning={pendingText(s,'expense')}
-            delta={<Delta now={s.spent} before={s.previous.spent} up="bad"/>} /> : tab === 'entrate' ? <Income s={s} />
+            delta={cmp && <Delta now={cmp.now.spent} before={cmp.before.spent} span={cmp.span} up="bad"/>} /> : tab === 'entrate' ? <Income s={s} />
             : tab === 'flusso' ? <Cashflow s={s} /> : <><Balance series={series} label={period.label} /><ExplainBalance /></>}
-          {/* Il confronto col periodo prima stava nel riquadro del flusso: resta subito sotto i suoi numeri. */}
-          {tab === 'flusso' && prevFlow !== 0 && (
-            <span className="row" style={{ gap: 8, padding: '0 4px', fontSize: 14 }}><span className="muted">Rispetto al periodo precedente</span><Delta now={flow} before={prevFlow} up="good" /></span>
-          )}
           {tab !== 'saldo' && s.missing_fx > 0 && <p className="muted" style={{ margin: 0 }}>Totali parziali: {countOf(s.missing_fx, 'movimento', 'movimenti')} senza cambio {s.missing_fx === 1 ? 'vale' : 'valgono'} 0 € finché il cambio non arriva (Da rivedere).</p>}
           {/* Le analisi che non stanno nelle quattro viste restano qui, chiuse (tavola 03: «Altre analisi»). */}
           <section className="card" style={{ padding: 0, gap: 0 }}>
@@ -150,6 +148,7 @@ export { catLink };
 // ---- Dettagli ----
 
 function Cashflow({ s }: { s: StatsData }) {
+  const cmp = comparison(s);
   const flow = s.income - s.spent;
   const top = Math.max(s.income, s.spent, 1);
   const { buckets } = bucketize(s.from, s.to, s.daily, ['income', 'spent']);
@@ -163,7 +162,7 @@ function Cashflow({ s }: { s: StatsData }) {
         </div>
         <div className="row between">
           <span className={`hero-amount money ${flow >= 0 ? 'pos' : 'neg'}`} style={{ fontSize: 34 }}>{eur(flow, true)}</span>
-          <Delta now={flow} before={s.previous.income - s.previous.spent} up="good" />
+          <Delta now={cmp.now.income - cmp.now.spent} before={cmp.before.income - cmp.before.spent} span={cmp.span} up="good" />
         </div>
         <FlowRow label="Entrate" value={s.income} max={top} color="var(--pos)" />
         <FlowRow label="Spese" value={s.spent} max={top} color="var(--neg)" />
@@ -219,6 +218,7 @@ function FlowDetail({ s }: { s: StatsData }) {
 }
 
 function Income({ s }: { s: StatsData }) {
+  const cmp = comparison(s);
   const store = useStore();
   const top = Math.max(1, ...s.income_by_category.map((c) => c.total));
   return (
@@ -226,7 +226,7 @@ function Income({ s }: { s: StatsData }) {
       <section className="card">
         <div className="row between">
           <span className="stack" style={{ gap: 2 }}><span className="label">Entrate</span><span className="big money pos" style={{ fontSize: 28 }}>{eur(s.income)}</span></span>
-          <Delta now={s.income} before={s.previous.income} up="good" />
+          <Delta now={cmp.now.income} before={cmp.before.income} span={cmp.span} up="good" />
         </div>
       </section>
       <section className="card">
@@ -405,7 +405,7 @@ function FeesCard({ from, to }: { from: string; to: string }) {
   );
 }
 
-/** Mese per mese: le categorie principali negli ultimi mesi, con la variazione dell'ultimo mese intero sulla media. */
+/** Mese per mese: le categorie principali negli ultimi mesi, con quanti euro in più o in meno ha preso l'ultimo mese intero rispetto alla media dei mesi prima. */
 function Months() {
   const store = useStore();
   // Su uno schermo stretto 6 mesi non ci stanno e le cifre restavano tagliate: si parte da 3 (audit grafico del 12 dic).
@@ -416,8 +416,20 @@ function Months() {
   // 0,75 € diventerebbe 0 € (caso 150; audit grafico del 12 dic 2026).
   const short = (v: number) => (!v ? '–' : eurRound(v));
   const SHOWN = 12;
+  // Quanti euro in più o in meno l'ultimo mese intero rispetto alla media dei mesi interi prima: «+180%» su 4 € faceva
+  // più rumore di «+20%» su 500 €. Il mese in corso non è finito e non conta.
+  const change = (values: number[]) => {
+    const full = values.slice(0, -1);
+    const before = full.slice(0, -1);
+    return before.length ? (full.at(-1) ?? 0) - before.reduce((a, b) => a + b, 0) / before.length : null;
+  };
+  const diffCell = (values: number[]) => {
+    const d = change(values);
+    if (d == null || Math.abs(d) < 1000) return <td className="num">{d == null ? '' : '='}</td>;
+    return <td className="num money diff" style={{ color: d > 0 ? 'var(--neg)' : 'var(--pos)' }}>{d > 0 ? '+' : '−'}{eurRound(Math.abs(d))}</td>;
+  };
   return (
-    <div className={`stack ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 24 }}>
+    <div className={`stack months-page ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12, paddingBottom: 24 }}>
       <TopBar heading title="Mese per mese" backTo="/statistiche" />
       <div className="seg" role="group" aria-label="Quanti mesi">
         {[3, 6, 12].map((k) => <button key={k} aria-pressed={n === k} onClick={() => setN(k)}>{k} mesi</button>)}
@@ -428,35 +440,29 @@ function Months() {
           <div className="mscroll">
             <table className="mtable">
               <thead>
-                <tr><th>Categoria</th>{r.data.months.map((m, i) => <th key={m} className="num">{label(m)}{i === r.data!.months.length - 1 ? '*' : ''}</th>)}<th className="num">Ultimo</th></tr>
+                <tr><th>Categoria</th>{r.data.months.map((m, i) => <th key={m} className="num">{label(m)}{i === r.data!.months.length - 1 ? '*' : ''}</th>)}<th className="num diff">{label(r.data.months.at(-2) ?? r.data.months[0])} vs media</th></tr>
               </thead>
               <tbody>
                 {r.data.categories.slice(0, SHOWN).map((c) => {
-                  // Ultimo mese intero contro la media dei mesi interi prima: il mese in corso non è finito e non conta.
-                  const full = c.values.slice(0, -1);
-                  const lastFull = full.at(-1) ?? 0;
-                  const before = full.slice(0, -1);
-                  const avg = before.length ? before.reduce((a, b) => a + b, 0) / before.length : 0;
-                  const pct = avg > 0 ? Math.round(((lastFull - avg) / avg) * 100) : null;
                   const max = Math.max(...c.values, 1);
                   return (
                     <tr key={c.category_id ?? 'none'} onClick={() => go(`/movimenti/${c.category_id ? encodeURIComponent(c.category_id) : '-'}`)}>
                       {/* Un collegamento vero: si raggiunge con Tab e si apre con Invio (caso 153). */}
                       <td><a href={`#/movimenti/${c.category_id ? encodeURIComponent(c.category_id) : '-'}`} className="row" style={{ gap: 8, color: 'inherit', textDecoration: 'none' }} onClick={(e) => e.stopPropagation()}><span className="dot" style={{ background: store.cat(c.category_id)?.color ?? GREY }} />{store.catName(c.category_id)}</a></td>
                       {c.values.map((v, i) => <td key={i} className="num money" style={{ background: v ? `color-mix(in srgb, ${store.cat(c.category_id)?.color ?? GREY} ${Math.round((v / max) * 22)}%, transparent)` : undefined }}>{short(v)}</td>)}
-                      <td className="num">{pct == null ? '' : <span style={{ color: pct > 10 ? 'var(--neg)' : pct < -10 ? 'var(--pos)' : 'var(--muted)', fontWeight: 600 }}>{pct > 0 ? '+' : ''}{pct}%</span>}</td>
+                      {diffCell(c.values)}
                     </tr>
                   );
                 })}
                 {/* Le categorie oltre le prime 12 non spariscono dal conto: una riga «Altre» le somma (caso 154). */}
                 {r.data.categories.length > SHOWN && (
-                  <tr className="other"><td>Altre {r.data.categories.length - SHOWN} categorie</td>{r.data.months.map((_, i) => <td key={i} className="num money">{short(r.data!.categories.slice(SHOWN).reduce((a, c) => a + c.values[i], 0))}</td>)}<td /></tr>
+                  <tr className="other"><td>Altre {r.data.categories.length - SHOWN} categorie</td>{r.data.months.map((_, i) => <td key={i} className="num money">{short(r.data!.categories.slice(SHOWN).reduce((a, c) => a + c.values[i], 0))}</td>)}{diffCell(r.data.months.map((_, i) => r.data!.categories.slice(SHOWN).reduce((a, c) => a + c.values[i], 0)))}</tr>
                 )}
-                <tr className="total"><td>Totale</td>{r.data.totals.map((v, i) => <td key={i} className="num money">{short(v)}</td>)}<td /></tr>
+                <tr className="total"><td>Totale</td>{r.data.totals.map((v, i) => <td key={i} className="num money">{short(v)}</td>)}{diffCell(r.data.totals)}</tr>
               </tbody>
             </table>
           </div>
-          <p className="muted" style={{ fontSize: 12.5, margin: 0, padding: '0 14px 12px' }}>* mese in corso. “Ultimo” confronta l’ultimo mese intero con la media dei mesi prima.</p>
+          <p className="muted" style={{ fontSize: 12.5, margin: 0, padding: '0 14px 12px' }}>* mese in corso. L’ultima colonna dice quanti euro in più o in meno hai speso nell’ultimo mese intero rispetto alla media dei mesi prima.</p>
         </section>
       )}
     </div>

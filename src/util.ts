@@ -1,5 +1,6 @@
 import { daysBetween, shiftDay } from '../shared/time';
 import { formatMoney as formatMoneyRaw, formatMovementAmount, missingExchangeRate, type MovementAmount } from '../shared/money';
+import type { Stats } from './api';
 
 export { missingExchangeRate };
 
@@ -217,6 +218,29 @@ export function periodChange(now: number, before: number): number | null {
   if (Math.abs(before) < 10_000) return null;
   const pct = Math.round(((now - before) / Math.abs(before)) * 100);
   return Number.isFinite(pct) && Math.abs(pct) <= 300 ? pct : null;
+}
+
+const from1 = (n: number) => (n === 8 || n === 11 ? `dall’${n}` : `dal ${n === 1 ? '1°' : n}`);
+const to1 = (n: number) => (n === 8 || n === 11 ? `all’${n}` : `al ${n === 1 ? '1°' : n}`);
+/** «dal 1° al 22 nov», «dal 28 ott al 3 nov», «il 5 nov»; fine esclusa. */
+export function spanText(from: string, to: string): string {
+  const last = addDays(to, -1);
+  const month = (d: string) => MONTHS_SHORT[Number(d.slice(5, 7)) - 1];
+  const [a, b] = [Number(from.slice(8, 10)), Number(last.slice(8, 10))];
+  if (from === last) return `il ${formatDayShort(from)}`;
+  return `${from1(a)}${from.slice(0, 7) === last.slice(0, 7) ? '' : ` ${month(from)}`} ${to1(b)} ${month(last)}`;
+}
+
+/**
+ * Confronto col periodo prima. Con un periodo in corso valgono gli stessi giorni (22 giorni contro 22, non contro un mese
+ * intero) e solo ciò che è già successo: a metà mese la spesa sembrava sempre in calo.
+ */
+export function comparison(s: Pick<Stats, 'spent' | 'income' | 'daily' | 'previous' | 'previous_same'>, today = localDay()) {
+  const same = s.previous_same;
+  if (!same) return { now: { spent: s.spent, income: s.income }, before: s.previous, span: spanText(s.previous.from, s.previous.to) };
+  const past = s.daily.filter((d) => d.day <= today);
+  const sum = (k: 'spent' | 'income') => past.reduce((a, d) => a + d[k], 0);
+  return { now: { spent: sum('spent'), income: sum('income') }, before: same, span: spanText(same.from, same.to) };
 }
 
 export const countOf = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;

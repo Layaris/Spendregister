@@ -289,6 +289,8 @@ export interface Stats {
   income: number;
   count: number;
   previous: { from: string; to: string; spent: number; income: number };
+  /** Gli stessi giorni del periodo prima, solo con un periodo in corso (una risposta salvata prima non ce l'ha). */
+  previous_same?: { from: string; to: string; spent: number; income: number } | null;
   forecast: number;
   /** Spesa con data fino a oggi e spese con data futura del periodo (caso 28). */
   spent_to_date: number;

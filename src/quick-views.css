@@ -63,3 +63,60 @@
   .finance-page:has(.ux-review > .ux-col:only-child) { max-width: 760px; margin-inline: auto; width: 100%; }
   .ux-review > .ux-col:only-child { max-width: none; }
 }
+
+/* ---- Un segno solo per tutto ciò che si apre ---- */
+summary:not(:has(.disclosure-chevron, .rules-chevron)) { list-style: none; cursor: pointer; }
+summary:not(:has(.disclosure-chevron, .rules-chevron))::-webkit-details-marker { display: none; }
+summary:not(:has(.disclosure-chevron, .rules-chevron))::after {
+  content: ''; display: inline-block; flex: none; width: 7px; height: 7px; margin-left: 9px; vertical-align: 3px;
+  border: solid currentColor; border-width: 0 1.6px 1.6px 0; transform: rotate(45deg);
+}
+details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after { transform: rotate(225deg); vertical-align: -1px; }
+
+/* ---- Statistiche ---- */
+.delta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; }
+.delta small { font-size: 12.5px; }
+.ld-summary > .row:first-child > .delta { flex-basis: 100%; }
+.ld-days { position: relative; }
+.ld-mean { position: absolute; z-index: 1; left: 0; right: 0; border-top: 1.5px dashed var(--muted); pointer-events: none; }
+.ld-mean em { position: absolute; right: 0; bottom: 2px; padding: 0 5px; border-radius: 5px; background: var(--card); color: var(--muted); font-size: 11px; font-style: normal; }
+.ld-cut { position: absolute; z-index: 2; top: 3px; padding: 1px 5px; border-radius: 6px; background: var(--ink); color: var(--card); font-size: 11px; font-weight: 700; white-space: nowrap; }
+.ld-cut[data-side='right'] { left: 0; }
+.ld-cut[data-side='left'] { right: 0; }
+.mtable .diff { font-weight: 650; }
+.mtable th.diff { text-transform: none; white-space: normal; min-width: 62px; }
+.months-page .mscroll::after { flex-basis: 12px; margin-left: -12px; }
+
+/* ---- Budget ---- */
+.slice-title { margin: 4px 4px -2px; font-size: 14px; font-weight: 700; color: var(--muted); }
+.slice-title.fast { color: var(--warn); }
+.budget-layout .slice-list { background: var(--card); border: 1px solid var(--card-border); border-radius: 18px; box-shadow: var(--shadow-card); overflow: hidden; }
+.slice-list.fast { border-color: var(--warn); }
+.budget-layout .slice-list .slice { border: 0; border-radius: 0; box-shadow: none; background: none; }
+.budget-layout .slice-list .slice + .slice { border-top: 1px solid var(--line); }
+
+/* ---- Home ---- */
+.card.review-line { flex-direction: row; align-items: center; gap: 10px; padding: 13px 16px; color: inherit; text-decoration: none; }
+.home-recent .txrow { padding-inline: 0; }
+
+/* ---- Regole ---- */
+.rule-row { align-items: flex-start; gap: 11px; padding-block: 11px; border-top: 1px solid var(--line); }
+
+/* ---- Tema della sera ---- */
+.evening-box { display: grid; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; }
+
+/* ---- Viaggi ---- */
+.trip-flag { width: 34px; flex: none; font-size: 26px; line-height: 1; text-align: center; }
+.trip-fixed > .row { gap: 10px; min-height: 48px; }
+.trip-fixed a { color: inherit; text-decoration: none; min-width: 0; }
+.trip-fixed a > * { display: block; overflow-wrap: anywhere; }
+
+/* ---- Abbonamenti ---- */
+.suggestion-line { flex-direction: row; align-items: center; gap: 11px; width: 100%; padding: 14px 16px; border: 1px solid var(--card-border); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.suggestion-line b { color: var(--accent-deep); }
+.subscription-left small { color: var(--finance-muted); }
+
+/* ---- Aggiungi ---- */
+.merchant-hints { border-top: 1px solid var(--line); background: var(--accent-soft); }
+.merchant-hints .lrow { width: 100%; min-height: 50px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.merchant-hints .lrow > small { flex: none; }

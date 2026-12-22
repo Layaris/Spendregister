@@ -3,7 +3,7 @@ import { api, ApiError, clearCache, getOffline, onOffline, setUnauthorizedHandle
 import { clearLocal, sync } from './localcopy';
 import { flushDeletions } from './deletions';
 import { adoptPending, dropPending, flushEdits, flushOutbox, editsHere, pendingEdits, onOutbox, outboxState, pending, setOutboxOwner, waitingLabel } from './outbox';
-import { Loading } from './ui';
+import { Loading, useWide } from './ui';
 import { Icon } from './icons';
 import { BrandMark } from './Brand';
 import { Add } from './pages/Add';
@@ -197,7 +197,7 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
     case 'ricorrenti': content = <Recurring />; break;
     case 'viaggi': content = a ? <TripDetail id={a} /> : <Trips />; break;
     case 'assistente': content = <Assistant />; break;
-    case 'altro': content = <More onAuthChange={onAuthChange} />; break;
+    case 'altro': content = <More section={a} onAuthChange={onAuthChange} />; break;
     case 'account': content = <Login key={a ?? ''} initial={a === 'crea' ? 'register' : 'login'} onDone={onAuthChange} />; break;
     default: content = <Home />;
   }
@@ -221,20 +221,6 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
       )}
     </>
   );
-}
-
-/** Schermo da computer: stessa soglia di `.sidenav` in styles.css. Sul telefono la barra laterale non esiste nemmeno nella pagina. */
-const WIDE = '(min-width: 1024px)';
-function useWide() {
-  const [wide, setWide] = useState(() => typeof matchMedia === 'function' && matchMedia(WIDE).matches);
-  useEffect(() => {
-    if (typeof matchMedia !== 'function') return;
-    const m = matchMedia(WIDE);
-    const on = () => setWide(m.matches);
-    m.addEventListener('change', on);
-    return () => m.removeEventListener('change', on);
-  }, []);
-  return wide;
 }
 
 /** Pagine raggiungibili dalla barra laterale del computer: [indirizzo, icona, nome, pagine che la tengono accesa]. */
