@@ -560,3 +560,21 @@ describe('risposta interrotta a metà (22 dic 2026)', () => {
     await expect(api('/mai-vista')).rejects.toMatchObject({ status: 599 });
   });
 });
+
+describe('elenchi che sa solo il server (23 dic 2026)', () => {
+  it('si aprono con l’ultima risposta vista, mai con quella di prima di una modifica', async () => {
+    const { api, lastSeen } = await import('../../src/api');
+    handler = () => ({ status: 200, body: { items: [{ id: 'r1', name: 'Prima' }] } });
+    expect(lastSeen('/rules')).toBeUndefined();
+    await api('/rules');
+    expect(lastSeen('/rules')).toEqual({ items: [{ id: 'r1', name: 'Prima' }] });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 1000 });
+    await api('/rules/r1', { method: 'PUT', json: { name: 'Dopo' }, background: true });
+    expect(lastSeen('/rules')).toBeUndefined();
+    vi.setSystemTime(Date.now() + 1000);
+    handler = () => ({ status: 200, body: { items: [{ id: 'r1', name: 'Dopo' }] } });
+    await api('/rules');
+    expect(lastSeen('/rules')).toEqual({ items: [{ id: 'r1', name: 'Dopo' }] });
+    vi.useRealTimers();
+  });
+});

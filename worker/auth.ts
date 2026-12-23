@@ -25,7 +25,7 @@ const MAX_GUESTS_PER_DAY = 15;
 export const MIN_PASSWORD = 10;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-interface UserRow {
+export interface UserRow {
   id: string;
   email: string | null;
   password_hash: string | null;
@@ -328,8 +328,10 @@ export const FEATURE_DEFAULTS: Record<string, boolean> = {
   push_budget: true, push_capture: true, push_review: true, sub_reminders: false,
 };
 
-export async function accountInfo(db: D1Database, userId: string) {
-  const u = await userById(db, userId);
+export const accountInfo = async (db: D1Database, userId: string) => infoOf(await userById(db, userId));
+
+/** Le impostazioni dell'account dalla sua riga di `users` (chi l'ha già letta insieme ad altro non la richiede). */
+export function infoOf(u: UserRow | null) {
   const x = u as (typeof u & { display_currency?: string; theme?: string; home_layout?: string | null; home_layout_v?: number | null; features?: string | null; dismissed_alerts?: string | null; income_plan?: string | null }) | null;
   const home = parseJson<string[] | null>(x?.home_layout, null);
   const features = parseJson<Record<string, boolean>>(x?.features, {});

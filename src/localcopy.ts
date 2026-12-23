@@ -193,6 +193,7 @@ export async function clearLocal() {
   db = null;
   pendingDb = null;
   pendingKey = '';
+  answers = null;
   lastSync = 0;
   disk = null;
   rebase = true;
@@ -299,12 +300,25 @@ export function confirmedIdFor(clientId: string): string | null {
   return null;
 }
 
+// Risposte già calcolate, finché la copia non cambia. La stessa lettura serviva più volte di fila: all'avvio ogni scheda
+// della Home si rifaceva quando arrivava il numero dei «da rivedere», e tornando su una pagina si ricalcolava tutto con
+// gli stessi dati. Lo stesso oggetto torna uguale, quindi una schermata che rilegge senza novità non si ridisegna: chi
+// legge non deve modificarlo. Vale per il giorno di adesso, perché senza `today` nel percorso alcune risposte lo usano.
+let answers: { of: LocalDb; version: number; day: string; got: Map<string, unknown> } | null = null;
+const MAX_ANSWERS = 80;
+
 /** Risposta dalla copia per un GET dell'API, o `undefined` (allora si chiede al server). */
 export function localGet(path: string): unknown | undefined {
   const d = withPending();
   if (!d) return undefined;
-  let r: unknown;
-  try { r = d.get(path); } catch { return undefined; }
+  const now = new Date();
+  const day = `${now.toISOString().slice(0, 10)} ${localDay(now)}`;
+  if (answers?.of !== d || answers.version !== version || answers.day !== day || answers.got.size >= MAX_ANSWERS) answers = { of: d, version, day, got: new Map() };
+  let r = answers.got.get(path);
+  if (r === undefined) {
+    try { r = d.get(path); } catch { return undefined; }
+    answers.got.set(path, r);
+  }
   // Cambiando schermata la copia chiede i cambi al server, al massimo ogni 10 secondi.
   if (r !== undefined && Date.now() - lastSync > 10_000) void sync();
   return r;
@@ -327,20 +341,34 @@ async function getJson<T>(path: string): Promise<T> {
 
 async function downloadAll(first: SyncResponse): Promise<LocalDb> {
   const tables: Record<string, Row[]> = {};
-  for (const t of LOCAL_TABLES) {
-    tables[t] = [];
+  // Le tabelle insieme, non in fila: sul telefono nuovo erano dieci viaggi uno dopo l'altro. Righe di momenti diversi le
+  // rimette a posto il giro di /sync che segue sempre.
+  await Promise.all(LOCAL_TABLES.map(async (t) => {
+    const rows: Row[] = tables[t] = [];
     // Il segno di pagina è del server (un numero, o un testo per i movimenti): si rimanda com'è.
     let after: number | string = 0;
     for (;;) {
       const r: { rows: Row[]; next: number | string | null } = await getJson(`/sync/full?table=${t}&after=${after}&limit=1000`);
-      tables[t].push(...r.rows);
+      rows.push(...r.rows);
       if (r.next == null) break;
       after = r.next;
     }
-  }
+  }));
   const { cursor, reset, changes, removed, ...extras } = first;
   void reset; void changes; void removed;
   return new LocalDb({ cursor, extras, tables });
+}
+
+/**
+ * Il server sta registrando notifiche rimaste in coda (`waiting`): si torna a chiedere fra poco invece che fra un minuto,
+ * al massimo dieci volte di fila (una notifica che non riesce mai esce dalla coda da sola dopo cinque tentativi).
+ */
+let hurried = 0;
+async function askSync(since: number): Promise<SyncResponse> {
+  const { waiting, ...r } = await getJson<SyncResponse & { waiting?: boolean }>(`/sync?since=${since}`);
+  if (!waiting) hurried = 0;
+  else if (hurried < 10) { hurried++; setTimeout(() => void sync(), 2500); }
+  return r;
 }
 
 async function runSync(): Promise<void> {
@@ -350,7 +378,7 @@ async function runSync(): Promise<void> {
   const seq = ++syncSeq;
   const appearanceAtStart = appearanceVersion;
   try {
-    const r = await getJson<SyncResponse>(`/sync?since=${db?.cursor ?? 0}`);
+    const r = await askSync(db?.cursor ?? 0);
     if (mine !== gen) return; // nel frattempo si è usciti o cambiato account
     let changed: boolean;
     if (r.reset || !db || r.user_id !== db.extras.user_id) {
@@ -361,7 +389,7 @@ async function runSync(): Promise<void> {
       // Sempre almeno un giro: anche righe valide possono essere di due momenti diversi (caso 234: spesa riunita fra
       // due pagine, restava la quota da €60 senza quella da €40 e il saldo era €940 invece di €900).
       for (let i = 0; i < 3 && (i === 0 || missingRefs(fresh.snapshot().tables).length); i++) {
-        const more = await getJson<SyncResponse>(`/sync?since=${fresh.cursor}`);
+        const more = await askSync(fresh.cursor);
         if (mine !== gen) return;
         if (more.reset) fresh = await downloadAll(more);
         else fresh.apply(more);

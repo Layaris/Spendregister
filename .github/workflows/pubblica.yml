@@ -144,6 +144,9 @@ jobs:
       - name: Punto di ripristino del database (per tornare indietro se serve)
         if: steps.secrets.outputs.ok == 'true'
         run: npx wrangler d1 time-travel info ledgy
+      - name: Zona del database (serve a decidere dove far girare il Worker)
+        if: steps.secrets.outputs.ok == 'true'
+        run: npx wrangler d1 info ledgy | grep -iE 'region|read_replication' || true
       - name: Migrazioni del database
         if: steps.secrets.outputs.ok == 'true'
         run: npx wrangler d1 migrations apply ledgy --remote

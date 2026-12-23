@@ -406,11 +406,13 @@ catalogApi.put('/categories/:id', async (c) => {
 });
 
 /** Tutte le categorie, anche quelle spente (pagina Categorie), con quanti movimenti hanno. */
+// La stessa risposta è in shared/local.ts (`categories`): sul telefono la pagina non aspetta il server.
 catalogApi.get('/categories', async (c) => {
   const { results } = await c.env.DB
     // Il conteggio filtra anche per account: senza, l'indice (utente, categoria) non si usa e ogni categoria scorre
     // tutti i movimenti di tutti gli account (541.000 righe lette a ogni apertura con 5.000 movimenti: 8 dic 2026).
-    .prepare(`SELECT c.*, (SELECT COUNT(*) FROM transactions t WHERE t.user_id = c.user_id AND t.category_id = c.id AND t.deleted_at IS NULL) AS count
+    .prepare(`SELECT c.id, c.name, c.parent_id, c.kind, c.nature, c.color, c.icon, c.position, c.archived, c.external_id,
+                (SELECT COUNT(*) FROM transactions t WHERE t.user_id = c.user_id AND t.category_id = c.id AND t.deleted_at IS NULL) AS count
               FROM categories c WHERE c.user_id = ? ORDER BY c.position, c.name`)
     .bind(uid(c)).all();
   return c.json({ items: results });

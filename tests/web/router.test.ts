@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 // 9 dic 2026: eliminata una spesa dal dettaglio, Movimenti tornava in cima invece che al punto dello scorrimento.
+import { createElement, Suspense } from 'react';
+import { renderToString } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { lazyPage, preloadPages } from '../../src/lazyPage';
 import { ScrollMemory } from '../../src/router';
 
 describe('scorrimento per voce della cronologia (src/router.ts)', () => {
@@ -27,14 +30,23 @@ describe('scorrimento per voce della cronologia (src/router.ts)', () => {
   });
 });
 
-// Audit del 19 dic 2026, C7: un pezzo di pagina che non si scarica lasciava lo schermo bianco. La regola è scritta
-// in CLAUDE.md; questa prova la fa rispettare a una pagina nuova senza montare l'app.
+// Audit del 19 dic 2026, C7: un pezzo di pagina che non si scarica lasciava lo schermo bianco. Ogni pagina a parte passa
+// da `lazyPage`, che la mette anche fra quelle precaricate.
 it('ogni pagina caricata a parte ha la schermata «Ricarica» e si precarica dopo l\'avvio', () => {
   const app = readFileSync(new URL('../../src/App.tsx', import.meta.url), 'utf8');
-  const lazies = app.split('\n').filter((l) => l.includes('lazy(('));
-  expect(lazies.length).toBeGreaterThan(5);
-  expect(lazies.filter((l) => !l.includes('.catch(stale)'))).toEqual([]);
-  const prefetch = app.slice(app.indexOf('function prefetchPages'), app.indexOf('function Shell'));
-  const pages = [...new Set(lazies.map((l) => /import\('(\.\/pages\/\w+)'\)/.exec(l)![1]))];
-  expect(pages.filter((p) => !prefetch.includes(`import('${p}')`))).toEqual([]);
+  const pages = app.split('\n').filter((l) => l.includes("import('./pages/"));
+  expect(pages.length).toBeGreaterThan(5);
+  expect(pages.filter((l) => !/ = lazyPage\(.*, Stale\);$/.test(l))).toEqual([]);
+  expect(app).toContain('setTimeout(preloadPages');
+});
+
+// 23 dic 2026: con il solo `lazy` la prima apertura di ogni sezione passava da «Caricamento…» (e React lo tiene almeno
+// 300 ms) anche con il pezzo già scaricato.
+it('una pagina già scaricata si disegna subito, senza passare da «Caricamento…»', async () => {
+  const Page = lazyPage<{ name: string }>(async () => ({ name }) => createElement('p', null, `Ciao ${name}`), () => null);
+  const html = () => renderToString(createElement(Suspense, { fallback: 'Caricamento…' }, createElement(Page, { name: 'Ledgy' })));
+  expect(html()).toContain('Caricamento…');
+  await preloadPages();
+  expect(html()).toContain('Ciao Ledgy');
+  expect(html()).not.toContain('Caricamento…');
 });

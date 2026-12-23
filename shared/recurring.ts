@@ -117,15 +117,20 @@ const median = (xs: number[]) => {
 
 /** Una serie regolare per un negozio, guardando le volte più recenti. */
 function seriesOf(list: Occurrence[], today: string): Candidate | null {
+  if (list.length < 3) return null;
   // Le spese dello stesso giorno contano una volta (es. due addebiti uguali): si tiene la somma.
   const byDay = new Map<string, Occurrence>();
   for (const o of list) {
     const prev = byDay.get(o.day);
     byDay.set(o.day, prev ? { ...prev, amount_eur: prev.amount_eur + o.amount_eur } : o);
   }
-  const occ = [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
+  const occ = [...byDay.values()].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
   if (occ.length < 3) return null;
+  // Quasi nessun negozio ha un ritmo: se i due pagamenti più recenti non distano come uno degli intervalli, il conto delle
+  // date si fa una volta sola invece di otto (la Home legge gli abbonamenti a ogni apertura).
+  const latest = between(occ[occ.length - 2].day, occ[occ.length - 1].day);
   for (const p of PERIODS) {
+    if (latest < p.min || latest > p.max) continue;
     // Dalla più recente all'indietro, finché intervallo e importo restano regolari.
     const run = [occ[occ.length - 1]];
     for (let i = occ.length - 2; i >= 0; i--) {
@@ -242,7 +247,17 @@ export interface SavedRecurring {
 }
 
 /** `null`: una quota senza negozio di una spesa divisa (le quote arrivano anche senza il filtro per negozio). */
-export const lowerKey = (m: string | null | undefined) => (m ?? '').trim().toLocaleLowerCase();
+export const lowerKey = (m: string | null | undefined) => {
+  if (!m) return '';
+  // Lo stesso negozio torna centinaia di volte: la chiave si calcola una volta (la Home legge gli abbonamenti all'apertura).
+  let k = lowerKeys.get(m);
+  if (k === undefined) {
+    if (lowerKeys.size > 20_000) lowerKeys.clear();
+    lowerKeys.set(m, k = m.trim().toLocaleLowerCase());
+  }
+  return k;
+};
+const lowerKeys = new Map<string, string>();
 
 /**
  * Riconosce i pagamenti degli abbonamenti confermati: stesso nome e importo simile, come nella pagina Abbonamenti (un
@@ -251,11 +266,8 @@ export const lowerKey = (m: string | null | undefined) => (m ?? '').trim().toLoc
 export function subscriptionMatcher(subs: Array<{ merchant: string; amount_eur: number; amount: number | null; currency: string | null; auto_add?: number | boolean | null }>) {
   const byName = new Map<string, typeof subs>();
   for (const r of subs) { const k = lowerKey(r.merchant); const l = byName.get(k); if (l) l.push(r); else byName.set(k, [r]); }
-  // Lo stesso negozio torna spesso: il nome in minuscolo si calcola una volta (CPU della pagina Paesi).
-  const keys = new Map<string, string>();
-  const keyOf = (m: string) => { let k = keys.get(m); if (k === undefined) { k = lowerKey(m); keys.set(m, k); } return k; };
   return (merchant: string | null | undefined, pay: { amount_eur: number; amount?: number; currency?: string; fx_missing?: number }) =>
-    !!merchant && byName.size > 0 && !!byName.get(keyOf(merchant))?.some((r) => similarAmount(pay, r, paymentTolerance(r)));
+    !!merchant && byName.size > 0 && !!byName.get(lowerKey(merchant))?.some((r) => similarAmount(pay, r, paymentTolerance(r)));
 }
 
 /**

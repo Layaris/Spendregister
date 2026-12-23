@@ -342,6 +342,9 @@ export async function seedUser(db: D1Database, userId: string): Promise<void> {
   await runBatch(db, stmts);
 }
 
+/** Il catalogo dell'account è già quello di adesso? Senza account non c'è niente da aggiornare. */
+export const catalogReady = (user: object | null | undefined) => !user || ((user as { catalog_version?: number }).catalog_version ?? 0) >= CATALOG_VERSION;
+
 /**
  * Porta un account con le categorie della versione 1 alla versione 2: le predefinite diventano esattamente quelle
  * nuove (quelle tolte spariscono), movimenti, regole e sottocategorie personali passano alle nuove.

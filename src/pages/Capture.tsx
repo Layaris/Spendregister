@@ -4,7 +4,7 @@ import { suggestPattern } from '../../shared/notification';
 import { api } from '../api';
 import { Icon } from '../icons';
 import { buildMacros } from '../../shared/macrodroid';
-import { useApi, useStore } from '../store';
+import { useApi, useList, useStore } from '../store';
 import { CardSheet, ConfirmButton, ErrorBox, Loading, TopBar } from '../ui';
 import { countOf, deviceSignal, formatMoney, maskAmount, relativeTime } from '../util';
 
@@ -19,8 +19,8 @@ const STATUS: Record<string, string> = { created: 'Salvata', review: 'Da riveder
 
 export function Capture() {
   const store = useStore();
-  const devices = useApi<{ items: Device[] }>('/capture/devices');
-  const captures = useApi<{ items: Capture[] }>('/capture/captures?limit=30');
+  const devices = useList<{ items: Device[] }>('/capture/devices');
+  const captures = useList<{ items: Capture[] }>('/capture/captures?limit=30');
   // Il riepilogo delle ultime 24 ore si conta sul server: l'elenco qui sotto mostra solo le ultime 30 (caso 324). Si chiede
   // a ogni lettura dell'elenco, una volta sola e con l'inizio delle 24 ore ricalcolato: con l'inizio fissato all'apertura
   // la pagina lasciata aperta contava ancora le notifiche più vecchie (audit del 10 dic, D17), e la lettura legata anche
@@ -37,7 +37,7 @@ export function Capture() {
   }, [captures.data]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [cardFor, setCardFor] = useState<Capture | null>(null);
-  const parsers = useApi<{ items: Parser[] }>('/capture/parsers');
+  const parsers = useList<{ items: Parser[] }>('/capture/parsers');
   const [connect, setConnect] = useState<{ platform: 'ios' | 'android'; url?: string } | null>(null);
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);

@@ -2457,7 +2457,7 @@ describe('copia completa sul telefono', () => {
     // Paese con più spese nei due anni: filtri «paese» di movimenti e statistiche (dove eri ogni giorno).
     const cc = (db.get(`/stats/countries?from=${y - 1}-01-01&to=${y + 1}-01-01`) as any)?.countries?.[0]?.country as string | undefined;
     return [
-      '/bootstrap', '/cards', '/trips',
+      '/bootstrap', '/categories', '/cards', '/trips',
       '/transactions?day_net=1&sum=1&limit=60', '/transactions?day_net=1&limit=10&offset=10&type=expense',
       '/transactions?limit=500', '/transactions?status=review&limit=200', '/transactions?limit=50&offset=50', '/transactions?q=pe&sum=1&limit=500',
       '/transactions?type=expense&sum=1&limit=500', `/transactions?from=${y - 1}-01-01&to=${y}-07-01&sum=1&limit=500`, '/transactions?card=-&limit=500',
@@ -2754,13 +2754,13 @@ describe('revisione del 28 novembre: la cattura non si blocca mai', () => {
     const r = await c.req('POST', `${phone}/batch?v=4`, file, { 'content-type': 'text/plain' });
     expect(r.status).toBe(200);
     expect(r.json).toMatchObject({ count: 12, queued: 11 });
-    await openApp(c, 4);
+    await openApp(c, 7);
     const items = (await c.get('/api/transactions?limit=50')).json.items;
     expect(items).toHaveLength(12);
     expect(items.at(-1).occurred_at).toBe('2026-11-20T10:00:00+08:00');
     // Rimandare lo stesso file (risposta persa) non crea doppioni.
     await c.req('POST', `${phone}/batch?v=4`, file, { 'content-type': 'text/plain' });
-    await openApp(c, 4);
+    await openApp(c, 7);
     expect((await c.get('/api/transactions?limit=50')).json.items).toHaveLength(12);
   });
 });

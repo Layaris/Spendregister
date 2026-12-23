@@ -5,7 +5,7 @@ import { api, clearCache, pushEndpoint } from '../api';
 import { editsHere, flushEdits, isSending, onOutbox, recentReceipts, resolveField, dropMany, heldHere, newClientId, outboxState, settleSending } from '../outbox';
 import { PreviewChanged, previewRestore, backupToCsv, downloadFile, exportBackup, importBackup, parseBackup, summarize, type Backup } from '../backup';
 import { Icon } from '../icons';
-import { useApi, useStore, THEMES, resolvedTheme } from '../store';
+import { useApi, useList, useStore, THEMES, resolvedTheme } from '../store';
 import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
 import { go } from '../router';
@@ -33,7 +33,7 @@ interface Device { name: string; created_at?: string | null; last_seen_at: strin
 
 /** Stato della cattura (era nella Home): telefoni collegati, segnale, ultima spesa. */
 function useCaptureStatus(): { text: string; warn: boolean } | null {
-  const devices = useApi<{ items: Device[] }>('/capture/devices');
+  const devices = useList<{ items: Device[] }>('/capture/devices');
   const items = devices.data?.items;
   if (!items) return null;
   if (!items.length) return { text: 'Nessun telefono collegato: collegane uno per registrare le spese da sole', warn: true };

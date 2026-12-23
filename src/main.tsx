@@ -9,6 +9,7 @@ import './planning.css';
 import './finance-views.css';
 import './quick-views.css';
 import { startLocal } from './localcopy';
+import { startUpdates } from './update';
 import { watchViewport } from './viewport';
 import { watchEvening } from './evening';
 import { refreshTheme } from './store';
@@ -30,5 +31,6 @@ watchEvening(refreshTheme);
 
 // Copia dei file dell'app sul telefono (public/sw.js): così si apre anche senza rete.
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  startUpdates();
   window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });
 }

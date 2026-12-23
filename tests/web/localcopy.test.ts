@@ -385,3 +385,33 @@ describe('eliminare con «Annulla»', () => {
     expect(view(await start())[0]).toBe(false);
   });
 });
+
+describe('letture dalla copia e notifiche in registrazione (23 dic 2026)', () => {
+  it('la stessa lettura torna lo stesso oggetto finché la copia non cambia, poi si ricalcola', async () => {
+    const lc = await start();
+    const path = '/transactions?limit=5';
+    const first = lc.localGet(path) as { items: Array<{ id: string; note: string | null }> };
+    expect(lc.localGet(path)).toBe(first);
+    steps.push({ cursor: 6, changes: { transactions: [tx(first.items.length && Number(first.items[0].id.slice(3)), { note: 'cambiata' })] } });
+    await lc.sync();
+    const after = lc.localGet(path) as typeof first;
+    expect(after).not.toBe(first);
+    expect(after.items.find((t) => t.id === first.items[0].id)?.note).toBe('cambiata');
+  });
+
+  it('se il server sta registrando notifiche l’app torna a chiedere fra poco, ma non all’infinito', async () => {
+    const lc = await start();
+    const syncs = () => asked.filter((p) => p.startsWith('/sync?')).length;
+    const before = syncs();
+    steps.push({ waiting: true });
+    await lc.sync();
+    expect(syncs()).toBe(before + 1);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(syncs()).toBe(before + 2);
+    // Una coda che non si svuota mai: dieci richieste ravvicinate, poi si torna al giro del minuto.
+    for (let i = 0; i < 40; i++) steps.push({ waiting: true });
+    await lc.sync();
+    for (let i = 0; i < 14; i++) await vi.advanceTimersByTimeAsync(2600);
+    expect(syncs() - before).toBeLessThan(16);
+  });
+});
