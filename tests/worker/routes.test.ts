@@ -579,6 +579,22 @@ describe('contabilità e dati (confronto fra quattro audit)', () => {
   });
 });
 
+/** La prima istruzione che corrisponde a `punto`, da sola o dentro un batch, fa `invece` al posto suo. Restituisce come si toglie. */
+function fermaA(db: D1Database, punto: RegExp, invece: () => Promise<never>): () => void {
+  const [prepare, batch] = [db.prepare, db.batch];
+  const suoi = new WeakSet<object>();
+  let prima = true;
+  const forse = <T>(go: () => Promise<T>): Promise<T> => { if (!prima) return go(); prima = false; return invece(); };
+  const segna = (s: any): any => {
+    suoi.add(s);
+    const [bind, first, all, run] = [s.bind, s.first, s.all, s.run];
+    return Object.assign(s, { bind: (...a: unknown[]) => segna(bind(...a)), first: (c?: string) => forse(() => first(c)), all: () => forse(all), run: () => forse(run) });
+  };
+  db.prepare = (sql: string) => { const s = prepare(sql); return punto.test(sql) ? segna(s) : s; };
+  db.batch = ((list: D1PreparedStatement[]) => (list.some((s) => suoi.has(s)) ? forse(() => batch(list) as Promise<never>) : batch(list))) as typeof db.batch;
+  return () => { db.prepare = prepare; db.batch = batch; };
+}
+
 /**
  * D1 che conta le query e i «giri» in fila: ogni query aspetta un poco (come il viaggio verso D1), e un giro nuovo
  * comincia solo quando nessuna query è in corso. Le query lanciate insieme (`Promise.all`, `batch`) fanno un giro solo.
@@ -625,6 +641,56 @@ describe('«Salva spesa»: poche query in fila (8 dic 2026, salvataggio lento da
     expect(stats.rounds).toBeLessThanOrEqual(5);
     // Il dettaglio aperto dalla riga provvisoria del telefono (`attesa-<client_id>`) trova il movimento registrato.
     expect((await g.get('/transactions/attesa-abcdefgh-1234')).json.id).toBe(t.id);
+  });
+});
+
+describe('sincronizzazione: poche query in fila (23 dic 2026, ogni salvataggio la aspetta)', () => {
+  const sync = async (g: Awaited<ReturnType<typeof guest>>, since: unknown) => {
+    const { db, stats } = countingD1(g.db);
+    const later: Array<Promise<unknown>> = [];
+    const res = await worker.fetch(new Request(`https://ledgy.test/api/sync?since=${since}`, { headers: { cookie: g.cookie } }),
+      { DB: db, GUEST_LIMITS: '1000,100000' } as never, { waitUntil: (p: Promise<unknown>) => later.push(p), passThroughOnException() {} } as never);
+    const rounds = stats.rounds;
+    for (let i = 0; i < later.length; i++) await later[i];
+    return { calls: stats.queries, status: res.status, json: await res.json() as { cursor: number; reset?: boolean; waiting?: boolean; changes: Record<string, Array<Record<string, unknown>>>; removed: Record<string, string[]>; rates: Record<string, number> }, rounds };
+  };
+  it('sessione, stato, righe: tre giri verso D1 (prima dodici) con più tabelle cambiate, una tolta e un conto in valuta', async () => {
+    const g = await guest();
+    const today = new Date().toISOString().slice(0, 10);
+    await g.db.prepare('INSERT OR REPLACE INTO fx_rates (date, currency, eur_per_unit, source) VALUES (?, ?, ?, ?)').bind(today, 'IDR', 0.00005, 'prova').run();
+    const { cursor } = (await sync(g, 0)).json;
+    const acc = (await g.post('/accounts', { name: 'Rupie', currency: 'IDR' })).json.id;
+    const tx = (await g.post('/transactions', { type: 'expense', amount: 5, currency: 'EUR', merchant: 'Bar', account_id: g.account, labels: ['gita'] })).json.id;
+    const trip = (await g.post('/trips', { name: 'Giava', start_date: today, end_date: today })).json.id;
+    await g.db.prepare('DELETE FROM trips WHERE id = ?').bind(trip).run();
+    const r = await sync(g, cursor);
+    expect(r.rounds).toBeLessThanOrEqual(3);
+    expect(r.json.changes.accounts.map((a) => a.id)).toContain(acc);
+    expect(r.json.changes.transactions).toEqual([expect.objectContaining({ id: tx, merchant: 'Bar', label_ids: expect.any(String) })]);
+    expect(r.json.removed).toEqual({ trips: [trip] });
+    expect(r.json.rates).toEqual({ IDR: 0.00005 });
+    expect(r.json.reset).toBeUndefined();
+  });
+  // Il piano gratuito concede 50 chiamate a D1 per richiesta: cinque notifiche per volta da 25 chiamate le superavano, e
+  // il tentativo rifiutato contava come fallito.
+  it('con notifiche in coda e un abbonamento resta sotto le 50 chiamate a D1, e dice all’app di tornare', async () => {
+    const g = await guest();
+    await g.post('/capture/devices', { name: 'T', platform: 'android' });
+    await g.post('/recurring', { merchant: 'Netflix', amount: 12, currency: 'EUR', period: 'month', every: 1, next_date: giorno(20) });
+    for (let i = 0; i < 6; i++) {
+      await g.db.prepare('INSERT INTO inbound_queue (token_hash, content_type, body, received_at) SELECT token_hash, ?, ?, ? FROM devices')
+        .bind('application/json', JSON.stringify({ title: 'Banca', text: `Pagamento di ${i + 3},00 EUR presso Bottega ${i}. RRN 55555555555${i}` }), new Date().toISOString()).run();
+    }
+    const calls: number[] = [];
+    let r = await sync(g, 0);
+    for (let i = 0; i < 6 && r.json.waiting; i++) { calls.push(r.calls); r = await sync(g, r.json.cursor); }
+    expect(calls).toHaveLength(3);
+    expect(Math.max(...calls)).toBeLessThanOrEqual(50);
+    expect((await g.get('/transactions?limit=20')).json.items).toHaveLength(6);
+  });
+  it.each(['0', '-3', 'abc', '1e999', '999999999'])('cursore %s: si riscarica tutto, mai un errore', async (since) => {
+    const r = await sync(await guest(), since);
+    expect(r).toMatchObject({ status: 200, json: { reset: true, cursor: expect.any(Number) } });
   });
 });
 
@@ -1264,7 +1330,7 @@ describe('coda delle notifiche: nessuna spesa persa (audit del 13 dic 2026)', ()
     for (let i = 0; i < 6; i++) await metti(`Hai pagato 1${i},00 EUR presso VELENO ${i}`, `2026-12-18T10:0${i}:00.000Z`);
     await metti('Hai pagato 7,00 EUR presso Negozio Buono', '2026-12-18T10:10:00.000Z');
     await metti('Hai pagato 8,00 EUR presso Altro Negozio', '2026-12-18T10:11:00.000Z');
-    for (let i = 0; i < 2; i++) await drainInbound(env(g.db), ctx as never);
+    for (let i = 0; i < 4; i++) await drainInbound(env(g.db), ctx as never);
     expect(await g.soldi()).toBe(-15_000);
     await g.db.prepare('DROP TRIGGER veleno').run();
   });
@@ -1274,7 +1340,7 @@ describe('coda delle notifiche: nessuna spesa persa (audit del 13 dic 2026)', ()
   // spesa non esisteva più da nessuna parte. Il secondo caso è lo stesso con la ricevuta già scritta e visibile.
   it.each([
     ['prima che la ricevuta sia scritta', /INSERT INTO captures \(id, user_id/],
-    ['con la ricevuta già visibile', /UPDATE devices SET last_capture_at/],
+    ['con la ricevuta già visibile', /SELECT 1 FROM recurring WHERE user_id/],
   ])('due giri insieme e un errore %s: la spesa resta', async (_nome, punto) => {
     const g = await conTelefono();
     const h = (await g.db.prepare('SELECT token_hash h FROM devices LIMIT 1').first<{ h: string }>())!.h;
@@ -1282,28 +1348,13 @@ describe('coda delle notifiche: nessuna spesa persa (audit del 13 dic 2026)', ()
       .bind(h, 'application/json', JSON.stringify({ text: 'Hai pagato 9,00 EUR presso Negozio Lento', title: 'Banca' }), new Date().toISOString()).run();
     let fermo!: () => void, via!: () => void;
     const inPausa = new Promise<void>(r => { fermo = r; }), riparti = new Promise<void>(r => { via = r; });
-    const prepare = g.db.prepare.bind(g.db);
-    let prima = true;
-    g.db.prepare = (sql: string) => {
-      const stmt = prepare(sql);
-      if (!prima || !punto.test(sql)) return stmt;
-      const bind = stmt.bind.bind(stmt);
-      stmt.bind = (...args: unknown[]) => {
-        const b = bind(...args);
-        if (prima) {
-          prima = false;
-          b.run = async () => { fermo(); await riparti; throw new Error('D1_ERROR: guasto di un momento'); };
-        }
-        return b;
-      };
-      return stmt;
-    };
+    const rimetti = fermaA(g.db, punto, async () => { fermo(); await riparti; throw new Error('D1_ERROR: guasto di un momento'); });
     const primo = drainInbound(env(g.db), ctx as never);
     await inPausa;
     await drainInbound(env(g.db), ctx as never);
     via();
     await primo;
-    g.db.prepare = prepare;
+    rimetti();
     for (let i = 0; i < 3; i++) await drainInbound(env(g.db), ctx as never);
     expect([await g.coda(), await g.soldi()]).toEqual([0, -9_000]);
   });
@@ -1321,27 +1372,11 @@ describe('coda delle notifiche: nessuna spesa persa (audit del 13 dic 2026)', ()
       .bind(h, 'application/json', JSON.stringify({ text: 'Hai pagato 9,00 EUR presso Negozio Lento', title: 'Banca' }), new Date().toISOString()).run();
     let fermo!: () => void;
     const inPausa = new Promise<void>(r => { fermo = r; });
-    const prepare = g.db.prepare.bind(g.db);
-    let prima = true;
-    g.db.prepare = (sql: string) => {
-      const stmt = prepare(sql) as any;
-      if (!prima || !punto.test(sql)) return stmt;
-      const bind = stmt.bind.bind(stmt);
-      stmt.bind = (...args: unknown[]) => {
-        const b = bind(...args);
-        if (prima) {
-          prima = false;
-          // Mai una risposta: il Worker non c'è più.
-          const mai = () => { fermo(); return new Promise<never>(() => {}); };
-          b.run = mai; b.all = mai; b.first = mai;
-        }
-        return b;
-      };
-      return stmt;
-    };
+    // Mai una risposta: il Worker non c'è più.
+    const rimetti = fermaA(g.db, punto, () => { fermo(); return new Promise<never>(() => {}); });
     void drainInbound(env(g.db), ctx as never);
     await inPausa;
-    g.db.prepare = prepare;
+    rimetti();
     // Subito: un altro giro non la dà per fatta e non la registra due volte.
     await drainInbound(env(g.db), ctx as never);
     expect(await g.coda()).toBe(1);

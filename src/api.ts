@@ -68,6 +68,19 @@ function cacheRead<T>(path: string): { at: string; data: T } | null {
   } catch { return null; }
 }
 
+/** Ultima scrittura per ogni parte dell'API («rules», «capture»…): una lettura salvata prima di allora è superata. */
+const written = new Map<string, string>();
+const partOf = (path: string) => path.split(/[/?]/)[1] ?? '';
+/**
+ * L'ultima risposta vista di un elenco che sa solo il server (Regole, Cattura, Negozi): la pagina si apre con questa e si
+ * corregge appena arriva quella nuova (`useList` in src/store.tsx). Mai dopo una modifica fatta qui: tornerebbe per un
+ * attimo l'elenco di prima.
+ */
+export function lastSeen(path: string): unknown | undefined {
+  const seen = cacheRead<unknown>(path);
+  return seen && seen.at > (written.get(partOf(path)) ?? '') ? seen.data : undefined;
+}
+
 /** L'account con cui aprire l'app senza aspettare il server: l'ultimo `/me` letto, se la copia sul telefono è la sua. */
 export function knownAccount(): string | null {
   const id = cacheRead<{ id: string | null }>('/me')?.data?.id;
@@ -139,6 +152,9 @@ export function localDetail(path: string, onlyTouched = false): unknown | undefi
   const local = localGet(path) as Record<string, unknown> | undefined;
   return local === undefined ? undefined : { ...local, ...(serverOnly.get(id) ?? {}) };
 }
+
+/** Ciò che la copia sul telefono sa già dire di una lettura, senza aspettare (`useApi` ci fa il primo disegno). */
+export const localNow = (path: string): unknown | undefined => (SERVER_FIRST.test(path) ? localDetail(path) : localGet(path));
 
 // Se la copia non riesce ad aggiornarsi, l'avviso in alto dice da quando sono i dati mostrati.
 onSyncStatus((ok, since) => {
@@ -230,6 +246,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   if (offline.offline) setOffline({ offline: false, since: null });
   shown?.commit();
   if (!isGet) {
+    written.set(partOf(path), new Date().toISOString());
     if (superseded && !data?.conflicts) await superseded();
     // Accesso, uscita, cambio di account: la copia ricomincia da capo. Ogni altra modifica: la copia si aggiorna
     // prima di rispondere, così la schermata che si ridisegna subito dopo vede già il cambiamento.

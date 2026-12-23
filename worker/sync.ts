@@ -2,11 +2,11 @@
 // sono cambiate dopo un certo numero: l'app chiede solo quelle, così le righe lette su D1 restano poche.
 // La prima volta (o se l'app è rimasta indietro più del registro tenuto) scarica tutto a pagine da /sync/full.
 import { Hono } from 'hono';
-import { accountInfo } from './auth';
+import { infoOf, type UserRow } from './auth';
 import { drainInbound, pendingHints } from './capture';
 import { getEurRate } from './fx';
-import { bad, getSetting, txAfter, txNext, groupsOf, intBetween, isoInDays, parseJson, placeholders, uid, utcToday, type AppEnv, type Env } from './lib';
-import { upgradeCatalog } from './seed';
+import { bad, getSetting, txAfter, txNext, groupsOf, intBetween, isoInDays, parseJson, placeholders, uid, utcToday, type AppEnv } from './lib';
+import { catalogReady, upgradeCatalog } from './seed';
 
 /** Tabelle copiate sul telefono: come si legge una riga dalla sua chiave del registro. */
 const LABELS = "(SELECT group_concat(label_id, ',') FROM transaction_labels WHERE transaction_id = t.id) AS label_ids";
@@ -31,20 +31,42 @@ export const SYNC_TABLES: Record<string, { select: string; key: string; from: st
 /** Oltre questo numero di cambi conviene riscaricare tutto (es. dopo "svuota il bilancio" o un import grande). */
 const MAX_CHANGES = 3000;
 
-/** Dati piccoli che l'app rilegge a ogni sincronizzazione: impostazioni, cambi di oggi, telefoni collegati. */
-async function extras(db: D1Database, u: string) {
-  const info = await accountInfo(db, u);
-  const [{ results: devices }, { results: curs }, { results: sources }, { results: parsers }] = await Promise.all([
-    db.prepare('SELECT name, last_capture_at FROM devices WHERE user_id = ? AND revoked_at IS NULL').bind(u).all<{ name: string; last_capture_at: string | null }>(),
-    db.prepare('SELECT DISTINCT currency FROM accounts WHERE user_id = ?').bind(u).all<{ currency: string }>(),
+/**
+ * Tutto ciò che un giro di sincronizzazione legge prima di sapere quali righe sono cambiate, in un viaggio solo verso
+ * D1: ogni salvataggio aspetta questa risposta, e sette letture in fila erano sette viaggi (23 dic 2026).
+ * È anche un'istantanea sola: il numero più alto del registro e i cambi letti sono dello stesso momento.
+ */
+async function readState(db: D1Database, u: string, since: number) {
+  const of = (sql: string, ...v: unknown[]) => db.prepare(sql).bind(...v);
+  const [user, seq, floor, queue, devices, curs, sources, parsers, log] = await db.batch<Record<string, unknown>>([
+    of('SELECT * FROM users WHERE id = ?', u),
+    db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM sync_log'),
+    of("SELECT value FROM settings WHERE key = 'sync_floor'"),
+    db.prepare('SELECT EXISTS (SELECT 1 FROM inbound_queue) AS some'),
+    of('SELECT name, last_capture_at FROM devices WHERE user_id = ? AND revoked_at IS NULL', u),
+    of('SELECT DISTINCT currency FROM accounts WHERE user_id = ?', u),
     // Per la pagina Carte e banche: da quali notifiche arriva ogni carta (stesse query di GET /api/cards).
-    db.prepare("SELECT key, card FROM capture_sources WHERE user_id = ? AND card IS NOT NULL AND card <> ''").bind(u).all<{ key: string; card: string }>(),
-    db.prepare('SELECT name, app FROM parsers WHERE user_id = ?').bind(u).all<{ name: string; app: string }>(),
+    of("SELECT key, card FROM capture_sources WHERE user_id = ? AND card IS NOT NULL AND card <> ''", u),
+    of('SELECT name, app FROM parsers WHERE user_id = ?', u),
+    // Senza un cursore si riscarica tutto: l'elenco dei cambi non serve.
+    of('SELECT DISTINCT tbl, row_key FROM sync_log WHERE user_id = ? AND seq > ? LIMIT ?', u, since, since ? MAX_CHANGES + 1 : 0),
   ]);
+  return {
+    user: (user.results[0] ?? null) as unknown as UserRow | null,
+    top: Number(seq.results[0]?.s) || 0, floor: Number(floor.results[0]?.value) || 0, waiting: !!queue.results[0]?.some,
+    devices: devices.results, currencies: curs.results.map((x) => x.currency as string), sources: sources.results, parsers: parsers.results,
+    log: log.results as Array<{ tbl: string; row_key: string }>,
+  };
+}
+type State = Awaited<ReturnType<typeof readState>>;
+
+/** Dati piccoli che l'app rilegge a ogni sincronizzazione: impostazioni, cambi di oggi, telefoni collegati. */
+async function extras(db: D1Database, u: string, state: State) {
+  const info = infoOf(state.user);
   const today = utcToday();
   const rates: Record<string, number | null> = {};
   // Insieme, non in fila (ogni sincronizzazione passa di qui); l'ordine delle chiavi resta quello di prima.
-  const wanted = [...new Set([...curs.map((x) => x.currency), info.display_currency])].filter((cur) => cur && cur !== 'EUR');
+  const wanted = [...new Set([...state.currencies, info.display_currency])].filter((cur) => cur && cur !== 'EUR');
   const found = await Promise.all(wanted.map((cur) => getEurRate(db, cur, today, true)));
   const rate_dates: Record<string, string> = {};
   wanted.forEach((cur, i) => {
@@ -53,21 +75,42 @@ async function extras(db: D1Database, u: string) {
     if (rate) rate_dates[cur] = rate.date;
   });
   return {
-    user_id: u, today, rates, rate_dates, devices, card_sources: sources, parsers,
+    user_id: u, today, rates, rate_dates, devices: state.devices, card_sources: state.sources, parsers: state.parsers,
     settings: { timezone: info.timezone, recovery_created_at: info.recovery_created_at, display_currency: info.display_currency, theme: info.theme, home_layout: info.home_layout, home_layout_v: info.home_layout_v, features: info.features, dismissed_alerts: info.dismissed_alerts, income_plan: info.income_plan },
     account: { email: info.email },
   };
 }
 
-/** Come all'apertura dell'app (bootstrap): catalogo aggiornato, notifiche rimaste in coda, categorie in attesa. */
-function startup(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, u: string) {
-  ctx.waitUntil(drainInbound(env, ctx).catch(() => 0));
-  ctx.waitUntil(pendingHints(env, ctx, u).catch(() => {}));
+/** Le righe cambiate per tabella e le chiavi da togliere, dall'elenco del registro. */
+async function changedRows(db: D1Database, u: string, log: State['log']) {
+  const keys = new Map<string, Set<string>>();
+  for (const l of log) {
+    const tbl = l.tbl === 'transaction_labels' ? 'transactions' : l.tbl;
+    if (!SYNC_TABLES[tbl]) continue; // "users": le impostazioni arrivano sempre in `settings`
+    keys.set(tbl, (keys.get(tbl) ?? new Set()).add(l.row_key));
+  }
+  // D1 accetta al massimo 100 parametri per query: a gruppi di 90, tutti in un viaggio solo.
+  // Movimenti: si cercano per id (chiave primaria) e l'account si controlla sulla riga trovata. Con `user_id = ?`
+  // scritto normalmente, da tre id in su il pianificatore partiva da un indice per utente e rileggeva tutto lo
+  // storico a ogni sincronizzazione con qualche modifica (misurato il 19 dic 2026 su 5.000 movimenti: 5.013 righe
+  // lette per tre note cambiate, 15 così). Il «+» toglie quel termine dalla scelta dell'indice, niente altro.
+  const asked = [...keys].flatMap(([tbl, set]) => groupsOf([...set]).map((part) => ({ tbl, part })));
+  const rows = asked.length ? await db.batch<Record<string, unknown> & { _k: string }>(asked.map(({ tbl, part }) => {
+    const t = SYNC_TABLES[tbl];
+    const mine = `${tbl === 'transactions' ? '+' : ''}${t.from.endsWith(' t') ? 't.' : ''}user_id = ?`;
+    return db.prepare(`SELECT ${t.select}, ${t.key} AS _k FROM ${t.from} WHERE ${mine} AND ${t.key} IN (${placeholders(part)})`).bind(u, ...part);
+  })) : [];
+  const changes: Record<string, unknown[]> = {};
+  const removed: Record<string, string[]> = {};
+  for (const [tbl, set] of keys) {
+    const found = rows.flatMap((r, i) => (asked[i].tbl === tbl ? r.results : []));
+    const seen = new Set(found.map((r) => r._k));
+    changes[tbl] = found.map(({ _k, ...r }) => { void _k; return r; });
+    const gone = [...set].filter((k) => !seen.has(k));
+    if (gone.length) removed[tbl] = gone;
+  }
+  return { changes, removed };
 }
-
-/** Il numero più alto del registro dei cambi (0 se è vuoto). */
-const topSeq = async (db: D1Database): Promise<number> =>
-  (await db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM sync_log').first<{ s: number }>())?.s ?? 0;
 
 export const syncApi = new Hono<AppEnv>();
 
@@ -78,49 +121,25 @@ export const syncApi = new Hono<AppEnv>();
 syncApi.get('/', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
-  await upgradeCatalog(db, u);
-  startup(c.env, c.executionCtx, u);
-  // Il numero più alto PRIMA di leggere i cambi: quello che arriva nel frattempo si rilegge la volta dopo.
-  const top = await topSeq(db);
-  const since = Number(c.req.query('since')) || 0;
-  const floor = Number(await getSetting(db, 'sync_floor')) || 0;
+  const since = intBetween(c.req.query('since'), 0, 0, Number.MAX_SAFE_INTEGER);
+  let state = await readState(db, u, since);
+  // Catalogo di una versione di prima (una volta sola): si aggiorna e si rilegge, così le righe nuove partono subito.
+  if (!catalogReady(state.user)) {
+    await upgradeCatalog(db, u);
+    state = await readState(db, u, since);
+  }
+  // Come all'apertura dell'app (bootstrap): notifiche rimaste in coda e categorie in attesa. Dopo la lettura, così non
+  // si mettono davanti nella fila di D1; con la coda vuota (quasi sempre) non si chiede niente.
+  const { floor, log, waiting } = state;
+  if (waiting) c.executionCtx.waitUntil(drainInbound(c.env, c.executionCtx).catch(() => 0));
+  c.executionCtx.waitUntil(pendingHints(c.env, c.executionCtx, u).catch(() => {}));
   // Mai sotto il pavimento: con il registro svuotato dalla pulizia il cursore tornava 0 e ogni /sync riscaricava tutto
   // (audit dell'8 dic sera, B6).
-  const cursor = Math.max(top, floor);
-  const more = await extras(db, u);
-  if (!since || since < floor || since > cursor) return c.json({ reset: true, cursor, ...more });
-  const { results: log } = await db.prepare('SELECT DISTINCT tbl, row_key FROM sync_log WHERE user_id = ? AND seq > ? LIMIT ?')
-    .bind(u, since, MAX_CHANGES + 1).all<{ tbl: string; row_key: string }>();
-  if (log.length > MAX_CHANGES) return c.json({ reset: true, cursor, ...more });
-  const keys = new Map<string, Set<string>>();
-  for (const l of log) {
-    const tbl = l.tbl === 'transaction_labels' ? 'transactions' : l.tbl;
-    if (!SYNC_TABLES[tbl]) continue; // "users": le impostazioni arrivano sempre in `settings`
-    keys.set(tbl, (keys.get(tbl) ?? new Set()).add(l.row_key));
-  }
-  const changes: Record<string, unknown[]> = {};
-  const removed: Record<string, string[]> = {};
-  for (const [tbl, set] of keys) {
-    const t = SYNC_TABLES[tbl];
-    const all = [...set];
-    const found: Array<Record<string, unknown> & { _k: string }> = [];
-    // D1 accetta al massimo 100 parametri per query: a gruppi di 90.
-    // Movimenti: si cercano per id (chiave primaria) e l'account si controlla sulla riga trovata. Con `user_id = ?`
-    // scritto normalmente, da tre id in su il pianificatore partiva da un indice per utente e rileggeva tutto lo
-    // storico a ogni sincronizzazione con qualche modifica (misurato il 19 dic 2026 su 5.000 movimenti: 5.013 righe
-    // lette per tre note cambiate, 15 così). Il «+» toglie quel termine dalla scelta dell'indice, niente altro.
-    const mine = `${tbl === 'transactions' ? '+' : ''}${t.from.endsWith(' t') ? 't.' : ''}user_id = ?`;
-    for (const part of groupsOf(all)) {
-      const { results } = await db.prepare(`SELECT ${t.select}, ${t.key} AS _k FROM ${t.from} WHERE ${mine} AND ${t.key} IN (${placeholders(part)})`)
-        .bind(u, ...part).all<Record<string, unknown> & { _k: string }>();
-      found.push(...results);
-    }
-    const seen = new Set(found.map((r) => r._k));
-    changes[tbl] = found.map(({ _k, ...r }) => { void _k; return r; });
-    const gone = all.filter((k) => !seen.has(k));
-    if (gone.length) removed[tbl] = gone;
-  }
-  return c.json({ cursor, changes, removed, ...more });
+  const cursor = Math.max(state.top, floor);
+  const reset = !since || since < floor || since > cursor || log.length > MAX_CHANGES;
+  const [more, rows] = await Promise.all([extras(db, u, state), reset ? null : changedRows(db, u, log)]);
+  // `waiting`: ci sono notifiche che si stanno registrando adesso, l'app torna a chiedere fra poco.
+  return c.json({ ...(rows ? { cursor, ...rows } : { reset: true, cursor }), ...(waiting ? { waiting } : {}), ...more });
 });
 
 /** Indice per utente (solo `user_id`, quindi già in ordine di rowid) delle tabelle che ne hanno uno. */

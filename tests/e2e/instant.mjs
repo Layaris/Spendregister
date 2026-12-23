@@ -42,9 +42,11 @@ export async function checkInstant(browser, base, storageState) {
     await page.waitForURL('**/#/movimenti');
     for (let i = 0; i < 20 && (await get(`/api/transactions/${id}`)).note !== 'scritta e via'; i++) await page.waitForTimeout(250);
     assert.equal((await get(`/api/transactions/${id}`)).note, 'scritta e via');
-    await page.getByText('Nota salvata').waitFor({ state: 'detached' }); // l'avviso copre «Elimina movimento»
     await page.getByText('Subito 31').first().click();
     await page.getByRole('button', { name: 'Elimina movimento' }).waitFor();
+    // «Nota salvata» può arrivare tardi e copre il pulsante: si aspetta che sia passato.
+    await page.waitForLoadState('networkidle');
+    await page.locator('.toast').waitFor({ state: 'detached' });
 
     // Eliminare: si torna subito all'elenco, senza il movimento, mentre il server deve ancora rispondere.
     await page.route(`**/api/transactions/${id}`, slow);

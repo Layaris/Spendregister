@@ -153,6 +153,8 @@ export function Recurring() {
   const [exception, setException] = useState<{ id: string; date: string; skip: boolean; name: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [allSuggestions, setAllSuggestions] = useState(false);
+  // Righe aperte per abbonamento: saltando una rata la riga passa in un altro gruppo («Più avanti») e si richiudeva da sola.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   // Il cambio si fissa all’apertura del modulo (casi 286, 306).
   const [unit, setUnit] = useState(draftUnit);
   if (r.error) return <div className="stack"><TopBar backTo="/altro" /><ErrorBox error={r.error} /></div>;
@@ -200,7 +202,8 @@ export function Recurring() {
             const amount = eur(-c.amount_eur);
             const [day, month] = c.next_date ? formatDayShort(c.next_date).split(' ') : ['—', ''];
             return (
-              <details key={c.id} className="subscription-row" data-wide={amount.length > 12}>
+              <details key={c.id} className="subscription-row" data-wide={amount.length > 12} open={opened.has(c.id)}
+                onToggle={(e) => { const on = e.currentTarget.open; if (on !== opened.has(c.id)) setOpened((all) => { const next = new Set(all); if (on) next.add(c.id); else next.delete(c.id); return next; }); }}>
                 <summary>
                   <time className="subscription-date" dateTime={c.next_date ?? undefined} aria-label={c.next_date ? `Scadenza ${formatDayShort(c.next_date)} ${c.next_date.slice(0, 4)}` : 'Scadenza sconosciuta'}>
                     <b>{day}</b><small>{month}</small>

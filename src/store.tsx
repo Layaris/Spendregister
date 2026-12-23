@@ -3,7 +3,7 @@ import { themeNow } from './evening';
 import { THEME_ICON, THEME_NAMES } from '../shared/themes';
 import { localSession, onLocalChange, rememberHomeAppearance } from './localcopy';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, isUnreachable, localDetail, retryWhenOnline, unhandledMessage, type Bootstrap, type Category, type HomeAppearance, type Theme } from './api';
+import { api, isUnreachable, lastSeen, localDetail, localNow, retryWhenOnline, unhandledMessage, type Bootstrap, type Category, type HomeAppearance, type Theme } from './api';
 import { setDisplayCurrency, setHiddenAmounts } from './util';
 import { DEFAULT_TIMEZONE } from '../shared/time';
 import { UNDO_MS } from './deletions';
@@ -27,9 +27,30 @@ const TOAST_MS = 2_600;
 
 const Ctx = createContext<Store | null>(null);
 
+const EMPTY: Bootstrap = { accounts: [], categories: [], labels: [], review_count: 0, settings: { timezone: DEFAULT_TIMEZONE, recovery_created_at: null, display_currency: 'EUR', theme: 'light', home_layout: null }, account: { email: null } };
+/** Tema e valuta di visualizzazione valgono anche fuori da React: si impostano insieme ai dati. */
+function applySettings(b: Bootstrap, rate: number | null) {
+  applyTheme(b.settings.theme);
+  setDisplayCurrency(rate ? b.settings.display_currency || 'EUR' : 'EUR', rate ? 1 / rate : 1);
+}
+/**
+ * I dati iniziali dalla copia sul telefono, se c'è: il primo disegno è già quello giusto. Prima l'app disegnava una
+ * schermata vuota, poi rileggeva e ridisegnava tutto (23 dic 2026: un terzo del tempo di apertura).
+ */
+function firstData(): Bootstrap | null {
+  const b = localNow('/bootstrap') as Bootstrap | undefined;
+  if (!b) return null;
+  const cur = b.settings.display_currency || 'EUR';
+  const fx = cur === 'EUR' ? { eurPerUnit: 1 } : localNow(`/fx?currency=${cur}`) as { eurPerUnit: number | null } | undefined;
+  if (!fx) return null;
+  applySettings(b, fx.eurPerUnit);
+  return b;
+}
+
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [data, setData] = useState<Bootstrap>({ accounts: [], categories: [], labels: [], review_count: 0, settings: { timezone: DEFAULT_TIMEZONE, recovery_created_at: null, display_currency: 'EUR', theme: 'light', home_layout: null }, account: { email: null } });
-  const [loaded, setLoaded] = useState(false);
+  const [first] = useState(firstData);
+  const [data, setData] = useState<Bootstrap>(first ?? EMPTY);
+  const [loaded, setLoaded] = useState(!!first);
   const [discreet, setDiscreetState] = useState(() => {
     let v = false;
     try { v = localStorage.getItem('ledgy-discreet') === '1'; } catch { /* niente */ }
@@ -46,8 +67,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const cur = b.settings.display_currency || 'EUR';
     const rate = cur === 'EUR' ? 1 : (await api<{ eurPerUnit: number | null }>(`/fx?currency=${cur}`).catch(() => ({ eurPerUnit: null }))).eurPerUnit;
     if (request !== refreshVersion.current) return;
-    applyTheme(b.settings.theme);
-    setDisplayCurrency(rate ? cur : 'EUR', rate ? 1 / rate : 1);
+    applySettings(b, rate);
     setData(b);
     setLoaded(true);
   }, []);
@@ -164,9 +184,13 @@ export function useStore(): Store {
   return s;
 }
 
+/** Un elenco che sa solo il server: si apre con l'ultima risposta vista e si aggiorna appena arriva quella nuova. */
+export const useList = <T,>(path: string) => useApi<T>(path, [], lastSeen);
+
 /** Carica dati dall'API e permette di ricaricarli. */
-export function useApi<T>(path: string | null, deps: unknown[] = []) {
-  const [data, setData] = useState<T | null>(null);
+export function useApi<T>(path: string | null, deps: unknown[] = [], first: (path: string) => unknown = localNow) {
+  // Il primo disegno ha già i dati, se la copia sul telefono li ha: prima ogni pagina si disegnava vuota e poi di nuovo.
+  const [data, setData] = useState<T | null>(() => ((path ? first(path) : null) ?? null) as T | null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   // Lettura fallita perché il server non rispondeva: si rifà da sola quando torna (audit del 13 dic, blocco 15).

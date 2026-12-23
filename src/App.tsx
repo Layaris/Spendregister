@@ -1,15 +1,17 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, clearCache, getOffline, knownAccount, onOffline, setUnauthorizedHandler } from './api';
 import { clearLocal, sync } from './localcopy';
 import { flushDeletions } from './deletions';
 import { adoptPending, dropPending, flushEdits, flushOutbox, editsHere, pendingEdits, onOutbox, outboxState, pending, setOutboxOwner, waitingLabel } from './outbox';
+import { onUpdate } from './update';
+import { lazyPage, preloadPages } from './lazyPage';
 import { Loading, useWide } from './ui';
 import { Icon } from './icons';
 import { BrandMark } from './Brand';
 import { Add } from './pages/Add';
-// Pagine caricate a parte (ottimizzazione 5 dell'audit del 13 dic 2026): l'avvio scarica e analizza 158 kB gzip
-// invece di 262 (dal 22 dic 2026 anche Budget, Abbonamenti, Viaggi e accesso). Appena l'app è in piedi i pezzi si scaricano lo stesso (`prefetchPages`), così chi apre Statistiche
-// o Altro li trova già pronti e l'uso senza rete resta come prima; il service worker li precarica comunque tutti
+// Pagine caricate a parte (ottimizzazione 5 dell'audit del 13 dic 2026): l'avvio scarica e analizza 142 kB compressi
+// invece di 262. Appena l'app è in piedi i pezzi si scaricano lo stesso (`preloadPages`), così chi apre Statistiche o
+// Altro li trova già pronti e l'uso senza rete resta come prima; il service worker li precarica comunque tutti
 // (`assets/` in vite.config.ts). Le pagine della barra in basso (Home, Movimenti, Aggiungi) restano nell'avvio.
 // Un pezzo che non si scarica (scheda rimasta aperta mentre usciva una versione nuova: il suo file non c'è più; o
 // rete assente prima che fosse arrivato) lasciava la pagina bianca, senza barra (audit del 19 dic 2026, C7). Al suo
@@ -21,26 +23,25 @@ function Stale() {
     <button className="btn primary" onClick={() => location.reload()}>Ricarica</button>
   </div>;
 }
-const stale = () => ({ default: Stale as never });
-const Capture = lazy(() => import('./pages/Capture').then((m) => ({ default: m.Capture })).catch(stale));
-const Merchants = lazy(() => import('./pages/Merchants').then((m) => ({ default: m.Merchants })).catch(stale));
-const Cards = lazy(() => import('./pages/Cards').then((m) => ({ default: m.Cards })).catch(stale));
-const Categories = lazy(() => import('./pages/Categories').then((m) => ({ default: m.Categories })).catch(stale));
+const Capture = lazyPage(() => import('./pages/Capture').then((m) => m.Capture), Stale);
+const Merchants = lazyPage(() => import('./pages/Merchants').then((m) => m.Merchants), Stale);
+const Cards = lazyPage(() => import('./pages/Cards').then((m) => m.Cards), Stale);
+const Categories = lazyPage(() => import('./pages/Categories').then((m) => m.Categories), Stale);
 import { Home } from './pages/Home';
-const Login = lazy(() => import('./pages/Login').then((m) => ({ default: m.Login })).catch(stale));
-const More = lazy(() => import('./pages/More').then((m) => ({ default: m.More })).catch(stale));
+const Login = lazyPage(() => import('./pages/Login').then((m) => m.Login), Stale);
+const More = lazyPage(() => import('./pages/More').then((m) => m.More), Stale);
 import { Movements } from './pages/Movements';
-const Review = lazy(() => import('./pages/Review').then((m) => ({ default: m.Review })).catch(stale));
-const RuleEditor = lazy(() => import('./pages/Rules').then((m) => ({ default: m.RuleEditor })).catch(stale));
-const RulesList = lazy(() => import('./pages/Rules').then((m) => ({ default: m.RulesList })).catch(stale));
-const Stats = lazy(() => import('./pages/Stats').then((m) => ({ default: m.Stats })).catch(stale));
-const TxDetail = lazy(() => import('./pages/TxDetail').then((m) => ({ default: m.TxDetail })).catch(stale));
-const WalletImport = lazy(() => import('./pages/WalletImport').then((m) => ({ default: m.WalletImport })).catch(stale));
-const Budget = lazy(() => import('./pages/Budget').then((m) => ({ default: m.Budget })).catch(stale));
-const Assistant = lazy(() => import('./pages/Assistant').then((m) => ({ default: m.Assistant })).catch(stale));
-const Recurring = lazy(() => import('./pages/Recurring').then((m) => ({ default: m.Recurring })).catch(stale));
-const Trips = lazy(() => import('./pages/Trips').then((m) => ({ default: m.Trips })).catch(stale));
-const TripDetail = lazy(() => import('./pages/Trips').then((m) => ({ default: m.TripDetail })).catch(stale));
+const Review = lazyPage(() => import('./pages/Review').then((m) => m.Review), Stale);
+const RuleEditor = lazyPage(() => import('./pages/Rules').then((m) => m.RuleEditor), Stale);
+const RulesList = lazyPage(() => import('./pages/Rules').then((m) => m.RulesList), Stale);
+const Stats = lazyPage(() => import('./pages/Stats').then((m) => m.Stats), Stale);
+const TxDetail = lazyPage(() => import('./pages/TxDetail').then((m) => m.TxDetail), Stale);
+const WalletImport = lazyPage(() => import('./pages/WalletImport').then((m) => m.WalletImport), Stale);
+const Budget = lazyPage(() => import('./pages/Budget').then((m) => m.Budget), Stale);
+const Assistant = lazyPage(() => import('./pages/Assistant').then((m) => m.Assistant), Stale);
+const Recurring = lazyPage(() => import('./pages/Recurring').then((m) => m.Recurring), Stale);
+const Trips = lazyPage(() => import('./pages/Trips').then((m) => m.Trips), Stale);
+const TripDetail = lazyPage(() => import('./pages/Trips').then((m) => m.TripDetail), Stale);
 import { go, useRoute } from './router';
 import { StoreProvider, useStore } from './store';
 
@@ -171,17 +172,12 @@ function ConnectionBanner() {
   );
 }
 
-/** I pezzi delle pagine caricate a parte, scaricati appena l'app è in piedi: senza rete devono esserci già. */
-function prefetchPages() {
-  // Un pezzo che non arriva (senza rete) si richiede di nuovo quando la pagina si apre: qui l'errore non serve.
-  for (const p of [import('./pages/Stats'), import('./pages/Review'), import('./pages/More'), import('./pages/Capture'), import('./pages/Categories'), import('./pages/Cards'), import('./pages/Merchants'), import('./pages/Rules'), import('./pages/Assistant'), import('./pages/WalletImport'), import('./pages/TxDetail'), import('./pages/Budget'), import('./pages/Recurring'), import('./pages/Trips'), import('./pages/Login')]) p.catch(() => {});
-}
-
 function Shell({ onAuthChange }: { onAuthChange: () => void }) {
   const [page, a] = useRoute();
-  const { review_count } = useStore();
+  const { review_count, toast } = useStore();
   const wide = useWide();
-  useEffect(() => { const t = setTimeout(prefetchPages, 1200); return () => clearTimeout(t); }, []);
+  useEffect(() => onUpdate((reload) => toast('C’è una versione nuova di Ledgy', { label: 'Aggiorna', run: reload })), [toast]);
+  useEffect(() => { const t = setTimeout(preloadPages, 1200); return () => clearTimeout(t); }, []);
 
   let content;
   switch (page ?? '') {

@@ -61,7 +61,9 @@ export interface LocalSnapshot { cursor: number; extras: SyncExtras; tables: Rec
  * ordine; una copia che non ne ha resta com'è.
  */
 function insertOrder(rows: Row[]): Row[] {
-  if (!rows.some((r) => r._r != null)) return rows;
+  // Le righe numerate arrivano tutte insieme (scaricamento), con quelle di /sync prima o dopo: basta guardare i due capi.
+  // Scorrerle tutte a ogni apertura costava quanto leggere la copia.
+  if (rows[0]?._r == null && rows[rows.length - 1]?._r == null) return rows;
   const numbered = rows.filter((r) => r._r != null).sort((a, b) => a._r - b._r);
   return [...numbered, ...rows.filter((r) => r._r == null)].map(({ _r, ...r }) => { void _r; return r; });
 }
@@ -203,6 +205,7 @@ export class LocalDb {
     const utcToday = now.toISOString().slice(0, 10);
     switch (p) {
       case '/bootstrap': return this.bootstrap();
+      case '/categories': return this.categories();
       // Date illeggibili: risponde il server con 400, come fa per /stats e /stats/fees (audit dell'8 dic sera, A4 e A12).
       case '/transactions': return (q.from && !isDay(q.from)) || (q.to && !isDay(q.to)) ? undefined : this.transactions(q);
       case '/stats': return isDay(q.from) && isDay(q.to) ? this.stats(q.from, q.to, q.currency, civilToday(q.today, now), q.country, q.links==='1') : undefined;
@@ -340,6 +343,13 @@ export class LocalDb {
       settings: this.extras.settings,
       account: this.extras.account,
     };
+  }
+
+  // ---- /categories (worker/catalog.ts) ----
+  private categories() {
+    const count = new Map<string, number>();
+    for (const t of this.rows('transactions')) if (t.category_id && !t.deleted_at) count.set(t.category_id, (count.get(t.category_id) ?? 0) + 1);
+    return { items: this.rows('categories').sort((a, b) => a.position - b.position || cmp(a.name, b.name)).map((c) => ({ ...c, count: count.get(c.id) ?? 0 })) };
   }
 
   // ---- /transactions (worker/transactions.ts) ----

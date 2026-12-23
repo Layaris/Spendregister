@@ -2,7 +2,7 @@
 // in un nome solo. Le proposte vengono dal server; si può anche cercare e unire a mano.
 import { useMemo, useState } from 'react';
 import { api } from '../api';
-import { useApi, useStore } from '../store';
+import { useList, useStore } from '../store';
 import { HowItWorks, ErrorBox, Loading, RowIcon, TopBar } from '../ui';
 import { countOf } from '../util';
 import { MAX_MERGE } from '../../shared/merchants';
@@ -20,7 +20,7 @@ function hiddenSet(): Set<string> {
 
 export function Merchants() {
   const store = useStore();
-  const { data, error, reload } = useApi<Data>('/merchants');
+  const { data, error, reload } = useList<Data>('/merchants');
   const [err, setErr] = useState<string | null>(null);
   const [hidden, setHidden] = useState(hiddenSet);
   const [q, setQ] = useState('');

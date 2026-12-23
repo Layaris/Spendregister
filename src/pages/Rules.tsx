@@ -4,7 +4,7 @@ import { parseTypedAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
 import { Icon } from '../icons';
 import { go } from '../router';
-import { useApi, useStore } from '../store';
+import { useApi, useList, useStore } from '../store';
 import { HowItWorks, CategoryIcon, CategorySelect, ConfirmButton, ErrorBox, Loading, Toggle, TopBar } from '../ui';
 import { countOf, NATURE_LABEL } from '../util';
 
@@ -63,7 +63,7 @@ export function ruleEffect({ actions: a, bands }: RuleDefinition, catName: (id: 
 
 export function RulesList() {
   const store = useStore();
-  const { data, error, reload } = useApi<{ items: Rule[] }>('/rules');
+  const { data, error, reload } = useList<{ items: Rule[] }>('/rules');
   const toggle = async (r: Rule) => {
     await api(`/rules/${r.id}`, { method: 'PUT', json: { enabled: !r.enabled } });
     reload();

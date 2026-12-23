@@ -145,8 +145,10 @@ export async function convertToEur(db: D1Database, amountMilli: number, currency
 /** Il conto, se esiste ancora ed è attivo; altrimenti null. Un conto archiviato non riceve movimenti nuovi (casi 119, 236). */
 export async function activeAccount(db: D1Database, userId: string, id: string | null | undefined): Promise<string | null> {
   if (!id) return null;
-  return (await db.prepare('SELECT id FROM accounts WHERE id = ? AND user_id = ? AND archived = 0').bind(id, userId).first<{ id: string }>())?.id ?? null;
+  return (await activeAccountSql(db, userId, id).first<{ id: string }>())?.id ?? null;
 }
+export const activeAccountSql = (db: D1Database, userId: string, id: string) =>
+  db.prepare('SELECT id FROM accounts WHERE id = ? AND user_id = ? AND archived = 0').bind(id, userId);
 
 /** Categoria utilizzabile per un movimento di quel tipo: esiste, è del tipo giusto ed è accesa (lei e il suo gruppo). */
 export async function usableCategory(db: D1Database, userId: string, id: string, kind: 'expense' | 'income'): Promise<boolean> {
@@ -157,9 +159,10 @@ export async function usableCategory(db: D1Database, userId: string, id: string,
 
 /** Conto usato quando nessuna regola ne indica uno: il primo della lista. */
 export async function defaultAccountId(db: D1Database, userId: string): Promise<string | null> {
-  const row = await db.prepare('SELECT id FROM accounts WHERE user_id = ? AND archived = 0 ORDER BY position, created_at LIMIT 1').bind(userId).first<{ id: string }>();
-  return row?.id ?? null;
+  return (await defaultAccountSql(db, userId).first<{ id: string }>())?.id ?? null;
 }
+export const defaultAccountSql = (db: D1Database, userId: string) =>
+  db.prepare('SELECT id FROM accounts WHERE user_id = ? AND archived = 0 ORDER BY position, created_at LIMIT 1').bind(userId);
 
 /**
  * Categoria dall'ultima spesa confermata dello stesso negozio: se l'utente ha corretto la categoria,
