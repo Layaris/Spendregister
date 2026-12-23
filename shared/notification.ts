@@ -61,7 +61,17 @@ const SUFFIX_RE = new RegExp(`(${NUMBER})[ \\t\\u00A0]?(${CURRENCY_ALT})(?![A-Za
 // «Ricarica di 50 € ricevuta da Paolo»: al femminile solo con chi manda («ricevuta» da sola è lo scontrino, «una ricevuta
 // da conservare» anche). Audit del 22 dic 2026.
 const INCOME_WORDS =
-  /\b(ricevut[oi]|ricevut[ae]\s+da\b(?!\s+\w+[aei]re\b)|in entrata|in arrivo|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary|storn|reversal|sent you|paid you|ti ha (?:inviato|mandato|girato|trasferito|pagato)|pengembalian|dikembalikan|dikreditkan|gaji\b|menerima|terima(?!\s*kasih)|restituit[aoie]|returned to|we returned|abbiamo restituito|(?:transaksi|mutasi)\s+kredit\b|penerimaan(?!\s+negara)|saldo\b[^.\n\d]{0,30}?\sbertambah)/i;
+  /\b(ricevut[oi]|ricevut[ae]\s+da\b(?!\s+\w+[aei]re\b)|in entrata|in arrivo|accredit|rimbors|refund|received|incoming|credited|masuk|diterima|dana masuk|top.?up received|stipendio|salary|storn|reversal|sent you|paid you|ti ha(?:nno)? (?:inviato|mandato|girato|trasferito|pagato)|arrivat[oi] (?:un|dei|il) (?:bonifico|accredito|soldi|denaro)|you['’]ve got money|dapat (?:kiriman|transferan)|(?:mengirim|kirim|mentransfer|transfer) [^\n]{1,30}? ke(?:pada)? (?:anda|kamu)\b|pengembalian|dikembalikan|dikreditkan|gaji\b|menerima|terima(?!\s*kasih)|restituit[aoie]|returned to|we returned|abbiamo restituito|(?:transaksi|mutasi)\s+kredit\b|penerimaan(?!\s+negara)|saldo\b[^.\n\d]{0,30}?\sbertambah)/i;
+// «100 EUR has arrived in your account from Maria», «€20 was added to your account», «Kamu dapat Rp 50.000 dari ANDI»: vale
+// solo attaccato a un importo vero («10 points added to your account» in fondo a un acquisto non lo rende un'entrata).
+// 23 dic 2026: un bonifico ricevuto da 100 € diventava −100 €.
+const CREDITED_AMOUNT = new RegExp(`(?:(?:${CURRENCY_ALT})\\s?(?:${NUMBER})|(?:${NUMBER})\\s?(?:${CURRENCY_ALT}))\\s(?:(?:(?:has|have|was|were|has been|have been|just|has just)\\s)?(?:arrived|added|landed)\\s(?:(?:in|to|into)\\syour\\s(?:[A-Za-z]{1,12}\\s)?(?:account|balance|wallet)\\b|from\\b)|dari\\s)`, 'i');
+const YOU_GET = /\b(?:kamu|anda) (?:baru saja )?dapat\s/i;
+const isIncome = (text: string) => {
+  if (INCOME_WORDS.test(text)) return true;
+  const hit = text.match(CREDITED_AMOUNT);
+  return !!hit && (!/dari\s$/i.test(hit[0]) || YOU_GET.test(text.slice(Math.max(0, hit.index! - 25), hit.index! + 1)));
+};
 // "Cashback" da solo è un'entrata; dentro una notifica di pagamento è solo un dettaglio ("Card payment | Cashback: +$0.04").
 const CASHBACK = /\bcashback\b/i;
 const PAYMENT_WORDS =
@@ -96,6 +106,10 @@ const REQUEST = new RegExp([
   String.raw`\b(?:vuoi|desideri|devi|puoi)\s+(?:autorizzare|confermare|approvare)\b`,
   String.raw`\b(?:autorizza|conferma|approva)\s+(?:il|la|questo|questa|l['’])\s*(?:pagamento|transazione|acquisto|operazione|addebito)\b`,
   String.raw`\b(?:do you (?:want|wish) to|please|tap to)\s+(?:authori[sz]e|approve|confirm)\b`,
+  // «Luca ti ha chiesto 10 €», «John requests $20.00»: chi chiede soldi non li ha ancora avuti (23 dic 2026).
+  String.raw`\bti ha (?:ri)?chiesto\b`,
+  String.raw`\b(?:requests|requested|is requesting) (?:[^\s\d]{0,4}\s?\d|money\b)`,
+  String.raw`\bmeminta (?:rp\b|uang\b)`,
   String.raw`\b(?:konfirmasi|setujui) (?:pembayaran|transaksi)(?: anda| ini)?\s*\?`,
 ].join('|'), 'i');
 const REQUEST_CJK = /(请确认|待确认|请授权|待授权|待支付|请完成支付|申请退款|退款申请)/;
@@ -150,15 +164,15 @@ export function directionOf(text: string): Direction {
   // «Resta un'altra frase» vuol dire che resta una frase che dice qualcosa sul verso: il titolo della notifica («Banca
   // Demo») è una riga a sé e teneva in vita il filtro anche quando l'unica frase informativa era stata scartata, così
   // «Hai ricevuto un bonifico di 95,00 EUR da Marco, beneficiario Luca» diventava una spesa (audit del 13 dic 2026).
-  const says = (x: string) => /\d/.test(x) || INCOME_WORDS.test(x) || PAYMENT_WORDS.test(x);
+  const says = (x: string) => /\d/.test(x) || isIncome(x) || PAYMENT_WORDS.test(x);
   // Con una frase che dice il pagamento e il suo importo («Hai pagato 85,00 EUR a …»), una frase senza cifre parla
   // del contorno: «Per richiedere un rimborso, contatta il negozio» non rende entrata l'acquisto (G90-5, 19 dic 2026:
   // +85 € invece di −85). Un rimborso vero porta il suo importo o sta nella frase dell'importo.
-  const paying = kept.some((x) => /\d/.test(x) && PAYMENT_WORDS.test(x) && !INCOME_WORDS.test(x));
+  const paying = kept.some((x) => /\d/.test(x) && PAYMENT_WORDS.test(x) && !isIncome(x));
   const told = paying ? kept.filter((x) => /\d/.test(x)) : kept;
   const mine = told.some(says) ? told : [];
   const words = (mine.length && mine.join('. ').trim() ? mine.join('. ') : named).replace(LOGIN_HINT, ' ');
-  if (INCOME_WORDS.test(words) || INCOME_CJK.test(cjk)) return 'income';
+  if (isIncome(words) || INCOME_CJK.test(cjk)) return 'income';
   if (CASHBACK.test(text) && !PAYMENT_WORDS.test(text)) return 'income';
   return 'expense';
 }
@@ -223,10 +237,10 @@ const MERCHANT_PREP = 'a favore di|c\\/o|verso|al|alla|allo|a|at|to|presso|da|di
 // Hati»). Audit del 22 dic 2026.
 const MONTH = '(?:gen|jan|feb|mar|apr|mag|may|mei|giu|jun|lug|jul|ago|aug|agu|set|sep|ott|oct|okt|nov|dic|dec|des)[a-z]{0,7}';
 const MERCHANT_RE = new RegExp(
-  `(?:\\b(?:${MERCHANT_PREP})\\s+)([A-Za-z0-9*][^\\n,;]*?)(?=\\s+(?:con|with|using|via|on|il|per|dengan|dgn|pd|kpd|sebesar|tanggal|tgl|pada|alle|at\\s+\\d|pakai|menggunakan|melalui|sul(?:la)?\\s+(?:conto|carta)|for|in data|was|has been|is\\s+(?:on|being|ready)|ref|rif|completed|telah|berhasil|sukses|successful|tidak|could not)\\b|\\s+(?:Rp\\.?|IDR)\\s?\\d|\\s+\\d{1,2}[/:.]\\d|\\s+del\\s+\\d{1,2}(?:[/.-]\\d|\\s+${MONTH}\\b)|\\s+(?:ore|pukul|jam)\\s+\\d{1,2}[:.]\\d|\\s+(?:dari\\s+(?:kantong|rekening|rek|saldo|tabungan|kartu)|dal(?:la)?\\s+(?:conto|carta|tuo|tua)|from\\s+(?:your|my))\\b|\\s+[·|(]|\\s*\\(|\\s+[-–—]\\s|[,;\\n]|[.:](?:\\s|$)|$)`, 'i');
+  `(?:\\b(?:${MERCHANT_PREP})\\s+)([A-Za-z0-9*][^\\n,;]*?)(?=\\s+(?:con|with|using|via|on|il|per|dengan|dgn|pd|kpd|sebesar|tanggal|tgl|pada|alle|at\\s+\\d|pakai|menggunakan|melalui|sul(?:la)?\\s+(?:conto|carta)|for|in data|was|has been|is\\s+(?:on|being|ready)|ref|rif|completed|telah|berhasil|sukses|successful|tidak|could not|è\\s(?:stat[oa]|andat[oa]))\\b|\\s+di\\s[^\\s\\d]{0,3}\\s?\\d{1,9}(?:[.,]\\d|\\s?(?:€|eur\\b))|\\s+(?:Rp\\.?|IDR)\\s?\\d|\\s+\\d{1,2}[/:.]\\d|\\s+del\\s+\\d{1,2}(?:[/.-]\\d|\\s+${MONTH}\\b)|\\s+(?:ore|pukul|jam)\\s+\\d{1,2}[:.]\\d|\\s+(?:dari\\s+(?:kantong|rekening|rek|saldo|tabungan|kartu)|dal(?:la)?\\s+(?:conto|carta|tuo|tua)|from\\s+(?:your|my))\\b|\\s+[·|(]|\\s*\\(|\\s+[-–—]\\s|[,;\\n]|[.:](?:\\s|$)|$)`, 'i');
 // «dari» (da, in indonesiano) introduce chi manda («+Rp 50.000 dari BUDI», U11), ma nei pagamenti è il conto di partenza
 // («dari rekening 1234 ke TOKO»): si prova solo se le altre preposizioni non trovano un nome.
-const MERCHANT_DARI = new RegExp(MERCHANT_RE.source.replace(MERCHANT_PREP, 'dari'), 'i');
+const MERCHANT_DARI = new RegExp(MERCHANT_RE.source.replace(MERCHANT_PREP, 'dari|oleh'), 'i');
 // Un nome che è un importo («di 12,50 EUR», «di EUR 45,00») non è il negozio: «di» davanti all'importo è «del valore di» (U01a).
 const AMOUNT_NAME = new RegExp(`^(?:(${CURRENCY_ALT})\\s?(?:${NUMBER})|(?:${NUMBER})(?:\\s?(${CURRENCY_ALT})(?![A-Za-z])|$))`);
 // Parole di esito in fondo al nome («WARUNG MADE berhasil», «STARBUCKS was successful»): non sono il negozio (U01b).
@@ -256,12 +270,14 @@ function hasAmount(name: string): boolean {
 // «complete» e «done» solo dopo il verbo («Mario Rossi is complete», D4): da soli possono essere il nome («Well Done»).
 const STATUS_TAIL = /(?:\s+(?:(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukses|successful(?:ly)?|success|completed|processed|approved|accepted|confirmed|credited|disetujui|selesai|eseguit[oa]|riuscit[oa]|completat[oa]|accettat[oa]|confermat[oa]|effettuat[oa]|diterima|received|pending|processing|authori[sz]ed|diproses|menunggu|in corso|in attesa|in elaborazione)|(?:was|is|has been)\s+(?:complete|done)))+$/i;
 
+// Nemmeno il proprio conto o la propria tasca («masuk ke rekening kamu dari PT MAJU», «ke Kantong Utama dari BUDI»): il nome
+// è di chi manda, dopo «dari» (23 dic 2026).
 // Nemmeno il numero del conto («ke rekening 1234567890 a.n. KADEK»: il nome è dopo «a.n.») né l'inizio di una frase
 // inglese con l'articolo («A transaction of SGD 5.60 … at 7-ELEVEN»).
 // Anche il numero da solo quando subito dopo dice a chi è intestato («Ke 1234567890 a.n. KETUT»: senza «rekening»
 // davanti il nome diventava «1234567890 a.n»; scartato, la lettura riparte da «a.n.», D3). Un numero di telefono scritto
 // a gruppi («ke 0812 3456 7890 Rp 50.000») non è un nome.
-const NOT_A_NAME = /^(?:cui\b|(?:purchase|payment|charge|refund|transaction|transfer|deposit|withdrawal|new|total)\s+of\b|(?:your|my)\s+(?:card|account)\b|(?:no\.?\s*)?(?:rekening|rek\.?|account|acct|a\/c|conto|iban)\s+[\d*x-]{4,}|[A-Za-z]{2,10}\s+\d{8,}\b|[\d*x-]{4,}\s+(?:a\.?n\b|a\/n\b|atas nama\b)|\+?\d[\d ]{6,}$|\d{1,2}:\d{2})/i;
+const NOT_A_NAME = /^(?:cui\b|(?:anda|kamu)$|(?:rekening|kartu|saldo|akun|gopay|ovo|dana)(?:mu\b|\s(?:anda|kamu)\b)|kantong\b[^\n]{0,40}\sdari\s|(?:purchase|payment|charge|refund|transaction|transfer|deposit|withdrawal|new|total)\s+of\b|(?:your|my)\s+(?:card|account)\b|(?:no\.?\s*)?(?:rekening|rek\.?|account|acct|a\/c|conto|iban)\s+[\d*x-]{4,}|[A-Za-z]{2,10}\s+\d{8,}\b|[\d*x-]{4,}\s+(?:a\.?n\b|a\/n\b|atas nama\b)|\+?\d[\d ]{6,}$|\d{1,2}:\d{2})/i;
 
 // Data e ora in fondo al nome («GRAMEDIA 09/12/26 14:32», «AMAZON MKTP IT in data 09/12/2026»).
 // Un solo modo di leggere gli spazi (mai `\s+…\s*` di fila: su un testo con migliaia di spazi il tempo esplodeva).
@@ -303,7 +319,7 @@ function findMerchant(text: string): Found {
 }
 
 /** Chi manda i soldi sta prima del verbo: «Marco Rossi ti ha inviato 12,50 €», «John sent you $20» (audit del 22 dic 2026). */
-const SENDER = /(?:^|\n|[.!:]\s)([\p{L}\d][^\n.!:]{0,60}?) (?:ti ha (?:inviato|mandato|girato|trasferito|pagato)|(?:has |just )?(?:sent|paid) you)(?!\p{L})/iu;
+const SENDER = /(?:^|\n|[.!:]\s)([\p{L}\d][^\n.!:]{0,60}?) (?:ti ha (?:inviato|mandato|girato|trasferito|pagato)|(?:has |just )?(?:sent|paid) you|(?:(?:baru(?: saja)?|telah|sudah) )?(?:mengirim|kirim|mentransfer|transfer) [^\n]{1,30}? ke(?:pada)? (?:anda|kamu))(?!\p{L})/iu;
 
 /** Salta i nomi che sono importi e prova la preposizione dopo. */
 function findMerchantIn(text: string): Found {
@@ -323,7 +339,9 @@ function findMerchantIn(text: string): Found {
         continue;
       }
       const name = m[1].replace(STATUS_TAIL, '').replace(DATE_TAIL, '');
-      return { name: name.trim().length >= 2 ? name : m[1], start };
+      // «Ke 1234567890 I WAYAN SUDANA»: il numero del conto davanti non fa parte del nome.
+      const account = name.match(/^\d{8,}\s(?=[A-Za-z])/)?.[0].length ?? 0;
+      return { name: name.trim().length >= 2 ? name.slice(account) : m[1], start: start + account };
     }
   }
   return null;
@@ -339,6 +357,7 @@ const FILLER = new Set(('you paid spent payment purchase card debit credit trans
   'anda membayar pembayaran transaksi berhasil sukses disetujui selesai kartu bayar bertambah ' +
   'was sul conto has pagado pago compra tarjeta vous avez payé paiement achat carte sie haben bezahlt zahlung kauf karte ' +
   'a at to for per di da ke ke: with con on via il la lo le the of de en sur bei an mit oleh untuk ok in at: from your tua il tuo ' +
+  'debited addebitato addebitata addebitati ti hanno inviato 付款成功 支付成功 交易成功 付款金额 ' +
   'amount importo jumlah total totale sebesar rp cashback visa mastercard maestro amex qris sent saldo balance bal trx accreditato accreditati').split(/\s+/));
 
 /** Titoli che sono la banca o il portafoglio, non il negozio. */
@@ -349,24 +368,32 @@ function merchantFromLine(text: string, start: number, end: number): string | nu
   const lineStart = text.lastIndexOf('\n', start - 1) + 1;
   const nl = text.indexOf('\n', end);
   const line = `${text.slice(lineStart, start)} ${text.slice(end, nl < 0 ? text.length : nl)}`;
-  const words = line
+  const wordsOf = (part: string) => part
     .replace(/\b\S+\.\S+\/\S*/g, ' ') // indirizzi tipo ntfy.sh/argomento
     // Solo WeChat e Alipay: nome tagliato dalla banca, "WEIXIN*COFFEEAROUND (H |" diventa "WEIXIN*COFFEEAROUND".
     .replace(/\s\([^)|\n]{0,4}(?=\s*(\||$))/g, (m, _g, off: number, all: string) => (/(weixin|wechat|wxpay|tenpay|alipay|zfb)\s*\*\S*[^|\n]*$/i.test(all.slice(0, off)) ? ' ' : m))
     .split(/[\s|;:,()[\]{}"“”‘’]+/)
     .map((w) => w.replace(/^[^\p{L}\d]+|[^\p{L}\d]+$/gu, '')) // punteggiatura ai bordi, non dentro ("A-A3BL" resta intero)
     .filter((w) => w && !FILLER.has(w.toLowerCase()) && /\p{L}/u.test(w));
+  // Gli altri importi della riga (saldo, controvalore), «Your EUR balance is» e «su» non sono parti del nome (23 dic 2026).
+  const words = wordsOf(line
+    .replace(AMOUNT_INSIDE, (m: string, a?: string, b?: string) => {
+      const tok = (a ?? b)!.trim();
+      return !currencyFromToken(tok) || WORDLIKE_CODES.has(tok) || tok === 'PLN' ? m : ' ';
+    })
+    .replace(/\b(?:your )?[A-Z]{3} balance is\b/gi, ' ')).filter((w) => w !== 'su');
   // Google Wallet e simili: il negozio è il titolo e la riga comincia con l'importo («Esselunga⏎23,40 € con Visa ••1234»,
   // non solo «€ 23,40», che lo prendeva per caso insieme all'a capo). Il nome dell'app o della banca no: «Revolut⏎€12.50
   // Starbucks» dava «Revolut Starbucks» (audit del 22 dic 2026).
-  if (!words.length && lineStart && !text.slice(lineStart, start).trim()) {
+  if (!words.length && lineStart && !/[\p{L}\d]/u.test(text.slice(lineStart, start))) {
     const above = text.slice(text.lastIndexOf('\n', lineStart - 2) + 1, lineStart - 1).trim();
     const kept = above.split(/\s+/).filter((w) => /\p{L}/u.test(w) && !FILLER.has(w.toLowerCase()));
     if (!kept.length || above.length > 40 || paymentSpans(above).length || BANK_TITLE.test(above)) return null;
     return cleanMerchant(above);
   }
-  if (!words.length || words.length > 4) return null;
-  return cleanMerchant(words.join(' '));
+  // Una frase lunga non è un nome, anche se tolti gli importi restano poche parole («cambio applicato su 35,00 EUR. RRN …»).
+  if (!words.length || wordsOf(line).length > 4) return null;
+  return cleanMerchant(words.join(' ').replace(/ telah$/i, ''));
 }
 
 function cleanMerchant(m: unknown): string | null {
@@ -429,6 +456,13 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   if (candidates.some((c) => !drop.has(c) && !wordlike(c))) for (const c of candidates) if (wordlike(c)) drop.add(c);
   candidates.splice(0, candidates.length, ...candidates.filter((c) => !drop.has(c)));
   candidates.sort((a, b) => a.index - b.index);
+  // «£3.20 at Pret. You've spent £12.40 today»: il secondo è il totale della giornata, non questa spesa (23 dic 2026).
+  if (candidates.length > 1) {
+    const first = candidates[0];
+    candidates.splice(0, candidates.length, ...candidates.filter((c) => c === first
+      || !(/\b(?:spent|speso|belanja|pengeluaran)\b[^\d\n]{0,20}$/i.test(text.slice(Math.max(0, c.start - 40), c.start))
+        && /^\s?(?:today|so far|this (?:week|month)|oggi|questa settimana|questo mese|hari ini|(?:minggu|bulan) ini)\b/i.test(text.slice(c.end, c.end + 25)))));
+  }
   // Simbolo ambiguo seguito dal codice ISO ("¥28.50 CNY", "$12.00 SGD"): vale il codice (caso 112). Solo per i simboli usati da più valute ($, ¥, Rs, kr):
   // dopo «Rp 100.000» o «€9.00» la parola in maiuscolo è il negozio («TOP UP», «PLN», «AMD Store»), non la valuta.
   // Il solo ¥ nelle notifiche di WeChat e Alipay è yuan.
@@ -463,13 +497,19 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   // no: altrimenti non c'è niente da scegliere e vale la regola di prima.
   if (candidates.length > 1) {
     const ends = [...text.matchAll(/[.!?](?=\s|$)|\n/g)].map((m) => m.index ?? 0);
+    // Una frase si legge una volta sola, anche con migliaia di importi dentro.
+    const told = new Map<number, boolean>();
     const inPayment = (c: (typeof candidates)[number]) => {
       const from = Math.max(-1, ...ends.filter((i) => i < c.start)) + 1;
       const to = Math.min(text.length, ...ends.filter((i) => i >= c.start));
       // La frase dell'evento può essere anche quella di un accredito: «Hai ricevuto un rimborso di 12,00 EUR» vale quanto
       // «Hai pagato», se no vinceva l'importo della frase che cita il pagamento di prima.
+      const known = told.get(from);
+      if (known !== undefined) return known;
       const sentence = text.slice(from, to);
-      return PAYMENT_SENTENCE.test(sentence) || INCOME_WORDS.test(sentence);
+      const says = PAYMENT_SENTENCE.test(sentence) || isIncome(sentence);
+      told.set(from, says);
+      return says;
     };
     const paying = candidates.filter(inPayment);
     if (paying.length && paying.length < candidates.length) candidates.splice(0, candidates.length, ...paying);

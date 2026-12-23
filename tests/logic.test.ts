@@ -1112,12 +1112,12 @@ describe('lettura generica: audit Fable medio del 9 dic 2026', () => {
     ['T4 destinatario in italiano', 'Hai inviato 28,50 EUR a Marco. Il destinatario ha ricevuto il pagamento.', '', ['expense', 28.5, 'EUR', 'Marco']],
     ['T4 recipient in inglese', 'You sent EUR 28.50 to Marco. The recipient has received the payment.', '', ['expense', 28.5, 'EUR', 'Marco']],
     ['T4 penerima in indonesiano', 'Anda mengirim Rp 28.500 ke Marco. Penerima telah menerima dana.', '', ['expense', 28500, 'IDR', 'Marco']],
-    ['T4 收款账户 in cinese', '支付成功：28.50 CNY。收款账户：广州便利店。', '', ['expense', 28.5, 'CNY', '支付成功 收款账户：广州便利店']],
+    ['T4 收款账户 in cinese', '支付成功：28.50 CNY。收款账户：广州便利店。', '', ['expense', 28.5, 'CNY', '收款账户：广州便利店']],
     ['T4 controllo: un vero accredito resta un’entrata', 'Hai ricevuto 28,50 EUR da Marco', '', ['income', 28.5, 'EUR', 'Marco']],
     // T5: «restituito» è un rimborso, cioè un'entrata, non una spesa.
     ['T5 restituito in italiano', 'Ti abbiamo restituito 28,50 EUR per il pagamento presso Bar Cedro.', '', ['income', 28.5, 'EUR', 'Bar Cedro']],
     ['T5 returned in inglese', 'We returned EUR 28.50 to your card.', '', ['income', 28.5, 'EUR', 'We returned']],
-    ['T5 dikembalikan in indonesiano', 'Dana sebesar Rp28.500 telah dikembalikan ke saldo Anda.', '', ['income', 28500, 'IDR', 'saldo Anda']],
+    ['T5 dikembalikan in indonesiano', 'Dana sebesar Rp28.500 telah dikembalikan ke saldo Anda.', '', ['income', 28500, 'IDR', 'Dana telah dikembalikan']],
     // T6: un rimborso chiesto e ancora in lavorazione, o fallito, non è un accredito.
     ['T6 rimborso in lavorazione', 'Your refund of EUR 28.50 is being processed.', '', null],
     ['T6 richiesta in lavorazione in italiano', 'Hai richiesto un rimborso di 28,50 EUR. La richiesta è in lavorazione.', '', null],
@@ -1695,7 +1695,7 @@ describe('lettura generica: audit del 22 dic 2026', () => {
     ['il mio pagamento ricevuto dal negozio è una spesa, quello ricevuto da qualcuno un’entrata', [
       ['Pembayaran Rp 230.000 di TOKO SARI diterima. Pesananmu diproses penjual', ['expense', 230000, 'IDR', 'TOKO SARI']],
       ['Payment of $20.00 received from John. Your order is ready', ['income', 20, 'USD', 'John']],
-      ['微信支付 付款金额￥18.00 二维码收款', ['expense', 18, 'CNY', '微信支付 付款金额 二维码收款']],
+      ['微信支付 付款金额￥18.00 二维码收款', ['expense', 18, 'CNY', '微信支付 二维码收款']],
       ['微信支付 二维码收款到账￥18.00', ['income', 18, 'CNY', '微信支付 二维码收款到账']],
     ]],
     ['abbreviazioni e parole di contorno non entrano nel nome', [
@@ -1708,6 +1708,31 @@ describe('lettura generica: audit del 22 dic 2026', () => {
     ['il numero in fondo al nome non prende il simbolo dell’importo', [
       ['Pizza Hut 2 ฿250', ['expense', 250, 'THB', 'Pizza Hut']],
       ['12,50 EUR 3 articoli', ['expense', 12.5, 'EUR', 'articoli']],
+    ]],
+    ['soldi arrivati sono un’entrata, quelli chiesti non ancora (23 dic 2026)', [
+      ['100 EUR has arrived in your account from Maria Rossi', ['income', 100, 'EUR', 'Maria Rossi']],
+      ['È arrivato un bonifico di 20,00 € da Maria Rossi', ['income', 20, 'EUR', 'Maria Rossi']],
+      ['Kamu dapat Rp 50.000 dari ANDI', ['income', 50000, 'IDR', 'ANDI']],
+      ['ANDI mengirim Rp 50.000 kepada Anda', ['income', 50000, 'IDR', 'ANDI']],
+      ['Il tuo pagamento di 9,99 € a Spotify è stato rimborsato', ['income', 9.99, 'EUR', 'Spotify']],
+      ['Luca ti ha chiesto 10 €', null],
+      // Queste restano spese.
+      ['You paid $20.00 at Lidl. 10 points added to your account', ['expense', 20, 'USD', 'Lidl']],
+      ['Transfer Rp 50.000 dari rekening Anda ke BUDI berhasil', ['expense', 50000, 'IDR', 'BUDI']],
+    ]],
+    ['nel nome non restano importi, conti e parole di servizio (23 dic 2026)', [
+      ['Il pagamento a NETFLIX di 12,99 € è andato a buon fine', ['expense', 12.99, 'EUR', 'NETFLIX']],
+      ['Rp1.500.000 masuk ke Kantong Utama dari BUDI SANTOSO', ['income', 1500000, 'IDR', 'BUDI SANTOSO']],
+      ['Rp 500.000 masuk ke rekening kamu dari PT MAJU JAYA', ['income', 500000, 'IDR', 'PT MAJU JAYA']],
+      ['Pepito\n💳 Rp245,000 spent (€13.30). Your EUR balance is €210.11', ['expense', 245000, 'IDR', 'Pepito']],
+      ['m-Transfer: BERHASIL Ke 1234567890 I WAYAN SUDANA Rp 500,000.00', ['expense', 500000, 'IDR', 'I WAYAN SUDANA']],
+      ['Acquisto di 34,56 € su AMAZON.IT con carta *1234', ['expense', 34.56, 'EUR', 'AMAZON.IT']],
+      ['Top up GoPay Rp200.000 berhasil. Saldo: Rp250.000', ['expense', 200000, 'IDR', 'Top up GoPay']],
+      ['付款成功 ¥45.00 星巴克', ['expense', 45, 'CNY', '星巴克']],
+    ]],
+    ['il totale della giornata non è la spesa (23 dic 2026)', [
+      ['£3.20 at Pret A Manger. You\'ve spent £12.40 today', ['expense', 3.2, 'GBP', 'Pret A Manger']],
+      ['You spent £12.40 today at Tesco', ['expense', 12.4, 'GBP', 'Tesco']],
     ]],
   ] as Array<[string, Array<[string, unknown]>]>)('%s', (_n, rows) => {
     expect(rows.map(([text]) => [text, read(text)])).toEqual(rows);
