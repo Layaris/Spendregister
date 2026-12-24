@@ -10,7 +10,7 @@ import { isReturning } from '../router';
 import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow, useWide } from '../ui';
 import type { TxDetail } from './TxDetail';
 import { subscriptionTest, useRecurring } from '../subscriptions';
-import { addDays, displayCurrency, draftUnit, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod, MONTH_NAMES, pad, readStored, countOf, yearOf } from '../util';
+import { addDays, displayCurrency, draftUnit, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod, MONTH_NAMES, pad, readStored, countOf, dayWith, yearOf } from '../util';
 
 const PAGE = 60;
 
@@ -56,7 +56,7 @@ export function amountFilter(text: string | undefined, currency: string): { mill
 export function periodChip(from?: string, to?: string): string {
   const [a, b] = [from ? yearOf(from) : '', to ? yearOf(to) : ''];
   if (from && to) return `${formatDayShort(from)}${from.slice(0, 4) === to.slice(0, 4) ? '' : a} – ${formatDayShort(to)}${b}`;
-  return from ? `dal ${formatDayShort(from)}${a}` : `fino al ${formatDayShort(to!)}${b}`;
+  return from ? `${dayWith('dal', from)}${a}` : `fino ${dayWith('al', to!)}${b}`;
 }
 
 function movementQuery(search: string, filters: Filters) {

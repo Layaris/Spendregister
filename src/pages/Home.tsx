@@ -9,7 +9,7 @@ import { outboxOwner } from '../outbox';
 import { ThemePicker } from '../ThemePicker';
 import { accountIcon } from '../categoryIcons';
 import { RowIcon, TxRow, CategoryIcon, SheetDialog } from '../ui';
-import { addDays, catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath, todayBudget } from '../util';
+import { addDays, catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath, todayBudget, withArticle } from '../util';
 import { BudgetBar, runsFast, share } from '../budgetBar';
 import type { BudgetView } from '../../shared/budget';
 import { useRecurring } from '../subscriptions';
@@ -26,7 +26,7 @@ function alertText(a: Alert, catName: (id: string | null | undefined) => string)
   if (a.kind === 'fees') return { title: `Commissioni bancarie: ${eur(a.amount ?? 0)} questo mese`, text: a.cards?.length ? a.cards.map((c) => `${c.card} ${eur(c.total)}`).join(' · ') : 'Guarda quali carte le addebitano', href: '#/statistiche/spese' };
   const name = a.category_id === '*' ? 'Budget del mese' : `Budget ${a.yearly ? 'annuale ' : ''}${catName(a.category_id)}`;
   const left = a.amount ?? 0;
-  return { title: `${name}: ${(a.pct ?? 0) >= 100 ? 'superato' : `al ${a.pct}%`}`, text: left >= 0 ? `Ti restano ${eur(left)}` : `Sei oltre di ${eur(-left)}`, href: '#/budget' };
+  return { title: `${name}: ${(a.pct ?? 0) >= 100 ? 'superato' : left <= 0 ? 'finito' : withArticle('al', `${a.pct}%`)}`, text: left >= 0 ? `Ti restano ${eur(left)}` : `Sei oltre di ${eur(-left)}`, href: '#/budget' };
 }
 
 /** Schede della Home: si accendono, si spengono e si riordinano (Personalizza). */

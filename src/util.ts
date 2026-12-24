@@ -101,11 +101,18 @@ export function formatDayShort(day: string): string {
   return `${d} ${MONTHS_SHORT[m - 1]}`;
 }
 
-/** «il 5 nov», «l’8 dic», «l’11 dic», «il 1° dic»: il giorno con l'articolo. */
-export function onDay(day: string): string {
-  const n = Number(day.slice(8, 10));
-  return `${n === 8 || n === 11 ? 'l’' : 'il '}${n === 1 ? '1°' : n} ${MONTHS_SHORT[Number(day.slice(5, 7)) - 1]}`;
+/**
+ * Una parola davanti a un numero scritto in cifre, con l'elisione: «l’88%», «all’80%», «dall’8 dic», «dell’11/12/2026»
+ * (24 dic 2026: «Hai messo da parte il 88%»). `text` comincia con il numero.
+ */
+export function withArticle(word: 'il' | 'al' | 'dal' | 'del', text: string): string {
+  const vowel = /^(?:8\d?|11|1(?!°))(?!\d)/.test(text);
+  return vowel ? `${word === 'il' ? 'l' : `${word}l`}’${text}` : `${word} ${text}`;
 }
+
+/** Un giorno dopo «il», «al», «dal», «del»: «il 5 nov», «l’8 dic», «dal 1° dic». */
+export const dayWith = (word: 'il' | 'al' | 'dal' | 'del', day: string) => withArticle(word, formatDayShort(day).replace(/^1 /, '1° '));
+export const onDay = (day: string) => dayWith('il', day);
 
 export function relativeTime(iso: string | null): string {
   if (!iso) return 'mai';
@@ -181,7 +188,14 @@ export function periodOf(spec: PeriodSpec, base = new Date()): Period {
   }
   const from = spec.from ?? today;
   const last = spec.to ?? today;
-  return { from, to: addDays(last, 1), label: `${formatDayShort(from)} – ${formatDayShort(last)} ${last.slice(0, 4)}` };
+  return { from, to: addDays(last, 1), label: dayRange(from, last) };
+}
+
+/** «24 dic 2026» per un giorno solo, «3 dic – 9 dic 2026», «28 dic 2025 – 3 gen 2026». */
+export function dayRange(from: string, last: string): string {
+  const year = (d: string) => ` ${d.slice(0, 4)}`;
+  if (from === last) return `${formatDayShort(from)}${year(from)}`;
+  return `${formatDayShort(from)}${from.slice(0, 4) === last.slice(0, 4) ? '' : year(from)} – ${formatDayShort(last)}${year(last)}`;
 }
 
 export const PERIOD_KINDS: Array<[PeriodKind, string]> = [
@@ -231,17 +245,14 @@ export function periodChange(now: number, before: number): number | null {
   return Number.isFinite(pct) && Math.abs(pct) <= 300 ? pct : null;
 }
 
-const from1 = (n: number) => (n === 8 || n === 11 ? `dall’${n}` : `dal ${n === 1 ? '1°' : n}`);
-const to1 = (n: number) => (n === 8 || n === 11 ? `all’${n}` : `al ${n === 1 ? '1°' : n}`);
 /** «dal 1° al 22 nov», «dal 28 ott al 3 nov», «il 5 nov», con l'anno se non è quello di oggi; fine esclusa. */
 export function spanText(from: string, to: string, today = localDay()): string {
   const last = addDays(to, -1);
-  const month = (d: string) => MONTHS_SHORT[Number(d.slice(5, 7)) - 1];
-  const [a, b] = [Number(from.slice(8, 10)), Number(last.slice(8, 10))];
   // Confrontando gli anni «dal 1° gen al 22 dic» sembrava l'anno in corso.
   const year = yearOf(last, today);
   if (from === last) return `${onDay(from)}${year}`;
-  return `${from1(a)}${from.slice(0, 7) === last.slice(0, 7) ? '' : ` ${month(from)}`} ${to1(b)} ${month(last)}${year}`;
+  const start = dayWith('dal', from);
+  return `${from.slice(0, 7) === last.slice(0, 7) ? start.replace(/ [^ ]+$/, '') : start} ${dayWith('al', last)}${year}`;
 }
 
 /**

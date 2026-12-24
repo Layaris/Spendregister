@@ -18,7 +18,7 @@ import { percentageShares, points, splitByPercent } from '../shares';
 import { detailForm } from '../txForm';
 import { movedOccurredAt } from '../../shared/time';
 import { countryChoices, countryInfo, type PlaceHow } from '../../shared/countries';
-import { countOf, displayCurrency, eur, fitSize, formatMoney, formatPercent, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL } from '../util';
+import { countOf, displayCurrency, eur, fitSize, formatMoney, formatPercent, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL, withArticle } from '../util';
 
 /** `side`: aperto accanto ai Movimenti sul computer. Chiudere o cambiare movimento lo decide l'elenco, non l'indirizzo. */
 export function TxDetail({ id, side }: { id: string; side?: { close: () => void; move: (id: string) => void } }) {
@@ -520,7 +520,7 @@ function FxCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
         <span className="muted" style={{ fontSize: 14 }}>
           {isSample
             ? <>Qui {t.card} ha addebitato <b style={{ color: 'var(--ink)' }}>{formatMoney(fx!.sample_charged ?? 0, fx!.currency!)}</b>: il suo ricarico sul cambio è {pct}%.</>
-            : <>Stima: {t.card} ricarica circa il {pct}% sul cambio ufficiale (in {fx!.currency}). Calcolato da una tua spesa.</>}
+            : <>Stima: {t.card} ricarica circa {withArticle('il', `${pct}%`)} sul cambio ufficiale (in {fx!.currency}). Calcolato da una tua spesa.</>}
         </span>
       ) : (
         <span className="muted" style={{ fontSize: 14 }}>Quanto ti ha addebitato {t.card} nella sua valuta? Scrivilo una volta: Ledgy calcola il ricarico della carta e lo stima su tutte le spese successive.</span>

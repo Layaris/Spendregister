@@ -12,7 +12,7 @@ import { shiftDay } from '../../shared/time';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, HowItWorks, ErrorBox, Loading, TopBar, TxRow } from '../ui';
 import { IncomePage, IncomeTile, PlanEditor } from './IncomeSplit';
-import { bucketize, catLink, displayCurrency, eur, eurRound, formatMoney, formatPercent, localDay, periodOf, periodChange, comparison, countOf, svgPath, formatDayShort, yearOf } from '../util';
+import { bucketize, catLink, displayCurrency, eur, eurRound, formatMoney, formatPercent, localDay, periodOf, periodChange, comparison, countOf, svgPath, formatDayShort, withArticle, yearOf } from '../util';
 
 const GREY = '#A9B6C7';
 
@@ -166,7 +166,7 @@ function Cashflow({ s }: { s: StatsData }) {
         </div>
         <FlowRow label="Entrate" value={s.income} max={top} color="var(--pos)" />
         <FlowRow label="Spese" value={s.spent} max={top} color="var(--neg)" />
-        {s.income > 0 && <span className="muted" style={{ fontSize: 14 }}>Hai messo da parte il {Math.max(0, Math.round((flow / s.income) * 100))}% di quanto è entrato.</span>}
+        {s.income > 0 && <span className="muted" style={{ fontSize: 14 }}>{flow > 0 ? <>Hai messo da parte {withArticle('il', `${Math.max(1, Math.round((flow / s.income) * 100))}%`)} di quanto è entrato.</> : 'Non hai messo da parte niente.'}</span>}
       </section>
       <section className="card">
         <span className="h2">Andamento</span>

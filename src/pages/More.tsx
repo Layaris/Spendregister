@@ -11,7 +11,7 @@ import { ThemePicker } from '../ThemePicker';
 import { go } from '../router';
 import { accountIcon } from '../categoryIcons';
 import { ErrorBox, Loading, RowIcon, SheetDialog, Toggle, TopBar, useWide } from '../ui';
-import { CURRENCIES, deviceSignal, displayCurrency, eur, fitSize, formatMoney, localDay, partialTotalNote, relativeTime, countOf } from '../util';
+import { CURRENCIES, deviceSignal, displayCurrency, eur, fitSize, formatMoney, localDay, partialTotalNote, relativeTime, countOf, withArticle } from '../util';
 
 const DISPLAY_CURRENCIES: Array<[string, string]> = [
   ['EUR', 'Euro'], ['USD', 'Dollaro USA'], ['AED', 'Dirham emiratino'], ['PHP', 'Peso filippino'], ['IDR', 'Rupia indonesiana'],
@@ -561,7 +561,7 @@ function BackupSection() {
       </label>
       {pending && (
         <div className="stack" style={{ gap: 10, background: 'var(--sunken)', borderRadius: 14, padding: 12 }}>
-          <span style={{ fontSize: 14 }}>Backup del {new Date(pending.exported_at).toLocaleDateString('it-IT')}: {summarize(pending)}.</span>
+          <span style={{ fontSize: 14 }}>Backup {withArticle('del', new Date(pending.exported_at).toLocaleDateString('it-IT'))}: {summarize(pending)}.</span>
           <span style={{ fontSize: 14, fontWeight: 600 }}>Come vuoi importarlo?</span>
           <button className="btn primary" disabled={busy} onClick={() => doImport('merge')}>Aggiungi ai dati attuali</button>
           <span className="muted" style={{ fontSize: 13 }}>Tiene tutto quello che hai e aggiunge solo ciò che manca. Categorie, conti ed etichette con lo stesso nome vengono riconosciuti, non duplicati.</span>
@@ -849,7 +849,7 @@ function RecoveryCode() {
       ) : (
         <span className="muted" style={{ fontSize: 13 }}>
           {exists
-            ? `Attivo dal ${new Date(store.settings.recovery_created_at!).toLocaleDateString('it-IT')}. Se dimentichi la password, nella schermata di accesso premi "Password dimenticata?" e inserisci il codice.`
+            ? `Attivo ${withArticle('dal', new Date(store.settings.recovery_created_at!).toLocaleDateString('it-IT'))}. Se dimentichi la password, nella schermata di accesso premi "Password dimenticata?" e inserisci il codice.`
             : 'Non ancora creato. Crealo subito: senza codice, se dimentichi la password non potrai più entrare nel tuo account.'}
         </span>
       )}

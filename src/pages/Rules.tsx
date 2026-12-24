@@ -77,7 +77,7 @@ export function RulesList() {
   /** Quando vale: le parole del negozio da sole, le altre condizioni con il loro nome. */
   const when = (r: Rule) => r.definition.conditions.map((c) => {
     const words = plainWords(c.op, c.value).map((w) => choiceLabel(c.field, w));
-    const list = words.slice(0, 4).join(', ') + (words.length > 4 ? ` e altri ${words.length - 4}` : '');
+    const list = words.slice(0, 4).join(', ') + (words.length === 5 ? ' e un altro' : words.length > 5 ? ` e altri ${words.length - 4}` : '');
     if (c.field === 'merchant' && (c.op === 'regex' || c.op === 'contains')) return list;
     const op = c.op === 'regex' ? 'contiene' : c.op === 'between' ? 'è fra' : OPS.find((o) => o[0] === c.op)?.[1] ?? '';
     return `${FIELDS.find((f) => f[0] === c.field)?.[1].toLowerCase() ?? ''} ${op} ${list}${c.op === 'between' ? ` e ${c.value2}` : ''}`;
