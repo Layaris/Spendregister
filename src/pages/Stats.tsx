@@ -465,7 +465,7 @@ function Months() {
               </tbody>
             </table>
           </div>
-          <p className="muted" style={{ fontSize: 12.5, margin: 0, padding: '0 14px 12px' }}>* mese in corso. L’ultima colonna dice quanti euro in più o in meno hai speso nell’ultimo mese intero rispetto alla media dei mesi prima.</p>
+          <p className="muted" style={{ fontSize: 12.5, margin: 0, padding: '0 14px 12px' }}>* mese in corso. L’ultima colonna dice quanto in più o in meno hai speso nell’ultimo mese intero rispetto alla media dei mesi prima.</p>
         </section>
       )}
     </div>

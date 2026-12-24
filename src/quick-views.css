@@ -284,3 +284,14 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
   .add-page:not(.pad-hidden) .padsheet { left: 50%; top: 0; display: grid; align-content: center; border-top: 0; border-left: 1px solid var(--form-border); }
   .add-page:not(.pad-hidden) .padsheet-inner { width: 100%; }
 }
+
+/* Paesi: le note sotto un paese stanno una per riga e staccate dalla linea del paese dopo. */
+.ux-paesi .ux-countryrow ~ small { display: block; margin: -6px 0 10px; }
+
+@media (min-width: 1024px) {
+  /* La tabella dei mesi restava tagliata a metà pagina con lo spazio vuoto accanto; il titolo di Budget era l'unico piccolo. */
+  .app:has(.months-page) { max-width: 1120px; }
+  .months-page .mtable :is(td, th) { padding-inline: 7px; }
+  .months-page .mtable .diff { padding-right: 14px; }
+  .budget-page .finance-heading h1 { font-size: 34px; }
+}
