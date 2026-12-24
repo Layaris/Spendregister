@@ -5,7 +5,7 @@ import { shrink } from '../assistantMedia';
 import { receiptShares } from '../reviewMath';
 import { useStore } from '../store';
 import { CategorySelect, ErrorBox } from '../ui';
-import { formatMoney } from '../util';
+import { countOf, formatMoney } from '../util';
 
 type Item = { label: string; amount: string; category_id: string | null; eligible: boolean };
 type Scan = {
@@ -113,7 +113,7 @@ export function Receipt({ t, apply }: { t: Tx; apply: (rows: Array<{ amount: num
           <input className="input" value={discount} inputMode="decimal" onChange={(e) => setDiscount(e.target.value)} />
         </label>
         <small>
-          Ripartizione proporzionale su {items.filter((i) => i.eligible).length} articoli di {items.length}.
+          Lo sconto si divide in proporzione: vale per {countOf(items.filter((i) => i.eligible).length, 'articolo', 'articoli')} su {items.length}.
         </small>
         {parts?.map((p) => (
           <div key={p.category_id} className="row between">

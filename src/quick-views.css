@@ -300,3 +300,11 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
 @media (max-width: 359px) {
   .list .lrow > :is(.lrow-label, .lrow-value) { font-size: 14px; }
 }
+
+/* Categoria chiusa: se non ci sta tutto va a capo (nascosto) il gruppo, la sottocategoria si legge sempre. */
+.catbtn-name { display: flex; flex-flow: row-reverse wrap; justify-content: flex-end; height: 1.4em; line-height: 1.4; overflow: hidden; }
+.catbtn-name > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.catbtn-name > .group { order: 1; }
+
+/* Dividi con due parti: non c'è ancora niente da togliere, la colonna della X resta ai nomi. */
+.workbench.ux-divisione .ux-form:not(:has(.ux-remove)) .ux-part { grid-template-columns: minmax(0, 1fr) 118px; }

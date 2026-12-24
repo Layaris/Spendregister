@@ -132,8 +132,9 @@ export function CategorySelect({ value, onChange, kind = 'expense', id, placehol
     <>
       <button type="button" id={id} className="input catbtn" onClick={() => setOpen(true)} aria-haspopup="dialog">
         {c && <CategoryIcon id={c.id} size={26} />}
-        <span className="grow" style={{ textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {c ? (parent ? <><span className="muted">{parent.name} › </span>{c.name}</> : c.name) : <span className="muted">{placeholder}</span>}
+        <span className="grow catbtn-name">
+          {parent && <span className="muted group">{parent.name} › </span>}
+          {c ? <span>{c.name}</span> : <span className="muted">{placeholder}</span>}
         </span>
         <Icon name="down" size={16} />
       </button>
