@@ -1775,6 +1775,8 @@ describe('lettura generica: audit del 22 dic 2026', () => {
       ['Imposta di bollo 34,20 EUR addebitata', ['expense', 34.2, 'EUR', 'bollo']],
       ['Transaction Alert: SGD 14.80 charged to card ending 1234 at NTUC FAIRPRICE', ['expense', 14.8, 'SGD', 'NTUC FAIRPRICE']],
       ['Debit Rp 300.000,- TRSF KE BUDI Saldo Rp 4.200.000,-', ['expense', 300000, 'IDR', 'BUDI']],
+      ['Voucher King 12,50 €', ['expense', 12.5, 'EUR', 'Voucher King']],
+      ['By The Sea 12,50 €', ['expense', 12.5, 'EUR', 'By Sea']],
       ['Autodebit Rp99.000 untuk Netflix berhasil', ['expense', 99000, 'IDR', 'Netflix']],
       ['Pembayaranmu sebesar Rp62.000 untuk GrabFood telah berhasil', ['expense', 62000, 'IDR', 'GrabFood']],
       ['Bayar pakai saldo GoPay Rp 50.000 di KOPI KENANGAN berhasil', ['expense', 50000, 'IDR', 'KOPI KENANGAN']],
