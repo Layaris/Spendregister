@@ -101,10 +101,10 @@ export function RulesList() {
             <div key={r.id} className="row rule-row">
               {r.definition.actions.category_id && !r.definition.bands?.length ? <CategoryIcon id={r.definition.actions.category_id} size={36} />
                 : <span className="lrow-ic" style={{ width: 36, height: 36 }}><Icon name={r.definition.bands?.length ? 'split' : 'store'} size={17} /></span>}
-              <a href={`#/regole/${r.id}`} className="grow stack" style={{ gap: 2, textDecoration: 'none', color: 'inherit', minWidth: 0, opacity: r.enabled ? 1 : 0.55 }}>
+              <a href={`#/regole/${r.id}`} className="grow stack" style={{ gap: 2, textDecoration: 'none', color: 'inherit', minWidth: 0, overflowWrap: 'anywhere', opacity: r.enabled ? 1 : 0.55 }}>
                 <b>{r.name}</b>
                 <span style={{ fontSize: 13.5 }}>{ruleEffect(r.definition, store.catName)}</span>
-                <span className="muted" style={{ fontSize: 12.5, overflowWrap: 'anywhere' }}>{when(r)}</span>
+                <span className="muted" style={{ fontSize: 12.5 }}>{when(r)}</span>
               </a>
               <Toggle on={r.enabled} label={`Regola ${r.name} attiva`} onChange={() => toggle(r)} />
             </div>

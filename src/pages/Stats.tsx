@@ -12,7 +12,7 @@ import { shiftDay } from '../../shared/time';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, HowItWorks, ErrorBox, Loading, TopBar, TxRow } from '../ui';
 import { IncomePage, IncomeTile, PlanEditor } from './IncomeSplit';
-import { bucketize, catLink, displayCurrency, eur, eurRound, formatMoney, formatPercent, localDay, periodOf, periodChange, comparison, countOf, svgPath, formatDayShort, withArticle, yearOf } from '../util';
+import { bucketize, catLink, displayCurrency, eur, eurRound, fitSize, formatMoney, formatPercent, localDay, periodOf, periodChange, comparison, countOf, svgPath, formatDayShort, withArticle, yearOf } from '../util';
 
 const GREY = '#A9B6C7';
 
@@ -161,7 +161,7 @@ function Cashflow({ s }: { s: StatsData }) {
           <span className="muted">Sto spendendo meno di quanto guadagno?</span>
         </div>
         <div className="row between">
-          <span className={`hero-amount money ${flow >= 0 ? 'pos' : 'neg'}`} style={{ fontSize: 34 }}>{eur(flow, true)}</span>
+          <span className={`hero-amount money ${flow >= 0 ? 'pos' : 'neg'}`} style={{ fontSize: fitSize(eur(flow, true), 34, 24) }}>{eur(flow, true)}</span>
           <Delta now={cmp.now.income - cmp.now.spent} before={cmp.before.income - cmp.before.spent} span={cmp.span} up="good" />
         </div>
         <FlowRow label="Entrate" value={s.income} max={top} color="var(--pos)" />
@@ -200,7 +200,7 @@ function FlowDetail({ s }: { s: StatsData }) {
         {rows.map((c) => (
           <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, s.from, s.to, kind, kind === 'income')}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
             <span className="row between" style={{ fontSize: 15 }}>
-              <span className="row" style={{ gap: 9 }}><CategoryIcon id={c.category_id} size={28} /><span>{store.catName(c.category_id)} <span className="muted" style={{ fontSize: 13 }}>· {c.count}</span></span></span>
+              <span className="row" style={{ gap: 9, minWidth: 0 }}><CategoryIcon id={c.category_id} size={28} /><span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{store.catName(c.category_id)} <span className="muted" style={{ fontSize: 13 }}>· {c.count}</span></span></span>
               <span className="num money" style={{ fontWeight: 600 }}>{eur(c.total)} <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{total ? Math.round((c.total / total) * 100) : 0}%</span></span>
             </span>
             <div className="bar"><div style={{ width: `${(c.total / top) * 100}%`, background: store.cat(c.category_id)?.color ?? color }} /></div>
@@ -322,7 +322,7 @@ function Line({ values, first, last }: { values: number[]; first: string; last: 
   return (
     <div className="stack" style={{ gap: 4 }}>
       {/* Una riga sola: «max» a sinistra e «min» a destra sembravano riferiti ai due estremi del grafico. */}
-      <span className="muted num money" style={{ fontSize: 12 }}>min {eur(min)} · max {eur(max)}</span>
+      <span className="muted" style={{ fontSize: 12 }}><span className="num money">min {eur(min)}</span> · <span className="num money">max {eur(max)}</span></span>
       <svg viewBox={`0 0 ${w} ${h}`} width="100%" height={h} preserveAspectRatio="none" role="img" aria-label="Andamento del saldo">
         <path d={`${line} L${pts.at(-1)![0]} ${h} L4 ${h} Z`} fill="var(--accent-soft)" />
         <path d={line} fill="none" stroke="var(--accent)" strokeWidth={2.5} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />

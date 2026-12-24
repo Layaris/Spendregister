@@ -91,7 +91,7 @@ function TripLine({ t, today }: { t: TripRow; today: string }) {
     <a href={`#/viaggi/${t.id}`} className="lrow trip-line">
       {country ? <span className="trip-flag" role="img" aria-label={country.name}>{country.flag}</span>
         : <span className="lrow-ic" style={{ background: 'var(--blue-soft)', color: 'var(--blue-ink)' }}><Icon name="plane" size={18} /></span>}
-      <span className="grow stack" style={{ gap: 1, minWidth: 0 }}>
+      <span className="grow stack" style={{ gap: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
         <b>{t.name}</b>
         <span className="muted" style={{ fontSize: 13 }}>{dayRange(t.start_date, t.end_date)}{t.place && t.place !== t.name ? ` · ${t.place}` : ''}</span>
         {running && <span className="chip ok" style={{ alignSelf: 'flex-start' }}>In corso · giorno {daysBetween(t.start_date, today) + 1} di {days}</span>}

@@ -389,7 +389,7 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
         {t.type === 'expense' && <RecurringRowForTx t={{ ...t, merchant: t.merchant ?? '' }} />}
         <a className="lrow" href={`#/regole/nuova?da=${t.id}`}>
           <span className="lrow-ic"><Icon name="rules" size={18} /></span>
-          <span className="lrow-label grow">Crea una regola{t.merchant ? ` per ${t.merchant}` : ''}</span>
+          <span className="lrow-label grow" style={{ overflowWrap: 'anywhere' }}>Crea una regola{t.merchant ? ` per ${t.merchant}` : ''}</span>
           <Icon name="next" size={18} />
         </a>
       </div>

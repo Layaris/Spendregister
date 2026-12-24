@@ -122,7 +122,7 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; -webkit-text-size-adjust: 100%; touch-action: manipulation; }
-body { overflow-x: clip; overflow-wrap: break-word; }
+body { overflow-x: clip; }
 body { background: var(--bg-grad), var(--bg); background-attachment: fixed; color: var(--ink); font-family: var(--f-body); font-size: 16px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
 button, input, select, textarea { font: inherit; color: inherit; }
 a { color: var(--accent-deep); }
