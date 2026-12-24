@@ -61,6 +61,7 @@ describe('Inserimento guidato e tappe', () => {
     ['mese a parole e riferimento', 'Hai pagato 12,50 EUR da BAR ROMA il 20 dicembre 2026. Rif. 123456789012', 'BAR ROMA', 'Hai pagato 7,00 EUR da LIDL il 3 gennaio 2027. Rif. 998877665544', 7],
     ['saldo non segnato', 'Carta *1234: Rp 50.000 di WARUNG. Saldo Rp 1.200.000', 'WARUNG', 'Carta *1234: Rp 7.000 di LIDL. Saldo Rp 993.000', 7000],
     ['ora davanti alla valuta', '10:33 Rp 50.000 di WARUNG', 'WARUNG', '11:05 Rp 7.000 di LIDL', 7000],
+    ['frase fissa «se non va a buon fine» in fondo', 'Transaksi Rp 50.000 di WARUNG berhasil. Jika transaksi gagal, dana akan dikembalikan', 'WARUNG', 'Transaksi Rp 7.000 di LIDL berhasil. Jika transaksi gagal, dana akan dikembalikan', 7000],
     ['un’altra carta', 'Carta *1234: Rp 50.000 di WARUNG', 'WARUNG', 'Carta *9999: Rp 7.000 di LIDL', null],
   ])('il modello guidato vale anche per gli avvisi dopo: %s', (_n, example, shop, next, amount) => {
     const pattern = visualPattern(example, paymentSpans(example)[0], null, [example.indexOf(shop), example.indexOf(shop) + shop.length]);

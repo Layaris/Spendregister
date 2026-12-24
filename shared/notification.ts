@@ -688,7 +688,9 @@ function readNotification(
   const same = (value?: string | null) => value?.trim().toLowerCase();
   const guided = parsers.filter(p => p.pattern.startsWith(VISUAL) && same(p.app) === same(input.app || input.title));
   if (guided.length) {
-    if (isNotPayment(full) || /\b(?:autorizzare|autorizzi|confermi|approvare|approve|authorize)\b/i.test(full)) return null;
+    // Un avviso in fondo («Jika transaksi gagal, dana akan dikembalikan») non rende rifiutato un pagamento: come sotto,
+    // decide la lettura generica, che guarda la frase dell'importo. Prima il modello non leggeva più quella fonte (24 dic).
+    if ((isNotPayment(full) && !parseGeneric(full)) || /\b(?:autorizzare|autorizzi|confermi|approvare|approve|authorize)\b/i.test(full)) return null;
     for (const p of guided) {
       const parsed = parseWithParser(p, input.text.trim());
       if (parsed && !parsed.ambiguous) return parsed;
