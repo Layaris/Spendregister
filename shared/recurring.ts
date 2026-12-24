@@ -316,11 +316,14 @@ export function paymentAccounts(r: { auto_add?: number | boolean | null; account
 
 export function afterSkips(due: string | null, plan: Pick<SavedRecurring, 'period' | 'every' | 'day' | 'last_date' | 'skipped_dates'>) {
   if (!due || !plan.skipped_dates) return due;
-  const skips = new Set(skippedDates(plan.skipped_dates));
-  while (skips.delete(due)) {
-    due = nextDate(due, plan.period, plan.every || 1, domFor(plan.last_date, due, plan.period, plan.day));
+  const skips = skippedDates(plan.skipped_dates), every = plan.every || 1, near = matchWindowDays(plan.period, every);
+  // Un pagamento arrivato dopo il «Salta» può spostare il calendario di qualche giorno: la rata saltata resta quella.
+  for (;;) {
+    const day: string = due, i = skips.includes(day) ? skips.indexOf(day) : skips.findIndex((x) => Math.abs(daysBetween(x, day)) <= near);
+    if (i < 0) return due;
+    skips.splice(i, 1);
+    due = nextDate(day, plan.period, every, domFor(plan.last_date, day, plan.period, plan.day));
   }
-  return due;
 }
 
 /**

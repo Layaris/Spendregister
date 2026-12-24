@@ -2315,6 +2315,19 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
     expect((await read()).next_date).toBe(giorno(7));
   });
 
+  // 24 dic 2026: un pagamento vero arrivato un giorno dopo spostava il calendario e la rata saltata tornava.
+  it('N3 la rata saltata resta saltata se il pagamento prima arriva in ritardo, una data scritta dopo vale', async () => {
+    const g = await guest();
+    await contratto(g);
+    const read = async () => (await g.get(`/recurring?today=${OGGI}`)).json.confirmed[0];
+    await g.db.prepare('UPDATE recurring SET last_date = ?, skipped_dates = ?').bind(giorno(-1), JSON.stringify([giorno(6)])).run();
+    await paga(g, OGGI);
+    expect(await read()).toMatchObject({ next_date: giorno(14), skipped: [giorno(6)] });
+    expect((await copia(g)).get(`/recurring?today=${OGGI}`)).toEqual((await g.get(`/recurring?today=${OGGI}`)).json);
+    expect((await g.put(`/recurring/${(await read()).id}`, { next_date: giorno(5) })).status).toBe(200);
+    expect(await read()).toMatchObject({ next_date: giorno(5), skipped: [] });
+  });
+
   it('N3 il contratto nuovo dopo la chiusura del vecchio non eredita le rate saltate', async () => {
     const g = await guest();
     await contratto(g, { next_date: giorno(2) });
