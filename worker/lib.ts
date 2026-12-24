@@ -103,7 +103,7 @@ export function text(v: unknown, max: number, missing: string): string {
 export function optText(v: unknown, max: number, what: string): string | null | undefined {
   if (v === undefined) return undefined;
   if (v === null) return null;
-  if (typeof v !== 'string') bad(`${what} non valido`);
+  if (typeof v !== 'string') bad(`${what}: valore non valido`);
   return v.trim().slice(0, max) || null;
 }
 

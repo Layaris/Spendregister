@@ -157,6 +157,9 @@ export function SheetDialog({ label, role, onClose, children }: { label: string;
   return (
     <dialog ref={ref} role={role} className="modal-backdrop native-sheet" aria-label={label}
       onCancel={(e) => { e.preventDefault(); e.stopPropagation(); onClose(); }}
+      // Al secondo Esc (o «indietro») di fila il browser chiude da sé, anche se il pannello non doveva ancora chiudersi:
+      // con «Svuota il bilancio» in corso spariva, l'errore non si vedeva e il pulsante non lo riapriva più (24 dic 2026).
+      onClose={(e) => { if (e.target === e.currentTarget) { onClose(); setTimeout(() => { if (ref.current && !ref.current.open) ref.current.showModal(); }); } }}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       {children}
     </dialog>

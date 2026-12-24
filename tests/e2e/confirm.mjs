@@ -18,5 +18,15 @@ export async function checkConfirm(browser, base, storageState) {
     await device.getByRole('button', { name: 'Scollegare?' }).click();
     await device.waitFor({ state: 'detached' });
     assert.ok(!await linked(), 'dopo la conferma il telefono è scollegato');
+
+    // Due Esc di fila chiudevano da sé il pannello con l'operazione in corso: l'errore non si vedeva e il pulsante non
+    // riapriva più niente (24 dic 2026).
+    await page.route('**/api/account/wipe-transactions', (route) => new Promise((done) => setTimeout(done, 1500)).then(() => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"prova"}' })));
+    await page.goto(`${base}/#/altro/backup`);
+    await page.getByRole('button', { name: 'Svuota il bilancio' }).click();
+    const wipe = page.getByRole('alertdialog');
+    await wipe.getByRole('button', { name: 'Sì, svuota' }).click();
+    for (let i = 0; i < 3; i++) await page.keyboard.press('Escape');
+    await wipe.getByText('prova').waitFor();
   } finally { await context.close(); }
 }
