@@ -3267,4 +3267,28 @@ describe('audit del 24 dic 2026', () => {
     expect(r).toMatchObject({ repeated: true, replaced_auto: true });
     expect((await g.get('/transactions')).json.items.map((t: { id: string; labels: string[] }) => [t.id, [...t.labels].sort()])).toEqual([[r.id, ['casa', 'villa']]]);
   });
+
+  // Un altro dispositivo elimina o riunisce fra la lettura e la scrittura: prima 500 (l'app dice «server irraggiungibile»).
+  it.each([
+    ['categoria eliminata mentre si divide', /UPDATE transactions SET split_group|INSERT INTO transactions /, 'categoria', 409],
+    ['spesa riunita due volte insieme', /split_group = \? AND deleted_at IS NULL ORDER BY created_at, id/, 'riunisci', 409],
+    ['viaggio eliminato mentre si toglie un movimento', /DELETE FROM trip_items WHERE transaction_id/, 'viaggio', 200],
+  ] as const)('%s: nessun errore interno e niente righe orfane', async (_, punto, caso, atteso) => {
+    const g = await guest();
+    const cat = (await g.post('/categories', { name: 'Da togliere', kind: 'expense', parent_id: `cat_food~${g.user}` })).json.id;
+    const viaggio = (await g.post('/trips', { name: 'Gita', start_date: giorno(-1), end_date: giorno(1) })).json.id;
+    const id = (await g.post('/transactions', { amount: 90, currency: 'EUR', merchant: 'Market', account_id: g.account, category_id: `cat_food_groceries~${g.user}`, occurred_at: `${OGGI}T00:10:00+08:00` })).json.id;
+    const dividi = () => g.post(`/transactions/${id}/split`, { parts: [{ amount: 60, category_id: cat }, { amount: 30, category_id: cat }] });
+    if (caso === 'riunisci') await dividi();
+    const [mia, altra] = {
+      categoria: [dividi, () => g.del(`/categories/${cat}?into=cat_food_groceries~${g.user}`)],
+      riunisci: [() => g.post(`/transactions/${id}/unsplit`, {}), () => g.post(`/transactions/${id}/unsplit`, {})],
+      viaggio: [() => g.put(`/trips/of/${id}`, { trip_id: null }), () => g.del(`/trips/${viaggio}`)],
+    }[caso];
+    const togli = fermaA(g.db, punto, async (go) => { expect((await altra()).status).toBe(200); return await go() as never; });
+    expect((await mia()).status).toBe(atteso);
+    togli();
+    expect(await g.saldo('Contanti')).toBe(-90_000);
+    expect((await g.db.prepare('SELECT COUNT(*) AS n FROM trip_items').first<{ n: number }>())!.n).toBe(0);
+  });
 });

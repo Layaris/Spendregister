@@ -72,6 +72,9 @@ app.onError((err, c) => {
   if (err instanceof ChoiceNeeded) return c.json({ error: err.message, choice: err.choice, local: err.local }, 409);
   if (err instanceof QuotaError) return c.json({ error: err.message, quota: true }, 429);
   if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
+  // Una categoria, un conto o un movimento eliminato da un altro dispositivo fra il controllo e la scrittura: non è stato
+  // scritto niente, ma con un 500 l'app direbbe che il server non risponde.
+  if (err instanceof Error && /FOREIGN KEY constraint failed/i.test(err.message)) return c.json({ error: 'Qualcosa è stato eliminato nel frattempo: riapri e riprova' }, 409);
   console.error(err);
   // Un oggetto o un elenco dove il database vuole un testo o un numero: è la richiesta a essere sbagliata. Con un 500
   // l'app la crederebbe un guasto del server e la rimanderebbe uguale.

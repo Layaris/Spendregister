@@ -1233,6 +1233,8 @@ transactionsApi.post('/:id/unsplit', async (c) => {
       WHERE user_id = ? AND split_group = ? AND deleted_at IS NULL ORDER BY created_at, id`)
     .bind(userId, row.split_group).all<{ id: string; amount: number; amount_eur: number; account_id: string | null; type: string; currency: string; fx_rate: number | null;
       fx_date: string | null; occurred_at: string; occurred_utc: string; updated_at: string }>()).results;
+  // Riunita o svuotata da un altro dispositivo dopo la lettura qui sopra.
+  if (!parts.length) throw new HttpError(409, 'La spesa è cambiata nel frattempo: riaprila e riprova');
   // Parti su conti o di tipi diversi: riunirle sposterebbe soldi tra i saldi o cambierebbe spese in entrate (caso 16).
   if (new Set(parts.map((p) => p.account_id ?? '')).size > 1) bad('Le parti sono su conti diversi: riportale sullo stesso conto prima di riunirle');
   if (new Set(parts.map((p) => p.type)).size > 1 || new Set(parts.map((p) => p.currency)).size > 1) bad('Le parti hanno tipi o valute diverse: correggile prima di riunirle');

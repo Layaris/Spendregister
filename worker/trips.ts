@@ -188,12 +188,13 @@ tripsApi.put('/of/:txId', async (c) => {
   const { results: trips } = await db.prepare('SELECT id, start_date, end_date FROM trips WHERE user_id = ?').bind(u).all<{ id: string; start_date: string; end_date: string }>();
   if (b.trip_id && !trips.some((t) => t.id === b.trip_id)) notFound('Viaggio non trovato');
   const stmts: D1PreparedStatement[] = [db.prepare('DELETE FROM trip_items WHERE transaction_id = ? AND user_id = ?').bind(tx.id, u)];
+  // Viaggio o movimento eliminato nel frattempo: niente riga che punta al nulla (`trip_items` non ha chiavi esterne).
+  const put = (trip: string, mode: 'in' | 'out') => stmts.push(db.prepare(`INSERT INTO trip_items (user_id, trip_id, transaction_id, mode) SELECT ?1, ?2, ?3, ?4
+    WHERE EXISTS (SELECT 1 FROM trips WHERE id = ?2) AND EXISTS (SELECT 1 FROM transactions WHERE id = ?3)`).bind(u, trip, tx.id, mode));
   for (const t of trips) {
-    const inDates = day >= t.start_date && day <= t.end_date;
-    const want = t.id === b.trip_id;
     // Scelta esplicita: resta anche se poi cambia la data (caso 264).
-    if (want) stmts.push(db.prepare("INSERT INTO trip_items (user_id, trip_id, transaction_id, mode) VALUES (?, ?, ?, 'in')").bind(u, t.id, tx.id));
-    if (!want && inDates) stmts.push(db.prepare("INSERT INTO trip_items (user_id, trip_id, transaction_id, mode) VALUES (?, ?, ?, 'out')").bind(u, t.id, tx.id));
+    if (t.id === b.trip_id) put(t.id, 'in');
+    else if (day >= t.start_date && day <= t.end_date) put(t.id, 'out');
   }
   await db.batch(stmts);
   return c.json({ ok: true });
