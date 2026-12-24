@@ -244,8 +244,11 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
 .period-one button:disabled { opacity: .3; }
 .period-one .period-name { display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 14px; font-weight: 700; white-space: nowrap; padding: 0 3px; }
 .income-page > .period-one { align-self: flex-end; }
-.ux-paesi .finance-heading:has(.period-one) { flex-wrap: nowrap; }
-.ux-paesi .finance-heading:has(.period-one) > div { max-width: none; flex-basis: auto; }
+/* Il periodo va a capo quando il mese è lungo, mai sopra il titolo («Novembre 2026» a 320 px). */
+.ux-paesi .finance-heading:has(.period-one) { flex-wrap: wrap; }
+.ux-paesi .finance-heading:has(.period-one) > div { max-width: none; flex: 0 0 auto; margin-left: auto; }
+.ux-paesi .finance-heading:has(.period-one) h1 { flex: 1 0 auto; white-space: nowrap; }
+@media (max-width: 429px) { .ux-paesi .finance-heading:has(.period-one) h1 { font-size: 22px; } }
 /* Titoli di sezione: uno stile solo */
 .section-title, .list-head, .h2 { font-size: 17px !important; font-weight: 700; letter-spacing: -.015em; text-transform: none; color: var(--ink); font-family: var(--f-display); line-height: 1.25; }
 .section-title { margin: 12px 0 0; }
