@@ -308,7 +308,8 @@ export async function insertTransaction(db: D1Database, userId: string, t: NewTx
  */
 export async function insertTransactions(db: D1Database, userId: string, list: NewTx[]): Promise<string[]> {
   const prepared = await Promise.all(list.map((t) => prepareInsert(db, userId, t)));
-  await db.batch(prepared.map((p) => p.stmt));
+  const done = await db.batch(prepared.map((p) => p.stmt));
+  if (done.some((d) => !d.results.length)) throw new HttpError(409, 'I dati sono cambiati nel frattempo: riprova');
   return prepared.map((p) => p.id);
 }
 
@@ -324,17 +325,19 @@ async function prepareInsert(db: D1Database, userId: string, t: NewTx, guard?: {
   if (missing && !reasons.includes(FX_MISSING)) reasons.push(FX_MISSING);
   const reason = reasons.join(' · ') || null;
   // Con `guard` l'inserimento avviene solo se la condizione vale ancora in quell'istante (una sola istruzione: atomica).
+  // Il profilo deve esistere ancora: entrando in un account mentre arrivava una notifica, la spesa restava all'ospite
+  // appena cancellato e spariva. Così la notifica torna in coda e si registra nell'account, dove è passato il telefono.
   const stmt = db
     .prepare(`INSERT INTO transactions (id, user_id, type, account_id, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc, merchant_raw, merchant,
               note, category_id, nature, card, source, status, review_reason, review_choices, transfer_group, duplicate_of, capture_id, rule_ids,
               place, external_id, created_at, updated_at, country, phone_tz)
-              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard?.sql ?? '1'} RETURNING 1`)
+              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?) AND ${guard?.sql ?? '1'} RETURNING 1`)
     .bind(
       id, userId, t.type, t.account_id, t.amount, t.currency, fx?.amount_eur ?? 0, fx?.fx_rate ?? null, fx?.fx_date ?? null, t.occurred_at, toUtc(t.occurred_at),
       t.merchant_raw ?? null, t.merchant ?? null, t.note ?? null, t.category_id ?? null, t.nature ?? null, t.card ?? null, t.source,
       status, reason, t.review_choices?.length ? JSON.stringify(t.review_choices) : null, t.transfer_group ?? null, t.duplicate_of ?? null,
       t.capture_id ?? null, t.rule_ids?.length ? JSON.stringify(t.rule_ids) : null, t.place ?? null, t.external_id ?? null, now, now,
-      isCountryCode(t.country) ? t.country : null, t.phone_tz ? 1 : null, ...(guard?.binds ?? []),
+      isCountryCode(t.country) ? t.country : null, t.phone_tz ? 1 : null, userId, ...(guard?.binds ?? []),
     );
   return { id, stmt };
 }

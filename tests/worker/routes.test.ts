@@ -3291,4 +3291,27 @@ describe('audit del 24 dic 2026', () => {
     expect(await g.saldo('Contanti')).toBe(-90_000);
     expect((await g.db.prepare('SELECT COUNT(*) AS n FROM trip_items').first<{ n: number }>())!.n).toBe(0);
   });
+
+  // Una spesa e l'ingresso in un account nello stesso istante: la spesa spariva con l'ospite cancellato, o l'unione
+  // restava bloccata per sempre sul suo conto (ogni nuovo tentativo falliva).
+  it.each([
+    ['notifica in lavorazione, poi si entra unendo', 'merge', /SELECT merchant FROM merchant_aliases/, 'entra'],
+    ['notifica in lavorazione, poi si entra sostituendo', 'replace', /SELECT merchant FROM merchant_aliases/, 'entra'],
+    ['unione a metà, poi arriva la notifica', 'merge', /UPDATE OR IGNORE transactions SET user_id/, 'notifica'],
+  ] as const)('%s: la spesa arriva nell’account', async (_, choice, punto, dentro) => {
+    const a = await guest();
+    await a.post('/register', { email: 'incrocio@example.com', password: 'password-lunga-1', choice: 'keep' });
+    const g = await guest(a.db);
+    const tel = (await g.post('/capture/devices', { name: 'Telefono', platform: 'ios', method: 'shortcut' })).json;
+    const notifica = () => g.post(`/in/${tel.token ?? tel.url.split('/').pop()}`, { title: 'BCA', text: 'Pembayaran Rp 75.000 di ALFAMART berhasil', posted_at: `${OGGI}T00:10:00+08:00` });
+    const entra = () => g.post('/login', { email: 'incrocio@example.com', password: 'password-lunga-1', choice });
+    const [prima, poi] = dentro === 'entra' ? [notifica, entra] : [entra, notifica];
+    const togli = fermaA(g.db, punto, async (go) => { expect((await poi()).status).toBe(200); return await go() as never; });
+    expect((await prima()).status).toBeLessThan(300);
+    togli();
+    await drainInbound(env(a.db), ctx);
+    const { results } = await a.db.prepare("SELECT user_id, amount FROM transactions WHERE merchant = 'Alfamart' AND deleted_at IS NULL").all();
+    expect(results).toEqual([{ user_id: a.user, amount: -75_000_000 }]);
+    expect((await a.db.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>())!.n).toBe(1);
+  });
 });

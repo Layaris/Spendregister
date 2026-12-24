@@ -83,13 +83,14 @@ const MAX_HOPS = 6;
  * - merge: si sommano; categorie, conti, etichette e regole uguali (stesso id iniziale o stesso nome) si uniscono.
  * I telefoni collegati dall'ospite passano all'account e continuano a funzionare.
  */
-export async function adoptGuest(db: D1Database, g: string, a: string, mode: LoginChoice): Promise<void> {
+export async function adoptGuest(db: D1Database, g: string, a: string, mode: LoginChoice, again = false): Promise<void> {
   // Le notifiche attivate su questo telefono restano attive anche dopo l'accesso, in ogni caso.
   const push = pushMove(db, g, a);
   if (mode === 'account') return runBatch(db, [aiCopy(db, g, a), push, ...deleteUserStatements(db, g)]);
   const move = (t: string) => db.prepare(`UPDATE ${t} SET user_id = ? WHERE user_id = ?`).bind(a, g);
   if (mode === 'replace') {
-    return runBatch(db, [
+    // Tutto in un colpo solo: una spesa registrata dall'ospite fra un gruppo e l'altro spariva con lui.
+    await db.batch([
       ...deleteUserStatements(db, a, false),
       ...DATA_TABLES.slice().reverse().map(move), // prima conti e categorie, poi chi li usa
       // Il piano del reddito parla di conti e categorie: con quelli dell'ospite va il suo (audit del 10 dic: D07).
@@ -98,6 +99,7 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
       push,
       ...deleteUserStatements(db, g),
     ]);
+    return;
   }
 
   const all = <T>(sql: string, id: string) => db.prepare(sql).bind(id).all<T>().then((r) => r.results);
@@ -255,12 +257,14 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   const usedRules = texts.map((t) => t.r ?? '').join('\n');
   const usedChoices = texts.map((t) => t.c ?? '').join('\n');
   for (const [from, to] of catMap) {
-    stmts.push(db.prepare('UPDATE transactions SET category_id = ? WHERE user_id = ? AND category_id = ?').bind(to, g, from));
+    // Senza guardare di chi è il movimento: uno arrivato a unione cominciata può essere già passato all'account con la
+    // categoria (o il conto) dell'ospite, e l'ospite non si toglieva più (24 dic 2026).
+    stmts.push(db.prepare('UPDATE transactions SET category_id = ? WHERE category_id = ?').bind(to, from));
     if (!usedChoices.includes(`"${from}"`)) continue;
     stmts.push(db.prepare("UPDATE transactions SET review_choices = replace(review_choices, ?, ?) WHERE user_id = ? AND instr(review_choices, ?) > 0")
       .bind(`"${from}"`, `"${to}"`, g, `"${from}"`));
   }
-  for (const [from, to] of accMap) stmts.push(db.prepare('UPDATE transactions SET account_id = ? WHERE user_id = ? AND account_id = ?').bind(to, g, from));
+  for (const [from, to] of accMap) stmts.push(db.prepare('UPDATE transactions SET account_id = ? WHERE account_id = ?').bind(to, from));
   // Piano del reddito: se l'account non ne ha uno vale quello dell'ospite, con conti e categorie tradotti (D07). Con due
   // piani resta quello dell'account.
   const guestPlan = plans.find((p) => p.id === g)?.income_plan;
@@ -391,7 +395,13 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   stmts.push(db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = ${orphanReason()}, updated_at = ?2
       WHERE user_id = ?1 AND deleted_at IS NULL AND duplicate_of IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM transactions x WHERE x.id = transactions.duplicate_of AND x.user_id = ?1 AND x.deleted_at IS NULL)`).bind(a, nowIso()));
-  await runBatch(db, stmts);
+  try {
+    await runBatch(db, stmts);
+  } catch (e) {
+    // Una spesa arrivata mentre si univa usa ancora un conto o una categoria dell'ospite: si rifà il giro, che la trova.
+    if (again || !/FOREIGN KEY constraint failed/i.test(String(e))) throw e;
+    return adoptGuest(db, g, a, mode, true);
+  }
   // La stessa ricevuta registrata nei due profili: la copia dell'ospite diventa un possibile doppione (caso 329).
   await markReceiptTwins(db, a);
 }

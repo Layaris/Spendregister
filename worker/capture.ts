@@ -252,10 +252,13 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   } catch (e) {
     // Elaborazione fallita a metà: si toglie ciò che questo tentativo ha scritto, così il reinvio (dalla coda del server o
     // dal telefono) riparte pulito e non aggiunge una seconda copia (caso 190: tre accrediti da 40 € e un addebito).
-    if (!(e instanceof HttpError)) await undoAttempt(db, userId, captureId, received, !existingCaptureId).catch(() => {});
+    // Il profilo non c'è più: l'ospite è appena entrato in un account. Non è un rifiuto: la notifica va in coda e si
+    // registra nell'account, dove è passato il telefono (24 dic 2026).
+    const moved = e instanceof HttpError && e.status === 409;
+    if (moved || !(e instanceof HttpError)) await undoAttempt(db, userId, captureId, received, !existingCaptureId).catch(() => {});
     if (claim) await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, hash).run().catch(() => {});
     if (!existingCaptureId) await releaseCapture(db, userId, captureId);
-    throw e;
+    throw moved ? new Error(e.message) : e;
   }
 }
 
