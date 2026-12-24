@@ -295,3 +295,8 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
   .months-page .mtable .diff { padding-right: 14px; }
   .budget-page .finance-heading h1 { font-size: 34px; }
 }
+
+/* Dettaglio sui telefoni più stretti: la data si legge intera («gio 21 mag,…»). */
+@media (max-width: 359px) {
+  .list .lrow > :is(.lrow-label, .lrow-value) { font-size: 14px; }
+}

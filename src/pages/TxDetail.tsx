@@ -316,7 +316,7 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
         </label>
         <label className="lrow">
           <span className="lrow-ic"><Icon name="calendar" size={18} /></span>
-          <span className="lrow-label">Data e ora</span>
+          <span className="lrow-label">Data</span>
           <span className="lrow-value set">{formatWhen(form.when ? `${form.when}:00` : t.occurred_at)}</span>
           <Icon name="next" size={18} />
           <input className="overlay" type="datetime-local" aria-label="Data e ora" value={form.when}
