@@ -389,6 +389,112 @@ describe('eliminare con «Annulla»', () => {
   });
 });
 
+// Quarto giro, proposte 14 e 16 (24 dic 2026): la categoria scelta dall'elenco o in Da rivedere si vede subito, e parte solo
+// quando non si può più annullare.
+describe('categoria scelta con «Annulla»', () => {
+  const memory = new Map<string, string>();
+  let sent: Array<{ how: string; category_id?: unknown; nature?: unknown }>;
+  let answer: number;
+  let toasts: Array<{ msg: string; run?: () => void; closed?: boolean }>;
+  /** Com'è la spesa sul server: solo la conferma la toglie da quelle da rivedere. */
+  let there: Record<string, unknown>;
+  beforeEach(() => {
+    memory.clear();
+    sent = [];
+    toasts = [];
+    answer = 200;
+    there = { status: 'review', category_id: null, review_reason: 'Categoria da scegliere' };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.stubGlobal('localStorage', { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => void memory.set(k, v), removeItem: (k: string) => void memory.delete(k) });
+    const plain = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+      if (!init.method || init.method === 'GET') return plain(url, init);
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      sent.push({ how: `${init.method} ${String(url).split('/transactions/')[1]}`, ...body });
+      if (answer === 200) {
+        there = { ...there, ...body, ...(init.method === 'POST' ? { status: 'confirmed', review_reason: null } : {}) };
+        steps.push({ cursor: cursor + 1, changes: { transactions: [tx(7, there)] } });
+      }
+      return new Response(JSON.stringify(answer === 200 ? { ok: true } : { error: 'Non si può' }), { status: answer, headers: { 'content-type': 'application/json' } });
+    });
+  });
+  const open = async () => {
+    const lc = await start();
+    // Una spesa letta senza categoria: da rivedere.
+    steps.push({ cursor: 6, changes: { transactions: [tx(7, there)] } });
+    await lc.sync();
+    const choices = await import('../../src/choices');
+    const toast = (msg: string, action?: { run: () => void }) => { const t: (typeof toasts)[number] = { msg, run: action?.run }; toasts.push(t); return () => { t.closed = true; }; };
+    const row = () => ((lc.localGet('/transactions?limit=200') as any).items as any[]).find((t) => t.id === 'tx_0007');
+    const see = () => [row().category_id, row().status, (lc.localGet('/bootstrap') as any).review_count];
+    const choose = (category: string) => choices.chooseLater({ id: 'tx_0007', status: row().status, merchant: 'Bar' }, category, 'Caffè', toast);
+    return { lc, choices, toast, see, choose };
+  };
+
+  it('si vede subito; con «Annulla» torna da rivedere com’era e il server non sa niente', async () => {
+    const { see, choose } = await open();
+    choose('cat_a');
+    expect(see()).toEqual(['cat_a', 'confirmed', 0]);
+    toasts[0].run!();
+    expect(see()).toEqual([null, 'review', 1]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sent).toEqual([]);
+  });
+  it('cambiata due volte parte una volta sola, dopo i sette secondi, e la conferma resta', async () => {
+    const { see, choose } = await open();
+    choose('cat_a');
+    await vi.advanceTimersByTimeAsync(4_000);
+    choose('cat_b');
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(sent).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await written(() => expect(memory.has('ledgy-choices')).toBe(false));
+    expect(see()).toEqual(['cat_b', 'confirmed', 0]);
+    expect(sent).toEqual([{ how: 'POST tx_0007/confirm', category_id: 'cat_b' }]);
+    // Confermata, un'altra categoria è una modifica come le altre.
+    choose('cat_c');
+    await vi.advanceTimersByTimeAsync(8_000);
+    await written(() => expect(memory.has('ledgy-choices')).toBe(false));
+    expect(sent.at(-1)).toEqual({ how: 'PUT tx_0007', category_id: 'cat_c' });
+    expect(see()).toEqual(['cat_c', 'confirmed', 0]);
+  });
+  it('uscendo da Da rivedere parte subito, e il suo «Annulla» se ne va', async () => {
+    const { choices, toast, choose } = await open();
+    choose('cat_a');
+    await choices.flushChoices(true, toast);
+    expect(sent).toEqual([{ how: 'POST tx_0007/confirm', category_id: 'cat_a' }]);
+    expect(toasts.map((t) => t.closed)).toEqual([true]);
+    toasts[0].run!();
+    expect(toasts.at(-1)!.msg).toBe('Ormai è salvato');
+  });
+  it('un’altra modifica dello stesso movimento non passa davanti; eliminandolo la scelta non parte', async () => {
+    const { choose } = await open();
+    const { api } = await import('../../src/api');
+    choose('cat_a');
+    await api('/transactions/tx_0007', { method: 'PUT', json: { nature: 'want' } });
+    expect(sent.map((s) => s.how)).toEqual(['POST tx_0007/confirm', 'PUT tx_0007']);
+    choose('cat_b');
+    await api('/transactions/tx_0007', { method: 'DELETE' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sent.map((s) => s.how)).toEqual(['POST tx_0007/confirm', 'PUT tx_0007', 'DELETE tx_0007']);
+  });
+  it('rifiutata torna com’era e si dice; senza rete resta, anche riaprendo l’app', async () => {
+    const { see, choose } = await open();
+    answer = 503;
+    choose('cat_a');
+    await vi.advanceTimersByTimeAsync(8_000);
+    await written(() => expect(sent.length).toBeGreaterThan(0));
+    expect(see()).toEqual(['cat_a', 'confirmed', 0]);
+    const again = await start();
+    expect(((again.localGet('/transactions?limit=200') as any).items as any[]).find((t) => t.id === 'tx_0007').category_id).toBe('cat_a');
+    answer = 409;
+    const { flushChoices } = await import('../../src/choices');
+    await flushChoices(true, (msg) => void toasts.push({ msg }));
+    expect(toasts.at(-1)!.msg).toContain('Non si può');
+    expect(memory.has('ledgy-choices')).toBe(false);
+  });
+});
+
 describe('letture dalla copia e notifiche in registrazione (23 dic 2026)', () => {
   it('la stessa lettura torna lo stesso oggetto finché la copia non cambia, poi si ricalcola', async () => {
     const lc = await start();

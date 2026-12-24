@@ -208,6 +208,8 @@ export async function clearLocal() {
 export const localSession = () => gen;
 /** La copia sul telefono c'è (e quindi mostra subito le modifiche). */
 export const hasCopy = () => db !== null;
+/** Lo stato di un movimento com'era all'ultima sincronizzazione, senza le modifiche di qui non ancora arrivate. */
+export const statusHere = (id: string): string | undefined => db?.tables.transactions.get(id)?.status as string | undefined;
 /** Di chi è la copia sul telefono. */
 export const copyOwner = (): string | null => (typeof db?.extras.user_id === 'string' ? db.extras.user_id : null);
 

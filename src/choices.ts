@@ -4,13 +4,13 @@
 // La copia sul telefono la applica sopra le sue righe (`withPending` in src/localcopy.ts), quindi annullare vuol dire toglierla
 // da qui: una spesa da rivedere torna com'era, cosa che il server da solo non sa fare.
 import { api, ApiError, isUnreachable, type Tx } from './api';
-import { hasCopy, localChanged, sync } from './localcopy';
+import { hasCopy, localChanged, statusHere, sync } from './localcopy';
 import { confirmTx, editTx, type Change } from './optimistic';
 import { outboxOwner } from './outbox';
 import { UNDO_MS } from './deletions';
 
 export const CHOICES_KEY = 'ledgy-choices';
-/** `confirm`: era da rivedere, la categoria la conferma. */
+/** `confirm`: era da rivedere, la categoria la conferma. Vale solo dove non c'è la copia: dove c'è, lo dice la sua riga. */
 export interface Choice { id: string; category_id: string | null; confirm: boolean; at: number; owner: string | null }
 
 function read(): Choice[] {
@@ -30,7 +30,13 @@ function write(list: Choice[]): boolean {
 /** Le scelte di questo account non ancora mandate: la copia le mostra già. */
 export const choicesHere = (): Choice[] => read().filter((c) => c.owner === outboxOwner());
 /** Come cambia la copia per una scelta: la stessa cosa che si vede quando la richiesta parte. */
-export const choiceChange = (c: Choice): Change => (c.confirm ? confirmTx(c.id, c.category_id) : editTx(c.id, { category_id: c.category_id })!);
+export const choiceChange = (c: Choice): Change => ({
+  ids: [c.id],
+  apply(txs, categories) {
+    const review = c.category_id != null && txs.get(c.id)?.status === 'review';
+    (review ? confirmTx(c.id, c.category_id) : editTx(c.id, { category_id: c.category_id })!).apply(txs, categories);
+  },
+});
 
 const same = (a: Choice, b: Choice) => a.id === b.id && a.at === b.at;
 const forget = (c: Choice) => { write(read().filter((x) => !same(x, c))); };
@@ -38,7 +44,11 @@ const forget = (c: Choice) => { write(read().filter((x) => !same(x, c))); };
 const send = (c: Choice) => {
   const rest = { json: { category_id: c.category_id }, optimistic: choiceChange(c), background: true, choice: c.at };
   const path = `/transactions/${encodeURIComponent(c.id)}`;
-  return c.confirm ? api(`${path}/confirm`, { method: 'POST', ...rest }) : api(path, { method: 'PUT', ...rest });
+  // Si guarda adesso com'è la spesa sul server: cambiando idea entro i sette secondi l'elenco la mostrava già confermata, e
+  // la seconda scelta le dava la categoria senza confermarla (tornava fra quelle da rivedere).
+  const status = statusHere(c.id);
+  const review = c.category_id != null && (status ? status === 'review' : c.confirm);
+  return review ? api(`${path}/confirm`, { method: 'POST', ...rest }) : api(path, { method: 'PUT', ...rest });
 };
 
 /** La scelta in viaggio: quella non si annulla più, e il suo avviso con «Annulla» se ne va. */

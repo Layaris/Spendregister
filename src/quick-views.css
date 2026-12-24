@@ -407,8 +407,6 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
 /* ---- 11 · Passaggi fra schermate ---- */
 @media (prefers-reduced-motion: no-preference) {
   .tabbar { view-transition-name: tabbar; }
-  /* I tocchi arrivano alla pagina nuova anche mentre entra. */
-  ::view-transition { pointer-events: none; }
   ::view-transition-group(tabbar) { z-index: 2; }
   ::view-transition-old(tabbar) { display: none; }
   ::view-transition-new(tabbar) { animation: none; }

@@ -28,9 +28,9 @@ export function accountFlows(rows: Tx[], account: Pick<Account, 'balance' | 'cur
   return {
     series: balanceBack(account.balance, real.map((t) => ({ day: dayOf(t), delta: value(t) })), from, today),
     income: sum(month, (t) => t.type === 'income'),
-    spent: -sum(month, (t) => t.type === 'expense'),
+    spent: 0 - sum(month, (t) => t.type === 'expense'),
     movedIn: sum(moves, (t) => t.amount > 0),
-    movedOut: -sum(moves, (t) => t.amount < 0),
+    movedOut: 0 - sum(moves, (t) => t.amount < 0),
     /** Già nel saldo, ma con una data dopo oggi. */
     future: sum(real, (t) => dayOf(t) > today),
   };

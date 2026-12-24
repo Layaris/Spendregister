@@ -108,6 +108,7 @@ function setup(): ScrollMemory {
     mine = false;
     resumeAt = y;
   });
+  letTouchesThrough();
   memory = m;
   return m;
 }
@@ -138,11 +139,36 @@ export function motionFor(now: string[], next: string[], how: Way): Motion {
   return isTab(next) ? 'fade' : 'in';
 }
 
-interface Transition { ready?: Promise<unknown>; finished?: Promise<unknown> }
+interface Transition { ready?: Promise<unknown>; finished?: Promise<unknown>; skipTransition?: () => void }
 type Animated = Document & { startViewTransition?: (update: () => void) => Transition };
 /** Solo dove il browser li sa fare (iOS 18, Chrome), sul telefono, e se non hai chiesto meno movimento. */
 const animates = () => typeof (document as Animated).startViewTransition === 'function' && document.visibilityState === 'visible'
   && !matchMedia('(prefers-reduced-motion: reduce)').matches && !matchMedia('(min-width: 1024px)').matches;
+
+/** Il passaggio che si sta vedendo. */
+let moving: Transition | null = null;
+/**
+ * Mentre due pagine si danno il cambio il browser non fa arrivare i tocchi a nessuna delle due: chi apriva una spesa con + e
+ * scriveva subito perdeva la prima cifra. Al primo tocco il passaggio finisce e il tocco va a ciò che c'è sotto il dito. Non il
+ * secondo di un doppio tocco, nello stesso punto: quello finirebbe su un pulsante della pagina nuova.
+ */
+function letTouchesThrough() {
+  let last = { x: -99, y: -99 };
+  let early = false;
+  window.addEventListener('pointerdown', (e) => {
+    early = !!moving && Math.hypot(e.clientX - last.x, e.clientY - last.y) > 30;
+    if (early) moving?.skipTransition?.();
+  }, true);
+  window.addEventListener('click', (e) => {
+    last = { x: e.clientX, y: e.clientY };
+    if (!early) return;
+    early = false;
+    if (e.target !== document.documentElement) return;
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    under?.closest<HTMLElement>('input, textarea, select')?.focus();
+    under?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY }));
+  }, true);
+}
 
 export interface Route { parts: string[]; /** L'indirizzo di questa schermata: durante un passaggio quello del browser è già il successivo. */ hash: string }
 const readRoute = (): Route => ({ parts: (location.hash.replace(/^#\/?/, '') || '').split('?')[0].split('/').filter(Boolean), hash: location.hash });
@@ -157,13 +183,15 @@ export function useRoute(): Route {
     const on = () => {
       const next = readRoute();
       const motion = animates() ? motionFor(shown.parts, next.parts, way) : null;
-      const y = resumeAt;
       shown = next;
-      if (!motion) { setRoute(next); restore(y); return; }
+      if (!motion) { moving?.skipTransition?.(); setRoute(next); restore(resumeAt); return; }
       document.documentElement.dataset.nav = motion;
-      const moving = (document as Animated).startViewTransition!(() => { flushSync(() => setRoute(next)); restore(y); });
-      // Un passaggio interrotto da quello dopo non è un errore.
-      for (const p of [moving.ready, moving.finished]) p?.catch(() => {});
+      // La pagina si disegna un attimo dopo: vale l'indirizzo di allora, che può essere già cambiato (la spesa appena salvata
+      // che prende il suo indirizzo vero).
+      const now = moving = (document as Animated).startViewTransition!(() => { flushSync(() => setRoute(shown)); restore(resumeAt); });
+      const over = () => { if (moving === now) moving = null; };
+      now.finished?.then(over, over);
+      now.ready?.catch(() => {}); // un passaggio interrotto da quello dopo non è un errore
     };
     window.addEventListener('hashchange', on);
     return () => window.removeEventListener('hashchange', on);

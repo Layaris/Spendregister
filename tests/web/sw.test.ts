@@ -83,3 +83,26 @@ it('versione nuova pronta: ricarica da sola solo se nessuno ha toccato lo scherm
   expect(busy.reload).not.toHaveBeenCalled();
   expect(busy.offer).toHaveBeenCalledWith(busy.reload);
 });
+
+// Quarto giro, proposta 26 (24 dic 2026): con l'app chiusa il numero sull'icona arriva con le notifiche.
+it.each([
+  ['ci sono spese da rivedere', { review: 4 }, [4]],
+  ['non ce ne sono più', { review: 0 }, ['via']],
+  ['il server è ancora quello di prima', {}, ['via']],
+])('numero sull’icona quando arriva una notifica: %s', async (_n, news, want) => {
+  const badge: unknown[] = [];
+  const shown: string[] = [];
+  const on: Record<string, (e: unknown) => void> = {};
+  const self = {
+    location: { origin: 'https://l' }, addEventListener: (type: string, fn: (e: unknown) => void) => { on[type] = fn; },
+    navigator: { setAppBadge: async (n: number) => void badge.push(n), clearAppBadge: async () => void badge.push('via') },
+    registration: { pushManager: { getSubscription: async () => ({ endpoint: 'https://web.push.apple.com/x' }) }, showNotification: async (title: string) => void shown.push(title) },
+  };
+  runInNewContext(readFileSync(new URL('../../public/sw.js', import.meta.url), 'utf8'), {
+    self, URL, Response, Promise, fetch: async () => new Response(JSON.stringify({ items: [{ id: 'n1', title: 'Budget', body: '80%' }], ...news })),
+  });
+  let done: Promise<unknown> | undefined;
+  on.push({ waitUntil: (p: Promise<unknown>) => { done = p; } });
+  await done;
+  expect([badge, shown]).toEqual([want, ['Budget']]);
+});

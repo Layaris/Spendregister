@@ -25,6 +25,7 @@ import { checkConfirm } from './confirm.mjs';
 import { checkAssistantClear } from './assistant-clear.mjs';
 import { checkPlacesAndSubscriptions } from './places-subs.mjs';
 import { checkPlanning } from './planning.mjs';
+import { checkGestures } from './gestures.mjs';
 
 // Playwright può essere installato globalmente: lo si cerca anche in NODE_PATH.
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -410,6 +411,8 @@ check(true, 'paese di una spesa con un tocco, paese del viaggio proposto dal nom
 
 await checkSidePanel(browser, BASE, await page.context().storageState());
 check(true, 'computer: dettaglio accanto ai movimenti, «Indietro», elimina con «Annulla» e tutta pagina');
+await checkGestures(browser, BASE);
+check(true, 'pannelli e «indietro», + tenuto premuto, categoria dall’icona, elenco dal dettaglio, scheda del conto, tasti al computer');
 await checkNewDay(browser, BASE, await page.context().storageState());
 check(true, 'app ripresa il giorno dopo: Home al giorno nuovo, Aggiungi con l’ora di adesso');
 await checkConfirm(browser, BASE, await page.context().storageState());

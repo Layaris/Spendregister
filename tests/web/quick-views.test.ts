@@ -8,15 +8,25 @@ import { accountIcon, categoryIcon } from '../../src/categoryIcons';
 import { ICON_NAMES } from '../../src/icons';
 import { THEME_ICON } from '../../shared/themes';
 import { isEvening, readEvening, themeNow } from '../../src/evening';
+import { arrivedSince, lastLook, looked } from '../../src/arrivals';
+import { pointAt } from '../../src/BalanceLine';
 import { runsFast } from '../../src/budgetBar';
+import { digitsOf, grouped, pressKey, toPrecision, totalMilli, type Typed } from '../../src/Keypad';
+import { placeOf, setOrder } from '../../src/listOrder';
+import { accountFlows } from '../../src/pages/Account';
 import { withoutDraft } from '../../src/pages/Assistant';
+import { merchantVisits } from '../../src/pages/Merchant';
 import { monthRange, periodChip } from '../../src/pages/Movements';
 import { subscriptionGroups, whenDue } from '../../src/pages/Recurring';
 import { plainWords, ruleEffect } from '../../src/pages/Rules';
 import { chartTop } from '../../src/pages/Spending';
-import { monthChange } from '../../src/pages/Stats';
+import { incomeMonths, monthChange, payers } from '../../src/pages/Stats';
 import { splitTrips } from '../../src/pages/Trips';
+import { motionFor } from '../../src/router';
+import { showBadge } from '../../src/shortcuts';
+import { tripToday } from '../../src/TripNow';
 import { accountFor, hintAccount, merchantHints } from '../../src/txForm';
+import { flungDown, usualCategories } from '../../src/ui';
 import { comparison, dayRange, dayWith, formatWhen, spanText, todayBudget, withArticle } from '../../src/util';
 
 describe('Statistiche', () => {
@@ -233,5 +243,114 @@ describe('Terzo giro di proposte', () => {
     const manifest = JSON.parse(readFileSync(`public${links['link[rel="manifest"]']}`, 'utf8'));
     expect(manifest.icons[0].src).toBe(`/brand/app-icon-${icon}-192.png`);
     for (const file of [links['link[rel="apple-touch-icon"]'], ...manifest.icons.map((x: { src: string }) => x.src)]) expect(existsSync(`public${file}`)).toBe(true);
+  });
+});
+
+describe('Quarto giro di proposte (24 dic 2026)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('1 · un pannello si chiude trascinato tanto, o con un colpo veloce, non per un dito che scivola', () => {
+    expect([flungDown(120, 900), flungDown(60, 80), flungDown(60, 400), flungDown(20, 10), flungDown(-200, 50)]).toEqual([true, true, false, false, false]);
+  });
+  it('3 · le categorie più usate, dalla più frequente, solo quelle che si possono scegliere', () => {
+    const rows = ['bar', 'spesa', null, 'bar', 'spenta', 'spenta', 'spenta', 'spesa', 'bar', 'casa'].map((category_id) => ({ category_id }));
+    expect(usualCategories(rows, (id) => id !== 'spenta')).toEqual(['bar', 'spesa', 'casa']);
+    expect(usualCategories(rows, () => true, 2)).toEqual(['bar', 'spenta']);
+  });
+
+  // 20: i tasti del tastierino, da quello che si preme a ciò che si salva.
+  const type = (keys: string, precision: number, from: Typed = { parts: [], digits: '' }) =>
+    keys.split(' ').reduce((t, k) => pressKey(t, k, precision), from);
+  it.each([
+    ['tre conti in rupie', '4 5 000 + 1 8 000 + 7 000', 0, ['45000', '18000'], '7000', 70_000_000],
+    ['due decimali al massimo', '1 2 , 5 0 9', 2, [], '12,50', 12_500],
+    ['le rupie non hanno la virgola', '1 , 5', 0, [], '15', 15_000],
+    ['nessuno zero davanti', '0 000 7', 2, [], '7', 7_000],
+    ['«,» da sola è zero virgola', ', 5', 2, [], '0,5', 500],
+    ['+ due volte, o su zero, non somma niente', '+ 5 + + 3', 2, ['5'], '3', 8_000],
+    ['«5,» sommato è 5', '5 , + 1', 2, ['5'], '1', 6_000],
+    ['cancellando si torna all’importo di prima del +', '5 + 3 del del del', 2, [], '', 0],
+    ['oltre il tetto dei conti il tasto non fa niente', '9 000 000 000 000 000', 0, [], '9000000000000', 9e15],
+  ])('20 · tastierino: %s', (_n, keys, precision, parts, digits, milli) => {
+    const t = type(keys, precision);
+    expect([t.parts, t.digits, totalMilli(t)]).toEqual([parts, digits, milli]);
+  });
+  it('20 · cambiando valuta gli importi già scritti prendono i suoi decimali', () => {
+    expect(toPrecision({ parts: ['1,9'], digits: '2,4' }, 'IDR')).toEqual({ parts: ['2'], digits: '2' });
+    expect(toPrecision({ parts: ['1,9'], digits: '2,' }, 'EUR')).toEqual({ parts: ['1,9'], digits: '2,' });
+    expect([grouped('1234567,5'), grouped(''), digitsOf(12.5), digitsOf(null)]).toEqual(['1.234.567,5', '0', '12,5', '']);
+  });
+
+  it.each([
+    ['un dettaglio entra da destra', ['movimenti'], ['m', 'tx_1'], 'new', 'in'],
+    ['con la freccia se ne va', ['m', 'tx_1'], ['movimenti'], 'back', 'back'],
+    ['col gesto del telefono non si aggiunge niente', ['m', 'tx_1'], ['movimenti'], 'gesture', null],
+    ['fra due sezioni una dissolvenza', [], ['movimenti'], 'new', 'fade'],
+    ['un’altra vista di Statistiche è la stessa pagina', ['statistiche', 'spese'], ['statistiche', 'flusso'], 'new', null],
+    ['Mese per mese no', ['statistiche', 'flusso'], ['statistiche', 'mesi'], 'new', 'in'],
+    ['la spesa in attesa che diventa quella vera', ['m', 'attesa-1'], ['m', 'tx_1'], 'new', null],
+    ['una sezione di Altro è più interna', ['altro'], ['altro', 'conti'], 'new', 'in'],
+  ] as const)('11 · %s', (_n, now, next, way, want) => expect(motionFor([...now], [...next], way)).toBe(want));
+
+  it('15 · nuovo è ciò che il server ha registrato da solo dopo l’ultimo sguardo, anche con una data vecchia', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
+    const row = (id: string, source: string, created_at: string) => ({ id, source, created_at });
+    const seen = [row('a', 'capture', '2026-12-24T01:00:00Z'), row('b', 'manual', '2026-12-24T02:00:00Z')];
+    expect(arrivedSince(seen, lastLook())).toEqual([]); // mai guardato: niente è «nuovo»
+    looked(seen);
+    looked([row('vecchio', 'capture', '2026-12-01T00:00:00Z')]); // un elenco filtrato non riporta indietro il segno
+    const rows = [row('c', 'capture', '2026-12-24T03:00:00Z'), row('d', 'manual', '2026-12-24T03:00:00Z'), row('e', 'recurring', '2026-12-24T03:00:00Z'), ...seen];
+    expect(arrivedSince(rows, lastLook()).map((t) => t.id)).toEqual(['c', 'e']);
+  });
+  it('22 · il posto nell’elenco esiste solo per i movimenti che ci stanno', () => {
+    setOrder({ query: 'type=expense', ids: ['a', 'b', 'c'], more: false });
+    expect([placeOf('b')?.index, placeOf('z')]).toEqual([1, null]);
+  });
+  it('26 · il numero sull’icona: quanti da rivedere, niente quando sono finiti o il telefono non lo sa fare', () => {
+    const calls: unknown[] = [];
+    const nav = { setAppBadge: async (n: number) => void calls.push(n), clearAppBadge: async () => void calls.push('via') };
+    showBadge(3, nav as never);
+    showBadge(0, nav as never);
+    showBadge(3, {} as never);
+    expect(calls).toEqual([3, 'via']);
+  });
+  it('25 · il giorno sotto il dito non esce dal grafico', () => {
+    expect([-0.2, 0, 0.5, 0.99, 1.3].map((x) => pointAt(x, 91))).toEqual([0, 0, 45, 89, 90]);
+  });
+  it('19 · il viaggio di oggi: solo nei suoi giorni, e di due la tappa cominciata dopo', () => {
+    const t = (id: string, start_date: string, end_date: string) => ({ id, start_date, end_date });
+    const trips = [t('Asia', '2026-12-01', '2027-01-31'), t('Bangkok', '2026-12-20', '2026-12-24'), t('dopo', '2026-12-25', '2026-12-28')];
+    expect(['2026-11-30', '2026-12-10', '2026-12-24', '2026-12-26', '2027-02-01'].map((d) => tripToday(trips, d)?.id)).toEqual([undefined, 'Asia', 'Bangkok', 'dopo', undefined]);
+  });
+
+  const tx = (o: Record<string, unknown>) => ({ type: 'expense', source: 'manual', currency: 'EUR', amount: -1_000, amount_eur: -1_000, fx_rate: 1, occurred_at: '2026-12-10T10:00:00+08:00', duplicate_of: null, split_group: null, merchant: 'Bar', ...o });
+  it('17 · scheda di un conto: il saldo all’indietro, in entrata e in uscita nel mese, i giroconti a parte', () => {
+    const rows = [
+      tx({ amount: -50_000_000, amount_eur: -2_500, currency: 'IDR', occurred_at: '2026-12-26T10:00:00+08:00' }), // dopo oggi: è già nel saldo
+      tx({ amount: -20_000_000, amount_eur: -1_000, currency: 'IDR' }),
+      tx({ amount: -5_000, amount_eur: -5_000, occurred_at: '2026-12-09T10:00:00+08:00' }), // in euro: vale il controvalore
+      tx({ amount: 300_000_000, amount_eur: 15_000, currency: 'IDR', type: 'transfer', source: 'capture', occurred_at: '2026-12-08T10:00:00+08:00' }),
+      tx({ amount: 7_000_000, amount_eur: 350, currency: 'IDR', type: 'transfer', source: 'adjustment', occurred_at: '2026-12-08T11:00:00+08:00' }),
+      tx({ amount: -99_000_000, amount_eur: -5_000, currency: 'IDR', duplicate_of: 'x' }),
+      tx({ amount: -1_000_000, amount_eur: -50, currency: 'IDR', occurred_at: '2026-11-30T10:00:00+08:00' }),
+    ];
+    const f = accountFlows(rows as never, { balance: 500_000_000, currency: 'IDR' }, 0.00005, '2026-12-07', '2026-12-10');
+    expect(f).toMatchObject({ income: 0, spent: 170_000_000, movedIn: 300_000_000, movedOut: 0, future: -50_000_000 });
+    expect(f.series.map((p) => [p.day.slice(8), p.balance / 1e6])).toEqual([['07', 363], ['08', 670], ['09', 570], ['10', 550]]);
+  });
+  it('18 · scheda di un negozio: una spesa divisa è una visita sola, i doppioni non contano', () => {
+    const rows = [tx({ id: 'a' }), tx({ id: 'b', split_group: 'b', amount_eur: -3_000 }), tx({ id: 'c', split_group: 'b', amount_eur: -2_000 }), tx({ id: 'd', duplicate_of: 'a' }), tx({ id: 'e', type: 'income', amount_eur: 700 }), tx({ id: 'f', currency: 'IDR', amount_eur: 0, fx_rate: null })];
+    expect(merchantVisits(rows as never, 'expense').map((v) => [v.t.id, v.eur, v.parts, v.missing])).toEqual([['a', 1_000, 1, false], ['b', 5_000, 2, false], ['f', 0, 1, true]]);
+    expect(merchantVisits(rows as never, 'income').map((v) => v.eur)).toEqual([700]);
+  });
+  it('8 · entrate: la media è dei mesi interi da quando ci sono entrate, e chi paga è uno anche scritto in due modi', () => {
+    const months = ['2026-09', '2026-10', '2026-11', '2026-12'];
+    const r = incomeMonths([{ day: '2026-10-05', income: 2_000 }, { day: '2026-11-05', income: 1_000 }, { day: '2026-12-05', income: 9_000 }], months);
+    expect([r.bars.map((b) => b.value), r.mean]).toEqual([[0, 2_000, 1_000, 9_000], 1_500]);
+    expect(incomeMonths([{ day: '2026-12-05', income: 9_000 }], months).mean).toBeNull();
+    const pay = (merchant: string | null, amount_eur: number, extra = {}) => tx({ type: 'income', merchant, amount_eur, ...extra });
+    expect(payers([pay('Cliente', 500), pay('Studio', 900), pay('CLIENTE', 600), pay(null, 50), pay('Studio', 900, { duplicate_of: 'x' })] as never))
+      .toEqual([{ name: 'Cliente', total: 1_100, count: 2 }, { name: 'Studio', total: 900, count: 1 }, { name: null, total: 50, count: 1 }]);
   });
 });
