@@ -276,3 +276,11 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
   .period-one .period-name { font-size: 12px; }
   .period-one button { min-width: 26px; }
 }
+
+/* ---- Telefono di traverso: il tastierino sta accanto al modulo, sopra copriva l'importo che si scrive ---- */
+@media (max-height: 480px) and (min-width: 560px) and (max-width: 1023px) {
+  .app:has(.add-page) { max-width: none; }
+  .add-page:not(.pad-hidden) { padding: 0 calc(50% + 8px) 20px 0; }
+  .add-page:not(.pad-hidden) .padsheet { left: 50%; top: 0; display: grid; align-content: center; border-top: 0; border-left: 1px solid var(--form-border); }
+  .add-page:not(.pad-hidden) .padsheet-inner { width: 100%; }
+}
