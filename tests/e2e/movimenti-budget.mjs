@@ -28,10 +28,11 @@ export async function checkMovementsAndBudget(browser, base, storageState) {
     assert.equal(await day('2026-08-02').count(), 1);
     assert.equal(await day('2026-08-02').locator('.txrow').count(), 2);
     assert.equal(await day('2026-07-25').locator('header .money').innerText(), '−65,00\u00a0€');
-    await page.getByRole('button', { name: 'Carica altri' }).click();
+    // L'elenco va avanti da solo arrivando in fondo (24 dic 2026).
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await page.waitForFunction(() => document.querySelectorAll('.movement-list .txrow').length === 68);
     assert.equal(await day('2026-07-25').locator('header .money').innerText(), '−65,00\u00a0€');
-    assert.equal(await page.getByRole('button', { name: 'Carica altri' }).count(), 0);
+    await page.evaluate(() => window.scrollTo(0, 0));
 
     // La ricerca precedente è già stata eseguita, ma la sua risposta arriva dopo quella nuova.
     const slow = (url) => url.pathname === '/api/transactions' && url.searchParams.get('q') === 'Elenco E2E oriente';

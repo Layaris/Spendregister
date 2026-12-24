@@ -48,7 +48,8 @@ page.on('console', recordConsole);
 await page.goto(BASE);
 await page.waitForSelector('.tabbar');
 check(await page.isVisible('text=Stai usando Ledgy senza account'), "si usa subito, senza account, con l'invito a crearlo");
-check(await page.evaluate(() => getComputedStyle(document.body).backgroundColor) === 'rgb(224, 231, 218)', 'tema chiaro (Salvia) anche col telefono in modalità scura');
+// Lo sfondo sta su un foglio suo, fermo dietro la pagina (24 dic 2026).
+check(await page.evaluate(() => getComputedStyle(document.body, '::after').backgroundColor) === 'rgb(224, 231, 218)', 'tema chiaro (Salvia) anche col telefono in modalità scura');
 
 // I messaggi di console da richieste senza rete sono previsti in questa prova.
 page.off('console', recordConsole);
@@ -95,7 +96,11 @@ await page.goto(`${BASE}/#/rivedere`);
 await page.waitForSelector(`text=Grab`);
 const reviewBefore = (await api('/api/bootstrap')).review_count;
 await page.click('section.card button:has-text("Ristoranti")');
-await page.waitForTimeout(700);
+await page.waitForSelector('.toast button:has-text("Annulla")');
+check((await api('/api/bootstrap')).review_count === reviewBefore, 'per qualche secondo la scelta si può annullare e il server non la sa');
+// La scelta parte dopo i secondi di «Annulla» o, come qui, lasciando la pagina.
+await page.click('button[aria-label="Indietro"]');
+for (let i = 0; i < 20 && (await api('/api/bootstrap')).review_count !== reviewBefore - 1; i++) await page.waitForTimeout(150);
 check((await api('/api/bootstrap')).review_count === reviewBefore - 1, 'risolve una spesa da rivedere con un tocco');
 
 // Aggiungi: tastierino, niente zeri iniziali, salvataggio.
@@ -128,7 +133,7 @@ for (const k of ['2', '5', '000']) await page.click(`.pad button:text-is("${k}")
 await page.fill('input[placeholder="Negozio o persona"]', 'Gelateria E2E');
 await page.click('button.lrow:has-text("Categoria")');
 await page.waitForSelector('[aria-label="Scegli la categoria"]');
-await page.click('[aria-label="Scegli la categoria"] .pill.add >> nth=0');
+await page.click('[aria-label="Scegli la categoria"] .cat-tile.add >> nth=0');
 await page.fill('input[placeholder="Nome della sottocategoria"]', 'Gelato E2E');
 await page.click('[aria-label="Scegli la categoria"] button:has-text("Crea")');
 await page.waitForSelector('button.lrow:has-text("Gelato E2E")');
@@ -179,8 +184,6 @@ await page.waitForSelector('text=Banca E2E');
 check(true, 'la pagina Carte e banche mostra la carta');
 await page.goto(`${BASE}/#/statistiche/spese`);
 await page.waitForSelector('text=Per categoria');
-// «Per carta» è dentro «Altre analisi», che si apre con un tocco.
-await page.getByRole('button', { name: /Altre analisi/ }).click();
 check(await page.isVisible('text=Per carta') || (await api('/api/transactions?limit=500')).items.every((t) => !t.card || t.occurred_at.slice(0, 7) !== new Date().toISOString().slice(0, 7)), 'statistiche: spesa per carta');
 await page.goto(`${BASE}/#/cattura`);
 const bankNotice = page.locator('.capture-notification').filter({ has: page.locator('button[aria-label="Carta della notifica: Banca E2E"]') }).first();
@@ -219,7 +222,7 @@ await page.waitForFunction(() => document.documentElement.dataset.theme === 'lig
 await page.click('[aria-label="Personalizza la Home"] button[aria-label="Nascondi Saldo totale dei conti"]');
 await page.click('[aria-label="Personalizza la Home"] button[aria-label="Sposta su Entrate e uscite"]');
 await page.waitForTimeout(500);
-await page.click('[aria-label="Personalizza la Home"] button:has-text("Fatto")');
+await page.click('[aria-label="Personalizza la Home"] button[aria-label="Chiudi"]');
 const home = (await api('/api/bootstrap')).settings.home_layout;
 check(home.includes('cashflow') && !home.includes('balance') && home.indexOf('cashflow') < home.indexOf('accounts'), 'la Home si personalizza e si salva');
 check(await page.isVisible('h2:has-text("Entrate e uscite")'), 'la scheda Entrate e uscite è in Home');

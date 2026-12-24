@@ -13,7 +13,7 @@ export async function checkAudit161(browser, base, storageState) {
     const tomorrow = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10);
     await post('/api/transactions', { amount: 30, currency: 'EUR', merchant: 'Domani 173', account_id: acc, occurred_at: `${tomorrow} 10:00:00` });
     await page.goto(`${base}/#/altro/conti`);
-    await page.getByRole('button', { name: /Conto 173/ }).click();
+    await page.getByRole('link', { name: /Conto 173/ }).click();
     const field = page.getByLabel(/Saldo vero oggi, in EUR/);
     await field.fill('70');
     await page.getByRole('button', { name: 'Correggi' }).click();

@@ -25,24 +25,24 @@ export async function checkPlanning(browser, base, width = 390) {
     await api('/budgets', { category_id: '*', amount: 500000 }, 'PUT');
     await p.reload();
     await p.locator('.accounts .tile').filter({ hasText: 'Conto Verde' }).click();
-    await p.getByText('Colazione', { exact: true }).first().waitFor();
-    await button('Tutto lo storico').click();
+    await p.getByRole('heading', { name: 'Conto Verde' }).waitFor();
     await p.getByText('Colazione', { exact: true }).first().waitFor();
     await go('aggiungi');
     await button('Giroconto').click();
-    const choices = p.locator('main select');
-    await choices.nth(0).selectOption(a.id);
-    await choices.nth(1).selectOption(b.id);
-    await p.getByLabel(/Importo · EUR/).fill('25,04');
-    await p.getByText('Saldi dopo lo spostamento').waitFor();
+    await p.getByLabel('Da', { exact: true }).selectOption(a.id);
+    await p.getByLabel('A', { exact: true }).selectOption(b.id);
+    for (const key of ['2', '5', 'Virgola dei decimali', '0', '4']) await p.locator('.pad').getByRole('button', { name: key, exact: true }).click();
+    // Il saldo di ogni conto dopo lo spostamento, ancora prima di confermare.
+    await p.getByText('64,95').first().waitFor();
+    await p.getByText('125,04').first().waitFor();
     // Il server esegue il giroconto ma il telefono non riceve la prima risposta.
     await p.route('**/api/transactions/transfer', async route => {
       const r = await route.fetch();
       assert.ok(r.ok());
       await route.abort('failed');
     }, { times: 1 });
-    await button('Conferma giroconto').click();
-    await button('Riprova il giroconto').click();
+    await button('Sposta').click();
+    await button('Riprova').click();
     await p.waitForURL('**/#/m/*');
     const moves = (await api('/transactions')).items.filter(t => t.type === 'transfer');
     assert.deepEqual(moves.map(x => x.amount).sort((x, y) => x - y), [-25040, 25040]);
