@@ -101,7 +101,7 @@ export interface Draft { type: 'expense' | 'income'; amount: number; currency: s
 export function cleanDrafts(raw: unknown, today: string, cats: Map<string, string>, fallbackCur: string): Draft[] {
   const list = Array.isArray((raw as { transactions?: unknown[] })?.transactions) ? (raw as { transactions: unknown[] }).transactions : [];
   const out: Draft[] = [];
-  for (const x of list.slice(0, 20) as Array<Record<string, unknown>>) {
+  for (const x of list.filter((v) => v && typeof v === 'object').slice(0, 20) as Array<Record<string, unknown>>) {
     const cur = typeof x.currency === 'string' && /^[A-Za-z]{3}$/.test(x.currency) ? x.currency.toUpperCase() : fallbackCur;
     // Numero o testo con i separatori locali ("185.000" in rupie = 185000).
     const amount = Math.abs(typeof x.amount === 'number' ? x.amount : parseAmount(String(x.amount ?? ''), cur)?.value ?? NaN);

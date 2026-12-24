@@ -373,6 +373,16 @@ describe('bozze dell’Assistente (U38, U04)', () => {
     const kinds = new Map([['cibo', 'expense'], ['stipendio', 'income']]);
     expect(cleanDrafts({ transactions: [draft] }, '2026-12-08', kinds, 'EUR')[0]).toMatchObject(want);
   });
+  // Audit del 24 dic 2026: i modelli economici a volte tolgono l'oggetto intorno all'elenco o scrivono il ragionamento.
+  it.each([
+    ['elenco senza oggetto', '```json\n[null, {"amount": 5, "merchant": "Bar"}, {"amount": 7, "merchant": "Taxi"}]\n```', 2],
+    ['un movimento solo', 'Ecco: {"amount": 5, "merchant": "Bar"}', 1],
+    ['ragionamento prima', '<think>forse {"amount": 9}</think>{"transactions": [{"amount": 5}]}', 1],
+    ['controllo: come richiesto', 'Nota [1]: {"transactions": [{"amount": 5}, {"amount": 6}]}', 2],
+  ])('risposta dell’AI: %s', async (_n, text, n) => {
+    const [{ cleanDrafts }, { jsonFrom }] = [await import('../../worker/assistant'), await import('../../worker/ai')];
+    expect(cleanDrafts(jsonFrom(text), '2026-12-24', new Map(), 'EUR')).toHaveLength(n);
+  });
   // Audit del 22 dic 2026: «Sconto −5,00» letto come riga negativa diventava un articolo da 5 € in più.
   it.each([
     ['riga negativa e nessuno sconto', -5, 0, 5],
