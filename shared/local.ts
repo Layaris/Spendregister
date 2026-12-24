@@ -417,6 +417,7 @@ export class LocalDb {
     // Filtri validi decisi una volta, non per ogni movimento.
     const currency = q.currency && isCurrencyCode(q.currency) ? q.currency : null;
     const type = q.type && ['expense', 'income', 'transfer'].includes(q.type) ? q.type : null;
+    const shop = q.merchant ? nocaseKey(q.merchant) : null;
     const notAcc = q.notacc ? new Set(q.notacc.split(' ').filter(Boolean)) : null;
     // Una lettura senza filtri (l'elenco di Movimenti) ordina tutti i movimenti una volta sola e li lascia pronti:
     // da lì in poi anche le letture filtrate li scorrono senza riordinare niente, perché il filtro tiene l'ordine.
@@ -433,7 +434,7 @@ export class LocalDb {
       if (notAcc && t.account_id != null && notAcc.has(t.account_id)) return false;
       if (q.category === '-' && t.category_id != null) return false;
       if (cats && !cats.has(t.category_id)) return false;
-      if (q.merchant && t.merchant !== q.merchant) return false;
+      if (shop && (t.merchant == null || nocaseKey(t.merchant) !== shop)) return false;
       if (currency && t.currency !== currency) return false;
       if (inCountry && !inCountry(t)) return false;
       if (type && t.type !== type) return false;

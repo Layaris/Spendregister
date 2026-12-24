@@ -1,10 +1,13 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, clearCache, getOffline, knownAccount, onOffline, setUnauthorizedHandler } from './api';
 import { clearLocal, sync } from './localcopy';
+import { flushChoices } from './choices';
 import { flushDeletions } from './deletions';
 import { adoptPending, dropPending, flushEdits, flushOutbox, editsHere, pendingEdits, onOutbox, outboxState, pending, setOutboxOwner, waitingLabel } from './outbox';
 import { onUpdate } from './update';
 import { lazyPage, preloadPages } from './lazyPage';
+import { showBadge, useShortcuts } from './shortcuts';
+import { TabBar } from './TabBar';
 import { Loading, useWide } from './ui';
 import { Icon } from './icons';
 import { BrandMark } from './Brand';
@@ -42,6 +45,8 @@ const Assistant = lazyPage(() => import('./pages/Assistant').then((m) => m.Assis
 const Recurring = lazyPage(() => import('./pages/Recurring').then((m) => m.Recurring), Stale);
 const Trips = lazyPage(() => import('./pages/Trips').then((m) => m.Trips), Stale);
 const TripDetail = lazyPage(() => import('./pages/Trips').then((m) => m.TripDetail), Stale);
+const AccountPage = lazyPage(() => import('./pages/Account').then((m) => m.AccountPage), Stale);
+const MerchantPage = lazyPage(() => import('./pages/Merchant').then((m) => m.MerchantPage), Stale);
 import { go, useRoute } from './router';
 import { StoreProvider, useStore } from './store';
 
@@ -87,7 +92,8 @@ export function App() {
     enter();
   }, [enter]);
 
-  if (state === 'checking') return <main className="app"><div className="empty">Caricamento…</div></main>;
+  // Lo stesso logo che index.html mostra prima che l'app parta (quarto giro, proposta 10).
+  if (state === 'checking') return <main className="splash" aria-label="Apertura di Ledgy"><BrandMark /></main>;
   if (state === 'login') {
     return (
       <main className="app">
@@ -121,7 +127,8 @@ function ConnectionBanner() {
   useEffect(() => onOutbox(() => setTick((t) => t + 1)), []);
   useEffect(() => {
     const send = async () => {
-      // Eliminazioni rimaste indietro (app chiusa prima del tempo, o senza rete): src/deletions.ts.
+      // Categorie scelte ed eliminazioni rimaste indietro (app chiusa prima del tempo, o senza rete): src/choices.ts e src/deletions.ts.
+      await flushChoices(false, store.toast);
       await flushDeletions(false, store.toast);
       if (pendingEdits().length && await flushEdits((msg) => store.toast(msg))) await store.refresh().catch(() => {});
       if (!outboxState().waiting.length && !outboxState().dropping.length) return;
@@ -131,8 +138,8 @@ function ConnectionBanner() {
     send();
     const t = setInterval(send, 30_000);
     window.addEventListener('online', send);
-    // Uscendo dall'app le eliminazioni partono subito: il telefono potrebbe chiuderla prima dei secondi di «Annulla».
-    const leave = () => { if (document.visibilityState === 'hidden') void flushDeletions(true); };
+    // Uscendo dall'app partono subito: il telefono potrebbe chiuderla prima dei secondi di «Annulla».
+    const leave = () => { if (document.visibilityState === 'hidden') { void flushChoices(true); void flushDeletions(true); } };
     document.addEventListener('visibilitychange', leave);
     return () => { clearInterval(t); window.removeEventListener('online', send); document.removeEventListener('visibilitychange', leave); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -172,10 +179,15 @@ function ConnectionBanner() {
   );
 }
 
+/** Il nome o il codice scritto nell'indirizzo; uno scritto a mano e illeggibile resta com'è. */
+const named = (part = '') => { try { return decodeURIComponent(part); } catch { return part; } };
+
 function Shell({ onAuthChange }: { onAuthChange: () => void }) {
-  const [page, a] = useRoute();
-  const { review_count, toast } = useStore();
+  const { parts: [page, a], hash } = useRoute();
+  const { review_count, loaded, toast } = useStore();
   const wide = useWide();
+  useShortcuts(wide);
+  useEffect(() => { if (loaded) showBadge(review_count); }, [review_count, loaded]);
   useEffect(() => onUpdate((reload) => toast('C’è una versione nuova di Ledgy', { label: 'Aggiorna', run: reload })), [toast]);
   useEffect(() => { const t = setTimeout(preloadPages, 1200); return () => clearTimeout(t); }, []);
 
@@ -183,10 +195,11 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
   switch (page ?? '') {
     case '': content = <Home />; break;
     // La chiave separa la pagina di una categoria dalla scheda generale: i filtri di quest'ultima restano (caso 21).
-    case 'movimenti': content = <Movements key={location.hash} category={a} Detail={TxDetail} />; break;
+    case 'movimenti': content = <Movements key={hash} hash={hash} category={a} Detail={TxDetail} />; break;
     case 'rivedere': content = <Review />; break;
-    case 'm': content = a ? <TxDetail id={a} /> : <Movements Detail={TxDetail} />; break;
-    case 'aggiungi': content = <Add key={a ?? ''} initialKind={a === 'entrata' ? 'income' : 'expense'} draft={a?.startsWith('attesa-') ? a.slice(7) : undefined} />; break;
+    case 'm': content = a ? <TxDetail id={a} /> : <Movements hash={hash} Detail={TxDetail} />; break;
+    case 'aggiungi': content = <Add key={a ?? ''} initialKind={a === 'entrata' ? 'income' : 'expense'} transferFirst={a === 'giroconto'}
+      draft={a?.startsWith('attesa-') ? a.slice(7) : undefined} favorite={a?.startsWith('preferito-') ? named(a.slice(10)) : undefined} />; break;
     case 'statistiche': content = <Stats view={a} />; break;
     case 'regole': content = a ? <RuleEditor id={a} /> : <RulesList />; break;
     case 'cattura': content = <Capture />; break;
@@ -198,28 +211,20 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
     case 'ricorrenti': content = <Recurring />; break;
     case 'viaggi': content = a ? <TripDetail id={a} /> : <Trips />; break;
     case 'assistente': content = <Assistant />; break;
+    case 'conto': content = <AccountPage id={named(a)} />; break;
+    case 'negozio': content = <MerchantPage key={a} name={named(a)} />; break;
     case 'altro': content = <More section={a} onAuthChange={onAuthChange} />; break;
     case 'account': content = <Login key={a ?? ''} initial={a === 'crea' ? 'register' : 'login'} onDone={onAuthChange} />; break;
     default: content = <Home />;
   }
   const hideTabs = page === 'aggiungi' || page === 'account';
-  const current = (p: string) => (page ?? '') === p || (p === 'movimenti' && (page === 'm' || page === 'rivedere')) || (p === 'altro' && ['regole', 'cattura', 'assistente', 'categorie', 'carte', 'budget', 'ricorrenti', 'viaggi', 'negozi', 'importa-wallet'].includes(page ?? ''));
+  const current = (p: string) => (page ?? '') === p || (p === 'movimenti' && (page === 'm' || page === 'rivedere')) || (p === 'altro' && ['regole', 'cattura', 'assistente', 'categorie', 'carte', 'budget', 'ricorrenti', 'viaggi', 'negozi', 'negozio', 'conto', 'importa-wallet'].includes(page ?? ''));
 
   return (
     <>
       {wide && <SideNav page={page ?? ''} />}
       <main className="app"><ConnectionBanner /><Suspense fallback={<Loading />}>{content}</Suspense></main>
-      {!hideTabs && (
-        <nav className="tabbar" aria-label="Sezioni">
-          <a href="#/" className="tab" aria-current={current('') ? 'page' : undefined}><Icon name="home" size={24} />Home</a>
-          <a href="#/movimenti" className="tab" aria-current={current('movimenti') ? 'page' : undefined}>
-            <Icon name="list" size={24} />Movimenti{review_count > 0 && <span className="badge">{review_count}</span>}
-          </a>
-          <a href="#/aggiungi" className="fab" aria-label="Aggiungi spesa"><Icon name="plus" size={26} /></a>
-          <a href="#/statistiche" className="tab" aria-current={current('statistiche') ? 'page' : undefined}><Icon name="chart" size={24} />Statistiche</a>
-          <a href="#/altro" className="tab" aria-current={current('altro') ? 'page' : undefined}><Icon name="more" size={24} />Altro</a>
-        </nav>
-      )}
+      {!hideTabs && <TabBar current={current} />}
     </>
   );
 }
@@ -238,10 +243,10 @@ const SIDE_TOOLS: Array<[string, string, string, string[]]> = [
   ['assistente', 'sparkle', 'Assistente AI', ['assistente']],
   ['cattura', 'bolt', 'Cattura automatica', ['cattura']],
   ['carte', 'card', 'Carte e banche', ['carte']],
-  ['negozi', 'store', 'Negozi', ['negozi']],
+  ['negozi', 'store', 'Negozi', ['negozi', 'negozio']],
   ['categorie', 'tag', 'Categorie', ['categorie']],
   ['regole', 'rules', 'Regole', ['regole']],
-  ['altro', 'gear', 'Altro e impostazioni', ['altro', 'account', 'importa-wallet']],
+  ['altro', 'gear', 'Altro e impostazioni', ['altro', 'account', 'conto', 'importa-wallet']],
 ];
 
 /**
@@ -260,7 +265,7 @@ function SideNav({ page }: { page: string }) {
     <nav className="sidenav" aria-label="Sezioni">
       <a href="#/" className="side-brand"><span className="logo" aria-hidden="true"><BrandMark /></span><b>Ledgy</b></a>
       <div className="side-add">
-        <a href="#/aggiungi" className="btn primary" aria-label="Nuova spesa"><Icon name="plus" size={18} />Spesa</a>
+        <a href="#/aggiungi" className="btn primary" aria-label="Nuova spesa" title="Tasto N"><Icon name="plus" size={18} />Spesa<kbd aria-hidden="true">N</kbd></a>
         <a href="#/aggiungi/entrata" className="btn" aria-label="Nuova entrata"><Icon name="plus" size={18} />Entrata</a>
       </div>
       <div className="side-group">{SIDE_MAIN.map(item)}</div>

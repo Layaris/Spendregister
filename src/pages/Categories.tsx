@@ -3,7 +3,7 @@ import { Icon } from '../icons';
 import { useState } from 'react';
 import { api, type Category } from '../api';
 import { useApi, useStore } from '../store';
-import { CategoryIcon, HowItWorks, CategorySelect, ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
+import { CategoryIcon, HowItWorks, CategorySelect, ErrorBox, Loading, Sheet, Toggle, TopBar } from '../ui';
 import { countOf } from '../util';
 
 type Item = Category & { archived: number; count: number };
@@ -124,9 +124,14 @@ function RemoveDialog({ item, items, error, onClose, onConfirm }: { item: Item; 
   const kids = items.filter((c) => c.parent_id === item.id);
   const total = item.count + kids.reduce((a, c) => a + c.count, 0);
   return (
-    <SheetDialog label="Eliminare la categoria" onClose={onClose}>
-      <div className="modal card" role="alertdialog" aria-modal="true" aria-labelledby="del-title" onClick={(e) => e.stopPropagation()}>
-        <h2 className="h2" id="del-title">Eliminare “{item.name}”?</h2>
+    <Sheet role="alertdialog" title={`Eliminare “${item.name}”?`} onClose={() => { if (!busy) onClose(); }}
+      footer={<>
+        <button className="btn grow" disabled={busy} onClick={onClose}>Annulla</button>
+        <button className="btn grow" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
+          disabled={busy || (!!into && (into === item.id || kids.some((k) => k.id === into)))} onClick={() => { setBusy(true); void onConfirm(into).finally(() => setBusy(false)); }}>
+          {!into ? (total > 0 ? 'Elimina, movimenti senza categoria' : 'Elimina senza spostare') : 'Elimina e sposta'}
+        </button>
+      </>}>
         <p style={{ margin: 0 }}>
           {kids.length > 0 && <>{kids.length === 1 ? 'Sparisce anche la sua sottocategoria' : `Spariscono anche le sue ${kids.length} sottocategorie`}. </>}
           {total > 0 ? <>{total === 1 ? 'Il suo movimento non si cancella: scegli dove spostarlo.' : `I suoi ${total} movimenti non si cancellano: scegli dove spostarli.`}</> : 'Non ha movimenti.'}
@@ -137,14 +142,6 @@ function RemoveDialog({ item, items, error, onClose, onConfirm }: { item: Item; 
         {into && (into === item.id || kids.some((k) => k.id === into)) && <p className="error" style={{ margin: 0 }}>Scegli una categoria diversa da quella che elimini.</p>}
         {/* L'errore sta qui: sotto il riquadro non si vedeva e il pulsante sembrava non fare niente. */}
         <ErrorBox error={error} />
-        <div className="row" style={{ gap: 8 }}>
-          <button className="btn grow" onClick={onClose}>Annulla</button>
-          <button className="btn grow" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
-            disabled={busy || (!!into && (into === item.id || kids.some((k) => k.id === into)))} onClick={() => { setBusy(true); void onConfirm(into).finally(() => setBusy(false)); }}>
-            {!into ? (total > 0 ? 'Elimina, movimenti senza categoria' : 'Elimina senza spostare') : 'Elimina e sposta'}
-          </button>
-        </div>
-      </div>
-    </SheetDialog>
+    </Sheet>
   );
 }

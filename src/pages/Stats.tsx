@@ -2,17 +2,21 @@ import { Spending } from './Spending';
 // Statistiche come in Wallet: schede riassuntive (Saldo, Spesa, Flusso di cassa, Previsioni, Entrate),
 // ognuna con il suo dettaglio, e il periodo scelto in basso uguale per tutte.
 import type { BalanceDetails } from '../../shared/balance';
-import { Fragment, useState } from 'react';
+import { nocaseKey } from '../../shared/text';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import type { Stats as StatsData, Tx } from '../api';
+import { BalanceLine } from '../BalanceLine';
 import { Icon } from '../icons';
+import { MonthBars } from '../MonthBars';
 import { setPeriod, usePeriodSpec } from '../period';
 import { PeriodSheet, periodArrows } from '../PeriodSheet';
 import { go } from '../router';
 import { shiftDay } from '../../shared/time';
+import { useRows } from '../rows';
 import { useApi, useStore } from '../store';
-import { CategoryIcon, HowItWorks, ErrorBox, Loading, TopBar, TxRow } from '../ui';
-import { IncomePage, IncomeTile, PlanEditor } from './IncomeSplit';
-import { bucketize, catLink, displayCurrency, eur, eurRound, fitSize, formatMoney, formatPercent, localDay, periodOf, periodChange, comparison, countOf, svgPath, formatDayShort, withArticle, yearOf } from '../util';
+import { CategoryIcon, HowItWorks, ErrorBox, Loading, RowIcon, TopBar, TxRow } from '../ui';
+import { IncomePage, IncomeShare, PlanEditor } from './IncomeSplit';
+import { bucketize, catLink, displayCurrency, eur, eurRound, fitSize, formatMoney, formatPercent, localDay, monthPeriod, periodOf, periodChange, comparison, countOf, formatDayShort, withArticle } from '../util';
 
 const GREY = '#A9B6C7';
 
@@ -63,7 +67,6 @@ function Overview({ view }: { view: View }) {
   // collegamento a `#/statistiche/<vista>` lasciava lo schermo sulla scheda di prima (audit dell'11 dic 2026).
   const tab = view;
   const setTab = (v: View) => go(`/statistiche/${v}`);
-  const [more, setMore] = useState(false);
   const cmp = s ? comparison(s) : null;
   const ongoing = s ? s.days.elapsed > 0 && s.days.elapsed < s.days.total : false;
   return (
@@ -85,49 +88,36 @@ function Overview({ view }: { view: View }) {
             delta={cmp && <Delta now={cmp.now.spent} before={cmp.before.spent} span={cmp.span} up="bad"/>} /> : tab === 'entrate' ? <Income s={s} />
             : tab === 'flusso' ? <Cashflow s={s} /> : <><Balance series={series} label={period.label} /><ExplainBalance /></>}
           {tab !== 'saldo' && s.missing_fx > 0 && <p className="muted" style={{ margin: 0 }}>Totali parziali: {countOf(s.missing_fx, 'movimento', 'movimenti')} senza cambio {s.missing_fx === 1 ? 'vale' : 'valgono'} 0 € finché il cambio non arriva (Da rivedere).</p>}
-          {/* Le analisi che non stanno nelle quattro viste restano qui, chiuse (tavola 03: «Altre analisi»). */}
-          <section className="card" style={{ padding: 0, gap: 0 }}>
-            <button className="row between" style={{ background: 'none', border: 0, padding: 14, color: 'inherit', textAlign: 'left' }}
-              onClick={() => setMore(!more)} aria-expanded={more}>
-              <span className="stack" style={{ gap: 2 }}>
-                <b style={{ fontSize: 17 }}>Altre analisi</b>
-                <span className="muted" style={{ fontSize: 14 }}>Reddito, mese per mese, paesi e commissioni</span>
-              </span>
-              <Icon name={more ? 'down' : 'next'} size={18} />
-            </button>
-            {more && (
-              <div className="stack" style={{ gap: 12, padding: '0 14px 14px' }}>
-                <IncomeTile from={period.from} to={period.to} />
-                {ongoing && <Tile to="spese" label="Previsione a fine periodo" value={eur(s.forecast)} note={`Spesa finora ${eur(s.spent_to_date)} in ${s.days.elapsed} di ${s.days.total} giorni${s.planned ? ` · già fissati ${eur(s.planned)} nei prossimi giorni` : ''}`} />}
-                <a href="#/statistiche/mesi" className="card" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, textDecoration: 'none', color: 'inherit', padding: '16px 18px' }}>
-                  <span className="grow stack" style={{ gap: 4 }}>
-                    <span className="h2">Mese per mese</span>
-                    <span style={{ fontSize: 15 }}>Ogni categoria negli ultimi 6 mesi: dove la spesa cresce</span>
-                  </span>
-                  <Icon name="next" size={18} />
-                </a>
-                <CountriesTile from={period.from} to={period.to} />
-                <FeesCard from={period.from} to={period.to} />
-              </div>
-            )}
-          </section>
+          <Analyses from={period.from} to={period.to} forecast={ongoing ? s : null} />
         </>
       )}
     </div>
   );
 }
 
-function Tile({ to, label, value, chart, extra, note, tone }: { to: View; label: string; value: string; chart?: React.ReactNode; extra?: React.ReactNode; note?: string; tone?: 'pos' | 'neg' }) {
+/**
+ * Le analisi che non stanno nelle quattro viste: una riga per ognuna, con il suo numero, invece di un riquadro da aprire (quarto
+ * giro, proposta 7). I numeri si calcolano dopo il primo disegno: sono in fondo alla pagina, non la fanno aspettare.
+ */
+function Analyses({ from, to, forecast }: { from: string; to: string; forecast: StatsData | null }) {
+  const { review_count } = useStore();
+  const [ready, setReady] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setReady(true), 200); return () => clearTimeout(t); }, []);
+  const countries = useApi<CountriesData>(ready ? `/stats/countries?from=${from}&to=${to}` : null, [review_count]).data?.countries ?? [];
+  const row = (icon: string, title: string, note: ReactNode, href: string, value?: string) => (
+    <a className="lrow" href={href}><RowIcon name={icon} /><span className="grow"><b>{title}</b><small className="muted">{note}</small></span>{value && <span className="num money">{value}</span>}<Icon name="next" size={16} /></a>
+  );
   return (
-    <a href={`#/statistiche/${to}`} className="card" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, textDecoration: 'none', color: 'inherit', padding: '16px 18px' }}>
-      <span className="grow stack" style={{ gap: 4 }}>
-        <span className="label">{label}</span>
-        <span className={`big money ${tone ?? ''}`} style={{ fontSize: 26 }}>{value}</span>
-        {note && <span className="muted" style={{ fontSize: 13 }}>{note}</span>}
-      </span>
-      {extra}
-      {chart && <span style={{ width: 96, flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>{chart}</span>}
-    </a>
+    <section className="stack" style={{ gap: 10 }}>
+      <h2 className="section-title">Altre analisi</h2>
+      <div className="list analyses">
+        {forecast && row('target', 'A fine periodo', <>Spesi {eur(forecast.spent_to_date)} in {forecast.days.elapsed} di {forecast.days.total} giorni{forecast.planned ? `, già fissati ${eur(forecast.planned)}` : ''}</>, '#/statistiche/spese', eur(forecast.forecast))}
+        {row('split', 'Ripartizione del reddito', ready ? <IncomeShare from={from} to={to} /> : 'Casa, spesa, sfizi e risparmio', '#/statistiche/reddito')}
+        {row('days', 'Mese per mese', 'Ogni categoria negli ultimi mesi: dove la spesa cresce', '#/statistiche/mesi')}
+        {row('plane', 'Paesi', countries.length > 1 ? countries.slice(0, 3).map((c) => `${c.flag} ${c.name}`).join(' · ') : 'Quanto spendi dove sei', '#/statistiche/paesi')}
+        {ready && <Fees from={from} to={to} />}
+      </div>
+    </section>
   );
 }
 
@@ -185,7 +175,8 @@ function FlowDetail({ s }: { s: StatsData }) {
   const rows = kind === 'income' ? s.income_by_category : s.by_category;
   const total = kind === 'income' ? s.income : s.spent;
   const top = Math.max(1, ...rows.map((c) => c.total));
-  const txs = useApi<{ items: Tx[] }>(`/transactions?from=${s.from}&to=${s.to}&type=${kind}&limit=200`, [store.review_count, kind]);
+  const txs = useApi<{ items: Tx[]; summary?: { count: number } }>(`/transactions?from=${s.from}&to=${s.to}&type=${kind}&sum=1&limit=5`, [store.review_count, kind]);
+  const all = txs.data?.summary?.count ?? 0;
   const color = kind === 'income' ? 'var(--pos)' : 'var(--neg)';
   return (
     <>
@@ -208,10 +199,12 @@ function FlowDetail({ s }: { s: StatsData }) {
         ))}
       </section>
       <section className="card">
-        <span className="h2">Tutti i movimenti</span>
+        <div className="row between">
+          <h2 className="h2">Ultimi movimenti</h2>
+          {all > 5 && <a className="see-all" href={`#/movimenti?from=${s.from}&to=${dayBefore(s.to)}&type=${kind}`}>{kind === 'income' ? 'Vedi tutte' : 'Vedi tutti'} e {all}<Icon name="next" size={13} /></a>}
+        </div>
         {!txs.data ? <Loading error={txs.error} /> : !txs.data.items.length ? <p className="empty" style={{ padding: 8 }}>Niente in questo periodo.</p>
-          : <div className="movement-list home-recent">{txs.data.items.map((t) => <TxRow key={t.id} t={t} inMovements />)}</div>}
-        {txs.data && txs.data.items.length >= 200 && <span className="muted" style={{ fontSize: 13 }}>Sono i 200 più recenti: gli altri in Movimenti.</span>}
+          : <div className="movement-list home-recent">{txs.data.items.map((t) => <TxRow key={t.id} t={t} inMovements day />)}</div>}
       </section>
     </>
   );
@@ -229,6 +222,8 @@ function Income({ s }: { s: StatsData }) {
           <Delta now={cmp.now.income} before={cmp.before.income} span={cmp.span} up="good" />
         </div>
       </section>
+      <IncomeMonths />
+      <Payers from={s.from} to={s.to} />
       <section className="card">
         <span className="h2">Per categoria</span>
         {s.income_by_category.length === 0 && <p className="empty" style={{ padding: 8 }}>{pendingText(s, 'income') ?? 'Nessuna entrata in questo periodo.'}</p>}
@@ -242,6 +237,66 @@ function Income({ s }: { s: StatsData }) {
         ))}
       </section>
     </>
+  );
+}
+
+/**
+ * Entrate per mese dai giorni di una lettura di più mesi. La media è dei mesi interi: quello in corso non è finito, e i mesi
+ * prima della prima entrata non la abbassano.
+ */
+export function incomeMonths(daily: Array<{ day: string; income: number }>, months: string[]): { bars: Array<{ month: string; value: number }>; mean: number | null } {
+  const bars = months.map((month) => ({ month, value: daily.reduce((n, d) => (d.day.startsWith(month) ? n + d.income : n), 0) }));
+  const full = bars.slice(0, -1);
+  const paid = full.slice(Math.max(0, full.findIndex((b) => b.value !== 0)));
+  return { bars, mean: full.some((b) => b.value !== 0) ? paid.reduce((n, b) => n + b.value, 0) / paid.length : null };
+}
+
+/** Gli ultimi sei mesi di entrate (quarto giro, proposta 8). Sempre fino a oggi, qualunque sia il periodo scelto. */
+function IncomeMonths() {
+  const store = useStore();
+  const six = Array.from({ length: 6 }, (_, i) => monthPeriod(i - 5));
+  const { data } = useApi<StatsData>(`/stats?from=${six[0].from}&to=${six[5].to}&today=${localDay()}`, [store.review_count]);
+  if (!data) return null;
+  const { bars, mean } = incomeMonths(data.daily, six.map((m) => m.from.slice(0, 7)));
+  if (store.discreet || bars.every((b) => b.value <= 0)) return null;
+  return (
+    <section className="card">
+      <div className="row between"><h2 className="h2">Ultimi sei mesi</h2>{mean != null && <span className="muted" style={{ fontSize: 13 }}>in media <b className="num money">{eurRound(Math.round(mean))}</b></span>}</div>
+      <MonthBars months={bars} color="var(--pos)" partial={bars[5].month} />
+    </section>
+  );
+}
+
+/** Le entrate per nome, dalla più grande. Senza nome non c'è un elenco da aprire. */
+export function payers(rows: Tx[]): Array<{ name: string | null; total: number; count: number }> {
+  const by = new Map<string, { name: string | null; total: number; count: number }>();
+  for (const t of rows) {
+    if (t.type !== 'income' || t.duplicate_of != null) continue;
+    const key = t.merchant ? nocaseKey(t.merchant) : '';
+    const p = by.get(key) ?? { name: t.merchant || null, total: 0, count: 0 };
+    by.set(key, { ...p, total: p.total + t.amount_eur, count: p.count + 1 });
+  }
+  return [...by.values()].sort((a, b) => b.total - a.total);
+}
+
+/** Da chi arrivano le entrate del periodo: un tocco apre tutti i movimenti di quel nome. */
+function Payers({ from, to }: { from: string; to: string }) {
+  const [all, setAll] = useState(false);
+  const list = payers(useRows(`type=income&from=${from}&to=${to}`).rows ?? []);
+  if (!list.length) return null;
+  return (
+    <section className="card">
+      <h2 className="h2">Da chi arrivano</h2>
+      <div>
+        {list.slice(0, all ? undefined : 6).map((p) => {
+          const inner = <><span className="grow"><b>{p.name ?? 'Senza nome'}</b><small className="muted">{countOf(p.count, 'volta', 'volte')}</small></span><b className="num money pos">{eur(p.total)}</b></>;
+          return p.name
+            ? <a key={p.name} className="row shop" href={`#/movimenti?merchant=${encodeURIComponent(p.name)}&type=income`}>{inner}<Icon name="next" size={15} /></a>
+            : <div key="-" className="row shop">{inner}</div>;
+        })}
+      </div>
+      {!all && list.length > 6 && <button className="btn ghost" onClick={() => setAll(true)}>Mostra tutti e {list.length}</button>}
+    </section>
   );
 }
 
@@ -287,7 +342,7 @@ function Balance({ series, label }: { series?: Array<{ day: string; balance: num
     <section className="card">
       <span className="label">{label}</span>
       {values.length ? <span className="big money" style={{ fontSize: 28 }}>{eur(values[values.length - 1])}</span> : <p className="empty">Nessun saldo disponibile per questo periodo.</p>}
-      {values.length > 1 && <Line values={values} first={series[0].day} last={series[series.length - 1].day} />}
+      {values.length > 1 && <BalanceLine points={series} money={eur} label="Andamento del saldo" />}
       <span className="muted" style={{ fontSize: 14 }}>Include i conti archiviati e usa il cambio registrato su ciascun movimento.</span>
     </section>
   );
@@ -304,30 +359,6 @@ function FlowRow({ label, value, max, color }: { label: string; value: number; m
     <div className="stack" style={{ gap: 6 }}>
       <span className="row between" style={{ fontSize: 16, fontWeight: 600 }}><span>{label}</span><span className="num money">{eur(value)}</span></span>
       <span className="bar" style={{ height: 14, borderRadius: 7 }}><span style={{ display: 'block', height: '100%', borderRadius: 7, width: `${(value / max) * 100}%`, background: color }} /></span>
-    </div>
-  );
-}
-
-
-
-
-function Line({ values, first, last }: { values: number[]; first: string; last: string }) {
-  const w = 340;
-  const h = 170;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  const pts = values.map((v, i) => [(i / (values.length - 1)) * (w - 8) + 4, h - 12 - ((v - min) / span) * (h - 24)]);
-  const line = svgPath(pts);
-  return (
-    <div className="stack" style={{ gap: 4 }}>
-      {/* Una riga sola: «max» a sinistra e «min» a destra sembravano riferiti ai due estremi del grafico. */}
-      <span className="muted" style={{ fontSize: 12 }}><span className="num money">min {eur(min)}</span> · <span className="num money">max {eur(max)}</span></span>
-      <svg viewBox={`0 0 ${w} ${h}`} width="100%" height={h} preserveAspectRatio="none" role="img" aria-label="Andamento del saldo">
-        <path d={`${line} L${pts.at(-1)![0]} ${h} L4 ${h} Z`} fill="var(--accent-soft)" />
-        <path d={line} fill="none" stroke="var(--accent)" strokeWidth={2.5} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
-      </svg>
-      <div className="row between muted" style={{ fontSize: 12 }}><span>{formatDayShort(first)}{yearOf(first)}</span><span>{last === localDay() ? 'oggi' : formatDayShort(last) + yearOf(last)}</span></div>
     </div>
   );
 }
@@ -376,30 +407,34 @@ export function PeriodPicker() {
 }
 
 
-/** Commissioni e prelievi del periodo, per carta. Nascosta se non ce ne sono. */
-function FeesCard({ from, to }: { from: string; to: string }) {
+/** Commissioni, costo del cambio e prelievi del periodo: una riga con il totale, che si apre carta per carta. */
+function Fees({ from, to }: { from: string; to: string }) {
   const store = useStore();
-  const r = useApi<{ cards: Array<{ card: string; fees: number; fees_n: number; cash: number; cash_n: number; fx: number; fx_pct: number | null }>; fees: number; cash: number; fx: number; fx_missing?: number }>(`/stats/fees?from=${from}&to=${to}`, [store.review_count]);
-  if (!r.data || !r.data.cards.length) return null;
+  const [open, setOpen] = useState(false);
+  const { data } = useApi<{ cards: Array<{ card: string; fees: number; fees_n: number; cash: number; cash_n: number; fx: number; fx_pct: number | null }>; fees: number; cash: number; fx: number; fx_missing?: number }>(`/stats/fees?from=${from}&to=${to}`, [store.review_count]);
+  const some = !!data?.cards.length;
+  const head = <><RowIcon name="card" /><span className="grow"><b>Costi bancari</b><small className="muted">{data && !some ? 'Nessuna commissione in questo periodo' : 'Commissioni, cambio stimato e prelievi, per carta'}</small></span></>;
+  if (!some) return <div className="lrow" style={{ cursor: 'default' }}>{head}</div>;
   return (
-    <section className="card" style={{ padding: '16px 18px', gap: 10 }}>
-      <div className="row between">
-        <span className="h2">Costi bancari</span>
-        <b className="num money">{eur(r.data.fees + r.data.fx)}</b>
-      </div>
-      <span className="muted" style={{ fontSize: 13, marginTop: -4 }}>Commissioni, costo del cambio stimato e contanti prelevati, per carta. Il costo del cambio si stima dalle carte di cui hai scritto un addebito.</span>
-      {!!r.data.fx_missing && <span className="muted" style={{ fontSize: 13 }}>Costo del cambio parziale: {countOf(r.data.fx_missing, 'spesa', 'spese')} senza cambio non {r.data.fx_missing === 1 ? 'è contata' : 'sono contate'}.</span>}
-      {r.data.cards.map((c) => (
-        <div key={c.card} className="row between" style={{ fontSize: 15, alignItems: 'flex-start' }}>
-          <span>{c.card || <span className="muted">Senza carta</span>}</span>
-          <span className="stack" style={{ gap: 2, alignItems: 'flex-end' }}>
-            {c.fees > 0 && <span className="num money">{eur(c.fees)} <span className="muted" style={{ fontSize: 13 }}>{c.fees_n === 1 ? 'commissione' : `${c.fees_n} commissioni`}</span></span>}
-            {c.fx > 0 && <span className="num money">{eur(c.fx)} <span className="muted" style={{ fontSize: 13 }}>cambio ({formatPercent(c.fx_pct ?? 0)}%)</span></span>}
-            {c.cash > 0 && <span className="num money muted" style={{ fontSize: 13 }}>{c.cash_n === 1 ? '1 prelievo' : `${c.cash_n} prelievi`} · {eur(c.cash)}</span>}
-          </span>
+    <>
+      <button type="button" className="lrow" aria-expanded={open} onClick={() => setOpen(!open)}>{head}<span className="num money">{eur(data.fees + data.fx)}</span><Icon name={open ? 'down' : 'next'} size={16} /></button>
+      {open && (
+        <div className="stack fees">
+          {!!data.fx_missing && <span className="muted" style={{ fontSize: 13 }}>Costo del cambio parziale: {countOf(data.fx_missing, 'spesa', 'spese')} senza cambio non {data.fx_missing === 1 ? 'è contata' : 'sono contate'}.</span>}
+          {data.cards.map((c) => (
+            <div key={c.card} className="row between" style={{ fontSize: 15, alignItems: 'flex-start' }}>
+              <span>{c.card || <span className="muted">Senza carta</span>}</span>
+              <span className="stack" style={{ gap: 2, alignItems: 'flex-end' }}>
+                {c.fees > 0 && <span className="num money">{eur(c.fees)} <span className="muted" style={{ fontSize: 13 }}>{c.fees_n === 1 ? 'commissione' : `${c.fees_n} commissioni`}</span></span>}
+                {c.fx > 0 && <span className="num money">{eur(c.fx)} <span className="muted" style={{ fontSize: 13 }}>cambio ({formatPercent(c.fx_pct ?? 0)}%)</span></span>}
+                {c.cash > 0 && <span className="num money muted" style={{ fontSize: 13 }}>{c.cash_n === 1 ? '1 prelievo' : `${c.cash_n} prelievi`} · {eur(c.cash)}</span>}
+              </span>
+            </div>
+          ))}
+          <span className="muted" style={{ fontSize: 13 }}>Il costo del cambio si stima dalle carte di cui hai scritto un addebito.</span>
         </div>
-      ))}
-    </section>
+      )}
+    </>
   );
 }
 
@@ -484,25 +519,6 @@ interface CountriesData {
   }>;
 }
 
-
-/** Riquadro in Statistiche: i paesi del periodo, se ce n'è più di uno. */
-function CountriesTile({ from, to }: { from: string; to: string }) {
-  const store = useStore();
-  const r = useApi<CountriesData>(`/stats/countries?from=${from}&to=${to}`, [store.review_count]);
-  const list = r.data?.countries ?? [];
-  if (list.length < 2) return null;
-  return (
-    <a href="#/statistiche/paesi" className="card" style={{ textDecoration: 'none', color: 'inherit', padding: '16px 18px', gap: 8 }}>
-      <span className="row between"><span className="h2">Per paese</span><Icon name="next" size={18} /></span>
-      {list.slice(0, 3).map((c) => (
-        <span key={c.country} className="row between" style={{ fontSize: 15 }}>
-          <span>{c.flag} {c.name}{c.home ? <span className="muted"> · casa</span> : ''}</span>
-          <b className="num money">{eur(c.spent)}</b>
-        </span>
-      ))}
-    </a>
-  );
-}
 
 /** Statistiche › Paesi: spese per paese (dove eri quel giorno) e soggiorni all'estero trovati da soli. */
 function Countries() {

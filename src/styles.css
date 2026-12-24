@@ -255,15 +255,43 @@ textarea.input { min-height: 90px; resize: vertical; }
 .discreet .money { filter: blur(7px); }
 @media (prefers-reduced-motion: no-preference) { .btn, .pill { transition: transform 0.08s; } .btn:active, .pill:active { transform: scale(0.97); } }
 
-.modal-backdrop { position: fixed; inset: 0; background: rgba(8, 12, 10, 0.5); display: flex; align-items: flex-end; justify-content: center; padding: 16px; padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 40; }
-.native-sheet { width: 100%; height: 100%; max-width: none; max-height: none; border: 0; margin: 0; color: var(--ink); }
+/* L'unico tipo di pannello (src/ui.tsx, `Sheet`): dal basso a tutta larghezza, dai 600 px un riquadro al centro. */
+.modal-backdrop { position: fixed; inset: 0; background: rgba(8, 12, 10, 0.5); display: flex; align-items: flex-end; justify-content: center; padding: 0; z-index: 40; }
+.native-sheet { width: 100%; height: 100%; max-width: none; max-height: none; border: 0; margin: 0; color: var(--ink); font: 400 16px/1.4 var(--f-body); letter-spacing: normal; text-align: left; white-space: normal; }
 .native-sheet:not([open]) { display: none; }
 .native-sheet::backdrop { background: transparent; }
-.modal { width: 100%; max-width: 440px; max-height: 100%; overflow-y: auto; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25); }
-/* I pulsanti in fondo a un pannello che scorre restano sempre a portata. */
-.sheet-actions { gap: 8px; position: sticky; bottom: -16px; margin: 0 -16px -16px; padding: 10px 16px 16px; background: var(--card); border-top: 1px solid var(--line); }
-.modal:has(> .sheet-actions) { scroll-padding-bottom: 76px; }
-@media (min-width: 600px) { .modal-backdrop { align-items: center; } }
+.panel {
+  display: flex; flex-direction: column; width: 100%; overflow: hidden; background: var(--card-grad, none), var(--card); color: var(--ink);
+  max-height: 92vh; max-height: min(92dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 20px));
+  border-radius: 24px 24px 0 0; padding-bottom: env(safe-area-inset-bottom, 0px); box-shadow: 0 -8px 40px rgba(0, 0, 0, 0.25);
+}
+.panel-grip { display: grid; place-items: center; flex: none; height: 20px; touch-action: none; cursor: grab; }
+.panel-grip i { width: 38px; height: 5px; border-radius: 3px; background: var(--line); }
+.panel > header { display: flex; align-items: flex-start; gap: 10px; flex: none; padding: 4px 14px 12px 20px; }
+.panel > header > .grow { min-width: 0; padding-top: 3px; touch-action: none; }
+.panel > header h2 { margin: 0; font: 700 21px/1.2 var(--f-display); letter-spacing: -.02em; overflow-wrap: anywhere; }
+.panel > header small { display: block; margin-top: 3px; font-size: 13px; }
+.panel-x { position: relative; flex: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%; background: var(--sunken); color: var(--muted); cursor: pointer; }
+.panel-x::after { content: ''; position: absolute; inset: -6px; }
+.panel-body { display: flex; flex-direction: column; gap: 14px; min-height: 0; padding: 2px 20px 20px; overflow-y: auto; overscroll-behavior: contain; }
+.panel-body > * { flex-shrink: 0; }
+.panel > footer { display: flex; gap: 8px; flex: none; padding: 12px 20px; border-top: 1px solid var(--line); }
+.panel > footer .btn { min-height: 48px; }
+@media (max-width: 599px) { .panel-tall { height: 88vh; height: 88dvh; } }
+@media (min-width: 600px) {
+  .modal-backdrop { align-items: center; padding: 16px; }
+  .panel { max-width: 440px; max-height: 100%; border-radius: 22px; padding-bottom: 0; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25); }
+  .panel-grip { display: none; }
+  .panel > header { padding-top: 16px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .panel { transition: transform .2s cubic-bezier(.2, .8, .2, 1); animation: panel-in .24s cubic-bezier(.2, .8, .2, 1); }
+  .modal-backdrop { animation: panel-dim .2s ease; }
+  @keyframes panel-in { from { transform: translateY(40%); } }
+  @keyframes panel-dim { from { background: rgba(8, 12, 10, 0); } }
+  @keyframes panel-pop { from { opacity: 0; transform: translateY(10px); } }
+}
+@media (prefers-reduced-motion: no-preference) and (min-width: 600px) { .panel { animation-name: panel-pop; } }
 
 .pos { color: var(--pos); }
 .neg { color: var(--neg); }
@@ -272,10 +300,7 @@ textarea.input { min-height: 90px; resize: vertical; }
 .sheet-option[aria-pressed='true'] { color: var(--accent-deep); font-weight: 700; }
 
 /* Scelta della categoria */
-.sheet { max-height: 86vh; max-height: 86dvh; overflow: hidden; }
 .catbtn { display: flex; align-items: center; gap: 10px; cursor: pointer; text-align: left; }
-.catgroup { border: 0; background: transparent; color: var(--ink); font-weight: 700; font-size: 16px; padding: 4px 0; gap: 8px; cursor: pointer; }
-.catgroup[aria-pressed='true'] { color: var(--accent-deep); }
 .pill.small { min-height: 36px; padding: 6px 12px; font-size: 14px; background: var(--sunken); }
 .pill.small[aria-pressed='true'] { background: var(--accent); color: var(--accent-ink); }
 .pill.add { background: transparent; color: var(--accent-deep); box-shadow: inset 0 0 0 1.5px var(--accent-soft); }
@@ -779,22 +804,9 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
 .theme-name small { font-weight: 400; font-size: inherit; color: var(--form-muted); }
 .theme-name svg { color: var(--form-action); flex-shrink: 0; }
 
-.customize-dialog {
-  inset: auto 0 0; width: min(100%, 520px); max-width: 100%; margin: 0 auto; padding: 0;
-  max-height: calc(100dvh - env(safe-area-inset-top) - 12px); border: 1px solid var(--form-border);
-  border-radius: 24px 24px 0 0; background: var(--form-surface); color: var(--form-ink); overflow: hidden;
-}
-.customize-dialog::backdrop { background: rgba(17, 36, 25, .48); }
-.customize-panel {
-  display: flex; flex-direction: column; gap: 8px; max-height: min(94dvh, calc(100dvh - env(safe-area-inset-top) - 14px));
-  padding: 12px max(16px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
-}
-.customize-panel header { flex: none; min-height: 44px; }
-.customize-panel h2 { font-size: 22px; line-height: 1.2; letter-spacing: -.025em; margin: 0; }
-.customize-panel h3 { font-size: 16px; margin: 0 0 7px; }
-.customize-panel .ghost { color: var(--form-action); min-height: 44px; padding-inline: 8px; }
-.customize-content { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1px; }
-.privacy-row { display: flex; align-items: center; justify-content: space-between; margin: 9px 0 12px; border-block: 1px solid var(--form-border); font-size: 15px; }
+.customize-panel h3 { font-size: 16px; margin: 0; }
+.customize-panel .panel-body { gap: 10px; }
+.privacy-row { display: flex; align-items: center; justify-content: space-between; margin: 0; border-block: 1px solid var(--form-border); font-size: 15px; }
 .customize-switch { width: 44px; min-height: 44px; display: grid; place-items: center; padding: 0; background: transparent; border: 0; cursor: pointer; }
 .customize-switch span { width: 34px; height: 21px; border-radius: 99px; background: var(--sunken); position: relative; }
 .customize-switch span::after { content: ''; position: absolute; top: 3px; left: 3px; width: 15px; height: 15px; border-radius: 50%; background: var(--switch-thumb); }
@@ -808,10 +820,6 @@ body:has(.movements-page, .add-page) { min-height: 100%; height: auto; backgroun
 .widget-option .iconbtn:disabled { color: var(--form-muted); opacity: .5; }
 .customize-reset { background: var(--accent-soft); color: var(--form-action); }
 .customize-panel button:focus-visible, .theme-picker button:focus-visible { outline: 2px solid var(--form-action); outline-offset: -2px; }
-@media (min-width: 600px) {
-  .customize-dialog { inset: 0; margin: auto; border-radius: 20px; }
-}
-
 /* ── Computer (dal 8 dic 2026) ──────────────────────────────────────────────────────────────────────────────
    Sotto i 1024 px non cambia niente: la barra laterale è nascosta e telefono e tablet restano come prima.
    Sopra: barra laterale al posto di quella in basso, pagine più larghe, Home e Statistiche su più colonne,

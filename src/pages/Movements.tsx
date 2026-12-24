@@ -1,13 +1,17 @@
 import { countryInfo } from '../../shared/countries';
 import { Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type MouseEvent } from 'react';
 import { displayValue, parseTypedAmount } from '../../shared/money';
-import { api, type Tx } from '../api';
+import { api, localNow, type Tx } from '../api';
+import { arrivedSince, lastLook, looked } from '../arrivals';
 import { BulkBar, pickable } from '../BulkBar';
+import { chooseLater } from '../choices';
 import { Icon } from '../icons';
+import { setOrder } from '../listOrder';
 import { onLocalChange } from '../localcopy';
 import { useApi, useStore } from '../store';
 import { isReturning } from '../router';
-import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow, useWide } from '../ui';
+import { busyKeys } from '../shortcuts';
+import { CategorySelect, CategorySheet, ErrorBox, Loading, Sheet, TxRow, useWide } from '../ui';
 import type { TxDetail } from './TxDetail';
 import { subscriptionTest, useRecurring } from '../subscriptions';
 import { addDays, displayCurrency, draftUnit, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod, MONTH_NAMES, pad, readStored, countOf, dayWith, yearOf } from '../util';
@@ -19,7 +23,9 @@ export interface Filters { exact?: string; counted?: string;
   /** Conti esclusi, separati da spazi (dalla Ripartizione del reddito: le spese fatte dentro un conto di destinazione). */
   notacc?: string; type?: string; from?: string; to?: string; category?: string; account?: string; card?: string; label?: string; min?: string; max?: string; trip?: string; currency?: string;
   /** Paese dove eri (da Statistiche › Paesi): vale solo con un periodo, per non ricalcolare tutto lo storico. */
-  country?: string }
+  country?: string;
+  /** Il nome esatto di un negozio, dalla sua scheda e da «Da chi arrivano». */
+  merchant?: string }
 interface Summary { count: number; spent: number; income: number; missing_fx?: number }
 /** `currency`: valuta di totali e netti (quella di visualizzazione, o euro se il suo cambio manca). */
 interface MovementPage { items: Tx[]; summary?: Summary; day_net: Record<string, number>; currency?: string }
@@ -28,8 +34,8 @@ interface Trip { id: string; name: string; start_date: string; end_date: string 
 const TYPES: Array<[string, string]> = [['', 'Tutti'], ['expense', 'Spese'], ['income', 'Entrate'], ['transfer', 'Tra conti']];
 
 /** Periodo passato nell'indirizzo (#/movimenti/<categoria>?from=…&to=…), dalle Statistiche (caso 26). */
-function hashFilters(): Filters {
-  const q = new URLSearchParams(location.hash.split('?')[1] ?? '');
+export function hashFilters(hash: string): Filters {
+  const q = new URLSearchParams(hash.split('?')[1] ?? '');
   const day = (k: string) => (/^\d{4}-\d{2}-\d{2}$/.test(q.get(k) ?? '') ? q.get(k)! : undefined);
   // Dalle Statistiche: tipo della vista (caso 257) e categoria esatta, senza figlie (caso 256).
   // Dalla Ripartizione del reddito anche i giroconti del periodo (#/movimenti?type=transfer&from=…&to=…).
@@ -38,7 +44,7 @@ function hashFilters(): Filters {
   const notacc = q.get('notacc')?.trim() || undefined;
   return Object.fromEntries(Object.entries({ from: day('from'), to: day('to'), type, exact, notacc,
     counted: type === 'expense' && q.get('counted') === '1' ? '1' : undefined,
-    card: q.get('card') || undefined, account: q.get('account') || undefined }).filter(([, v]) => v)) as Filters;
+    card: q.get('card') || undefined, account: q.get('account') || undefined, merchant: q.get('merchant') || undefined }).filter(([, v]) => v)) as Filters;
 }
 
 function readSaved(): Filters {
@@ -65,7 +71,7 @@ function movementQuery(search: string, filters: Filters) {
   if (displayCurrency() !== 'EUR') { params.set('dcur', displayCurrency()); params.set('today', localDay()); }
   if (search) params.set('q', search);
   if (filters.type === 'expense' && filters.counted) params.set('counted','1');
-  for (const key of ['type', 'from', 'category', 'exact', 'account', 'notacc', 'card', 'label', 'trip', 'currency'] as const) {
+  for (const key of ['type', 'from', 'category', 'exact', 'account', 'notacc', 'card', 'label', 'trip', 'currency', 'merchant'] as const) {
     if (filters[key]) params.set(key, filters[key]!);
   }
   if (filters.country && filters.from) params.set('country', filters.country);
@@ -105,6 +111,8 @@ function useSidePanel() {
     side: roomy ? side : null,
     close: () => history.back(),
     move: (id: string) => move(id, side?.key),
+    /** Da tastiera: la riga scelta con le frecce. */
+    click: (row: HTMLElement) => { const a = row as HTMLAnchorElement; if (a.hash?.startsWith('#/m/')) move(decodeURIComponent(a.hash.slice(4))); },
     /** Un tocco semplice su un movimento lo apre qui; con Ctrl, Cmd o Maiusc il browser fa come sempre. */
     onClick: (e: MouseEvent) => {
       const a = (e.target as Element).closest?.<HTMLAnchorElement>('a[href^="#/m/"]:not([data-full])');
@@ -119,21 +127,30 @@ function useSidePanel() {
  * Ricerca e righe caricate dell'ultimo elenco aperto, per riprenderli tornando indietro (per esempio dopo aver
  * eliminato una spesa dal dettaglio): l'elenco si ridisegna da zero e senza queste la posizione salvata non ci sarebbe.
  */
-let lastList: { key: string; q: string; count: number; filters: Filters } | null = null;
+let lastList: { key: string; q: string; count: number; filters: Filters; look: string | null } | null = null;
 
-/** `Detail`: la pagina del movimento, passata da App perché si carica a parte e non pesi sull'avvio. */
-export function Movements({ category, Detail }: { category?: string; Detail: ComponentType<Parameters<typeof TxDetail>[0]> }) {
+/** D1 restituisce al massimo 500 righe per volta. Quella in più dice se ce ne sono altre. */
+const pagePath = (query: string, count: number, offset: number) => `/transactions?${query}&limit=${count + 1}&offset=${offset}`;
+
+/** `hash`: l'indirizzo della pagina. `Detail`: la pagina del movimento, passata da App perché si carica a parte e non pesi sull'avvio. */
+export function Movements({ category, hash: listKey, Detail }: { category?: string; hash: string; Detail: ComponentType<Parameters<typeof TxDetail>[0]> }) {
   const store = useStore();
-  const listKey = location.hash;
   const [resume] = useState(() => (isReturning() && lastList?.key === listKey ? lastList : null));
   const [q, setQ] = useState(resume?.q ?? '');
-  const [filters, setFilters] = useState<Filters>(() => resume?.filters ?? (category || listKey.includes('?') ? hashFilters() : readSaved()));
+  const [filters, setFilters] = useState<Filters>(() => resume?.filters ?? (category || listKey.includes('?') ? hashFilters(listKey) : readSaved()));
+  const query = movementQuery(q.trim(), { ...filters, ...(category ? { category } : {}) });
+  // Le prime righe sono già nella copia sul telefono: l'elenco si disegna con loro, senza passare da una pagina vuota.
+  const [first] = useState(() => {
+    const count = Math.min(499, Math.max(PAGE, resume?.count ?? 0));
+    const page = resume && resume.count > count ? undefined : localNow(pagePath(query, count, 0)) as MovementPage | undefined;
+    return page ? { query, count, page } : null;
+  });
   const [open, setOpen] = useState(false);
-  const [items, setItems] = useState<Tx[] | null>(null);
+  const [items, setItems] = useState<Tx[] | null>(first?.page.items.slice(0, first.count) ?? null);
   const [details,setDetails] = useState(()=>readStored('local','ledgy-movement-details',true));
-  const [summary, setSummary] = useState<Summary | null>(null);
-  const [base, setBase] = useState('EUR');
-  const [more, setMore] = useState(false);
+  const [summary, setSummary] = useState<Summary | null>(first?.page.summary ?? null);
+  const [base, setBase] = useState(first?.page.currency ?? 'EUR');
+  const [more, setMore] = useState(!!first && first.page.items.length > first.count);
   const [error, setError] = useState<string | null>(null);
   const cards = useApi<{ items: Array<{ name: string }> }>('/cards');
   const trips = useApi<{ items: Trip[] }>('/trips');
@@ -143,14 +160,18 @@ export function Movements({ category, Detail }: { category?: string; Detail: Com
 
   // «Seleziona»: gli id scelti, `null` quando i movimenti si aprono come sempre.
   const [picked, setPicked] = useState<Set<string> | null>(null);
-  const [months, setMonths] = useState(false);
+  const [pickMonth, setPickMonth] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [net, setNet] = useState<Record<string, number>>({});
+  // La riga di cui si sta scegliendo la categoria, toccata sull'icona (quarto giro, proposta 14).
+  const [recategorize, setRecategorize] = useState<Tx | null>(null);
+  const [net, setNet] = useState<Record<string, number>>(first?.page.day_net ?? {});
   const generation = useRef(0);
   const visibleCount = useRef(0);
   const resumeCount = useRef(Math.max(PAGE, resume?.count ?? 0));
-  const query = movementQuery(q.trim(), { ...filters, ...(category ? { category } : {}) });
+  // Cosa è arrivato da solo dall'ultima volta. Tornando da un movimento è ancora la stessa visita.
+  const [look] = useState(() => (resume ? resume.look : lastLook()));
 
+  const remember = () => { lastList = { key: listKey, q: q.trim(), count: visibleCount.current, filters, look }; };
   const load = useCallback(async (offset = 0, count = PAGE) => {
     const request = ++generation.current;
     setBusy(true);
@@ -161,9 +182,8 @@ export function Movements({ category, Detail }: { category?: string; Detail: Com
       let summary: Summary | null = null;
       let hasMore = true;
       while (hasMore && rows.length < count) {
-        // D1 restituisce al massimo 500 righe. Quella in più indica se serve davvero «Carica altri».
         const batch = Math.min(499, count - rows.length);
-        const r = await api<MovementPage>(`/transactions?${query}&limit=${batch + 1}&offset=${offset + rows.length}`);
+        const r = await api<MovementPage>(pagePath(query, batch, offset + rows.length));
         if (request !== generation.current) return;
         rows.push(...r.items.slice(0, batch));
         Object.assign(totals, r.day_net);
@@ -172,7 +192,7 @@ export function Movements({ category, Detail }: { category?: string; Detail: Com
         hasMore = r.items.length > batch;
       }
       visibleCount.current = offset + rows.length;
-      lastList = { key: listKey, q: q.trim(), count: visibleCount.current, filters };
+      remember();
       setItems((prev) => offset ? [...(prev ?? []), ...rows] : rows);
       setNet((prev) => offset ? { ...prev, ...totals } : totals);
       if (!offset) setSummary(summary);
@@ -190,20 +210,32 @@ export function Movements({ category, Detail }: { category?: string; Detail: Com
     if (!category && !listKey.includes('?')) try { sessionStorage.setItem('ledgy-filters', JSON.stringify(filters)); } catch { /* memoria piena */ }
   }, [category, filters, listKey]);
   const delay = q.trim() ? 250 : 0;
+  const drawn = useRef(first);
   useEffect(() => {
+    const unsubscribe = onLocalChange(() => { void load(0, Math.max(PAGE, visibleCount.current)); });
+    const leave = () => { unsubscribe(); ++generation.current; };
+    // Tornando indietro si ricaricano le righe che c'erano (anche quelle arrivate scorrendo), una volta sola.
+    const count = resumeCount.current;
+    resumeCount.current = PAGE;
+    // Disegnate dalla copia un attimo fa: si rileggono solo se intanto è cambiata, e senza svuotare l'elenco.
+    const opened = drawn.current?.query === query ? drawn.current : null;
+    drawn.current = null;
+    if (opened) {
+      visibleCount.current = items!.length;
+      remember();
+      if (localNow(pagePath(query, opened.count, 0)) !== opened.page) void load(0, opened.count);
+      return leave;
+    }
+    visibleCount.current = 0;
     setItems(null);
     setMore(false);
     setSummary(null);
     setError(null);
-    visibleCount.current = 0;
     // Con un altro filtro o un'altra ricerca le righe scelte non si vedrebbero più: si ricomincia a scegliere.
     setPicked((p) => (p?.size ? new Set() : p));
-    // Tornando indietro si ricaricano le righe che c'erano (anche quelle di «Carica altri»), una volta sola.
-    const count = resumeCount.current;
-    resumeCount.current = PAGE;
     const timer = setTimeout(() => { void load(0, count); }, delay);
-    const unsubscribe = onLocalChange(() => { void load(0, Math.max(PAGE, visibleCount.current)); });
-    return () => { clearTimeout(timer); unsubscribe(); ++generation.current; };
+    return () => { clearTimeout(timer); leave(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load, delay]);
 
   // Due fusi possono alternare i giorni locali nell’elenco ordinato per istante UTC.
@@ -216,6 +248,8 @@ export function Movements({ category, Detail }: { category?: string; Detail: Com
   }
   const days = [...byDay.keys()].sort().reverse();
   const chosen = picked ? (items ?? []).filter((t) => picked.has(t.id)) : [];
+  // Le frecce del dettaglio seguono l'ordine che si vede qui.
+  if (items) setOrder({ query, ids: days.flatMap((d) => byDay.get(d)!.map((t) => t.id)), more });
 
   // Filtri attivi, come chip che si tolgono con un tocco.
   const chips: Array<[keyof Filters | 'period' | 'amount', string]> = [];
@@ -234,6 +268,7 @@ export function Movements({ category, Detail }: { category?: string; Detail: Com
   // Valuta e paese hanno etichette diverse: «Valuta THB» e «Paese 🇹🇭 Thailandia» (caso 327: due chip «Thailandia» uguali).
   if (filters.currency) chips.push(['currency', `Valuta ${filters.currency}`]);
   if (filters.country && filters.from) chips.push(['country', `Paese ${countryInfo(filters.country).flag} ${countryInfo(filters.country).name}`]);
+  if (filters.merchant) chips.push(['merchant', filters.merchant]);
   if (filters.trip) chips.push(['trip', trips.data?.items.find((t) => t.id === filters.trip)?.name ?? 'Viaggio']);
   const drop = (k: string) => {
     const next = { ...filters };
@@ -244,6 +279,20 @@ export function Movements({ category, Detail }: { category?: string; Detail: Com
   };
   const scoped = (category || filters.account) && (filters.from || filters.to);
   const filtering = chips.length > 0 || !!q.trim();
+  const whole = !filtering && !category;
+  const arrived = arrivedSince(items ?? [], look);
+  const fresh = new Set(arrived.map((t) => t.id));
+  // Un'uscita può essere anche solo un'entrata: si scrive il verso di quello che è arrivato.
+  const arrivedNet = arrived.reduce((sum, t) => sum + (t.type === 'transfer' ? 0 : t.amount_eur), 0);
+  // Visto fin qui: quando si lascia la pagina o l'app, e solo se si guardava l'elenco intero.
+  const seen = useRef<Tx[] | null>(null);
+  seen.current = whole ? items : null;
+  useEffect(() => {
+    const note = () => { if (seen.current) looked(seen.current); };
+    const hidden = () => { if (document.visibilityState === 'hidden') note(); };
+    document.addEventListener('visibilitychange', hidden);
+    return () => { document.removeEventListener('visibilitychange', hidden); note(); };
+  }, []);
   // Totali e netti arrivano già nella valuta delle righe; se il suo cambio manca, in euro convertiti come prima.
   const money = (x: number) => (base !== 'EUR' && base === displayCurrency() ? formatMoney(x, base) : eur(x));
   // Un mese solo già detto dal riquadro in alto (una categoria aperta dalle Statistiche): niente seconda intestazione.
@@ -259,6 +308,48 @@ export function Movements({ category, Detail }: { category?: string; Detail: Com
   };
 
   const panel = useSidePanel();
+  // L'elenco continua da solo quando manca poco alla fine. Dopo un errore si riprova col pulsante, non all'infinito.
+  const tail = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!more || busy || error || !tail.current || typeof IntersectionObserver === 'undefined') return;
+    const near = new IntersectionObserver((seen) => { if (seen.some((x) => x.isIntersecting)) void load(visibleCount.current); }, { rootMargin: '900px' });
+    near.observe(tail.current);
+    return () => near.disconnect();
+  }, [more, busy, error, load]);
+
+  // Computer: le frecce scorrono l'elenco, e il dettaglio accanto le segue; Esc lo chiude (quarto giro, proposta 28).
+  const wide = useWide();
+  const list = useRef<HTMLDivElement>(null);
+  const keys = useRef<(e: KeyboardEvent) => void>(() => {});
+  keys.current = (e) => {
+    // In un campo del dettaglio il primo Esc lascia il campo, il secondo chiude.
+    if (e.key === 'Escape' && e.target instanceof HTMLElement && e.target.matches('.side-panel :is(input, textarea)')) { e.target.blur(); return; }
+    if (busyKeys(e)) return;
+    if (e.key === 'Escape') { if (panel.side) { e.preventDefault(); panel.close(); } return; }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const rows = [...list.current?.querySelectorAll<HTMLElement>('.txrow') ?? []];
+    const here = rows.findIndex((r) => r === document.activeElement);
+    const at = here >= 0 ? here : rows.findIndex((r) => r.hasAttribute('aria-current'));
+    // Prima freccia: si parte dalla prima riga che si vede.
+    const to = at >= 0 ? at + (e.key === 'ArrowDown' ? 1 : -1) : rows.findIndex((r) => r.getBoundingClientRect().top > 60);
+    if (!rows[to]) return;
+    e.preventDefault();
+    rows[to].focus();
+    if (panel.side && !picked) panel.click(rows[to]);
+  };
+  useEffect(() => {
+    if (!wide) return;
+    const on = (e: KeyboardEvent) => keys.current(e);
+    window.addEventListener('keydown', on);
+    return () => window.removeEventListener('keydown', on);
+  }, [wide]);
+
+  const months: Array<{ month: string; days: string[] }> = [];
+  for (const day of days) {
+    const month = day.slice(0, 7);
+    if (months.at(-1)?.month !== month) months.push({ month, days: [] });
+    months.at(-1)!.days.push(day);
+  }
   return (
     <div className={panel.side ? 'with-side' : undefined} onClick={panel.onClick}>
     <div className={`stack movements-page ${details?'ld-detailed':''} ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
@@ -278,7 +369,7 @@ export function Movements({ category, Detail }: { category?: string; Detail: Com
       <div className="row movement-search">
         <label className="grow">
           <Icon name="search" size={18} />
-          <input className="input" type="search" aria-label="Cerca movimenti" placeholder="Cerca negozio, nota, carta…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input className="input" type="search" aria-label="Cerca movimenti" title={wide ? 'Tasto /' : undefined} placeholder="Cerca negozio, nota, carta…" value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
         <button className="btn" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-label="Filtri">
           <Icon name="filters" size={18} /><span className="tool-word">Filtri</span>{chips.length ? <span className="chip ok" style={{ padding: '1px 7px', marginLeft: 2 }}>{chips.length}</span> : null}
@@ -317,9 +408,25 @@ export function Movements({ category, Detail }: { category?: string; Detail: Com
       {details && !!items?.length && <div className="ld-columns" aria-hidden="true">
         <span>Ora</span><span>Negozio</span><span>Categoria</span><span>Conto</span><span>Originale</span><span>In {displayCurrency()}</span>
       </div>}
-      {!items ? (error ? <button className="btn" onClick={() => load()}>Riprova</button> : <Loading />) : !items.length ? <p className="empty">Nessun movimento trovato.</p> : days.map((day, i) => (
+      {whole && arrived.length > 0 && (
+        <div className="arrived" role="status">
+          <i aria-hidden="true" /><span className="grow"><b>{countOf(arrived.length, 'nuovo', 'nuovi')}</b> dall’ultima volta</span>
+          {arrivedNet !== 0 && <b className="num money">{eur(arrivedNet, arrivedNet > 0)}</b>}
+        </div>
+      )}
+      <div ref={list} className="movement-months" onClickCapture={(e) => {
+        const row = picked ? null : (e.target as Element).closest?.('.category-icon')?.closest<HTMLAnchorElement>('a.txrow');
+        const t = row && items?.find((x) => x.id === decodeURIComponent(row.hash.slice(4)));
+        if (!t || t.type === 'transfer' || !pickable(t) || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setRecategorize(t);
+      }}>
+      {!items ? (error ? <button className="btn" onClick={() => load()}>Riprova</button> : <Loading />) : !items.length ? <p className="empty">Nessun movimento trovato.</p> : months.map((m) => (
+        <section key={m.month} className="movement-month">
+        {monthTotals && <MonthHead month={m.month} query={monthQuery(m.month)} money={money} onPick={() => setPickMonth(true)} />}
+        {m.days.map((day) => (
         <section key={day} className="movement-day">
-          {monthTotals && day.slice(0, 7) !== days[i - 1]?.slice(0, 7) && <MonthHead month={day.slice(0, 7)} query={monthQuery(day.slice(0, 7))} money={money} onPick={() => setMonths(true)} />}
           <header className="row between">
             <h2><time dateTime={day}>{formatWhen(day, false, !monthTotals)}</time></h2>
             {/* Il netto del giorno è un'entrata o un'uscita: si legge col colore degli importi delle righe, non in nero
@@ -327,18 +434,26 @@ export function Movements({ category, Detail }: { category?: string; Detail: Com
             <span>Netto <strong className="num money" style={{ color: (net[day] ?? 0) > 0 ? 'var(--pos)' : (net[day] ?? 0) < 0 ? 'var(--neg)' : undefined }}>{money(net[day] ?? 0)}</strong></span>
           </header>
           <div className="movement-list">
-            {byDay.get(day)!.map((t) => <TxRow key={t.id} t={t} inMovements detailed={details} sub={isSub(t)} current={panel.side?.id === t.id}
+            {byDay.get(day)!.map((t) => <TxRow key={t.id} t={t} inMovements detailed={details} sub={isSub(t)} fresh={fresh.has(t.id)} current={panel.side?.id === t.id}
               pick={picked ? { on: picked.has(t.id), locked: !pickable(t), toggle: () => setPicked((p) => { const n = new Set(p); if (!n.delete(t.id)) n.add(t.id); return n; }) } : undefined} />)}
           </div>
         </section>
+        ))}
+        </section>
       ))}
+      </div>
+      {recategorize && <CategorySheet subject={recategorize} value={recategorize.category_id} kind={recategorize.type === 'income' ? 'income' : 'expense'} onClose={() => setRecategorize(null)}
+        onPick={(id) => {
+          setRecategorize(null);
+          if (id !== recategorize.category_id || recategorize.status === 'review') chooseLater(recategorize, id, store.catName(id), store.toast);
+        }} />}
       {picked && <BulkBar items={chosen} total={money(chosen.reduce((sum, t) => sum + displayValue(t, base === displayCurrency() ? base : null, draftUnit().perEur), 0))}
         onAll={() => setPicked(new Set((items ?? []).filter(pickable).map((t) => t.id)))} onKeep={(ids) => setPicked(ids && new Set(ids))}
         // Il dettaglio accanto non resta aperto su un movimento che non c'è più.
         onDelete={(ids) => { if (panel.side && ids.includes(panel.side.id)) panel.close(); }} />}
-      {months && <MonthSheet value={oneMonth ? filters.from!.slice(0, 7) : null} onClose={() => setMonths(false)}
-        onPick={(m) => { setMonths(false); if (m) { const r = monthRange(m); setFilters({ ...filters, from: r.from, to: r.to }); } else drop('period'); }} />}
-      {more && <button className="btn" disabled={busy} onClick={() => load(visibleCount.current)}>{busy ? 'Caricamento…' : 'Carica altri'}</button>}
+      {pickMonth && <MonthSheet value={oneMonth ? filters.from!.slice(0, 7) : null} onClose={() => setPickMonth(false)}
+        onPick={(m) => { setPickMonth(false); if (m) { const r = monthRange(m); setFilters({ ...filters, from: r.from, to: r.to }); } else drop('period'); }} />}
+      {more && <button ref={tail} className="btn" disabled={busy} onClick={() => load(visibleCount.current)}>Carica altri</button>}
       {open && <FilterSheet value={filters} lockCategory={!!category} cards={cards.data?.items.map((c) => c.name) ?? []} trips={trips.data?.items ?? []}
         onClose={() => setOpen(false)} onApply={(v) => { if (v.type !== 'expense') delete v.counted; setFilters(v); setOpen(false); }} />}
     </div>
@@ -361,7 +476,11 @@ export function monthRange(month: string): { from: string; to: string } {
 
 const monthTitle = (month: string) => `${MONTH_NAMES[Number(month.slice(5)) - 1]} ${month.slice(0, 4)}`;
 
-/** Inizio di un mese nell'elenco: quanto è uscito e quanto è entrato, con gli stessi filtri delle righe sotto. */
+/**
+ * Inizio di un mese nell'elenco: quanto è uscito e quanto è entrato, con gli stessi filtri delle righe sotto. Resta fermo in
+ * alto finché si scorre il suo mese (quarto giro, proposta 13). Solo il mese: con ferma anche l'intestazione di ogni giorno
+ * lo scorrimento costava circa dieci volte tanto.
+ */
 function MonthHead({ month, query, money, onPick }: { month: string; query: string; money: (x: number) => string; onPick: () => void }) {
   const r = useApi<MovementPage>(`/transactions?${query}&limit=1`);
   const s = r.data?.summary;
@@ -384,11 +503,11 @@ function MonthSheet({ value, onPick, onClose }: { value: string | null; onPick: 
   const now = localDay().slice(0, 7);
   const [year, setYear] = useState(Number((value ?? now).slice(0, 4)));
   return (
-    <SheetDialog label="Scegli il mese" onClose={onClose}>
-      <div className="modal card sheet">
+    <Sheet title="Vai al mese" label="Scegli il mese" onClose={onClose}
+      footer={value && <button className="btn grow" onClick={() => onPick(null)}>Tutti i mesi</button>}>
         <div className="row between">
           <button className="iconbtn" aria-label="Anno prima" onClick={() => setYear(year - 1)}><Icon name="back" /></button>
-          <h2 className="h2" aria-live="polite">{year}</h2>
+          <h3 className="h2" aria-live="polite">{year}</h3>
           <button className="iconbtn" aria-label="Anno dopo" disabled={year >= Number(now.slice(0, 4))} onClick={() => setYear(year + 1)}><Icon name="next" /></button>
         </div>
         <div className="month-grid">
@@ -397,12 +516,7 @@ function MonthSheet({ value, onPick, onClose }: { value: string | null; onPick: 
             return <button key={m} className="btn" aria-pressed={m === value} disabled={m > now} onClick={() => onPick(m)}>{name}</button>;
           })}
         </div>
-        <div className="row" style={{ gap: 8 }}>
-          {value && <button className="btn grow" onClick={() => onPick(null)}>Tutti i mesi</button>}
-          <button className="btn grow" onClick={onClose}>Annulla</button>
-        </div>
-      </div>
-    </SheetDialog>
+    </Sheet>
   );
 }
 
@@ -417,9 +531,11 @@ function FilterSheet({ value, onApply, onClose, lockCategory, cards, trips }: { 
     ['Questo mese', month(0)], ['Mese scorso', month(-1)], ['Ultimi 3 mesi', { from: month(-2).from, to: localDay() }], ['Quest’anno', { from: `${year}-01-01`, to: localDay() }],
   ];
   return (
-    <SheetDialog label="Filtri" onClose={onClose}>
-      <div className="modal card sheet" style={{ overflowY: 'auto' }}>
-        <div className="row between"><h2 className="h2">Filtri</h2><button className="btn ghost" onClick={onClose}>Annulla</button></div>
+    <Sheet title="Filtri" onClose={onClose} footer={<>
+      <button className="btn grow" onClick={() => setF({})}>Azzera</button>
+      <button className="btn primary grow" disabled={!!amountError}
+        onClick={() => onApply(Object.fromEntries(Object.entries(f).filter(([k, v]) => v && (k !== 'country' || f.from))) as Filters)}>Mostra</button>
+    </>}>
         <div className="seg" role="group" aria-label="Tipo">
           {TYPES.map(([k, l]) => <button key={k} aria-pressed={(f.type ?? '') === k} onClick={() => set({ type: k || undefined })}>{l}</button>)}
         </div>
@@ -476,12 +592,6 @@ function FilterSheet({ value, onApply, onClose, lockCategory, cards, trips }: { 
           <input className="input grow num" inputMode="decimal" placeholder="A" aria-label="Importo a" value={f.max ?? ''} onChange={(e) => set({ max: e.target.value || undefined })} />
         </div>
         {amountError && <p className="error" role="alert" style={{ margin: 0 }}>{amountError}</p>}
-        <div className="row sheet-actions">
-          <button className="btn grow" onClick={() => setF({})}>Azzera</button>
-          <button className="btn primary grow" disabled={!!amountError}
-            onClick={() => onApply(Object.fromEntries(Object.entries(f).filter(([k, v]) => v && (k !== 'country' || f.from))) as Filters)}>Mostra</button>
-        </div>
-      </div>
-    </SheetDialog>
+    </Sheet>
   );
 }

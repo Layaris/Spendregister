@@ -70,7 +70,13 @@ self.addEventListener('push', (e) => {
     try {
       const sub = await self.registration.pushManager.getSubscription();
       const res = await fetch('/api/push-public/pending', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: sub ? sub.endpoint : '' }) });
-      if (res.ok) items = (await res.json()).items || [];
+      if (res.ok) {
+        const news = await res.json();
+        items = news.items || [];
+        // Il numero dei movimenti da rivedere sull'icona dell'app, dove il telefono lo permette.
+        const badge = news.review > 0 ? self.navigator.setAppBadge?.(news.review) : self.navigator.clearAppBadge?.();
+        await badge?.catch(() => {});
+      }
     } catch { /* senza rete si mostra l'avviso generico */ }
     // iPhone chiede di mostrare sempre qualcosa per ogni spinta.
     if (!items.length) items = [{ id: 'ledgy', title: 'Ledgy', body: 'Ci sono novità sulle tue spese.', url: '/' }];

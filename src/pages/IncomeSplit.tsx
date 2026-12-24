@@ -7,7 +7,7 @@ import { Icon } from '../icons';
 import { setPeriod, usePeriodSpec } from '../period';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
-import { ConfirmButton, ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
+import { ConfirmButton, ErrorBox, Loading, Sheet, Toggle, TopBar } from '../ui';
 import { countOf, eur, localDay, MONTH_NAMES, periodOf } from '../util';
 import { BLOCKS, DEFAULT_PCT, defaultPlan, formatBp, INCOME_GROUPS, OUT_NAME, parsePercent, type AllocId, type CatAmount, type CatTarget, type GroupDef, type GroupId, type GroupLine, type IncomePlan, type IncomeScope, type IncomeView } from '../../shared/income';
 import { daysBetween, monthStart, shiftDay } from '../../shared/time';
@@ -86,30 +86,13 @@ function IncomeComposition({ s }: { s: IncomeScope }) {
   </div>;
 }
 
-/** Scheda nella pagina Statistiche, dopo «Flusso di cassa». */
-export function IncomeTile({ from, to }: { from: string; to: string }) {
-  const today = localDay();
-  const r = useApi<IncomeView>(`/stats/income?from=${from}&to=${to}&today=${today}`);
-  const s = r.data?.total;
-  const over = s?.base_ok ? s.groups.filter((l) => l.id !== 'save' && l.id !== 'inv' && l.target != null && l.amount > l.target).length : 0;
-  const awayPct = s ? pctOf(s.groups, ['save', 'inv']) : 0;
-  const awayOk = s ? awayConfigured(s) : false;
-  return (
-    <a href="#/statistiche/reddito" className="card" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, textDecoration: 'none', color: 'inherit', padding: '16px 18px' }}>
-      <span className="grow stack" style={{ gap: 4 }}>
-        <span className="label">Ripartizione del reddito</span>
-        {!s ? <span className="muted" style={{ fontSize: 15 }}>{r.error ? 'Non disponibile' : 'Caricamento…'}</span>
-          : s.base_ok ? (
-            <>
-              <span className="big" style={{ fontSize: 24 }}>{awayOk ? `${shareText(s.saved, s.income)} messo via` : 'Messo via da configurare'}</span>
-              <span className="muted" style={{ fontSize: 13 }}>obiettivo {formatBp(awayPct)}{over ? ` · ${countOf(over, 'gruppo', 'gruppi')} oltre soglia` : ' · consumi sotto soglia'}</span>
-            </>
-          ) : <span style={{ fontSize: 15 }}>Nessuna entrata nel reddito in questo periodo</span>}
-      </span>
-      {s?.base_ok && <span style={{ width: 96, flexShrink: 0 }}><SplitBar s={s} height={14} /></span>}
-      <Icon name="next" size={18} />
-    </a>
-  );
+/** Sotto «Ripartizione del reddito» in Statistiche: quanto è stato messo via, e quanti gruppi sono oltre soglia. */
+export function IncomeShare({ from, to }: { from: string; to: string }) {
+  const s = useApi<IncomeView>(`/stats/income?from=${from}&to=${to}&today=${localDay()}`).data?.total;
+  if (!s) return <>Casa, spesa, sfizi e risparmio</>;
+  if (!s.base_ok) return <>Nessuna entrata nel reddito in questo periodo</>;
+  const over = s.groups.filter((l) => l.id !== 'save' && l.id !== 'inv' && l.target != null && l.amount > l.target).length;
+  return <>{awayConfigured(s) ? `${shareText(s.saved, s.income)} messo via, obiettivo ${formatBp(pctOf(s.groups, ['save', 'inv']))}` : 'Messo via da configurare'}{over ? ` · ${countOf(over, 'gruppo', 'gruppi')} oltre soglia` : ''}</>;
 }
 
 export function IncomePage() {
@@ -316,11 +299,9 @@ function GroupSheet({ v, id, onClose }: { v: IncomeView; id: GroupId | 'none' | 
     return p && p.id !== c ? `${p.name} › ${store.catName(c)}` : store.catName(c);
   };
   return (
-    <SheetDialog label={name} onClose={onClose}>
-      <div className="modal card sheet" role="dialog" aria-modal="true" aria-label={name} onClick={(e) => e.stopPropagation()} style={{ overflowY: 'auto', gap: 10 }}>
-        <div className="row between"><span className="stack" style={{ gap: 2 }}><h2 className="h2">{name}</h2>
-          {l && <span className="muted" style={{ fontSize: 13 }}>obiettivo {formatBp(l.pct)} del reddito{l.target != null ? ` · ${eur(l.target)}` : ''}{s.base_ok && !isUnset(l) ? ` · ${s.open ? 'finora' : 'effettivo'} ${shareText(l.amount, s.income)}` : ''}</span>}</span>
-          <button className="btn ghost" onClick={onClose}>Chiudi</button></div>
+    <Sheet title={name} onClose={onClose}
+      sub={l && <>obiettivo {formatBp(l.pct)} del reddito{l.target != null ? ` · ${eur(l.target)}` : ''}{s.base_ok && !isUnset(l) ? ` · ${s.open ? 'finora' : 'effettivo'} ${shareText(l.amount, s.income)}` : ''}</>}
+      footer={id === 'none' && <button className="btn primary grow" onClick={() => go('/statistiche/piano-reddito?tab=cat')}>Associa le categorie</button>}>
         {l && l.target != null && !alloc && <div style={{ fontSize: 15 }}>{eur(l.amount)} spesi su {eur(l.target)} · {statusText(l.target - l.amount, s.open)}</div>}
         {id === 'none' && <span className="muted" style={{ fontSize: 13.5 }}>Categorie senza gruppo nel tuo piano. Associale a un gruppo: i movimenti restano come sono.</span>}
         {cats.length > 0 && <span className="label">{alloc ? 'Spese nelle categorie scelte' : 'Categorie'}</span>}
@@ -347,9 +328,7 @@ function GroupSheet({ v, id, onClose }: { v: IncomeView; id: GroupId | 'none' | 
           </>
         ) : null}
         {cats.length === 0 && !(a && (a.transfers_in || a.withdrawn || a.moved_in || a.moved_out || a.income_in || a.spent_from)) && <span className="muted">Nessun movimento in questo periodo.</span>}
-        {id === 'none' && <button className="btn primary" onClick={() => { onClose(); go('/statistiche/piano-reddito?tab=cat'); }}>Associa le categorie</button>}
-      </div>
-    </SheetDialog>
+    </Sheet>
   );
 }
 

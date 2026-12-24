@@ -1,4 +1,4 @@
-import { shrink, SpeechCtor, type Recognition } from '../assistantMedia';
+import { photoFor, shrink, SpeechCtor, type Recognition } from '../assistantMedia';
 // Assistente AI: domande sulle spese, spese scritte o dettate, scontrini e screenshot.
 // Le risposte usano i dati veri calcolati dal server; i movimenti trovati si confermano prima di salvarli.
 import { useEffect, useRef, useState } from 'react';
@@ -8,7 +8,7 @@ import { Icon } from '../icons';
 import { useStore } from '../store';
 import { parseTypedAmount } from '../../shared/money';
 import { isDay } from '../../shared/time';
-import { AccountOptions, SheetDialog, CategorySelect } from '../ui';
+import { AccountOptions, Sheet, CategorySelect } from '../ui';
 import { formatDayShort, formatMoney, localDay, readStored, typedAt, yearOf } from '../util';
 
 interface Draft { /** Invio tentato: l'esito può essere incerto, la bozza non si modifica più. */ tried?: boolean; account_id?: string | null; type: 'expense' | 'income'; amount: number; currency: string; merchant: string | null; date: string; time: string | null; note: string | null; category_id: string | null; cid?: string; done?: boolean }
@@ -76,6 +76,13 @@ export function Assistant() {
     }
     send({ mode: 'image', image }, { role: 'user', text: 'Scontrino o screenshot', image: true });
   };
+
+  useEffect(() => {
+    const chosen = photoFor.assistant;
+    photoFor.assistant = null;
+    if (chosen) void photo(chosen);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // La conversazione vive solo in questa sessione del telefono (sessionStorage, ultimi 30 messaggi), mai su D1:
   // svuotarla serve a ripartire da capo, perché gli ultimi messaggi vanno all'AI come contesto.
@@ -232,9 +239,9 @@ function DraftEditor({ draft, apply, close }: { draft: Draft; apply: (d: Partial
   const [value, set] = useState({ ...draft, amount: String(draft.amount).replace('.', ',') });
   const { discreet } = useStore();
   const amount = parseTypedAmount(value.amount, draft.currency);
-  return <SheetDialog label="Modifica bozza" onClose={close}>
-    <div className="stack">
-      <h2 className="h2">Modifica bozza</h2>
+  return <Sheet title="Modifica bozza" onClose={close}
+    footer={<button className="btn primary grow" disabled={!amount || amount <= 0 || !isDay(value.date)}
+      onClick={() => amount && apply({ ...value, amount })}>Aggiorna la bozza</button>}>
       <label>Importo · {draft.currency}<input type={discreet ? 'password' : 'text'} autoComplete="off" className="input" inputMode="decimal" value={value.amount} onChange={e => set({ ...value, amount: e.target.value })} /></label>
       <label>Conto<select className="input" value={value.account_id ?? ''} onChange={e => set({ ...value, account_id: e.target.value || null })}>
         <option value="">Conto principale</option><AccountOptions />
@@ -243,9 +250,5 @@ function DraftEditor({ draft, apply, close }: { draft: Draft; apply: (d: Partial
       <label>Data<input className="input" type="date" value={value.date} onChange={e => set({ ...value, date: e.target.value })} /></label>
       <label>Nota<input className="input" value={value.note ?? ''} onChange={e => set({ ...value, note: e.target.value })} /></label>
       <CategorySelect value={value.category_id} kind={value.type} onChange={category_id => set({ ...value, category_id })} />
-      <button className="btn primary" disabled={!amount || amount <= 0 || !isDay(value.date)}
-        onClick={() => amount && apply({ ...value, amount })}>Aggiorna la bozza</button>
-      <button className="btn" onClick={close}>Annulla</button>
-    </div>
-  </SheetDialog>;
+  </Sheet>;
 }

@@ -32,7 +32,7 @@
 .bulk-actions { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .bulk-actions button { display: grid; justify-items: center; align-content: center; gap: 3px; font-size: 11.5px; }
 .movements-page:has(.bulk-bar) { padding-bottom: 130px; }
-.month-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 6px 0 11px; padding: 8px 13px; border-radius: 14px; background: var(--accent-soft); }
+.month-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 13px; border-radius: 14px; background: color-mix(in srgb, var(--accent-soft) 60%, var(--form-bg)); }
 .month-head button { display: flex; align-items: center; gap: 5px; min-height: 40px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 700; font-size: 16px; cursor: pointer; text-align: left; }
 .month-head button > span::first-letter { text-transform: uppercase; }
 .month-head > span { display: grid; gap: 1px; text-align: right; font-size: 13px; }
@@ -240,8 +240,8 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
 .period-one { display: flex; align-items: center; margin-left: auto; min-width: 0; background: var(--head-btn); color: var(--head-ink); border-radius: 15px; box-shadow: var(--shadow-card); }
 /* In Navy `--head-*` è fatto per la fascia blu della Home (testo bianco): su queste pagine lo sfondo è chiaro. */
 :root[data-theme='navy'] :is(.period-one, .workbench .finance-heading .iconbtn) { background: var(--card); color: var(--ink); }
-.period-one button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; min-width: 32px; height: 44px; display: grid; place-items: center; padding: 0; }
-.period-one button:disabled { opacity: .3; }
+.period-one > button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; min-width: 32px; height: 44px; display: grid; place-items: center; padding: 0; }
+.period-one > button:disabled { opacity: .3; }
 .period-one .period-name { display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 14px; font-weight: 700; white-space: nowrap; padding: 0 3px; }
 .income-page > .period-one { align-self: flex-end; }
 /* Il periodo va a capo quando il mese è lungo, mai sopra il titolo («Novembre 2026» a 320 px). */
@@ -277,7 +277,7 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
   .list .lrow:has(> .two-values) > .lrow-label { font-size: 14.5px; }
   .list .lrow > .lrow-value.money.two-values { font-size: 14px; }
   .period-one .period-name { font-size: 12px; }
-  .period-one button { min-width: 26px; }
+  .period-one > button { min-width: 26px; }
 }
 
 /* ---- Telefono di traverso: il tastierino sta accanto al modulo, sopra copriva l'importo che si scrive ---- */
@@ -311,3 +311,199 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
 
 /* Dividi con due parti: non c'è ancora niente da togliere, la colonna della X resta ai nomi. */
 .workbench.ux-divisione .ux-form:not(:has(.ux-remove)) .ux-part { grid-template-columns: minmax(0, 1fr) 118px; }
+
+/* ==== Quarto giro di proposte (24 dic 2026) ==== */
+
+/* ---- 3 · Scelta della categoria: icone a colori, le più usate e la striscia dei gruppi ---- */
+.panel-body:has(> .cat-groups) { overflow: hidden; padding-bottom: 0; }
+.cat-subject { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 14px; background: var(--sunken); }
+.cat-subject .grow { min-width: 0; overflow-wrap: anywhere; }
+.cat-subject small { display: block; font-size: 13px; color: var(--muted); }
+.cat-find { position: relative; display: block; }
+.cat-find svg { position: absolute; left: 13px; top: calc(50% - 8.5px); color: var(--muted); pointer-events: none; }
+.cat-find .input { width: 100%; padding-left: 38px; }
+.cat-jump { display: flex; gap: 6px; margin: 0 -20px; padding: 0 20px 10px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); }
+.cat-jump::-webkit-scrollbar { display: none; }
+.cat-jump button { flex: none; padding: 3px; border: 0; border-radius: 12px; background: none; cursor: pointer; }
+.panel-body > .cat-groups { display: flex; flex: 1 1 auto; flex-direction: column; gap: 20px; min-height: 0; margin: 0 -20px; padding: 0 20px 24px; overflow-y: auto; overscroll-behavior: contain; }
+.cat-groups h3 { margin: 0 0 10px; font: 700 16px var(--f-display); }
+.cat-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 6px; }
+.cat-tiles + .row { margin-top: 12px; }
+.cat-tile { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink); font: 500 12.5px/1.2 var(--f-body); text-align: center; cursor: pointer; }
+.cat-tile > span:last-child { max-width: 100%; overflow-wrap: break-word; hyphens: auto; }
+.cat-tile .category-icon, .cat-plus { border-radius: 15px; }
+.cat-tile[aria-pressed='true'] { color: var(--accent-deep); font-weight: 700; }
+.cat-tile[aria-pressed='true'] .category-icon { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--accent); }
+.cat-tile.add { color: var(--muted); }
+.cat-plus { display: grid; place-items: center; width: 46px; height: 46px; box-shadow: inset 0 0 0 1.5px var(--line); }
+.cat-last { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
+.cat-last .btn { padding-inline: 4px; font-size: 14px; }
+.cat-last .btn[aria-pressed='true'] { font-weight: 750; }
+@media (max-width: 359px) { .cat-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+/* ---- 10 · Attesa: righe grigie, e solo se l'attesa si sente ---- */
+.waiting { display: grid; gap: 10px; opacity: 0; animation: waiting .2s ease .18s forwards; }
+.waiting i { height: 58px; border-radius: 16px; background: var(--card); opacity: .75; }
+.waiting i:nth-child(3) { opacity: .5; }
+.waiting i:nth-child(4) { opacity: .3; }
+.card > .waiting i { background: var(--sunken); }
+@keyframes waiting { to { opacity: 1; } }
+
+/* ---- 4 e 20 · Giroconto e tastierino che somma ---- */
+.add-page .pad button.plus { color: var(--accent-deep); font-size: 26px; }
+.amount-label.sum { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.transfer-accounts { position: relative; }
+.transfer-account { min-height: 66px; }
+.transfer-account .grow { min-width: 0; }
+.transfer-account small { display: block; font-size: 12.5px; font-weight: 400; color: var(--form-muted, var(--muted)); }
+.transfer-account b { font-weight: 650; overflow-wrap: anywhere; }
+.transfer-account .after { flex: none; text-align: right; }
+.transfer-swap { position: absolute; z-index: 1; left: 50%; top: 50%; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; transform: translate(-50%, -50%) rotate(90deg); border: 1px solid var(--line); border-radius: 50%; background: var(--card); color: var(--accent-deep); box-shadow: 0 2px 8px rgba(15, 34, 51, .12); cursor: pointer; }
+.transfer-swap:disabled { opacity: .4; }
+.transfer-note { padding: 0 6px; font-size: 13px; }
+
+/* ---- 7, 8 e 18 · Analisi in vista, mesi, chi paga e negozi ---- */
+.see-all { position: relative; display: inline-flex; align-items: center; flex: none; min-height: 32px; font-size: 14px; font-weight: 600; text-decoration: none; }
+.analyses .lrow { width: 100%; min-height: 60px; text-align: left; }
+.analyses .lrow > .grow { min-width: 0; }
+.analyses small { display: block; font-size: 13px; line-height: 1.35; }
+.analyses .fees { gap: 10px; padding: 4px 16px 16px 60px; border-top: 0; }
+.shop { gap: 9px; min-height: 50px; padding: 4px 0; color: inherit; text-decoration: none; }
+.shop + .shop { border-top: 1px solid var(--line); }
+.shop .grow { min-width: 0; overflow-wrap: anywhere; }
+.shop b { font-weight: 600; }
+.shop small { display: block; font-size: 12.5px; }
+.shop > svg { flex: none; color: var(--muted); }
+.shops { gap: 10px; }
+.shops-head { gap: 10px; }
+.shops-head .btn { color: var(--accent-deep); }
+.shops-head .btn[aria-pressed='true'] { background: var(--accent-soft); }
+.month-bars { display: grid; gap: 10px; height: 150px; }
+.month-bars > div { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; justify-items: center; gap: 4px; min-width: 0; min-height: 0; height: 100%; }
+.month-bars i { align-self: end; display: block; width: 100%; max-width: 38px; border-radius: 8px 8px 3px 3px; }
+.month-bars :is(small, span) { font-size: 12px; white-space: nowrap; }
+.month-bars span { color: var(--muted); }
+.month-bars em { min-height: 14px; font-size: 11px; font-style: normal; color: var(--muted); }
+
+/* ---- 9 · Saldo in Home: occhio, valuta e centesimi piccoli ---- */
+.saldo-card { position: relative; }
+.saldo-card > .card { height: 100%; }
+.saldo-tools { position: absolute; z-index: 1; top: 9px; right: 10px; display: flex; gap: 6px; }
+:root:is([data-theme='aqua1'], [data-theme='blue'], [data-theme='yuhi']) .saldo-tools { --hero-ink: #fff; }
+.saldo-tools button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 32px; height: 32px; padding: 0 9px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--hero-ink) 14%, transparent); color: var(--hero-ink); font: 650 12.5px var(--f-body); cursor: pointer; }
+/* Importi nascosti: il tasto si accende, con l'occhio scuro anche dove il saldo è scritto in bianco. */
+.saldo-tools button[aria-pressed='true'] { background: var(--hero-ink); color: var(--card); }
+:root:is([data-theme='aqua1'], [data-theme='blue'], [data-theme='navy'], [data-theme='yuhi']) .saldo-tools button[aria-pressed='true'] { color: var(--accent-deep); }
+/* Sull'illustrazione serve un fondo pieno: fra i rami il bianco non si leggeva. */
+:root[data-theme='yuhi'] .saldo-tools button:not([aria-pressed='true']) { background: rgba(18, 25, 67, .72); }
+.saldo-tools button::after { content: ''; position: absolute; inset: -6px -3px; }
+.saldo-tools + .saldo .home-balance > .spark { margin-top: 14px; }
+.saldo-amount small { font-size: .62em; font-weight: 600; letter-spacing: 0; opacity: .75; }
+
+/* ---- 10 · Apertura: il logo sul colore del tema ---- */
+.splash { position: fixed; inset: 0; display: grid; place-items: center; }
+.splash svg { width: 84px; height: 84px; }
+
+/* ---- 11 · Passaggi fra schermate ---- */
+@media (prefers-reduced-motion: no-preference) {
+  .tabbar { view-transition-name: tabbar; }
+  /* I tocchi arrivano alla pagina nuova anche mentre entra. */
+  ::view-transition { pointer-events: none; }
+  ::view-transition-group(tabbar) { z-index: 2; }
+  ::view-transition-old(tabbar) { display: none; }
+  ::view-transition-new(tabbar) { animation: none; }
+  ::view-transition-old(tabbar):only-child { display: block; animation: nav-out .16s ease both; }
+  ::view-transition-new(tabbar):only-child { animation: waiting .2s ease both; }
+  ::view-transition-old(root), ::view-transition-new(root) { mix-blend-mode: normal; animation-duration: .3s; animation-timing-function: cubic-bezier(.2, .8, .2, 1); }
+  :root[data-nav='fade']::view-transition-old(root), :root[data-nav='fade']::view-transition-new(root) { animation-duration: .14s; }
+  :root[data-nav='in']::view-transition-new(root) { animation-name: nav-in; box-shadow: -8px 0 30px rgba(15, 34, 51, .18); }
+  :root[data-nav='in']::view-transition-old(root) { animation-name: nav-away; }
+  :root[data-nav='back']::view-transition-old(root) { z-index: 1; animation-name: nav-in; animation-direction: reverse; box-shadow: -8px 0 30px rgba(15, 34, 51, .18); }
+  :root[data-nav='back']::view-transition-new(root) { animation-name: nav-away; animation-direction: reverse; }
+  @keyframes nav-in { from { transform: translateX(100%); } }
+  @keyframes nav-away { to { transform: translateX(-26%); filter: brightness(.93); } }
+  @keyframes nav-out { to { opacity: 0; } }
+}
+
+/* ---- 12 · Lo sfondo su un foglio suo, fermo dietro la pagina: scorrendo non si ridisegna ---- */
+:root:not([data-theme='navy'], [data-theme='sakura']) body { background: none; }
+:root:not([data-theme='navy'], [data-theme='sakura']) body::after { content: ''; position: fixed; z-index: -1; inset: 0; pointer-events: none; background: var(--bg-grad), var(--bg); }
+
+/* ---- 13, 14 e 15 · Movimenti: il mese fermo in alto, l'icona che si tocca e le righe nuove ---- */
+.movement-months, .movement-month { display: flex; flex-direction: column; gap: 12px; }
+.movement-months { gap: 18px; }
+.movement-month > .month-head { position: sticky; z-index: 6; top: env(safe-area-inset-top, 0px); }
+.movement-months .txrow { scroll-margin-block: calc(env(safe-area-inset-top, 0px) + 74px) 90px; }
+.movement-months a.txrow > .category-icon { position: relative; }
+.movement-months a.txrow > .category-icon::after { content: ''; position: absolute; inset: -7px -6px -7px -12px; }
+.txrow[data-fresh] > .ic { position: relative; }
+.txrow[data-fresh] > .ic::before { content: ''; position: absolute; z-index: 1; top: -3px; right: -3px; width: 11px; height: 11px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2.5px var(--form-surface, var(--card)); }
+.arrived { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 14px; background: var(--accent-soft); color: var(--accent-deep); font-size: 15px; }
+.arrived i { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+
+/* ---- 17 e 18 · Schede di un conto e di un negozio ---- */
+.place-page { gap: 12px; }
+.place-page .finance-heading .btn.ghost { padding-inline: 4px; }
+.place-icon { display: grid; place-items: center; flex: none; width: 46px; height: 46px; border-radius: 14px; background: color-mix(in srgb, var(--tint, var(--accent)) 14%, transparent); color: var(--tint, var(--accent)); }
+.place-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 12px; }
+.place-two .card { gap: 4px; padding: 13px 15px; color: inherit; text-decoration: none; }
+.place-two .card .muted { font-size: 13px; }
+.place-two .card b { font: 700 18px var(--f-display); overflow: hidden; text-overflow: ellipsis; }
+.place-two > .muted { grid-column: 1 / -1; padding: 0 6px; font-size: 13.5px; text-decoration: none; }
+.place-three { margin-top: 4px; }
+.place-page .home-recent { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+.account-money { gap: 12px; }
+.payments > a { gap: 10px; min-height: 52px; color: inherit; text-decoration: none; }
+.payments > a + a { border-top: 1px solid var(--line); }
+.payments b { font-weight: 600; }
+.payments small { display: block; font-size: 12.5px; }
+.payments .amt { flex: none; text-align: right; }
+
+/* ---- 19 · Viaggio in corso ---- */
+.trip-now { gap: 11px; color: inherit; text-decoration: none; }
+.trip-now .grow { min-width: 0; font: 700 17px var(--f-display); overflow-wrap: anywhere; }
+.trip-now small { font-size: 13px; }
+.trip-now-flag { display: grid; font-size: 24px; line-height: 1; }
+.trip-now-days { display: flex; gap: 4px; }
+.trip-now-days i { flex: 1; height: 6px; border-radius: 3px; background: var(--sunken); }
+.trip-now-days i[data-on] { background: var(--accent); }
+.trip-now-sums { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+.trip-now-sums > span { display: grid; flex: 1 0 72px; gap: 1px; }
+.trip-now-sums b { font: 700 17px var(--f-display); }
+
+.privacy-row + .privacy-row { margin-top: -10px; border-top: 0; }
+
+/* ---- 21 · Tenendo premuto + ---- */
+.fab { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: manipulation; }
+.quick-ways { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.quick-ways button { display: grid; justify-items: center; gap: 8px; padding: 0; border: 0; background: none; color: var(--ink); font: 600 13px var(--f-body); cursor: pointer; }
+.quick-ways span { display: grid; place-items: center; width: 58px; height: 58px; border-radius: 19px; background: var(--accent-soft); color: var(--accent-deep); }
+
+/* ---- 22 · Dal dettaglio al movimento prima o dopo ---- */
+.tx-steps { display: inline-flex; align-items: center; gap: 6px; }
+.tx-steps small { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.tx-steps .iconbtn:disabled { opacity: .35; }
+.tx-steps .iconbtn:first-of-type svg { transform: rotate(180deg); }
+
+/* ---- 25 · Il dito sul grafico del saldo ---- */
+.balance-line { display: grid; gap: 4px; }
+.balance-head { position: relative; display: flex; align-items: flex-end; min-height: 40px; font-size: 12px; }
+/* Nella scheda di un conto il valore sotto il dito copre un momento il bordo del saldo, invece di tenere un vuoto fisso. */
+.balance-line.small .balance-head { min-height: 10px; }
+.balance-line.small .balance-bubble { top: auto; bottom: 0; }
+.balance-bubble { position: absolute; z-index: 1; top: 0; display: grid; justify-items: center; padding: 4px 11px; border-radius: 12px; background: var(--accent); color: var(--accent-ink); white-space: nowrap; font-size: 14px; line-height: 1.2; pointer-events: none; }
+.balance-bubble small { font-size: 11.5px; opacity: .9; }
+.balance-area { position: relative; touch-action: pan-y; cursor: crosshair; -webkit-user-select: none; user-select: none; }
+.balance-area:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+.balance-area svg { display: block; }
+.balance-cursor { position: absolute; top: 0; bottom: 0; width: 1.5px; margin-left: -.75px; background: var(--accent); pointer-events: none; }
+.balance-cursor i { position: absolute; left: 50%; width: 12px; height: 12px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--card); transform: translate(-50%, -50%); }
+.balance-end { position: absolute; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); transform: translate(-50%, -50%); pointer-events: none; }
+.balance-ends { font-size: 12px; }
+
+/* ---- 27 · I comandi piccoli in alto si toccano anche lì attorno ---- */
+.head-btn, .period-one > button, .see-all { position: relative; }
+:is(.head-btn, .period-one > button, .see-all)::after { content: ''; position: absolute; inset: -6px; }
+
+/* ---- 28 · Tasti al computer ---- */
+kbd { padding: 1px 6px; border-radius: 5px; background: color-mix(in srgb, currentColor 18%, transparent); font: 600 11.5px var(--f-body); }

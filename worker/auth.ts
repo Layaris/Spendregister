@@ -326,6 +326,8 @@ export const FEATURE_DEFAULTS: Record<string, boolean> = {
   alerts: true, forecast: true, weekly_summary: false, atm_transfer: true,
   // Notifiche dell'app installata (valgono solo sui telefoni dove sono attivate) e promemoria degli abbonamenti.
   push_budget: true, push_capture: true, push_review: true, sub_reminders: false,
+  // Il viaggio in corso in cima alla Home, nei suoi giorni (si spegne in Personalizza).
+  trip_home: true,
 };
 
 export const accountInfo = async (db: D1Database, userId: string) => infoOf(await userById(db, userId));

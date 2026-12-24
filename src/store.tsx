@@ -193,6 +193,14 @@ export function useApi<T>(path: string | null, deps: unknown[] = [], first: (pat
   const [data, setData] = useState<T | null>(() => ((path ? first(path) : null) ?? null) as T | null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  // Cambiato l'indirizzo (il movimento dopo, un altro periodo): se la copia sa già rispondere si passa subito a quello, senza
+  // un fotogramma con i dati di prima o con la pagina vuota, che riportava anche lo scorrimento in cima.
+  const [asked, setAsked] = useState(path);
+  if (asked !== path) {
+    setAsked(path);
+    const now = path ? first(path) : undefined;
+    if (now != null) setData(now as T);
+  }
   // Lettura fallita perché il server non rispondeva: si rifà da sola quando torna (audit del 13 dic, blocco 15).
   const failed = useRef(false);
   // Dati cambiati nella copia sul telefono (sincronizzazione): si rilegge.

@@ -15,7 +15,8 @@
     <script src="/theme.js"></script>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Il logo sul colore del tema, finché l'app non parte: lo stesso disegno di `BrandMark` (src/Brand.tsx). -->
+    <div id="root"><main class="splash" aria-label="Apertura di Ledgy"><svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="splash" x2=".85" y2="1"><stop stop-color="var(--brand-light)"/><stop offset=".55" stop-color="var(--brand-mid)"/><stop offset="1" stop-color="var(--brand-dark)"/></linearGradient></defs><rect x="1" y="1" width="62" height="62" rx="14" fill="url(#splash)"/><path d="M14 50C15 28 28 15 50 14C49 36 36 49 14 50Z" fill="#fff"/><path d="M14 50C24 38 38 24 50 14C49 36 36 49 14 50Z" fill="var(--brand-light)"/></svg></main></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

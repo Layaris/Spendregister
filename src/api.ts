@@ -5,6 +5,7 @@ import { clearLocal, confirmedIdFor, copyOwner, localGet, onSyncStatus, optimist
 // outbox.ts importa a sua volta questo file (come localcopy.ts): la sua funzione si usa solo dentro `api()`, mai al caricamento.
 import { supersededEdits } from './outbox';
 import { flushDeletions } from './deletions';
+import { flushChoices, settleChoices, supersedeChoice } from './choices';
 import type { Change } from './optimistic';
 import type { CardFx } from '../shared/cardfx';
 import type { IncomePlan } from '../shared/income';
@@ -170,12 +171,13 @@ const SETTLES = /^\/(accounts|account|backup|import|login|logout|register|guest|
  * vecchia farebbe un file incompleto dichiarato riuscito o un ripristino su dati sbagliati (casi 06 e 07); se il server
  * non risponde l'operazione si ferma con l'errore.
  */
-export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown; fresh?: boolean; optimistic?: Change | null; background?: boolean } = {}): Promise<T> {
-  const { json, fresh, optimistic: change, background, ...rest } = init;
+export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown; fresh?: boolean; optimistic?: Change | null; background?: boolean; /** Lo dice solo src/choices.ts: è la scelta che stava aspettando. */ choice?: boolean } = {}): Promise<T> {
+  const { json, fresh, optimistic: change, background, choice, ...rest } = init;
   const isGet = !rest.method || rest.method === 'GET';
   // Prima di un'operazione che guarda tutto il bilancio partono le eliminazioni ancora annullabili: correggendo il saldo
   // col movimento già nascosto qui ma ancora vivo sul server, la differenza sarebbe sbagliata.
-  if (isGet ? fresh && path.startsWith('/backup') : SETTLES.test(path)) await flushDeletions(true);
+  if (isGet ? fresh && path.startsWith('/backup') : SETTLES.test(path)) { await flushChoices(true); await flushDeletions(true); }
+  if (!isGet && !choice) await settleChoices(path, rest.method);
   // `optimistic`: la modifica si vede subito nella copia e si toglie se il server la rifiuta (src/optimistic.ts).
   const shown = !isGet && change ? optimistic(change) : null;
   // Riga provvisoria di una spesa in attesa: esiste solo sul telefono. Appena il server la registra, il dettaglio
@@ -247,6 +249,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   shown?.commit();
   if (!isGet) {
     written.set(partOf(path), new Date().toISOString());
+    if (!choice) supersedeChoice(path, json);
     if (superseded && !data?.conflicts) await superseded();
     // Accesso, uscita, cambio di account: la copia ricomincia da capo. Ogni altra modifica: la copia si aggiorna
     // prima di rispondere, così la schermata che si ridisegna subito dopo vede già il cambiamento.
@@ -306,6 +309,8 @@ export interface Tx {
   split_group?: string | null;
   /** I due lati di un giroconto o di un prelievo: lo stesso codice. */
   transfer_group?: string | null;
+  /** Quando il server l'ha registrato. Una spesa ancora solo sul telefono non ce l'ha. */
+  created_at?: string;
 }
 
 export type { CardFx };

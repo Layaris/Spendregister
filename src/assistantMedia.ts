@@ -33,3 +33,6 @@ export const SpeechCtor = (): (new () => Recognition) | null => {
   const w = window as unknown as { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition };
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 };
+
+/** La foto scelta tenendo premuto +: l'Assistente la prende appena si apre (src/TabBar.tsx). */
+export const photoFor: { assistant: File | null } = { assistant: null };

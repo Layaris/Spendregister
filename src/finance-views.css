@@ -216,9 +216,7 @@
   font-size: 14px;
   padding-inline: 8px;
 }
-.ld-day {
-  padding: 16px;
-  min-width: 0;
+.ld-day .panel-body {
   overflow-wrap: anywhere;
 }
 .ld-line {
@@ -323,10 +321,6 @@
 :root:is([data-theme='aqua1'], [data-theme='blue']) .card.saldo .fig {
   --pos: #a2f4df;
   --neg: #ffcfc8;
-}
-.ld-day {
-  overflow: auto;
-  max-height: 90dvh;
 }
 .ld-columns,
 .ld-detailed :is(.ld-acc, .ld-time, .ld-native) {

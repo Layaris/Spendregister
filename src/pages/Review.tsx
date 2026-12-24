@@ -2,6 +2,7 @@ import { DayReview } from './DayReview';
 import { useState } from 'react';
 import { api, localDetail, type Tx } from '../api';
 import { ReviewChecks, openChecks, withoutArrivals } from '../ReviewChecks';
+import { chooseLater } from '../choices';
 import { removeLater } from '../deletions';
 import { confirmTx, keepTx, mergeTx } from '../optimistic';
 import { Icon } from '../icons';
@@ -165,7 +166,8 @@ function Decision({ t, usual, onError, reload }: { t: Tx; usual: string[]; onErr
   // Le scelte della regola «Chiedimi», altrimenti le categorie di tutti i giorni. Con una categoria già proposta c'è da
   // confermare quella.
   const quick = t.review_choices.length ? t.review_choices : t.category_id ? [] : usual;
-  const confirm = (id: string) => act(() => api(`${path}/confirm`, { method: 'POST', json: { category_id: id }, optimistic: confirmTx(t.id, id) }), `${t.merchant ?? 'Movimento'} · ${catName(id)}`);
+  // Il movimento esce subito dall'elenco e per qualche secondo c'è «Annulla» (quarto giro, proposta 16): src/choices.ts.
+  const confirm = (id: string) => { onError(null); chooseLater(t, id, catName(id), toast); };
   const answer = (json: Record<string, unknown>, msg: string) => void act(() => api(path, { method: 'PUT', json }), msg);
   const discard = <button className="btn ux-other" onClick={() => removeLater([t.id], toast, 'Movimento scartato')} aria-label="Scarta il movimento"><Icon name="trash" size={18} /></button>;
   // Un prelievo o un giroconto non ha categoria: si sceglie il conto, oppure si conferma com'è.

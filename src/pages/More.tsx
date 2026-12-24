@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { parseSignedAmount } from '../../shared/money';
 import { TIMEZONES } from '../../shared/time';
 import { api, clearCache, pushEndpoint } from '../api';
-import { editsHere, flushEdits, isSending, onOutbox, recentReceipts, resolveField, dropMany, heldHere, newClientId, outboxState, settleSending } from '../outbox';
+import { editsHere, flushEdits, isSending, onOutbox, recentReceipts, resolveField, dropMany, heldHere, newClientId } from '../outbox';
 import { PreviewChanged, previewRestore, backupToCsv, downloadFile, exportBackup, importBackup, parseBackup, summarize, type Backup } from '../backup';
 import { Icon } from '../icons';
 import { useApi, useList, useStore, THEMES, resolvedTheme } from '../store';
@@ -10,7 +10,7 @@ import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
 import { go } from '../router';
 import { accountIcon } from '../categoryIcons';
-import { ErrorBox, Loading, RowIcon, SheetDialog, Toggle, TopBar, useWide } from '../ui';
+import { ErrorBox, Loading, RowIcon, Sheet, Toggle, TopBar, useWide } from '../ui';
 import { CURRENCIES, deviceSignal, displayCurrency, eur, fitSize, formatMoney, localDay, partialTotalNote, relativeTime, countOf, withArticle } from '../util';
 
 const DISPLAY_CURRENCIES: Array<[string, string]> = [
@@ -251,90 +251,29 @@ function DeleteAccount({ onDone }: { onDone: () => void }) {
   );
 }
 
+/** L'elenco dei conti: ognuno apre la sua scheda, dove ci sono anche valuta, nome e correzione del saldo (src/pages/Account.tsx). */
 function Accounts() {
   const store = useStore();
   const [adding, setAdding] = useState(false);
   const [acc, setAcc] = useState({ name: '', currency: 'EUR', initial_balance: '' });
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
-  const [edit, setEdit] = useState({ name: '', currency: 'EUR', target: '', targetCur: '' });
-  const [confirmCur, setConfirmCur] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  const run = async (fn: () => Promise<unknown>, msg: string) => {
-    setError(null);
-    try {
-      await fn();
-      await store.refresh();
-      store.toast(msg);
-      return true;
-    } catch (e) {
-      setError((e as Error).message);
-      return false;
-    }
-  };
-  // Il conto aperto ha cambiato valuta (qui o da un altro dispositivo) mentre nel campo c'era un saldo scritto in quella
-  // di prima: il campo si svuota, così 1.800.000 Rp non restano lì pronti a partire come euro (R7).
-  const openCurrency = store.accounts.find((x) => x.id === open)?.currency;
-  useEffect(() => {
-    if (openCurrency && edit.targetCur && edit.targetCur !== openCurrency) setEdit((e) => ({ ...e, target: '', targetCur: '' }));
-  }, [openCurrency, edit.targetCur]);
-  const toggle = (id: string) => {
-    const a = store.accounts.find((x) => x.id === id)!;
-    setOpen(open === id ? null : id);
-    setEdit({ name: a.name, currency: a.currency, target: '', targetCur: '' });
-    setConfirmCur(false);
-    setError(null);
-  };
-  /** Saldo vero → correzione del saldo per la differenza (non è una spesa né un'entrata: non tocca statistiche e budget). */
-  const correct = async (id: string, currency: string, balance: number) => {
-    // Il saldo scritto vale nella valuta che il conto aveva mentre lo si scriveva: dopo un cambio di valuta (qui o da un
-    // altro dispositivo) 1.800.000 Rp partivano come 1.800.000 € (R7). Si svuota e si chiede di riscriverlo.
-    if (edit.targetCur && edit.targetCur !== currency) {
-      setEdit((e) => ({ ...e, target: '', targetCur: '' }));
-      setError(`Il conto ora è in ${currency}: riscrivi il saldo in ${currency}`);
-      return;
-    }
-    const target = parseSignedAmount(edit.target, currency);
-    if (target == null) { setError('Importo non valido'); return; }
-    // Una spesa appena salvata e ancora in viaggio: si aspetta la risposta. Registrata, il saldo del server la conta.
-    // Senza risposta dopo 4 secondi decide il server: se l'ha già registrata (risposta solo in ritardo) corregge, se non
-    // è ancora arrivata rifiuta. Prima la correzione partiva subito e, arrivata la spesa, la differenza contava due volte
-    // (audit del 10 dic, D26). Una spesa senza conto scelto va dove dice una regola o sul conto principale: può essere questo.
-    const here = (p: { json: Record<string, unknown> }) => !p.json.account_id || p.json.account_id === id;
-    if (outboxState().sending.some(here)) await settleSending();
-    const inFlight = outboxState().sending.filter(here).map((p) => p.client_id);
-    // Spese di questo conto ancora sul telefono, anche quelle rifiutate da correggere: la correzione si farebbe su un
-    // saldo che non le conta e, recuperate, conterebbero due volte (casi 45, 182).
-    const held = heldHere().filter((p) => here(p) && !inFlight.includes(p.client_id));
-    if (held.length) { setError(`${held.length === 1 ? 'C’è 1 movimento' : `Ci sono ${held.length} movimenti`} di questo conto ancora sul telefono (in attesa, in invio o da correggere): correggi il saldo quando sono partiti.`); return; }
-    // Il confronto col saldo lo fa il server, con il saldo di adesso: quello mostrato conta anche le spese future e
-    // uguale non vuol dire già giusto (caso 173: 70 € con una spesa di 30 € domani).
-    void balance;
-    // Il modulo di adesso, non quello di quando è partita la richiesta: aprendo intanto un altro conto tornavano nome e
-    // valuta di quello di prima (audit del 10 dic, secondo giro).
-    await run(() => api('/accounts/' + id + '/adjust', { method: 'POST', json: { balance: target, currency, in_flight: inFlight } }), 'Saldo corretto: non conta come spesa né come entrata')
-      .then((ok) => ok && setEdit((e) => ({ ...e, target: '', targetCur: '' })));
-  };
-  /**
-   * Il tocco su «Correggi». La correzione può aspettare fino a 4 secondi una spesa in viaggio: intanto il pulsante è
-   * spento (un secondo tocco mandava due correzioni) e l'errore di prima non resta a schermo (audit del 10 dic, secondo giro).
-   */
-  const correctOnce = (id: string, currency: string, balance: number) => {
-    setError(null);
-    setBusy(true);
-    void correct(id, currency, balance).finally(() => setBusy(false));
-  };
   // Stessa somma e stesso avviso del saldo in Home.
   const total = store.accounts.reduce((n, a) => n + (a.balance_eur ?? 0), 0);
   const accKey = useRef(newClientId());
   const add = async () => {
+    setError(null);
     // Stessa lettura degli importi del resto dell'app: «1.234,56» non diventa 0 e «abc» non passa (caso 46).
     const initial = acc.initial_balance.trim() ? parseSignedAmount(acc.initial_balance, acc.currency) : 0;
     if (initial == null) { setError(`«${acc.initial_balance}» non è un importo`); return; }
-    // Lo stesso codice per ogni nuovo tocco dello stesso modulo: il server non crea un secondo conto (caso 290).
-    const ok = await run(() => api('/accounts', { method: 'POST', json: { name: acc.name, currency: acc.currency, initial_balance: initial, client_id: accKey.current } }), 'Conto aggiunto');
-    if (ok) { setAdding(false); setAcc({ name: '', currency: 'EUR', initial_balance: '' }); accKey.current = newClientId(); }
+    try {
+      // Lo stesso codice per ogni nuovo tocco dello stesso modulo: il server non crea un secondo conto (caso 290).
+      await api('/accounts', { method: 'POST', json: { name: acc.name, currency: acc.currency, initial_balance: initial, client_id: accKey.current } });
+      await store.refresh();
+      store.toast('Conto aggiunto');
+    } catch (e) { setError((e as Error).message); return; }
+    setAdding(false);
+    setAcc({ name: '', currency: 'EUR', initial_balance: '' });
+    accKey.current = newClientId();
   };
 
   return (
@@ -349,48 +288,16 @@ function Accounts() {
       </div>}
       <div className="list">
         {store.accounts.map((a) => (
-          <div key={a.id}>
-            <button className="lrow" onClick={() => toggle(a.id)} aria-expanded={open === a.id}>
-              <span className="lrow-ic" style={a.color ? { background: `${a.color}1f`, color: a.color } : undefined}><Icon name={accountIcon(a)} size={18} /></span>
-              <span className="lrow-label">{a.name}</span>
-              {/* Prima il valore nella valuta in cui si legge l'app, sotto il saldo vero del conto. */}
-              <span className="lrow-value set num money two-values">
-                <b>{a.currency === displayCurrency() || a.balance_eur == null ? formatMoney(a.balance, a.currency) : eur(a.balance_eur)}</b>
-                {a.currency !== displayCurrency() && <small className="muted">{a.balance_eur == null ? 'Senza cambio' : formatMoney(a.balance, a.currency)}</small>}
-              </span>
-              <Icon name={open === a.id ? 'down' : 'next'} size={18} />
-            </button>
-            {open === a.id && (
-              <div className="stack" style={{ gap: 10, padding: '4px 16px 16px' }}>
-                <a className="btn" href={`#/movimenti?account=${encodeURIComponent(a.id)}`}><Icon name="list" size={17} />Vedi i movimenti</a>
-                <div className="row" style={{ gap: 6 }}>
-                  <input className="input grow" aria-label="Nome del conto" value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} />
-                  {edit.name.trim() && edit.name.trim() !== a.name && <button className="btn primary" onClick={() => run(() => api(`/accounts/${a.id}`, { method: 'PUT', json: { name: edit.name } }), 'Nome salvato')}>Salva</button>}
-                </div>
-                <label className="field"><span>Valuta del conto</span>
-                  <select className="input" value={edit.currency} onChange={(e) => { setEdit({ ...edit, currency: e.target.value }); setConfirmCur(e.target.value !== a.currency); }}>
-                    {[...new Set([a.currency, ...CURRENCIES])].map((c) => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                </label>
-                {confirmCur && (
-                  <div className="card" style={{ background: 'var(--sunken)', gap: 8 }}>
-                    <span style={{ fontSize: 15 }}>Il conto passa da {a.currency} a <b>{edit.currency}</b>. Il saldo iniziale si converte al cambio di oggi; i movimenti restano nella loro valuta.</span>
-                    <div className="row" style={{ gap: 8 }}>
-                      <button className="btn grow" onClick={() => { setEdit({ ...edit, currency: a.currency }); setConfirmCur(false); }}>Annulla</button>
-                      <button className="btn primary grow" onClick={() => run(() => api(`/accounts/${a.id}`, { method: 'PUT', json: { currency: edit.currency } }), `Conto in ${edit.currency}`).then((ok) => { if (ok) { setConfirmCur(false); setEdit((e) => ({ ...e, target: '', targetCur: '' })); } })}>Cambia valuta</button>
-                    </div>
-                  </div>
-                )}
-                <label className="field"><span>Saldo vero oggi, in {a.currency}: la differenza diventa una correzione del saldo, che non conta come spesa né come entrata</span>
-                  <div className="row" style={{ gap: 6 }}>
-                    <input className="input grow num" inputMode="decimal" placeholder={formatMoney(a.balance, a.currency)} value={edit.target} onChange={(e) => setEdit({ ...edit, target: e.target.value, targetCur: a.currency })} />
-                    <button className="btn primary" disabled={busy || !edit.target.trim()} onClick={() => correctOnce(a.id, a.currency, a.balance)}>{busy ? 'Un momento…' : 'Correggi'}</button>
-                  </div>
-                </label>
-                <ErrorBox error={error} />
-              </div>
-            )}
-          </div>
+          <a key={a.id} className="lrow" href={`#/conto/${encodeURIComponent(a.id)}`}>
+            <span className="lrow-ic" style={a.color ? { background: `${a.color}1f`, color: a.color } : undefined}><Icon name={accountIcon(a)} size={18} /></span>
+            <span className="lrow-label">{a.name}</span>
+            {/* Prima il valore nella valuta in cui si legge l'app, sotto il saldo vero del conto. */}
+            <span className="lrow-value set num money two-values">
+              <b>{a.currency === displayCurrency() || a.balance_eur == null ? formatMoney(a.balance, a.currency) : eur(a.balance_eur)}</b>
+              {a.currency !== displayCurrency() && <small className="muted">{a.balance_eur == null ? 'Senza cambio' : formatMoney(a.balance, a.currency)}</small>}
+            </span>
+            <Icon name="next" size={18} />
+          </a>
         ))}
       </div>
       {adding && (
@@ -460,9 +367,11 @@ function WipeBalance() {
         <Icon name="trash" size={18} />Svuota il bilancio
       </button>
       {open && (
-        <SheetDialog role="alertdialog" label="Sei sicuro di voler svuotare il bilancio?" onClose={() => !busy && setOpen(false)}>
-          <div className="modal card">
-            <h2 className="h2">Sei sicuro di voler svuotare il bilancio?</h2>
+        <Sheet role="alertdialog" title="Sei sicuro di voler svuotare il bilancio?" onClose={() => { if (!busy) setOpen(false); }}
+          footer={<>
+            <button className="btn grow" disabled={busy} onClick={() => setOpen(false)}>Annulla</button>
+            <button className="btn grow" disabled={busy} style={{ background: 'var(--danger)', color: '#fff' }} onClick={wipe}>{busy ? 'Un momento…' : 'Sì, svuota'}</button>
+          </>}>
             <p style={{ margin: 0 }}>
               Cancello per sempre <b>{n == null ? 'tutte le spese ed entrate' : n >= 500 ? 'oltre 500 spese ed entrate' : countOf(n, 'movimento', 'movimenti')}</b>, l’elenco delle notifiche ricevute
               e quelle ancora in coda sul server{waitingHere ? <>, più <b>{waitingHere} {waitingHere === 1 ? 'movimento in attesa' : 'movimenti in attesa'}</b> su questo telefono (non sono nel backup)</> : null}.
@@ -473,12 +382,7 @@ function WipeBalance() {
             </p>
             <button className="btn" disabled={busy} onClick={backupFirst}><Icon name="download" size={18} />{saved ? 'Backup scaricato ✓' : 'Esporta prima un backup'}</button>
             <ErrorBox error={error} />
-            <div className="row" style={{ gap: 8 }}>
-              <button className="btn grow" disabled={busy} onClick={() => setOpen(false)}>Annulla</button>
-              <button className="btn grow" disabled={busy} style={{ background: 'var(--danger)', color: '#fff' }} onClick={wipe}>{busy ? 'Un momento…' : 'Sì, svuota'}</button>
-            </div>
-          </div>
-        </SheetDialog>
+        </Sheet>
       )}
     </>
   );
@@ -601,7 +505,7 @@ const FEATURES: Array<[string, string, string]> = [
 const PUSH_KINDS: Array<[string, string, string]> = [
   ['push_budget', 'Budget', "Quando arrivi all'80% del budget del mese e quando lo superi"],
   ['push_capture', 'Cattura ferma', 'Se un telefono non manda spese da 2 giorni'],
-  ['push_review', 'Da rivedere', 'Al mattino, se ci sono movimenti che aspettano una categoria'],
+  ['push_review', 'Da rivedere', 'Al mattino, se ci sono movimenti che aspettano una categoria. Quanti sono si legge anche sull’icona dell’app'],
 ];
 
 function FeatureRows({ items }: { items: Array<[string, string, string]> }) {

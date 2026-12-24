@@ -10,6 +10,7 @@ import { missingRefs } from '../shared/refs';
 import type { HomeAppearance } from './api';
 import { deleteTx, type Change } from './optimistic';
 import { deletionsHere, DELETIONS_KEY } from './deletions';
+import { choiceChange, choicesHere, CHOICES_KEY } from './choices';
 import { localDay } from './util';
 
 const IDB = 'ledgy-copy';
@@ -248,7 +249,7 @@ export function optimistic(change: Change): { commit: () => void; rollback: () =
   };
 }
 /** Il movimento ha una modifica mostrata e non ancora arrivata dal server: il dettaglio si legge dalla copia. */
-export const touched = (id: string) => touches.some((t) => t.change.ids.includes(id));
+export const touched = (id: string) => touches.some((t) => t.change.ids.includes(id)) || choicesHere().some((c) => c.id === id);
 
 // La copia con le spese in attesa si ricostruisce solo quando cambiano copia o spese in attesa (prima a ogni lettura:
 // con qualche spesa offline e 8 riquadri nella Home erano 8 copie da migliaia di righe a ogni disegno).
@@ -262,21 +263,23 @@ function withPending(): LocalDb | null {
   const queue = [...heldHere(), ...sentHere()];
   // Movimenti eliminati da poco, con «Annulla» ancora sullo schermo o in attesa della rete (src/deletions.ts).
   const gone = deletionsHere().map((d) => d.id);
-  if (!queue.length && !touches.length && !gone.length) { pendingDb = null; pendingKey = ''; return db; }
+  // Categorie scelte da poco, ancora annullabili (src/choices.ts).
+  const chosen = choicesHere();
+  if (!queue.length && !touches.length && !gone.length && !chosen.length) { pendingDb = null; pendingKey = ''; return db; }
   // Prima si guarda se copia, ritocchi e coda sono quelli dell'ultima volta, e solo se no si rifanno le righe
   // provvisorie: farle vuol dire scorrere tutti i movimenti per sapere quali spese sono già arrivate, e succedeva a
   // ogni lettura (19 dic 2026: con una spesa in attesa e 50.000 movimenti, otto letture 58 ms; ora 0,1). La coda entra
   // nella chiave intera: anche il solo conto cambiato deve rifare la riga.
-  const key = `${gen}|${db.cursor}|${version}|${JSON.stringify(queue)}|${gone.join()}`;
+  const key = `${gen}|${db.cursor}|${version}|${JSON.stringify(queue)}|${gone.join()}|${chosen.map((c) => `${c.id} ${c.category_id}`).join()}`;
   if (key !== pendingKey) {
     pendingKey = key;
     const extra = provisionalRows(queue, db.extras.rates, db.tables.transactions.values());
-    if (!extra.length && !touches.length && !gone.length) { pendingDb = null; return db; }
+    if (!extra.length && !touches.length && !gone.length && !chosen.length) { pendingDb = null; return db; }
     const snap = db.snapshot();
     snap.tables.transactions = [...snap.tables.transactions, ...extra];
     pendingDb = new LocalDb(snap);
     // Ogni ritocco nell'ordine in cui è stato fatto: un errore in uno non ferma le letture.
-    for (const t of [...touches, ...gone.map((id) => ({ change: deleteTx(id) }))]) { try { t.change.apply(pendingDb.tables.transactions, pendingDb.tables.categories); } catch { /* resta la riga della copia */ } }
+    for (const t of [...touches, ...chosen.map((c) => ({ change: choiceChange(c) })), ...gone.map((id) => ({ change: deleteTx(id) }))]) { try { t.change.apply(pendingDb.tables.transactions, pendingDb.tables.categories); } catch { /* resta la riga della copia */ } }
   }
   return pendingDb ?? db;
 }
@@ -457,7 +460,7 @@ export async function startLocal(): Promise<void> {
   // Un'altra scheda ha cambiato la coda delle spese in attesa (anche senza rete): le letture di qui la contano già,
   // ma nessuno diceva alle schermate di rifarsi, e il saldo restava quello di prima accanto all'avviso «1 spesa in
   // attesa» (audit del 19 dic 2026, C6).
-  if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === OUTBOX_KEY || e.key === SENT_KEY || e.key === DELETIONS_KEY || e.key === null) emit(); });
+  if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === OUTBOX_KEY || e.key === SENT_KEY || e.key === DELETIONS_KEY || e.key === CHOICES_KEY || e.key === null) emit(); });
   if (typeof document !== 'undefined') {
     // App rimasta aperta oltre la mezzanotte: senza movimenti nuovi nessuno diceva alle schermate che il giorno è cambiato,
     // e la mattina «Oggi puoi ancora spendere», il mese e gli abbonamenti erano ancora quelli di ieri (22 dic 2026).

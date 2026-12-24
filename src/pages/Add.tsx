@@ -1,33 +1,36 @@
 import { localStage } from '../localcopy';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { parseTypedAmount, currencyDecimals, fromMilli, roundMilli, toMilli } from '../../shared/money';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { fromMilli, roundMilli, toMilli } from '../../shared/money';
 import { movedOccurredAt } from '../../shared/time';
-import { api, ApiError, isUnreachable, type Tx } from '../api';
+import { api, ApiError, getOffline, isUnreachable, onOffline, type Tx } from '../api';
 import { dropPending, newClientId, pending, saveNow } from '../outbox';
 import { accountFor, afterSave, hintAccount, merchantHints, type MerchantHint, type SaveResult } from '../txForm';
+import { accountIcon } from '../categoryIcons';
 import { Icon } from '../icons';
+import { digitsOf, Keypad, toPrecision, useKeypad, type Typed } from '../Keypad';
+import { redirect } from '../panels';
 import { back, go } from '../router';
-import { useApi, useStore } from '../store';
-import { AccountOptions, CategoryIcon, CategorySheet, ErrorBox, SheetDialog } from '../ui';
+import { useApi, useList, useStore } from '../store';
+import { AccountOptions, CategoryIcon, CategorySheet, ErrorBox, Sheet } from '../ui';
 import { CURRENCIES, displayCurrency, eur, formatMoney, formatWhen, localDay, localIso, growText } from '../util';
 
 type Kind = 'expense' | 'income';
-interface Favorite { id: string; name: string; type: Kind; amount: number | null; currency: string; merchant: string | null; category_id: string | null; account_id: string | null; note: string | null }
+export interface Favorite { id: string; name: string; type: Kind; amount: number | null; currency: string; merchant: string | null; category_id: string | null; account_id: string | null; note: string | null }
 
-export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; draft?: string }) {
+/** `transferFirst`: si apre sul giroconto; `favorite`: già compilata da un preferito (tenendo premuto +). */
+export function Add({ initialKind = 'expense', draft, transferFirst = false, favorite: wanted }: { initialKind?: Kind; draft?: string; transferFirst?: boolean; favorite?: string }) {
   const store = useStore();
   // Una spesa in attesa rifiutata dal server si corregge qui con lo stesso codice (caso 02): niente doppioni.
   const [held] = useState(() => (draft ? pending().find((p) => p.client_id === draft) : undefined));
   const hj = (held?.json ?? {}) as Record<string, string | number | null | undefined>;
-  const [transfer, setTransfer] = useState(false);
+  const [transfer, setTransfer] = useState(transferFirst);
   const [kind, setKind] = useState<Kind>(hj.type === 'income' ? 'income' : held ? 'expense' : initialKind);
   const [note, setNote] = useState(String(hj.note ?? ''));
   const [star, setStar] = useState(false);
   const [editFav, setEditFav] = useState(false);
   const [showFavs, setShowFavs] = useState(false);
   const [pad, setPad] = useState(true);
-  const favs = useApi<{ items: Favorite[] }>('/favorites');
-  const [digits, setDigits] = useState(held ? String(hj.amount ?? '').replace('.', ',') : '');
+  const favs = useList<{ items: Favorite[] }>('/favorites');
   // Foto dei suggerimenti all'apertura. Non sostituire mai un conto scelto o una bozza durante la sincronizzazione.
   const [stage] = useState(() => {
     if (held || initialKind !== 'expense') return;
@@ -39,6 +42,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     if (held && hj.currency) return String(hj.currency);
     try { return localStorage.getItem('ledgy-currency') ?? 'IDR'; } catch { return 'IDR'; }
   });
+  const { typed, setTyped, press, precision, amount, shown: display, sum } = useKeypad(currency, { parts: [], digits: held ? digitsOf(hj.amount) : '' }, !transfer);
   const [merchant, setMerchant] = useState(String(hj.merchant ?? ''));
   // Una categoria tolta nel frattempo non si ripropone: va scelta di nuovo.
   const [category, setCategory] = useState<string | null>(() => (hj.category_id && store.cat(String(hj.category_id)) ? String(hj.category_id) : null));
@@ -54,7 +58,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
   const [clientId] = useState(() => held?.client_id ?? newClientId());
   useEffect(() => { if (held?.rejected) setError(`Il server non l’aveva accettata: ${held.rejected}. Correggi e salva.`); }, [held]);
   const recent = useApi<{ items: Tx[] }>('/transactions?limit=80');
-  const untouched = !digits && !merchant && !note;
+  const untouched = !typed.digits && !typed.parts.length && !merchant && !note;
   useEffect(() => {
     if (!untouched) return;
     const resume = () => { if (document.visibilityState === 'visible' && !chosenWhen.current) setWhen(localIso().slice(0, 16)); };
@@ -118,47 +122,11 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     return [...new Set([...ids, ...fallback])].filter((id) => store.cat(id)?.kind === kind).slice(0, 6);
   }, [recent.data, kind, store]);
 
-  // Sul tastierino la virgola è sempre decimale. I punti delle migliaia esistono solo a video.
-  const amount = Number(digits.replace(',', '.'));
-  const precision = currencyDecimals(currency);
   const changeCurrency = (next: string) => {
-    const fraction = digits.split(',')[1];
-    const nextPrecision = currencyDecimals(next);
-    if (fraction !== undefined && (!nextPrecision || fraction.length > nextPrecision)) {
-      setDigits(String(fromMilli(roundMilli(toMilli(amount), next))).replace('.', ','));
-    }
+    setTyped((t) => toPrecision(t, next));
     setCurrency(next);
   };
   const preview = rate && amount ? eur(Math.round(amount * rate * 1000)) : null;
-
-  const press = (k: string) => {
-    if (k === 'del') setDigits((d) => d.slice(0, -1));
-    else if (k === ',') setDigits((d) => (!precision || d.includes(',') ? d : `${d || '0'},`));
-    else setDigits((d) => {
-      if ((!d || d === '0') && (k === '0' || k === '000')) return d;
-      const [, dec] = d.split(',');
-      if (dec !== undefined && dec.length + k.length > precision) return d;
-      const next = d === '0' ? k : d + k;
-      return next.length <= 13 && Number.isSafeInteger(toMilli(Number(next.replace(',', '.')))) ? next : d;
-    });
-  };
-  // Tastiera fisica: cifre, virgola o punto e cancellazione scrivono l'importo come il tastierino (caso 152),
-  // tranne quando si sta scrivendo in un campo di testo.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (transfer || e.metaKey || e.ctrlKey || e.altKey || el?.closest('input, textarea, select, dialog')) return;
-      if (/^\d$/.test(e.key)) press(e.key);
-      else if (e.key === ',' || e.key === '.') press(',');
-      else if (e.key === 'Backspace') press('del');
-      else return;
-      e.preventDefault();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
-  const [intPart, decPart] = digits.split(',');
-  const display = digits ? `${(intPart || '0').replace(/\B(?=(\d{3})+(?!\d))/g, '.')}${decPart !== undefined ? `,${decPart}` : ''}` : '0';
 
   /** Un preferito compila tutto: si cambia solo importo o descrizione, se serve. */
   const useFav = (f: Favorite) => {
@@ -172,26 +140,21 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
     if (f.account_id && store.accounts.some((a) => a.id === f.account_id)) { chosenAccount.current = true; setAccount(f.account_id); }
     else if (f.account_id) store.toast('Il conto di questo preferito è archiviato: uso il conto mostrato qui');
     setNote(f.note ?? '');
-    setDigits(f.amount ? String(fromMilli(roundMilli(toMilli(Math.abs(f.amount)), f.currency))).replace('.', ',') : '');
+    setTyped({ parts: [], digits: f.amount ? digitsOf(fromMilli(roundMilli(toMilli(Math.abs(f.amount)), f.currency))) : '' });
     closeFavs();
     setPad(true);
   };
-  // Il tasto Indietro del telefono chiude i preferiti invece di lasciare Aggiungi con la bozza (caso 151).
-  const openFavs = () => {
-    setEditFav(false);
-    setShowFavs(true);
-    try { history.pushState({ ...(history.state ?? {}), ledgyFavs: true }, ''); } catch { /* niente */ }
-  };
-  const closeFavs = () => {
-    setShowFavs(false);
-    setEditFav(false);
-    if (history.state?.ledgyFavs) history.back();
-  };
-  useEffect(() => {
-    const onPop = () => { if (!history.state?.ledgyFavs) { setShowFavs(false); setEditFav(false); } };
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
+  const openFavs = () => { setEditFav(false); setShowFavs(true); };
+  const closeFavs = () => { setShowFavs(false); setEditFav(false); };
+  // Il preferito toccato tenendo premuto +: si compila una volta sola, appena ci sono i preferiti e i conti.
+  const filled = useRef(!wanted);
+  useLayoutEffect(() => {
+    if (filled.current || !favs.data || !store.loaded) return;
+    filled.current = true;
+    const f = favs.data.items.find((x) => x.id === wanted);
+    if (f) useFav(f); else store.toast('Questo preferito non c’è più');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [favs.data, store.loaded]);
   const removeFav = async (f: Favorite) => {
     await api(`/favorites/${f.id}`, { method: 'DELETE' });
     favs.reload();
@@ -223,7 +186,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
         // Scartata dallo svuotamento del bilancio: niente preferito, e il dettaglio provvisorio non c'è più (U36).
         if (!outcome.saved) {
           store.toast(outcome.message);
-          if (location.hash === detail) location.replace('#/');
+          if (location.hash === detail) redirect('#/');
           return;
         }
         // Già registrata o al posto della rata di un abbonamento: lo si dice adesso, la riga vera è nella copia.
@@ -237,7 +200,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
       },
       // Rifiutata: resta sul telefono con l'errore; se il dettaglio provvisorio è ancora aperto si torna a correggerla.
       rejected: (message) => {
-        if (location.hash === detail) location.replace(`#/aggiungi/attesa-${clientId}`);
+        if (location.hash === detail) redirect(`#/aggiungi/attesa-${clientId}`);
         else store.toast(`Movimento non accettato: ${message}. Correggilo dall’avviso in alto.`);
       },
       // Sessione scaduta (401): la spesa resta sul telefono a nome di questo account e parte quando si rientra, una volta
@@ -292,7 +255,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
   const acc = store.accounts.find((a) => a.id === account);
   const cat = store.cat(category);
   const hidePad = () => setPad(false);
-  if (transfer) return <TransferForm close={() => setTransfer(false)} />;
+  if (transfer) return <TransferForm start={account} typed={typed} currency={currency} close={(k) => { setTransfer(false); if (k !== kind) { setKind(k); setCategory(null); } }} />;
   const saveLabel = busy ? 'Salvataggio…' : kind === 'expense' ? 'Salva spesa' : 'Salva entrata';
 
   return (
@@ -312,7 +275,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
       </div>
 
       <div className="amount-card" role="group" aria-label="Importo">
-        <span className="amount-label">Importo</span>
+        <span className={`amount-label ${sum ? 'sum' : ''}`}>{sum ?? 'Importo'}</span>
         <label className="cur-chip">
           {currency}<Icon name="down" size={14} />
           <select aria-label="Valuta" value={currency} onChange={(e) => changeCurrency(e.target.value)}>
@@ -379,7 +342,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
         <label className="lrow">
           <span className="lrow-ic"><Icon name="calendar" size={18} /></span>
           <span className="lrow-label">Data e ora</span>
-          <span className="lrow-value set">{when.slice(0, 10) === localIso().slice(0, 10) ? `oggi, ${when.slice(11, 16)}` : formatWhen(when)}</span>
+          <span className="lrow-value set">{whenText(when)}</span>
           <Icon name="next" size={18} />
           <input className="overlay" type="datetime-local" aria-label="Data e ora" value={when} onChange={(e) => { if (e.target.value) { chosenWhen.current = true; setWhen(e.target.value); } }} />
         </label>
@@ -391,16 +354,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
         <div className="padsheet">
           <div className="padsheet-inner">
             <button className="grip" aria-label="Nascondi il tastierino" onClick={() => setPad(false)} />
-            <div className="pad">
-              {['1', '2', '3'].map((k) => <button key={k} onClick={() => press(k)}>{k}</button>)}
-              <button className="fn" aria-label="Cancella cifra" onClick={() => press('del')}><Icon name="backspace" size={22} /></button>
-              {['4', '5', '6'].map((k) => <button key={k} onClick={() => press(k)}>{k}</button>)}
-              <button onClick={() => press(',')} aria-label="Virgola dei decimali" disabled={!precision}>,</button>
-              {['7', '8', '9'].map((k) => <button key={k} onClick={() => press(k)}>{k}</button>)}
-              <button className="fn" onClick={() => press('000')}>000</button>
-              <button style={{gridColumn:"span 2"}} onClick={()=>press('0')}>0</button>
-              <button className="save" disabled={!amount || busy} onClick={save}>{saveLabel}</button>
-            </div>
+            <Keypad press={press} precision={precision} label={saveLabel} disabled={!amount || busy} onSave={save} />
             <button className="ld-check" aria-label="Salva anche nei preferiti" aria-pressed={star} onClick={()=>setStar(!star)}><span>{star && <Icon name="check" size={14}/>}</span>Salva anche nei preferiti</button>
           </div>
         </div>
@@ -414,57 +368,61 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
       )}
 
       {showFavs && (
-        // Finestra vera: tiene il focus, si chiude con Escape e col tasto Indietro senza lasciare Aggiungi (caso 151).
-        <SheetDialog label="Preferiti" onClose={closeFavs}>
-          <div className="modal card sheet" role="dialog" aria-modal="true" aria-label="Preferiti" onClick={(e) => e.stopPropagation()}>
-            <div className="row between">
-              <h2 className="h2">Preferiti</h2>
-              <div className="row" style={{ gap: 16 }}>
-                {(favs.data?.items.length ?? 0) > 0 && <button className="btn ghost" onClick={() => setEditFav(!editFav)}>{editFav ? 'Fatto' : 'Modifica'}</button>}
-                <button className="btn ghost" onClick={closeFavs}>Chiudi</button>
-              </div>
-            </div>
-            {!favs.data?.items.length && <p className="muted" style={{ margin: 0 }}>Nessun preferito. Quando salvi un movimento tocca la stella ☆ e lo ritrovi qui, pronto con un tap.</p>}
-            <div className="list" style={{ overflowY: 'auto' }}>
-              {favs.data?.items.map((f) => (
-                <button key={f.id} className="lrow" onClick={() => (editFav ? removeFav(f) : useFav(f))}>
-                  {editFav ? <span className="lrow-ic" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}><Icon name="trash" size={18} /></span> : <CategoryIcon id={f.category_id} size={32} />}
-                  <span className="grow stack" style={{ gap: 0, minWidth: 0 }}>
-                    <span style={{ fontWeight: 600 }}>{f.name}</span>
-                    <span className="muted" style={{ fontSize: 13 }}>{store.catName(f.category_id)}{f.note ? ` · ${f.note}` : ''}</span>
-                  </span>
-                  <span className={`num ${f.type === 'income' ? 'pos' : ''}`} style={{ fontWeight: 600 }}>{f.amount ? formatMoney(Math.round(f.amount * 1000), f.currency) : ''}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </SheetDialog>
+        <Sheet title="Preferiti" onClose={closeFavs}
+          extra={(favs.data?.items.length ?? 0) > 0 && <button className="btn ghost" onClick={() => setEditFav(!editFav)}>{editFav ? 'Fatto' : 'Modifica'}</button>}>
+          {!favs.data?.items.length && <p className="muted" style={{ margin: 0 }}>Nessun preferito. Quando salvi un movimento spunta «Salva anche nei preferiti» e lo ritrovi qui, pronto con un tap.</p>}
+          {!!favs.data?.items.length && <div className="list">
+            {favs.data.items.map((f) => (
+              <button key={f.id} className="lrow" aria-label={editFav ? `Togli ${f.name}` : undefined} onClick={() => (editFav ? removeFav(f) : useFav(f))}>
+                {editFav ? <span className="lrow-ic" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}><Icon name="trash" size={18} /></span> : <CategoryIcon id={f.category_id} size={32} />}
+                <span className="grow stack" style={{ gap: 0, minWidth: 0 }}>
+                  <span style={{ fontWeight: 600 }}>{f.name}</span>
+                  <span className="muted" style={{ fontSize: 13 }}>{store.catName(f.category_id)}{f.note ? ` · ${f.note}` : ''}</span>
+                </span>
+                <span className={`num ${f.type === 'income' ? 'pos' : ''}`} style={{ fontWeight: 600 }}>{f.amount ? formatMoney(Math.round(f.amount * 1000), f.currency) : ''}</span>
+              </button>
+            ))}
+          </div>}
+        </Sheet>
       )}
     </div>
   );
 }
 
-function TransferForm({ close }: { close: () => void }) {
+/** Come si legge una data scritta qui: «oggi, 14:32» o «mer 23 dic, 14:32». */
+const whenText = (when: string) => (when.slice(0, 10) === localDay() ? `oggi, ${when.slice(11, 16)}` : formatWhen(when));
+
+/**
+ * Giroconto nella stessa schermata di Spesa ed Entrata (quarto giro, proposta 4): l'importo grande, il tastierino e i due conti
+ * con il saldo prima e dopo. Le regole sono quelle di sempre: stessa valuta e conferma del server.
+ */
+function TransferForm({ start, typed: before, currency, close }: { start: string; typed: Typed; currency: string; close: (kind: Kind) => void }) {
   const store = useStore();
   const accounts = store.accounts;
-  const [from, setFrom] = useState(accounts[0]?.id ?? '');
-  const [to, setTo] = useState('');
-  const [value, setValue] = useState('');
+  const find = (id: string) => accounts.find((x) => x.id === id);
+  /** I conti fra cui i soldi si possono spostare: tutti e due nella stessa valuta. */
+  const mates = (id: string | undefined) => accounts.filter((x) => x.id !== id && x.currency === find(id ?? '')?.currency);
+  // Finché non si sceglie valgono i conti proposti: quello di Spesa, se ha un altro conto nella sua valuta.
+  const [picked, setPicked] = useState<{ from?: string; to?: string }>({});
+  const a = find(picked.from ?? '') ?? [find(start), ...accounts].find((x) => x && mates(x.id).length) ?? accounts[0];
+  const b = mates(a?.id).find((x) => x.id === picked.to) ?? mates(a?.id)[0];
+  // L'importo già scritto resta, se la valuta è la stessa.
+  const { press, precision, amount, shown, sum, setTyped } = useKeypad(a?.currency ?? 'EUR', a?.currency === currency ? before : { parts: [], digits: '' });
+  useEffect(() => { if (a) setTyped((t) => toPrecision(t, a.currency)); }, [a?.currency]);
   const [date, setDate] = useState(() => localIso().slice(0, 16));
   const [client] = useState(newClientId);
   const [locked, setLocked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const a = accounts.find(x => x.id === from);
-  const destinations = accounts.filter(x => x.id !== from && x.currency === a?.currency);
-  const b = destinations.find(x => x.id === to);
-  const amount = a && parseTypedAmount(value, a.currency);
+  const [offline, setOffline] = useState(getOffline().offline);
+  useEffect(() => onOffline((o) => setOffline(o.offline)), []);
+  const still = busy || locked;
   const submit = async () => {
-    if (!a || !b || !amount || amount <= 0 || !date || busy) return;
+    if (!a || !b || !amount || !date || busy) return;
     setBusy(true); setError('');
     try {
       const result = await api<{ id: string }>('/transactions/transfer', { method: 'POST',
-        json: { from, to, amount, currency: a.currency, occurred_at: localIso(new Date(date)), client_id: client } });
+        json: { from: a.id, to: b.id, amount, currency: a.currency, occurred_at: localIso(new Date(date)), client_id: client } });
       await store.refresh().catch(() => {});
       store.toast('Giroconto registrato');
       go('/m/' + result.id);
@@ -473,30 +431,60 @@ function TransferForm({ close }: { close: () => void }) {
       setError((err as Error).message);
     } finally { setBusy(false); }
   };
-  return <div className={`stack finance-page ${store.discreet ? 'discreet' : ''}`}>
-    <button className="btn" disabled={busy} onClick={close}>Torna a Spesa ed Entrata</button>
-    <h1 className="h2">Giroconto</h1>
-    <section className="card stack">
-      <label>Da<select className="input" disabled={busy || locked} value={from} onChange={e => { setFrom(e.target.value); setTo(''); }}><AccountOptions /></select></label>
-      <label>A<select className="input" disabled={busy || locked} value={to} onChange={e => setTo(e.target.value)}>
-        <option value="">Scegli un conto</option>
-        {destinations.map(x => <option key={x.id} value={x.id}>{x.name} · {x.currency}</option>)}
-      </select></label>
-      {!destinations.length && <span>Servono due conti attivi nella stessa valuta. <a href="#/altro/conti">Gestisci conti</a></span>}
-      <label>Importo · {a?.currency}<input type={store.discreet ? 'password' : 'text'} autoComplete="off" className="input" disabled={busy || locked} value={value} inputMode="decimal" onChange={e => setValue(e.target.value)} /></label>
-      <label>Quando<input className="input" type="datetime-local" disabled={busy || locked} value={date} onChange={e => setDate(e.target.value)} /></label>
-      {a && b && !!amount && amount > 0 && <div className="context-banner stack">
-        <b>Saldi dopo lo spostamento</b>
-        {[a, b].map((x, i) => <span key={x.id} className="row between wrap">{x.name}
-          <b className="money">{formatMoney(x.balance + (i ? 1 : -1) * toMilli(amount), x.currency)}</b></span>)}
-        <span className="row between wrap">Totale invariato <b className="money">{formatMoney(a.balance + b.balance, a.currency)}</b></span>
-      </div>}
-      <small>Non incide sulle spese. Serve una connessione per confermare entrambi i conti insieme.</small>
+  const row = (label: string, x: typeof a, sign: 1 | -1, options: typeof accounts, onPick: (id: string) => void) => {
+    const after = x ? x.balance + sign * toMilli(amount) : 0;
+    return (
+      <label className="lrow transfer-account">
+        <span className="lrow-ic" style={x?.color ? { background: `${x.color}1f`, color: x.color } : undefined}><Icon name={x ? accountIcon(x) : 'bank'} size={18} /></span>
+        <span className="grow"><small>{label}</small><b>{x?.name ?? 'Nessun conto'}</b></span>
+        {x && <span className="num money after"><small>{amount ? formatMoney(x.balance, x.currency) : 'saldo'}</small><b className={after < 0 ? 'neg' : undefined}>{formatMoney(after, x.currency)}</b></span>}
+        <Icon name="down" size={14} />
+        <select className="overlay" aria-label={label} disabled={still} value={x?.id ?? ''} onChange={(e) => onPick(e.target.value)}>
+          {options.map((o) => <option key={o.id} value={o.id}>{o.name} · {o.currency}</option>)}
+        </select>
+      </label>
+    );
+  };
+  return (
+    <div className={`add-page ${store.discreet ? 'discreet' : ''}`}>
+      <header className="row between add-header">
+        <button className="iconbtn" aria-label="Chiudi" onClick={() => back('/')}><Icon name="close" /></button>
+        <h1>Giroconto</h1>
+        <span />
+      </header>
+      <div className="seg movement-kind" role="group" aria-label="Tipo di movimento">
+        <button aria-pressed="false" disabled={still} onClick={() => close('expense')}>Spesa</button>
+        <button aria-pressed="false" disabled={still} onClick={() => close('income')}>Entrata</button>
+        <button aria-pressed="true">Giroconto</button>
+      </div>
+      <div className="amount-card" role="group" aria-label="Importo">
+        <span className={`amount-label ${sum ? 'sum' : ''}`}>{sum ?? 'Importo'}</span>
+        <span className="cur-chip">{a?.currency ?? 'EUR'}</span>
+        <span className="amount-edit"><span className="amount hero-amount" style={{ '--digits': shown.length + 1 } as CSSProperties} aria-live="polite">{shown}</span></span>
+      </div>
+      <div className="list transfer-accounts">
+        {row('Da', a, -1, accounts, (from) => setPicked({ from, to: b && b.id !== from ? b.id : a?.id }))}
+        <button type="button" className="transfer-swap" aria-label="Scambia i due conti" disabled={!b || still} onClick={() => setPicked({ from: b?.id, to: a?.id })}><Icon name="transfer" size={18} /></button>
+        {row('A', b, 1, mates(a?.id), (to) => setPicked({ from: a?.id, to }))}
+      </div>
+      {!b && <span className="muted">Servono due conti attivi nella stessa valuta. <a href="#/altro/conti">Gestisci conti</a></span>}
+      <div className="list add-fields">
+        <label className="lrow">
+          <span className="lrow-ic"><Icon name="calendar" size={18} /></span>
+          <span className="lrow-label">Data e ora</span>
+          <span className="lrow-value set">{whenText(date)}</span>
+          <Icon name="next" size={18} />
+          <input className="overlay" type="datetime-local" aria-label="Data e ora" disabled={still} value={date} onChange={(e) => { if (e.target.value) setDate(e.target.value); }} />
+        </label>
+      </div>
+      <small className="muted transfer-note">Non conta come spesa né come entrata.{offline && ' Per confermare serve la rete.'}</small>
       <ErrorBox error={error} />
-      {locked && <span>Risposta non ricevuta. Riprova qui con lo stesso codice per evitare doppioni.</span>}
-      <button className="btn primary" disabled={!a || !b || !amount || amount <= 0 || !date || busy} onClick={submit}>
-        {busy ? 'Invio…' : locked ? 'Riprova il giroconto' : 'Conferma giroconto'}
-      </button>
-    </section>
-  </div>;
+      {locked && <span>Risposta non ricevuta. Riprova da qui: non si registra due volte.</span>}
+      <div className="padsheet">
+        <div className="padsheet-inner">
+          <Keypad press={(k) => { if (!still) press(k); }} precision={precision} label={busy ? 'Invio…' : locked ? 'Riprova' : 'Sposta'} disabled={!a || !b || !amount || busy} onSave={submit} />
+        </div>
+      </div>
+    </div>
+  );
 }
