@@ -119,7 +119,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       saveAppearance,
       cat,
       parentOf: (id) => { const c = cat(id); return c?.parent_id ? cat(c.parent_id) : c; },
-      catName: (id) => cat(id)?.name ?? (id ? off.get(id)?.name : undefined) ?? 'Senza categoria',
+      // Finché le categorie non sono arrivate (primo avvio su un telefono nuovo) il nome non si sa: non è «Senza categoria».
+      catName: (id) => cat(id)?.name ?? (id ? off.get(id)?.name : undefined) ?? (id && !loaded ? '…' : 'Senza categoria'),
       discreet,
       setDiscreet: (v) => { setHiddenAmounts(v); setDiscreetState(v); try { localStorage.setItem('ledgy-discreet', v ? '1' : '0'); } catch { /* ignora */ } },
       toast,

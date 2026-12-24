@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { budgetTone, share } from '../../src/budgetBar';
 import { spentLabel, typedBudget } from '../../src/pages/Budget';
-import { eurRound, partialTotalNote, periodChange } from '../../src/util';
+import { eurRound, eurShort, partialTotalNote, periodChange, setDisplayCurrency } from '../../src/util';
 
 // Audit del 12 dic 2026, secondo giro.
 describe('tetto a zero: ogni spesa è già oltre', () => {
@@ -51,6 +51,27 @@ describe('importi senza centesimi (Mese per mese)', () => {
     ['tondo', 339_000, '339 €'],
   ])('%s', (_n, milli, want) => {
     expect(eurRound(milli)).toBe(want);
+  });
+});
+
+// Quarto giro, 24 dic 2026: con le rupie come valuta gli importi sopra le sei colonne dei mesi erano larghi il doppio della colonna.
+describe('importi sopra le colonne dei mesi', () => {
+  it.each([
+    ['EUR', 1, 3_150_000, '3.150 €'],
+    ['EUR', 1, 12_345_000, '12.345 €'],
+    ['EUR', 1, 123_456_000, '123 mila'],
+    ['IDR', 1, 9_999_000, '9.999 Rp'],
+    ['IDR', 1, 45_000_000, '45 mila'],
+    ['IDR', 1, 999_700_000, '1 mln'],
+    ['IDR', 1, 1_398_020_000, '1,4 mln'],
+    ['IDR', 1, 82_178_218_000, '82,2 mln'],
+    ['IDR', 1, 482_178_218_000, '482 mln'],
+    ['IDR', 1, 3_025_615_386_000, '3 mld'],
+    ['IDR', 1, -850_000_000, '−850 mila'],
+    ['AED', 1, 4_250_000, '4.250'],
+  ])('%s ×%s %s → %s', (currency, perEur, milli, want) => {
+    setDisplayCurrency(currency, perEur);
+    try { expect(eurShort(milli).replace(/\u00a0/g, ' ')).toBe(want); } finally { setDisplayCurrency('EUR', 1); }
   });
 });
 

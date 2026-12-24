@@ -10,7 +10,7 @@ import { ThemePicker } from '../ThemePicker';
 import { accountIcon } from '../categoryIcons';
 import { TripNow } from '../TripNow';
 import { roundMilli } from '../../shared/money';
-import { RowIcon, TxRow, CategoryIcon, Sheet } from '../ui';
+import { RowIcon, TxRow, CategoryIcon, Loading, Sheet } from '../ui';
 import { catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath, todayBudget, withArticle } from '../util';
 import { BudgetBar, runsFast, share } from '../budgetBar';
 import type { BudgetView } from '../../shared/budget';
@@ -329,7 +329,8 @@ export function Home() {
         </section>
       );
     })() : null,
-    forecast: insights.data?.forecast && insights.data.forecast.spent != null ? (() => {
+    // Senza i conti il saldo a fine mese sarebbe un altro numero: la scheda li aspetta.
+    forecast: store.loaded && insights.data?.forecast && insights.data.forecast.spent != null ? (() => {
       const f = insights.data.forecast as { months: number; spent: number; expected_spend: number; income: number; expected_income: number; after_today?: number };
       // Dal saldo di oggi: i movimenti con una data dopo oggi (anche del mese prossimo) sono nei saldi dei conti ma non
       // nella previsione, che conta solo fino a oggi (audit del 10 dic, D29).
@@ -450,7 +451,7 @@ export function Home() {
     recent: (
       <section className="card">
         <CardTitle icon="list" title="Ultimi movimenti" right={<a href="#/movimenti" style={{ fontSize: 14, fontWeight: 600, textDecoration: 'none' }}>Tutti</a>} />
-        {recent.data?.items.length ? <div className="movement-list home-recent">{recent.data.items.map((t) => <TxRow key={t.id} t={t} inMovements day />)}</div> : (
+        {!recent.data ? <Loading error={recent.error} /> : recent.data.items.length ? <div className="movement-list home-recent">{recent.data.items.map((t) => <TxRow key={t.id} t={t} inMovements day />)}</div> : (
           <p className="empty" style={{ padding: 8 }}>Nessun movimento. Aggiungine uno con + oppure collega un telefono.</p>
         )}
       </section>

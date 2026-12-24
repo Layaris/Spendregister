@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkMovementsAndBudget } from './movimenti-budget.mjs';
 import { checkManualEntry } from './manual-entry.mjs';
-import { checkFastStart, checkOfflineStart, checkSavedCopy } from './offline-start.mjs';
+import { checkFastStart, checkNewPhone, checkOfflineStart, checkSavedCopy } from './offline-start.mjs';
 import { checkAuditOffline } from './audit-offline.mjs';
 import { checkAuditDetail } from './audit-detail.mjs';
 import { checkAudit161 } from './audit-161.mjs';
@@ -61,6 +61,8 @@ try {
   check(true, 'una nota cambiata scrive solo il diario della copia e si ritrova riaprendo senza rete');
   await checkFastStart(page);
   check(true, 'con la rete ferma l’app si apre subito dalla copia sul telefono');
+  await checkNewPhone(browser, BASE);
+  check(true, 'su un telefono nuovo con la rete lenta la Home non dà per mancante ciò che non è ancora arrivato');
 } finally {
   page.on('console', recordConsole);
 }

@@ -286,7 +286,7 @@ function Accounts() {
         <span className="muted">In tutto</span><b className={`money ${total < 0 ? 'neg' : ''}`} style={{ fontSize: fitSize(eur(total), 26) }}>{eur(total)}</b>
         {partialTotalNote(store.accounts) && <small className="muted">{partialTotalNote(store.accounts)}</small>}
       </div>}
-      <div className="list">
+      {!store.loaded ? <Loading /> : <div className="list">
         {store.accounts.map((a) => (
           <a key={a.id} className="lrow" href={`#/conto/${encodeURIComponent(a.id)}`}>
             <span className="lrow-ic" style={a.color ? { background: `${a.color}1f`, color: a.color } : undefined}><Icon name={accountIcon(a)} size={18} /></span>
@@ -299,7 +299,7 @@ function Accounts() {
             <Icon name="next" size={18} />
           </a>
         ))}
-      </div>
+      </div>}
       {adding && (
         <div className="card">
           <label className="field"><span>Nome</span><input className="input" value={acc.name} onChange={(e) => setAcc({ ...acc, name: e.target.value })} placeholder="Es. Revolut" /></label>

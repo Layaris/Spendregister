@@ -56,7 +56,10 @@ function AccountCard({ a }: { a: Account }) {
   const { rows, error } = useRows(`account=${encodeURIComponent(a.id)}&from=${from}`);
   const fx = useApi<{ eurPerUnit: number | null }>(a.currency === 'EUR' ? null : `/fx?currency=${a.currency}`);
   const flows = rows && accountFlows(rows, a, a.currency === 'EUR' ? 1 : fx.data?.eurPerUnit ?? null, from, today);
+  const last = rows?.filter((t) => dayOf(t) <= today).slice(0, 6);
   const money = (milli: number) => formatMoney(milli, a.currency);
+  // Mezza riga ciascuno: a 320 px «98.765.432 Rp» a grandezza piena finiva tagliato.
+  const half = (milli = 0) => ({ fontSize: Math.min(18, fitSize(money(milli), 21, 11)) });
   const month = monthPeriod(0);
   const name = month.label.split(' ')[0].toLowerCase();
   const list = `#/movimenti?account=${encodeURIComponent(a.id)}`;
@@ -78,15 +81,15 @@ function AccountCard({ a }: { a: Account }) {
         {!!flows?.future && <small className="muted">Nel saldo ci sono già {money(flows.future)} di movimenti con una data dopo oggi.</small>}
       </section>
       <div className="place-two">
-        <a className="card" href={`${inMonth}&type=income`}><span className="muted">Entrati a {name}</span><b className="num money pos">{flows ? money(flows.income) : '…'}</b></a>
-        <a className="card" href={`${inMonth}&type=expense`}><span className="muted">Usciti a {name}</span><b className="num money">{flows ? money(flows.spent) : '…'}</b></a>
+        <a className="card" href={`${inMonth}&type=income`}><span className="muted">Entrati a {name}</span><b className="num money pos" style={half(flows?.income)}>{flows ? money(flows.income) : '…'}</b></a>
+        <a className="card" href={`${inMonth}&type=expense`}><span className="muted">Usciti a {name}</span><b className="num money" style={half(flows?.spent)}>{flows ? money(flows.spent) : '…'}</b></a>
         {moved && <a className="muted" href={`${inMonth}&type=transfer`}>Più giroconti e prelievi: <span className="num money">{moved}</span><Icon name="next" size={13} /></a>}
       </div>
       <AccountMoney account={a} />
       <section className="card">
         <div className="row between"><h2 className="h2">Ultimi movimenti</h2><a className="see-all" href={list}>Vedi tutti<Icon name="next" size={13} /></a></div>
-        {!rows ? <Loading error={error} /> : rows.length
-          ? <div className="movement-list home-recent">{rows.filter((t) => dayOf(t) <= today).slice(0, 6).map((t) => <TxRow key={t.id} t={t} inMovements day />)}</div>
+        {!last ? <Loading error={error} /> : last.length
+          ? <div className="movement-list home-recent">{last.map((t) => <TxRow key={t.id} t={t} inMovements day />)}</div>
           : <p className="empty" style={{ padding: 8 }}>Nessun movimento negli ultimi {countOf(DAYS, 'giorno', 'giorni')}.</p>}
       </section>
       {renaming && <AccountNameSheet account={a} onClose={() => setRenaming(false)} />}

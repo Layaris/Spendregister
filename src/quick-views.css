@@ -352,6 +352,8 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
 /* ---- 4 e 20 · Giroconto e tastierino che somma ---- */
 .add-page .pad button.plus { color: var(--accent-deep); font-size: 26px; }
 .amount-label.sum { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+/* Sui telefoni bassi l'etichetta «Importo» sparisce, la somma no: senza, non si vede che cosa si sta sommando. */
+@media (max-height: 730px) and (max-width: 939px) { .add-page .amount-label.sum { display: block; } }
 .transfer-accounts { position: relative; }
 .transfer-account { min-height: 66px; }
 .transfer-account .grow { min-width: 0; }
@@ -386,6 +388,7 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
 .month-bars :is(small, span) { font-size: 12px; white-space: nowrap; }
 .month-bars span { color: var(--muted); }
 .month-bars em { min-height: 14px; font-size: 11px; font-style: normal; color: var(--muted); }
+@media (max-width: 359px) { .month-bars { gap: 6px; } .month-bars small { font-size: 10.5px; letter-spacing: -.02em; } }
 
 /* ---- 9 · Saldo in Home: occhio, valuta e centesimi piccoli ---- */
 .saldo-card { position: relative; }
