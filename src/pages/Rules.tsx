@@ -10,8 +10,14 @@ import { countOf, NATURE_LABEL } from '../util';
 
 const FIELDS: Array<[ConditionField, string]> = [
   ['merchant', 'Il negozio'], ['text', 'Il testo della notifica'], ['app', "L'app o carta"], ['currency', 'La valuta'],
-  ['amount_eur', "L'importo in euro"], ['hour', "L'ora"], ['weekday', 'Il giorno (1 = lunedì)'], ['source', 'La fonte'],
+  ['amount_eur', "L'importo in euro"], ['hour', "L'ora"], ['weekday', 'Il giorno'], ['source', 'Come è arrivata'],
 ];
+/** Campi con pochi valori possibili: si scelgono, non si scrivono (nessuno poteva sapere che «La fonte» voleva «capture»). */
+const CHOICES: Partial<Record<ConditionField, Array<[string, string]>>> = {
+  weekday: ['lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato', 'domenica'].map((d, i) => [String(i + 1), d]),
+  source: [['capture', 'notifica'], ['manual', 'scritta a mano']],
+};
+const choiceLabel = (field: ConditionField, value: string) => CHOICES[field]?.find(([v]) => v === value)?.[1] ?? value;
 const OPS: Array<[ConditionOp, string]> = [
   ['contains', 'contiene'], ['not_contains', 'non contiene'], ['equals', 'è uguale a'], ['starts', 'inizia con'], ['regex', 'corrisponde a (regex)'],
   ['lt', 'è minore di'], ['gte', 'è almeno'], ['gt', 'è maggiore di'], ['lte', 'è al massimo'],
@@ -70,7 +76,7 @@ export function RulesList() {
   };
   /** Quando vale: le parole del negozio da sole, le altre condizioni con il loro nome. */
   const when = (r: Rule) => r.definition.conditions.map((c) => {
-    const words = plainWords(c.op, c.value);
+    const words = plainWords(c.op, c.value).map((w) => choiceLabel(c.field, w));
     const list = words.slice(0, 4).join(', ') + (words.length > 4 ? ` e altri ${words.length - 4}` : '');
     if (c.field === 'merchant' && (c.op === 'regex' || c.op === 'contains')) return list;
     const op = c.op === 'regex' ? 'contiene' : c.op === 'between' ? 'è fra' : OPS.find((o) => o[0] === c.op)?.[1] ?? '';
@@ -251,11 +257,17 @@ export function RuleEditor({ id }: { id: string }) {
         {def.conditions.map((c, i) => (
           <div key={i} className="stack" style={{ gap: 6, paddingBottom: 8, borderBottom: '1px solid var(--line)' }}>
             <div className="row" style={{ gap: 6 }}>
-              <select className="input" aria-label="Cosa guardare" value={c.field} onChange={(e) => setCond(i, { field: e.target.value as ConditionField })}>{FIELDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+              <select className="input" aria-label="Cosa guardare" value={c.field} onChange={(e) => {
+                const field = e.target.value as ConditionField;
+                const first = CHOICES[field]?.[0][0];
+                setCond(i, { field, ...(first ? { op: 'equals', value: first } : CHOICES[c.field] ? { value: '' } : {}) });
+              }}>{FIELDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
               <select className="input" aria-label="Confronto" value={c.op} onChange={(e) => setCond(i, { op: e.target.value as ConditionOp })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
             </div>
             <div className="row" style={{ gap: 6 }}>
-              <input className="input" aria-label="Valore" value={String(c.value)} onChange={(e) => setCond(i, { value: e.target.value })} />
+              {CHOICES[c.field] && CHOICES[c.field]!.some(([v]) => v === String(c.value))
+                ? <select className="input" aria-label="Valore" value={String(c.value)} onChange={(e) => setCond(i, { value: e.target.value })}>{CHOICES[c.field]!.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+                : <input className="input" aria-label="Valore" value={String(c.value)} onChange={(e) => setCond(i, { value: e.target.value })} />}
               <button className="iconbtn" style={{ background: 'var(--sunken)' }} aria-label="Togli condizione" onClick={() => setDef({ ...def, conditions: def.conditions.filter((_, j) => j !== i) })}><Icon name="close" size={18} /></button>
             </div>
           </div>
