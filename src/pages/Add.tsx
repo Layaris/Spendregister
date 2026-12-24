@@ -443,7 +443,7 @@ function TransferForm({ start, typed: before, currency, close }: { start: string
     return (
       <label className="lrow transfer-account">
         <span className="lrow-ic" style={x?.color ? { background: `${x.color}1f`, color: x.color } : undefined}><Icon name={x ? accountIcon(x) : 'bank'} size={18} /></span>
-        <span className="grow"><small>{label}</small><b>{x?.name ?? 'Nessun conto'}</b></span>
+        <span className="grow"><small>{label}</small><b>{x?.name ?? (store.loaded ? 'Nessun conto' : '…')}</b></span>
         {x && <span className="num money after"><small>{amount ? formatMoney(x.balance, x.currency) : 'saldo'}</small><b className={after < 0 ? 'neg' : undefined}>{formatMoney(after, x.currency)}</b></span>}
         <Icon name="down" size={14} />
         <select className="overlay" aria-label={label} disabled={still} value={x?.id ?? ''} onChange={(e) => onPick(e.target.value)}>
@@ -474,7 +474,7 @@ function TransferForm({ start, typed: before, currency, close }: { start: string
         <button type="button" className="transfer-swap" aria-label="Scambia i due conti" disabled={!b || still} onClick={() => setPicked({ from: b?.id, to: a?.id })}><Icon name="transfer" size={18} /></button>
         {row('A', b, 1, mates(a?.id), (to) => setPicked({ from: a?.id, to }))}
       </div>
-      {!b && <span className="muted">Servono due conti attivi nella stessa valuta. <a href="#/altro/conti">Gestisci conti</a></span>}
+      {!b && store.loaded && <span className="muted">Servono due conti attivi nella stessa valuta. <a href="#/altro/conti">Gestisci conti</a></span>}
       <div className="list add-fields">
         <label className="lrow">
           <span className="lrow-ic"><Icon name="calendar" size={18} /></span>
