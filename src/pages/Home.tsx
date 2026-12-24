@@ -8,7 +8,7 @@ import { useApi, useStore } from '../store';
 import { outboxOwner } from '../outbox';
 import { ThemePicker } from '../ThemePicker';
 import { accountIcon } from '../categoryIcons';
-import { RowIcon, TxRow, CategoryIcon } from '../ui';
+import { RowIcon, TxRow, CategoryIcon, SheetDialog } from '../ui';
 import { addDays, catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath, todayBudget } from '../util';
 import { BudgetBar, runsFast, share } from '../budgetBar';
 import type { BudgetView } from '../../shared/budget';
@@ -483,8 +483,8 @@ export function Home() {
       {picker && <PeriodSheet onClose={() => setPicker(false)} />}
       {customize && <CustomizeHome layout={layout} onClose={() => { setCustomize(false); customizeTrigger.current?.focus(); }} />}
       {showAlerts && (
-        <div className="modal-backdrop" onClick={() => setShowAlerts(false)}>
-          <div className="modal card sheet" role="dialog" aria-modal="true" aria-label="Avvisi" onClick={(e) => e.stopPropagation()}>
+        <SheetDialog label="Avvisi" onClose={() => setShowAlerts(false)}>
+          <div className="modal card sheet">
             <div className="row between"><h2 className="h2">Avvisi</h2><button className="btn ghost" onClick={() => setShowAlerts(false)}>Chiudi</button></div>
             {!alertList.length ? <p className="muted" style={{ margin: 0 }}>Nessun avviso. Spese insolite, doppioni, commissioni e budget quasi finito compaiono qui.</p> : alertList.map((a) => {
               const t = alertText(a, store.catName);
@@ -499,7 +499,7 @@ export function Home() {
               );
             })}
           </div>
-        </div>
+        </SheetDialog>
       )}
     </div>
   );

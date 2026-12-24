@@ -105,7 +105,10 @@ export function Capture() {
   const todayCaptures = captures.data?.items.filter((c) => c.received_at >= dayAgo) ?? [];
 
   const configured = !!devices.data?.items.length;
-  const showSetup = !configured || linking || !!connect;
+  // Finché l'elenco dei telefoni non è arrivato non si sa se ce n'è uno: le guide per collegarlo comparivano e sparivano
+  // un attimo dopo, con tutta la pagina che saltava (24 dic 2026).
+  const none = !configured && !!(devices.data || devices.error);
+  const showSetup = none || linking || !!connect;
   return (
     <div className="stack finance-page capture-page">
       <TopBar backTo="/altro" title="Cattura automatica" heading right={configured && !showSetup &&
@@ -162,7 +165,7 @@ export function Capture() {
         </section>
       </div>
       {hasShortcut && (
-        <details className="card finance-card shortcut-download" open={!configured}>
+        <details className="card finance-card shortcut-download" open={none}>
           <summary>Comando iPhone · versione {SHORTCUT_VERSION}<span className="disclosure-chevron" aria-hidden="true" /></summary>
           <div className="stack">
             <span className="muted" style={{ fontSize: 14 }}>Manda subito la spesa a Ledgy; chiede la categoria ad Apple Intelligence solo se Ledgy non la trova. Nessuna notifica. La versione 7 manda la spesa subito come la 6; solo quando il telefono non ha nessuna rete la tiene nel file Ledgy-coda.txt e la manda con la spesa successiva o col segnale del mattino.</span>

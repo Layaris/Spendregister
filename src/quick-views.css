@@ -269,6 +269,10 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
   .saldo .home-balance { flex-wrap: wrap; }
   .saldo .home-balance > .spark { flex: 1 1 100%; }
   .finance-heading h1, .page-title { font-size: 21px !important; letter-spacing: -.03em; }
+  .finance-heading:has(> div .btn) h1 { font-size: 19px !important; }
+  .list .lrow:has(> .two-values) { gap: 8px; }
+  .list .lrow:has(> .two-values) > .lrow-label { font-size: 14.5px; }
+  .list .lrow > .lrow-value.money.two-values { font-size: 14px; }
   .period-one .period-name { font-size: 12px; }
   .period-one button { min-width: 26px; }
 }

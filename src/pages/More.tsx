@@ -10,7 +10,7 @@ import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
 import { go } from '../router';
 import { accountIcon } from '../categoryIcons';
-import { ErrorBox, Loading, RowIcon, Toggle, TopBar, useWide } from '../ui';
+import { ErrorBox, Loading, RowIcon, SheetDialog, Toggle, TopBar, useWide } from '../ui';
 import { CURRENCIES, deviceSignal, displayCurrency, eur, fitSize, formatMoney, localDay, partialTotalNote, relativeTime, countOf } from '../util';
 
 const DISPLAY_CURRENCIES: Array<[string, string]> = [
@@ -460,9 +460,9 @@ function WipeBalance() {
         <Icon name="trash" size={18} />Svuota il bilancio
       </button>
       {open && (
-        <div className="modal-backdrop" onClick={() => !busy && setOpen(false)}>
-          <div className="modal card" role="alertdialog" aria-modal="true" aria-labelledby="wipe-title" onClick={(e) => e.stopPropagation()}>
-            <h2 className="h2" id="wipe-title">Sei sicuro di voler svuotare il bilancio?</h2>
+        <SheetDialog role="alertdialog" label="Sei sicuro di voler svuotare il bilancio?" onClose={() => !busy && setOpen(false)}>
+          <div className="modal card">
+            <h2 className="h2">Sei sicuro di voler svuotare il bilancio?</h2>
             <p style={{ margin: 0 }}>
               Cancello per sempre <b>{n == null ? 'tutte le spese ed entrate' : n >= 500 ? 'oltre 500 spese ed entrate' : countOf(n, 'movimento', 'movimenti')}</b>, l’elenco delle notifiche ricevute
               e quelle ancora in coda sul server{waitingHere ? <>, più <b>{waitingHere} {waitingHere === 1 ? 'movimento in attesa' : 'movimenti in attesa'}</b> su questo telefono (non sono nel backup)</> : null}.
@@ -478,7 +478,7 @@ function WipeBalance() {
               <button className="btn grow" disabled={busy} style={{ background: 'var(--danger)', color: '#fff' }} onClick={wipe}>{busy ? 'Un momento…' : 'Sì, svuota'}</button>
             </div>
           </div>
-        </div>
+        </SheetDialog>
       )}
     </>
   );
