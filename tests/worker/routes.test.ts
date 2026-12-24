@@ -3314,4 +3314,17 @@ describe('audit del 24 dic 2026', () => {
     expect(results).toEqual([{ user_id: a.user, amount: -75_000_000 }]);
     expect((await a.db.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>())!.n).toBe(1);
   });
+
+  it('«Riprova» con la risposta di D1 persa alla fine: la notifica si può riprovare ancora e la spesa c’è una volta', async () => {
+    const g = await guest();
+    const tel = (await g.post('/capture/devices', { name: 'Telefono', platform: 'ios', method: 'shortcut' })).json;
+    await g.post(`/in/${tel.token ?? tel.url.split('/').pop()}`, { title: 'BCA', text: 'Ciao, nuovo messaggio', posted_at: `${OGGI}T00:10:00+08:00` });
+    const cap = (await g.db.prepare('SELECT id FROM captures').first<{ id: string }>())!.id;
+    await g.db.prepare("UPDATE captures SET text = 'Pembayaran Rp 60.000 di HYPERMART berhasil'").run();
+    const togli = fermaA(g.db, /UPDATE captures SET status/, async (go) => { await go(); throw new Error('D1_ERROR: Network connection lost.'); });
+    expect((await g.post(`/capture/captures/${cap}/retry`, {})).status).toBe(500);
+    togli();
+    expect((await g.post(`/capture/captures/${cap}/retry`, {})).status).toBe(200);
+    expect((await g.get('/transactions')).json.items.map((t: { merchant: string }) => t.merchant)).toEqual(['Hypermart']);
+  });
 });

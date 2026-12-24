@@ -353,7 +353,11 @@ async function undoAttempt(db: D1Database, userId: string, captureId: string, si
   await db.batch([
     db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (${own})`).bind(userId, captureId, since),
     db.prepare('DELETE FROM transactions WHERE user_id = ? AND capture_id = ? AND created_at >= ?').bind(userId, captureId, since),
-    ...(dropCapture ? [db.prepare('DELETE FROM captures WHERE id = ? AND user_id = ?').bind(captureId, userId)] : []),
+    // «Riprova» su una notifica già ricevuta: se risultava registrata con il movimento appena tolto torna da riprovare,
+    // altrimenti restava «già creata» per sempre, senza la spesa (24 dic 2026).
+    dropCapture ? db.prepare('DELETE FROM captures WHERE id = ? AND user_id = ?').bind(captureId, userId)
+      : db.prepare(`UPDATE captures SET status = 'unrecognized', detail = 'Non registrata: puoi riprovare', transaction_id = NULL
+          WHERE id = ? AND user_id = ? AND transaction_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = captures.transaction_id)`).bind(captureId, userId),
   ]);
 }
 
