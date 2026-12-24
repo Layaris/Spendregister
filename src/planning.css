@@ -34,6 +34,7 @@
 .budget-layout .plan-total { gap: 11px; }
 .plan-total .splitbar { height: 9px; border-radius: 5px; background: #ffffff38; overflow: hidden; }
 .plan-total .splitbar i { display: block; height: 100%; background: #77e3c6; }
+.plan-total .splitbar.over i { background: #ff9d85; }
 .plan-daily { padding-top: 10px; border-top: 1px solid #ffffff42; }
 .plan-warning { color: var(--warn); background: var(--warn-soft); border-radius: 12px; padding: 12px; font-size: 14px; }
 .plan-warning small { display: block; margin-top: 4px; }

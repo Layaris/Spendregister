@@ -6,6 +6,7 @@
 import { silentDevices } from '../shared/insights';
 import { Hono } from 'hono';
 import { formatMoney } from '../shared/money';
+import { countOf } from '../shared/text';
 import { type SavedRecurring } from '../shared/recurring';
 import { nextCharges, SAVED_COLS } from './recurring';
 import { DEFAULT_TIMEZONE, shiftDay, zonedIso } from '../shared/time';
@@ -119,7 +120,7 @@ export async function budgetPush(env: Env, userId: string): Promise<void> {
       body: `Hai speso ${await cash(v.total.spent)} su ${await cash(v.total.amount)}.`, url: '/#/budget' });
   } else if (v.total && pct === 80) {
     notes.push({ kind: 'budget', dedupe: `budget:${month}:80`, title: "Budget del mese all'80%",
-      body: `Restano ${await cash(v.total.left)} per ${v.days.total - v.days.elapsed + 1} giorni.`, url: '/#/budget' });
+      body: `Restano ${await cash(v.total.left)} per ${countOf(v.days.total - v.days.elapsed + 1, 'giorno', 'giorni')}.`, url: '/#/budget' });
   }
   const over = [...v.categories.map((c) => ({ c, yearly: false })), ...v.yearly.map((c) => ({ c, yearly: true }))];
   for (const { c, yearly } of over) {

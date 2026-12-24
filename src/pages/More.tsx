@@ -10,8 +10,8 @@ import { AiSettings } from './AiSettings';
 import { ThemePicker } from '../ThemePicker';
 import { go } from '../router';
 import { accountIcon } from '../categoryIcons';
-import { ErrorBox, Loading, RowIcon, Toggle, TopBar, useWide } from '../ui';
-import { CURRENCIES, deviceSignal, displayCurrency, eur, fitSize, formatMoney, localDay, partialTotalNote, relativeTime, countOf } from '../util';
+import { ErrorBox, Loading, RowIcon, SheetDialog, Toggle, TopBar, useWide } from '../ui';
+import { CURRENCIES, deviceSignal, displayCurrency, eur, fitSize, formatMoney, localDay, partialTotalNote, relativeTime, countOf, withArticle } from '../util';
 
 const DISPLAY_CURRENCIES: Array<[string, string]> = [
   ['EUR', 'Euro'], ['USD', 'Dollaro USA'], ['AED', 'Dirham emiratino'], ['PHP', 'Peso filippino'], ['IDR', 'Rupia indonesiana'],
@@ -460,9 +460,9 @@ function WipeBalance() {
         <Icon name="trash" size={18} />Svuota il bilancio
       </button>
       {open && (
-        <div className="modal-backdrop" onClick={() => !busy && setOpen(false)}>
-          <div className="modal card" role="alertdialog" aria-modal="true" aria-labelledby="wipe-title" onClick={(e) => e.stopPropagation()}>
-            <h2 className="h2" id="wipe-title">Sei sicuro di voler svuotare il bilancio?</h2>
+        <SheetDialog role="alertdialog" label="Sei sicuro di voler svuotare il bilancio?" onClose={() => !busy && setOpen(false)}>
+          <div className="modal card">
+            <h2 className="h2">Sei sicuro di voler svuotare il bilancio?</h2>
             <p style={{ margin: 0 }}>
               Cancello per sempre <b>{n == null ? 'tutte le spese ed entrate' : n >= 500 ? 'oltre 500 spese ed entrate' : countOf(n, 'movimento', 'movimenti')}</b>, l’elenco delle notifiche ricevute
               e quelle ancora in coda sul server{waitingHere ? <>, più <b>{waitingHere} {waitingHere === 1 ? 'movimento in attesa' : 'movimenti in attesa'}</b> su questo telefono (non sono nel backup)</> : null}.
@@ -478,7 +478,7 @@ function WipeBalance() {
               <button className="btn grow" disabled={busy} style={{ background: 'var(--danger)', color: '#fff' }} onClick={wipe}>{busy ? 'Un momento…' : 'Sì, svuota'}</button>
             </div>
           </div>
-        </div>
+        </SheetDialog>
       )}
     </>
   );
@@ -561,7 +561,7 @@ function BackupSection() {
       </label>
       {pending && (
         <div className="stack" style={{ gap: 10, background: 'var(--sunken)', borderRadius: 14, padding: 12 }}>
-          <span style={{ fontSize: 14 }}>Backup del {new Date(pending.exported_at).toLocaleDateString('it-IT')}: {summarize(pending)}.</span>
+          <span style={{ fontSize: 14 }}>Backup {withArticle('del', new Date(pending.exported_at).toLocaleDateString('it-IT'))}: {summarize(pending)}.</span>
           <span style={{ fontSize: 14, fontWeight: 600 }}>Come vuoi importarlo?</span>
           <button className="btn primary" disabled={busy} onClick={() => doImport('merge')}>Aggiungi ai dati attuali</button>
           <span className="muted" style={{ fontSize: 13 }}>Tiene tutto quello che hai e aggiunge solo ciò che manca. Categorie, conti ed etichette con lo stesso nome vengono riconosciuti, non duplicati.</span>
@@ -849,7 +849,7 @@ function RecoveryCode() {
       ) : (
         <span className="muted" style={{ fontSize: 13 }}>
           {exists
-            ? `Attivo dal ${new Date(store.settings.recovery_created_at!).toLocaleDateString('it-IT')}. Se dimentichi la password, nella schermata di accesso premi "Password dimenticata?" e inserisci il codice.`
+            ? `Attivo ${withArticle('dal', new Date(store.settings.recovery_created_at!).toLocaleDateString('it-IT'))}. Se dimentichi la password, nella schermata di accesso premi "Password dimenticata?" e inserisci il codice.`
             : 'Non ancora creato. Crealo subito: senza codice, se dimentichi la password non potrai più entrare nel tuo account.'}
         </span>
       )}

@@ -9,7 +9,7 @@ import { everyLabel } from '../shared/recurring';
 import { aiMessage, askAi, jsonFrom } from './ai';
 import { accountInfo } from './auth';
 import { budgetView } from './budgets';
-import { accountBalance } from './catalog';
+import { accountBalances } from './catalog';
 import { getEurRate } from './fx';
 import { bad, body, groupsOf, HttpError, placeholders, uid, utcToday, type AppEnv } from './lib';
 
@@ -49,7 +49,7 @@ async function contextFor(db: D1Database, u: string, today: string, display: str
     budgetView(db, u, month, today),
   ]);
   // Saldi con lo stesso calcolo della Home (caso 157: prima si contavano solo i movimenti nella valuta del conto).
-  const balances = await Promise.all(accounts.results.map((a) => accountBalance(db, a.id, u)));
+  const balances = await accountBalances(db, u);
   // Movimenti con data futura: pianificati, non già pagati (caso 159).
   const planned = await db.prepare(`SELECT substr(t.occurred_at, 1, 10) AS day, t.type, t.merchant, t.amount, t.currency, t.amount_eur FROM transactions t
     WHERE ${LIVE} AND t.type <> 'transfer' AND t.occurred_at >= date(?2, '+1 day') ORDER BY t.occurred_at LIMIT 20`).bind(u, today)
@@ -70,7 +70,7 @@ async function contextFor(db: D1Database, u: string, today: string, display: str
     categorie_mese_scorso: cats.results.filter((c) => c.m === prevMonth).map((c) => ({ categoria: c.cat, spese: conv(c.total), volte: c.n })),
     negozi_ultimi_90_giorni: merchants.results.map((m) => ({ negozio: m.merchant, spese: conv(m.total), volte: m.n })),
     ultimi_movimenti: recent.results.map((r) => ({ giorno: r.day, tipo: r.type, negozio: r.merchant, categoria: r.cat, importo: conv(r.amount_eur), originale: r.currency !== cur ? `${r.amount / 1000} ${r.currency}` : undefined, carta: r.card ?? undefined })),
-    conti: accounts.results.map((a, i) => ({ conto: a.name, saldo: `${(balances[i]?.balance ?? 0) / 1000} ${a.currency}` })),
+    conti: accounts.results.map((a) => ({ conto: a.name, saldo: `${(balances.get(a.id)?.balance ?? 0) / 1000} ${a.currency}` })),
     pianificati: planned.results.map((r) => ({ giorno: r.day, tipo: r.type, negozio: r.merchant, importo: conv(r.amount_eur), originale: r.currency !== cur ? `${r.amount / 1000} ${r.currency}` : undefined })),
     spese_ricorrenti: recurring.results.map((r) => ({ negozio: r.merchant, importo: conv(-r.amount_eur), frequenza: everyLabel(r.period, r.every) })),
     viaggi: trips.results,
@@ -101,7 +101,7 @@ export interface Draft { type: 'expense' | 'income'; amount: number; currency: s
 export function cleanDrafts(raw: unknown, today: string, cats: Map<string, string>, fallbackCur: string): Draft[] {
   const list = Array.isArray((raw as { transactions?: unknown[] })?.transactions) ? (raw as { transactions: unknown[] }).transactions : [];
   const out: Draft[] = [];
-  for (const x of list.slice(0, 20) as Array<Record<string, unknown>>) {
+  for (const x of list.filter((v) => v && typeof v === 'object').slice(0, 20) as Array<Record<string, unknown>>) {
     const cur = typeof x.currency === 'string' && /^[A-Za-z]{3}$/.test(x.currency) ? x.currency.toUpperCase() : fallbackCur;
     // Numero o testo con i separatori locali ("185.000" in rupie = 185000).
     const amount = Math.abs(typeof x.amount === 'number' ? x.amount : parseAmount(String(x.amount ?? ''), cur)?.value ?? NaN);

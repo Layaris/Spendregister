@@ -140,13 +140,16 @@ const OTHER_SCRIPT = /[^\p{Script=Latin}\P{L}]/u; // una lettera non latina (cin
 const EDGE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
 const TOKEN = /[\p{L}\p{N}]+/gu;
 
+/** Parole semplici divise da uno spazio: la forma di quasi tutte le voci, già pronta così com'è. */
+const PLAIN = /^[a-z0-9]+(?: [a-z0-9]+)*$/;
+
 interface Table { phrases: Map<string, string>; other: Array<[string, string]>; maxWords: number }
 const build = (income: boolean): Table => {
   const t: Table = { phrases: new Map(), other: [], maxWords: 1 };
   for (const id of ORDER) {
     if (id.startsWith('cat_income') !== income) continue;
     for (const raw of K[id]) {
-      const w = strip(raw).trim().replace(EDGE, '');
+      const w = PLAIN.test(raw) ? raw : strip(raw).trim().replace(EDGE, '');
       if (!w) continue;
       if (OTHER_SCRIPT.test(w)) { if (!t.other.some(([x]) => x === w)) t.other.push([w, id]); continue; }
       if (t.phrases.has(w)) continue; // la stessa voce in due categorie: vale la prima

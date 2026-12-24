@@ -8,8 +8,8 @@ import { useApi, useStore } from '../store';
 import { outboxOwner } from '../outbox';
 import { ThemePicker } from '../ThemePicker';
 import { accountIcon } from '../categoryIcons';
-import { RowIcon, TxRow, CategoryIcon } from '../ui';
-import { addDays, catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath, todayBudget } from '../util';
+import { RowIcon, TxRow, CategoryIcon, SheetDialog } from '../ui';
+import { addDays, catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath, todayBudget, withArticle } from '../util';
 import { BudgetBar, runsFast, share } from '../budgetBar';
 import type { BudgetView } from '../../shared/budget';
 import { useRecurring } from '../subscriptions';
@@ -26,7 +26,7 @@ function alertText(a: Alert, catName: (id: string | null | undefined) => string)
   if (a.kind === 'fees') return { title: `Commissioni bancarie: ${eur(a.amount ?? 0)} questo mese`, text: a.cards?.length ? a.cards.map((c) => `${c.card} ${eur(c.total)}`).join(' · ') : 'Guarda quali carte le addebitano', href: '#/statistiche/spese' };
   const name = a.category_id === '*' ? 'Budget del mese' : `Budget ${a.yearly ? 'annuale ' : ''}${catName(a.category_id)}`;
   const left = a.amount ?? 0;
-  return { title: `${name}: ${(a.pct ?? 0) >= 100 ? 'superato' : `al ${a.pct}%`}`, text: left >= 0 ? `Ti restano ${eur(left)}` : `Sei oltre di ${eur(-left)}`, href: '#/budget' };
+  return { title: `${name}: ${(a.pct ?? 0) >= 100 ? 'superato' : left <= 0 ? 'finito' : withArticle('al', `${a.pct}%`)}`, text: left >= 0 ? `Ti restano ${eur(left)}` : `Sei oltre di ${eur(-left)}`, href: '#/budget' };
 }
 
 /** Schede della Home: si accendono, si spengono e si riordinano (Personalizza). */
@@ -415,7 +415,7 @@ export function Home() {
       <section className="card">
         <a href="#/statistiche/spese" className="row between" style={{ textDecoration: 'none', color: 'inherit' }} aria-label="Apri tutte le spese per categoria">
           <div className="ctitle"><Icon name="stats" size={23} /><h2 className="h2">Spese principali</h2></div>
-          <span className="row" style={{ gap: 2, color: 'var(--accent)', fontSize: 14, fontWeight: 600 }}>Tutte <Icon name="next" size={16} /></span>
+          <span className="row" style={{ gap: 2, color: 'var(--accent-deep)', fontSize: 14, fontWeight: 600 }}>Tutte <Icon name="next" size={16} /></span>
         </a>
         {s.by_category.slice(0, 4).map((c) => (
           <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, period.from, period.to, 'expense')}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
@@ -483,8 +483,8 @@ export function Home() {
       {picker && <PeriodSheet onClose={() => setPicker(false)} />}
       {customize && <CustomizeHome layout={layout} onClose={() => { setCustomize(false); customizeTrigger.current?.focus(); }} />}
       {showAlerts && (
-        <div className="modal-backdrop" onClick={() => setShowAlerts(false)}>
-          <div className="modal card sheet" role="dialog" aria-modal="true" aria-label="Avvisi" onClick={(e) => e.stopPropagation()}>
+        <SheetDialog label="Avvisi" onClose={() => setShowAlerts(false)}>
+          <div className="modal card sheet">
             <div className="row between"><h2 className="h2">Avvisi</h2><button className="btn ghost" onClick={() => setShowAlerts(false)}>Chiudi</button></div>
             {!alertList.length ? <p className="muted" style={{ margin: 0 }}>Nessun avviso. Spese insolite, doppioni, commissioni e budget quasi finito compaiono qui.</p> : alertList.map((a) => {
               const t = alertText(a, store.catName);
@@ -499,7 +499,7 @@ export function Home() {
               );
             })}
           </div>
-        </div>
+        </SheetDialog>
       )}
     </div>
   );

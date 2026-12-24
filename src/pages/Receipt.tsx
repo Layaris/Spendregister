@@ -5,7 +5,7 @@ import { shrink } from '../assistantMedia';
 import { receiptShares } from '../reviewMath';
 import { useStore } from '../store';
 import { CategorySelect, ErrorBox } from '../ui';
-import { formatMoney } from '../util';
+import { countOf, formatMoney } from '../util';
 
 type Item = { label: string; amount: string; category_id: string | null; eligible: boolean };
 type Scan = {
@@ -32,6 +32,7 @@ export function Receipt({ t, apply }: { t: Tx; apply: (rows: Array<{ amount: num
     setError(null);
     try {
       const r = await api<Scan>('/assistant', { method: 'POST', json: { mode: 'receipt', currency, image: await shrink(file) } });
+      if (!r.lines.length) throw new Error('Non ho letto nessun articolo: prova con una foto più nitida o scrivili a mano.');
       setItems(
         r.lines.map((a) => ({
           label: [a.merchant, a.note].filter(Boolean).join(' · '),
@@ -41,6 +42,7 @@ export function Receipt({ t, apply }: { t: Tx; apply: (rows: Array<{ amount: num
         }))
       );
       setDiscount(numberText(r.discount));
+      if (r.lines.some((a) => a.amount != null && a.currency !== currency)) setError(`Alcuni prezzi sono in un’altra valuta: scrivili in ${currency}.`);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -111,7 +113,7 @@ export function Receipt({ t, apply }: { t: Tx; apply: (rows: Array<{ amount: num
           <input className="input" value={discount} inputMode="decimal" onChange={(e) => setDiscount(e.target.value)} />
         </label>
         <small>
-          Ripartizione proporzionale su {items.filter((i) => i.eligible).length} articoli di {items.length}.
+          Lo sconto si divide in proporzione: vale per {countOf(items.filter((i) => i.eligible).length, 'articolo', 'articoli')} su {items.length}.
         </small>
         {parts?.map((p) => (
           <div key={p.category_id} className="row between">

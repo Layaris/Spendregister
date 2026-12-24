@@ -1,7 +1,7 @@
 import { TripStages, type StageTrip } from './TripStages';
 // Viaggi: luogo e date. Le spese restano nelle loro categorie; qui si vede quanto è costato il viaggio.
 import { useState } from 'react';
-import { COUNTRY_CHOICES, countryInfo, guessCountry } from '../../shared/countries';
+import { countryChoices, countryInfo, guessCountry } from '../../shared/countries';
 import { daysBetween } from '../../shared/time';
 import { percentageShares } from '../shares';
 import { api } from '../api';
@@ -9,7 +9,7 @@ import { Icon } from '../icons';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
 import { HowItWorks, CategoryIcon, ErrorBox, Loading, TopBar } from '../ui';
-import { countOf, eur, displayCurrency, formatDayShort, formatMoney, localDay, tripPerDay } from '../util';
+import { countOf, dayRange, eur, displayCurrency, formatDayShort, formatMoney, localDay, tripPerDay } from '../util';
 
 interface TripRow { id: string; name: string; place: string | null; start_date: string; end_date: string; spent: number; missing?: number; country?: string | null }
 interface TripView extends TripRow, StageTrip {
@@ -20,8 +20,6 @@ interface TripView extends TripRow, StageTrip {
   /** Abbonamenti pagati in quei giorni, fuori dal totale finché non li si conta a mano. */
   fixed?: Array<{ id: string; merchant: string; day: string; spent: number; category_id: string | null }>;
 }
-
-const range = (a: string, b: string) => (a.slice(0, 4) === b.slice(0, 4) ? `${formatDayShort(a)} – ${formatDayShort(b)} ${b.slice(0, 4)}` : `${formatDayShort(a)} ${a.slice(0, 4)} – ${formatDayShort(b)} ${b.slice(0, 4)}`);
 
 function TripForm({ initial, onSaved, onCancel }: { initial?: TripRow; onSaved: (id: string) => void; onCancel?: () => void }) {
   const [name, setName] = useState(initial?.name ?? '');
@@ -62,7 +60,7 @@ function TripForm({ initial, onSaved, onCancel }: { initial?: TripRow; onSaved: 
       <label className="field"><span>Paese</span>
         <select className="input" aria-label="Paese del viaggio" value={shown} onChange={(e) => { setCountry(e.target.value); setTouched(true); }}>
           <option value="">Nessuno: decidono le spese di ogni giorno</option>
-          {COUNTRY_CHOICES.map((c) => <option key={c.code} value={c.code}>{c.flag} {c.name}</option>)}
+          {countryChoices().map((c) => <option key={c.code} value={c.code}>{c.flag} {c.name}</option>)}
         </select>
       </label>
       <span className="muted" style={{ fontSize: 13 }}>In Statistiche › Paesi i giorni del viaggio contano in questo paese, anche gli abbonamenti pagati in quei giorni. Per un viaggio in più paesi scegli «Nessuno».</span>
@@ -93,13 +91,13 @@ function TripLine({ t, today }: { t: TripRow; today: string }) {
     <a href={`#/viaggi/${t.id}`} className="lrow trip-line">
       {country ? <span className="trip-flag" role="img" aria-label={country.name}>{country.flag}</span>
         : <span className="lrow-ic" style={{ background: 'var(--blue-soft)', color: 'var(--blue-ink)' }}><Icon name="plane" size={18} /></span>}
-      <span className="grow stack" style={{ gap: 1, minWidth: 0 }}>
+      <span className="grow stack" style={{ gap: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
         <b>{t.name}</b>
-        <span className="muted" style={{ fontSize: 13 }}>{range(t.start_date, t.end_date)}{t.place && t.place !== t.name ? ` · ${t.place}` : ''}</span>
+        <span className="muted" style={{ fontSize: 13 }}>{dayRange(t.start_date, t.end_date)}{t.place && t.place !== t.name ? ` · ${t.place}` : ''}</span>
         {running && <span className="chip ok" style={{ alignSelf: 'flex-start' }}>In corso · giorno {daysBetween(t.start_date, today) + 1} di {days}</span>}
         {future && <span className="chip" style={{ alignSelf: 'flex-start' }}>{away === 1 ? 'Parti domani' : `Fra ${away} giorni`}</span>}
       </span>
-      {(!future || t.spent > 0 || !!t.missing) && <span className="stack" style={{ gap: 1, textAlign: 'right' }}>
+      {(!future || t.spent > 0 || !!t.missing) && <span className="stack trip-money" style={{ gap: 1, textAlign: 'right' }}>
         <b className="num money">{eur(t.spent)}{t.missing ? ' + ?' : ''}</b>
         {!future && t.spent > 0 && <small className="muted num money">{eur(perDay)} al giorno</small>}
       </span>}
@@ -198,8 +196,10 @@ export function TripDetail({ id }: { id: string }) {
         <div className="ux-ticket">
           <div className="ux-routeblock">
             <div className="ux-route">
-              <span>{formatDayShort(t.start_date)}{t.start_date.slice(0, 4) !== t.end_date.slice(0, 4) && ` ${t.start_date.slice(0, 4)}`}</span>
-              <i /><Icon name="plane" size={23} /><i />
+              {t.start_date !== t.end_date && <>
+                <span>{formatDayShort(t.start_date)}{t.start_date.slice(0, 4) !== t.end_date.slice(0, 4) && ` ${t.start_date.slice(0, 4)}`}</span>
+                <i /><Icon name="plane" size={23} /><i />
+              </>}
               <span>{formatDayShort(t.end_date)} {t.end_date.slice(0, 4)}</span>
             </div>
             <div className="ux-ticketmain">

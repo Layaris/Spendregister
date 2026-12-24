@@ -35,7 +35,8 @@ export function stringList(s: string | null | undefined): string[] {
 }
 
 /** Senza accenti e altri segni sopra o sotto le lettere («Caffè» → «Caffe»), per confrontare nomi scritti in modi diversi. */
-export const stripMarks = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '');
+// Quasi tutti i nomi sono senza accenti: riconoscerli subito dimezza l'avvio della tabella delle parole chiave.
+export const stripMarks = (s: string): string => (/^[\x00-\x7f]*$/.test(s) ? s : s.normalize('NFD').replace(/\p{M}/gu, ''));
 
 // Chiavi già calcolate: lo stesso nome torna su migliaia di movimenti (abbonamenti e «spesa insolita» lo piegano una
 // volta per riga). Si svuota oltre 5.000 nomi, come merchantKey (shared/merchants.ts).
@@ -52,3 +53,6 @@ export const nocaseKey = (s: string): string => {
   nocaseMemo.set(s, key);
   return key;
 };
+
+/** «1 giorno», «3 giorni». */
+export const countOf = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;

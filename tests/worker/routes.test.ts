@@ -373,6 +373,17 @@ describe('bozze dell’Assistente (U38, U04)', () => {
     const kinds = new Map([['cibo', 'expense'], ['stipendio', 'income']]);
     expect(cleanDrafts({ transactions: [draft] }, '2026-12-08', kinds, 'EUR')[0]).toMatchObject(want);
   });
+  // Audit del 24 dic 2026: i modelli economici a volte tolgono l'oggetto intorno all'elenco o scrivono il ragionamento.
+  it.each([
+    ['elenco senza oggetto', '```json\n[null, {"amount": 5, "merchant": "Bar"}, {"amount": 7, "merchant": "Taxi"}]\n```', 2],
+    ['un movimento solo', 'Ecco: {"amount": 5, "merchant": "Bar"}', 1],
+    ['ragionamento prima', '<think>forse {"amount": 9}</think>{"transactions": [{"amount": 5}]}', 1],
+    ['nota di una fonte prima', 'Fonte [1] {"type": "expense", "amount": 5}', 1],
+    ['controllo: come richiesto', 'Nota [1]: {"transactions": [{"amount": 5}, {"amount": 6}]}', 2],
+  ])('risposta dell’AI: %s', async (_n, text, n) => {
+    const [{ cleanDrafts }, { jsonFrom }] = [await import('../../worker/assistant'), await import('../../worker/ai')];
+    expect(cleanDrafts(jsonFrom(text), '2026-12-24', new Map(), 'EUR')).toHaveLength(n);
+  });
   // Audit del 22 dic 2026: «Sconto −5,00» letto come riga negativa diventava un articolo da 5 € in più.
   it.each([
     ['riga negativa e nessuno sconto', -5, 0, 5],
@@ -579,12 +590,12 @@ describe('contabilità e dati (confronto fra quattro audit)', () => {
   });
 });
 
-/** La prima istruzione che corrisponde a `punto`, da sola o dentro un batch, fa `invece` al posto suo. Restituisce come si toglie. */
-function fermaA(db: D1Database, punto: RegExp, invece: () => Promise<never>): () => void {
+/** La prima istruzione che corrisponde a `punto`, da sola o dentro un batch, fa `invece` al posto suo (`go` la esegue). Restituisce come si toglie. */
+function fermaA(db: D1Database, punto: RegExp, invece: (go: () => Promise<unknown>) => Promise<never>): () => void {
   const [prepare, batch] = [db.prepare, db.batch];
   const suoi = new WeakSet<object>();
   let prima = true;
-  const forse = <T>(go: () => Promise<T>): Promise<T> => { if (!prima) return go(); prima = false; return invece(); };
+  const forse = <T>(go: () => Promise<T>): Promise<T> => { if (!prima) return go(); prima = false; return invece(go); };
   const segna = (s: any): any => {
     suoi.add(s);
     const [bind, first, all, run] = [s.bind, s.first, s.all, s.run];
@@ -1700,6 +1711,33 @@ describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
     expect(await B.saldo('Cassa')).toBe(298_000);
   });
 
+  // 24 dic 2026: il conto con cui nasce ogni profilo è lo stesso solo di nome, e l'apertura scritta dall'ospite spariva.
+  // E il segno di un conto valeva tutta la sua apertura, comprese quelle prese da altri: dopo due passaggi la stessa
+  // parte si toglieva due volte, o non arrivava più.
+  it('l’ospite che entra nell’account porta l’apertura dei suoi «Contanti»', async () => {
+    const db = memoryD1();
+    const [A, B] = [await guest(db), await guest(db)];
+    await A.post('/register', login);
+    await A.put(`/accounts/${A.account}`, { initial_balance: 50 });
+    await B.put(`/accounts/${B.account}`, { initial_balance: 100 });
+    expect((await B.post('/login', { ...login, choice: 'merge' })).status).toBe(200);
+    expect(await B.saldo('Contanti')).toBe(150_000);
+  });
+  it('fra più profili ogni apertura conta una volta, in qualunque ordine si passino i file', async () => {
+    const db = memoryD1();
+    const ps = [await guest(db), await guest(db), await guest(db)];
+    const [A, B, C] = ps;
+    for (const [i, g] of ps.entries()) await g.post('/accounts', { name: 'Cassa', currency: 'EUR', initial_balance: [8, 9, 16][i] });
+    await aggiungi(C, await file(db, B));
+    await aggiungi(B, await file(db, A));
+    await aggiungi(C, await file(db, B)); // B adesso porta anche l'apertura di A
+    expect(await C.saldo('Cassa')).toBe(33_000);
+    // C torna nel profilo da cui era partita una parte: B ha già le aperture di A e di B, prende solo quella di C.
+    await B.post('/register', { ...login, choice: 'keep' });
+    expect((await C.post('/login', { ...login, choice: 'merge' })).status).toBe(200);
+    expect(await C.saldo('Cassa')).toBe(33_000);
+  });
+
   // 22 dic 2026: C ha il file di B, B entra nell'account e poi entra anche C. La copia arrivata in C ha un suffisso in
   // più del conto già assorbito e sembrava un conto nuovo; con un omonimo in C, l'omonimo si prendeva il conto e la copia
   // restava accanto.
@@ -2275,6 +2313,19 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
     expect((await read()).next_date).toBe(giorno(14));
     expect((await g.put(`/recurring/${(await read()).id}/skip`, { date: giorno(7), skip: false })).status).toBe(200);
     expect((await read()).next_date).toBe(giorno(7));
+  });
+
+  // 24 dic 2026: un pagamento vero arrivato un giorno dopo spostava il calendario e la rata saltata tornava.
+  it('N3 la rata saltata resta saltata se il pagamento prima arriva in ritardo, una data scritta dopo vale', async () => {
+    const g = await guest();
+    await contratto(g);
+    const read = async () => (await g.get(`/recurring?today=${OGGI}`)).json.confirmed[0];
+    await g.db.prepare('UPDATE recurring SET last_date = ?, skipped_dates = ?').bind(giorno(-1), JSON.stringify([giorno(6)])).run();
+    await paga(g, OGGI);
+    expect(await read()).toMatchObject({ next_date: giorno(14), skipped: [giorno(6)] });
+    expect((await copia(g)).get(`/recurring?today=${OGGI}`)).toEqual((await g.get(`/recurring?today=${OGGI}`)).json);
+    expect((await g.put(`/recurring/${(await read()).id}`, { next_date: giorno(5) })).status).toBe(200);
+    expect(await read()).toMatchObject({ next_date: giorno(5), skipped: [] });
   });
 
   it('N3 il contratto nuovo dopo la chiusura del vecchio non eredita le rate saltate', async () => {
@@ -3171,5 +3222,122 @@ describe('audit del 22 dic 2026, secondo giro', () => {
     vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => { prompt = String(init.body); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"transactions":[]}' }] } }] })); });
     try { expect((await g.post('/assistant', { mode: 'parse', text: `${'pranzo al warung 45k, '.repeat(40)}ultima spesa farmacia 80k`, today: OGGI })).status).toBe(200); } finally { vi.unstubAllGlobals(); }
     expect(prompt).toContain('farmacia 80k');
+  });
+});
+
+describe('audit del 24 dic 2026', () => {
+  it('ogni chiave esterna ha un indice: eliminare una riga non rilegge i movimenti di tutti', async () => {
+    // Il controllo di `categories` cercava i movimenti per sola categoria: togliere un ospite vuoto leggeva 441.803 righe.
+    const db = memoryD1();
+    const all = async (sql: string) => (await db.prepare(sql).all<any>()).results;
+    const slow: string[] = [];
+    for (const { name } of await all("SELECT name FROM sqlite_master WHERE type = 'table'")) {
+      for (const fk of await all(`PRAGMA foreign_key_list(${name})`)) {
+        const plan = (await all(`EXPLAIN QUERY PLAN SELECT 1 FROM ${name} WHERE ${fk.from} = 'x'`)).map((p) => p.detail).join();
+        if (!plan.startsWith('SEARCH')) slow.push(`${name}.${fk.from}`);
+      }
+    }
+    // I telefoni non si cancellano (si scollegano): un indice su ogni notifica costerebbe più di quanto rende.
+    expect(slow).toEqual(['captures.device_id']);
+  });
+
+  it('Wallet, 30 conti da allineare: dentro le 50 chiamate a D1 del piano gratuito, saldi uguali a Wallet', async () => {
+    const g = await guest();
+    const names = Array.from({ length: 30 }, (_, i) => `w${i}`);
+    const rows = names.map((id, i) => ({ id, name: `Conto ${id}`, currencyCode: i % 3 ? 'EUR' : 'IDR', accountType: 'Cash', balance: { currentBalance: 100 + i, currencyCode: i % 3 ? 'EUR' : 'IDR' } }));
+    vi.stubGlobal('fetch', async () => Response.json({ accounts: rows }));
+    const { accounts } = (await g.post('/import/wallet/start', { accounts: rows.map((a) => ({ id: a.id, name: a.name, type: 'Cash', currency: a.currencyCode, target: 'new' })), labels: [] })).json;
+    // In un conto anche una spesa in un'altra valuta e una di domani, che oggi non conta.
+    await g.post('/transactions', { amount: 20, currency: 'USD', merchant: 'Bar', account_id: accounts.w1 });
+    await g.post('/transactions', { amount: 5, currency: 'EUR', merchant: 'Bar', account_id: accounts.w1, occurred_at: `${giorno(1)}T23:00:00+08:00` });
+    const { db, stats } = countingD1(g.db);
+    try {
+      const res = await worker.fetch(new Request('https://ledgy.test/api/import/wallet/finish', {
+        method: 'POST', headers: { cookie: g.cookie, 'content-type': 'application/json' }, body: JSON.stringify({ token: 'solo-dati-di-prova', align: accounts }),
+      }), env(db), ctx as never);
+      expect(await res.json()).toMatchObject({ aligned: 30, pending: [] });
+    } finally { vi.unstubAllGlobals(); }
+    expect(stats.queries).toBeLessThanOrEqual(50);
+    expect(await Promise.all(['Conto w0', 'Conto w1', 'Conto w29'].map(g.saldo))).toEqual([100_000, 96_000, 129_000]);
+  });
+
+  it('NanoGPT senza richieste disponibili: il messaggio non dà la colpa a Gemini', async () => {
+    const g = await guest();
+    await g.put('/ai', { nanogpt_key: 'chiave' });
+    vi.stubGlobal('fetch', async () => new Response('', { status: 429 }));
+    try { expect((await g.post('/ai/test', {})).json.error).toBe('NanoGPT: troppe richieste, riprova tra poco.'); } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('spesa scritta ma risposta di D1 persa: il reinvio ha le etichette e toglie la rata già registrata', async () => {
+    const g = await guest();
+    await g.post('/recurring', { merchant: 'Affitto', amount_eur: 300_000, period: 'month', next_date: giorno(-1), auto_add: true, account_id: g.account });
+    await runRecurring(env(g.db));
+    const invia = () => g.post('/transactions', { amount: 300, currency: 'EUR', merchant: 'Affitto', account_id: g.account, occurred_at: `${OGGI}T00:10:00+08:00`, client_id: 'persa-000001', labels: ['casa', 'villa'] });
+    const togli = fermaA(g.db, /INSERT INTO transactions /, async (go) => { await go(); throw new Error('D1_ERROR: Network connection lost.'); });
+    expect((await invia()).status).toBe(500);
+    togli();
+    const r = (await invia()).json;
+    expect(r).toMatchObject({ repeated: true, replaced_auto: true });
+    expect((await g.get('/transactions')).json.items.map((t: { id: string; labels: string[] }) => [t.id, [...t.labels].sort()])).toEqual([[r.id, ['casa', 'villa']]]);
+  });
+
+  // Un altro dispositivo elimina o riunisce fra la lettura e la scrittura: prima 500 (l'app dice «server irraggiungibile»).
+  it.each([
+    ['categoria eliminata mentre si divide', /UPDATE transactions SET split_group|INSERT INTO transactions /, 'categoria', 409],
+    ['spesa riunita due volte insieme', /split_group = \? AND deleted_at IS NULL ORDER BY created_at, id/, 'riunisci', 409],
+    ['viaggio eliminato mentre si toglie un movimento', /DELETE FROM trip_items WHERE transaction_id/, 'viaggio', 200],
+  ] as const)('%s: nessun errore interno e niente righe orfane', async (_, punto, caso, atteso) => {
+    const g = await guest();
+    const cat = (await g.post('/categories', { name: 'Da togliere', kind: 'expense', parent_id: `cat_food~${g.user}` })).json.id;
+    const viaggio = (await g.post('/trips', { name: 'Gita', start_date: giorno(-1), end_date: giorno(1) })).json.id;
+    const id = (await g.post('/transactions', { amount: 90, currency: 'EUR', merchant: 'Market', account_id: g.account, category_id: `cat_food_groceries~${g.user}`, occurred_at: `${OGGI}T00:10:00+08:00` })).json.id;
+    const dividi = () => g.post(`/transactions/${id}/split`, { parts: [{ amount: 60, category_id: cat }, { amount: 30, category_id: cat }] });
+    if (caso === 'riunisci') await dividi();
+    const [mia, altra] = {
+      categoria: [dividi, () => g.del(`/categories/${cat}?into=cat_food_groceries~${g.user}`)],
+      riunisci: [() => g.post(`/transactions/${id}/unsplit`, {}), () => g.post(`/transactions/${id}/unsplit`, {})],
+      viaggio: [() => g.put(`/trips/of/${id}`, { trip_id: null }), () => g.del(`/trips/${viaggio}`)],
+    }[caso];
+    const togli = fermaA(g.db, punto, async (go) => { expect((await altra()).status).toBe(200); return await go() as never; });
+    expect((await mia()).status).toBe(atteso);
+    togli();
+    expect(await g.saldo('Contanti')).toBe(-90_000);
+    expect((await g.db.prepare('SELECT COUNT(*) AS n FROM trip_items').first<{ n: number }>())!.n).toBe(0);
+  });
+
+  // Una spesa e l'ingresso in un account nello stesso istante: la spesa spariva con l'ospite cancellato, o l'unione
+  // restava bloccata per sempre sul suo conto (ogni nuovo tentativo falliva).
+  it.each([
+    ['notifica in lavorazione, poi si entra unendo', 'merge', /SELECT merchant FROM merchant_aliases/, 'entra'],
+    ['notifica in lavorazione, poi si entra sostituendo', 'replace', /SELECT merchant FROM merchant_aliases/, 'entra'],
+    ['unione a metà, poi arriva la notifica', 'merge', /UPDATE OR IGNORE transactions SET user_id/, 'notifica'],
+  ] as const)('%s: la spesa arriva nell’account', async (_, choice, punto, dentro) => {
+    const a = await guest();
+    await a.post('/register', { email: 'incrocio@example.com', password: 'password-lunga-1', choice: 'keep' });
+    const g = await guest(a.db);
+    const tel = (await g.post('/capture/devices', { name: 'Telefono', platform: 'ios', method: 'shortcut' })).json;
+    const notifica = () => g.post(`/in/${tel.token ?? tel.url.split('/').pop()}`, { title: 'BCA', text: 'Pembayaran Rp 75.000 di ALFAMART berhasil', posted_at: `${OGGI}T00:10:00+08:00` });
+    const entra = () => g.post('/login', { email: 'incrocio@example.com', password: 'password-lunga-1', choice });
+    const [prima, poi] = dentro === 'entra' ? [notifica, entra] : [entra, notifica];
+    const togli = fermaA(g.db, punto, async (go) => { expect((await poi()).status).toBe(200); return await go() as never; });
+    expect((await prima()).status).toBeLessThan(300);
+    togli();
+    await drainInbound(env(a.db), ctx);
+    const { results } = await a.db.prepare("SELECT user_id, amount FROM transactions WHERE merchant = 'Alfamart' AND deleted_at IS NULL").all();
+    expect(results).toEqual([{ user_id: a.user, amount: -75_000_000 }]);
+    expect((await a.db.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>())!.n).toBe(1);
+  });
+
+  it('«Riprova» con la risposta di D1 persa alla fine: la notifica si può riprovare ancora e la spesa c’è una volta', async () => {
+    const g = await guest();
+    const tel = (await g.post('/capture/devices', { name: 'Telefono', platform: 'ios', method: 'shortcut' })).json;
+    await g.post(`/in/${tel.token ?? tel.url.split('/').pop()}`, { title: 'BCA', text: 'Ciao, nuovo messaggio', posted_at: `${OGGI}T00:10:00+08:00` });
+    const cap = (await g.db.prepare('SELECT id FROM captures').first<{ id: string }>())!.id;
+    await g.db.prepare("UPDATE captures SET text = 'Pembayaran Rp 60.000 di HYPERMART berhasil'").run();
+    const togli = fermaA(g.db, /UPDATE captures SET status/, async (go) => { await go(); throw new Error('D1_ERROR: Network connection lost.'); });
+    expect((await g.post(`/capture/captures/${cap}/retry`, {})).status).toBe(500);
+    togli();
+    expect((await g.post(`/capture/captures/${cap}/retry`, {})).status).toBe(200);
+    expect((await g.get('/transactions')).json.items.map((t: { merchant: string }) => t.merchant)).toEqual(['Hypermart']);
   });
 });

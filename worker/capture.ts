@@ -252,10 +252,13 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
   } catch (e) {
     // Elaborazione fallita a metà: si toglie ciò che questo tentativo ha scritto, così il reinvio (dalla coda del server o
     // dal telefono) riparte pulito e non aggiunge una seconda copia (caso 190: tre accrediti da 40 € e un addebito).
-    if (!(e instanceof HttpError)) await undoAttempt(db, userId, captureId, received, !existingCaptureId).catch(() => {});
+    // Il profilo non c'è più: l'ospite è appena entrato in un account. Non è un rifiuto: la notifica va in coda e si
+    // registra nell'account, dove è passato il telefono (24 dic 2026).
+    const moved = e instanceof HttpError && e.status === 409;
+    if (moved || !(e instanceof HttpError)) await undoAttempt(db, userId, captureId, received, !existingCaptureId).catch(() => {});
     if (claim) await db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash = ?').bind(userId, hash).run().catch(() => {});
     if (!existingCaptureId) await releaseCapture(db, userId, captureId);
-    throw e;
+    throw moved ? new Error(e.message) : e;
   }
 }
 
@@ -350,7 +353,11 @@ async function undoAttempt(db: D1Database, userId: string, captureId: string, si
   await db.batch([
     db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (${own})`).bind(userId, captureId, since),
     db.prepare('DELETE FROM transactions WHERE user_id = ? AND capture_id = ? AND created_at >= ?').bind(userId, captureId, since),
-    ...(dropCapture ? [db.prepare('DELETE FROM captures WHERE id = ? AND user_id = ?').bind(captureId, userId)] : []),
+    // «Riprova» su una notifica già ricevuta: se risultava registrata con il movimento appena tolto torna da riprovare,
+    // altrimenti restava «già creata» per sempre, senza la spesa (24 dic 2026).
+    dropCapture ? db.prepare('DELETE FROM captures WHERE id = ? AND user_id = ?').bind(captureId, userId)
+      : db.prepare(`UPDATE captures SET status = 'unrecognized', detail = 'Non registrata: puoi riprovare', transaction_id = NULL
+          WHERE id = ? AND user_id = ? AND transaction_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = captures.transaction_id)`).bind(captureId, userId),
   ]);
 }
 
@@ -797,8 +804,8 @@ inboundApi.post('/:token/hint', async (c) => {
 export async function pendingHints(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, userId?: string): Promise<void> {
   const from = isoInDays(-2);
   const to = new Date(Date.now() - 3 * 60_000).toISOString();
-  const { results } = await env.DB.prepare(`SELECT id, user_id, transaction_id FROM captures WHERE ${userId ? 'user_id = ? AND ' : ''}received_at >= ? AND received_at < ?
-      AND detail LIKE '%' || ? || '%' AND transaction_id IS NOT NULL LIMIT 10`)
+  const { results } = await env.DB.prepare(`SELECT id, user_id, transaction_id FROM captures WHERE ${userId ? 'user_id = ? AND ' : "status <> 'created' AND "}received_at >= ? AND received_at < ?
+      AND instr(detail, ?) > 0 AND transaction_id IS NOT NULL LIMIT 10`)
     .bind(...(userId ? [userId] : []), from, to, WAIT_HINT).all<{ id: string; user_id: string; transaction_id: string }>();
   for (const r of results) {
     // Solo chi toglie davvero il segno passa all'AI (U23): due giri insieme non la chiamano due volte.

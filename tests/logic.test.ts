@@ -104,6 +104,8 @@ describe('lettura notifiche', () => {
     expect(cleanMerchantName('Grab* A-A359GUFW36UCAV')).toBe('Grab');
     expect(cleanMerchantName('GOJEK RECURRING NON3DS')).toBe('Gojek');
     expect(cleanMerchantName('KIMBERLY SPA BATU BOLONG')).toBe('Kimberly Spa Batu Bolong');
+    // Accenti e apostrofi: «CaffÈ L'OrÉAl» e «Mcdonald'S» (24 dic 2026).
+    expect(cleanMerchantName("CAFFÈ L'ORÉAL MCDONALD'S")).toBe("Caffè L'Oréal Mcdonald's");
   });
   it('WeChat e Alipay: il negozio è dopo l\'asterisco, i QR personali tengono il codice del venditore', () => {
     expect(cleanMerchantName('WEIXIN*COFFEEAROUND (H')).toBe('Coffeearound');
@@ -329,6 +331,16 @@ describe('lettore proposto da una notifica vera', () => {
     check('Hai pagato Rp55.600 a Grab* A-A359GUFW36UCAV', { amount: 55600, currency: 'IDR', merchant: 'Grab* A-A359GUFW36UCAV' });
     check('You spent 12.50 SGD at Ya Kun Kaya Toast', { amount: 12.5, currency: 'SGD', merchant: 'Ya Kun Kaya Toast' });
     check('Transaksi berhasil Rp 48.500 di INDOMARET SEMINYAK', { amount: 48500, currency: 'IDR', merchant: 'INDOMARET SEMINYAK' });
+  });
+  // La data entrava nel nome, e con Google Wallet il nome era «con Visa ••1234» per ogni spesa (24 dic 2026).
+  it.each([
+    ['Trx Kartu Debit Rp500.000,00 di TOKO BUKU 09/12/26 14:32', 'TOKO BUKU', 'Trx Kartu Debit Rp70.000,00 di LIDL 11/12/26 09:05'],
+    ['Debit: IDR 100,000.00 at CIRCLE K 24-Dec-2026 10:20:11', 'CIRCLE K', 'Debit: IDR 70,000.00 at LIDL 2-Jan-2027 08:01:00'],
+    ['Esselunga\n€ 23,40 con Visa ••1234', 'Esselunga', 'LIDL\n€ 7,00 con Visa ••1234'],
+  ])('il negozio del lettore proposto finisce dove finisce il nome: %s', (text, merchant, next) => {
+    const pattern = suggestPattern(text)!;
+    const read = (t: string) => parseWithParser({ id: 'x', name: 'x', app: 'x', pattern, flags: 'i', direction: 'expense', default_currency: null }, t)?.merchant;
+    expect([read(text), read(next)]).toEqual([merchant, 'LIDL']);
   });
   it('senza importo non propone nulla', () => {
     expect(suggestPattern('Il tuo codice di verifica è 482913')).toBeNull();
@@ -1733,6 +1745,53 @@ describe('lettura generica: audit del 22 dic 2026', () => {
     ['il totale della giornata non è la spesa (23 dic 2026)', [
       ['£3.20 at Pret A Manger. You\'ve spent £12.40 today', ['expense', 3.2, 'GBP', 'Pret A Manger']],
       ['You spent £12.40 today at Tesco', ['expense', 12.4, 'GBP', 'Tesco']],
+    ]],
+    ['la conferma di chi ho pagato io è una spesa (24 dic 2026)', [
+      ['Abbiamo ricevuto il tuo pagamento di 13,99 €. Grazie!', ['expense', 13.99, 'EUR', null]],
+      ['Your payment of $15.49 was received', ['expense', 15.49, 'USD', null]],
+      ['Pembayaranmu Rp 150.000 telah kami terima', ['expense', 150000, 'IDR', null]],
+      ['Pembayaran dari BUDI Rp 150.000 telah diterima', ['income', 150000, 'IDR', 'BUDI']],
+    ]],
+    ['riepiloghi, limiti, buoni, blocchi e addebiti annunciati non sono spese (24 dic 2026)', [
+      ['Your weekly spending is €120.00', null],
+      ['Questo mese hai speso 320,00 €', null],
+      ['Ringkasan pengeluaran bulan ini: Rp 3.200.000', null],
+      ['Limit kartu kredit Anda dinaikkan menjadi Rp 20.000.000', null],
+      ['Saldo Anda di bawah Rp 50.000', null],
+      ['Saldo GoPay kamu tinggal Rp12.000', null],
+      ['Voucher Rp 20.000 menunggumu!', null],
+      ['We’ve blocked a payment of €50.00 at Amazon', null],
+      ['Your subscription to Spotify for €10.99 will be charged tomorrow', null],
+      ['Split bill: Luca owes you €12.00', null],
+      // Queste restano spese.
+      ['£3.20 at Pret. You’ve spent £42.10 this week', ['expense', 3.2, 'GBP', 'Pret']],
+      ['Pagamento di 12,00 EUR presso Lidl. Sarà addebitato sul conto il 10/01', ['expense', 12, 'EUR', 'Lidl']],
+    ]],
+    ['accrediti detti in altri modi (24 dic 2026)', [
+      ['500.00 EUR from ACME SRL is now in your EUR balance', ['income', 500, 'EUR', 'ACME SRL']],
+      ['You’ve got $20.00 USD from John', ['income', 20, 'USD', 'John']],
+      ['Payment reversed: €50.00 from Amazon', ['income', 50, 'EUR', 'Amazon']],
+      ['Kredit: IDR 100,000.00 from ANDI', ['income', 100000, 'IDR', 'ANDI']],
+      ['KETUT mentransfer Rp 500.000 ke rekeningmu', ['income', 500000, 'IDR', 'KETUT']],
+      ['Bunga tabungan Rp 1.200', ['income', 1200, 'IDR', 'Bunga tabungan']],
+      ['500 EUR from MARIO BIANCHI has arrived in your account', ['income', 500, 'EUR', 'MARIO BIANCHI']],
+      ['You earned €0.45 in interest', ['income', 0.45, 'EUR', 'earned interest']],
+      ['Hai guadagnato 0,45 € di interessi', ['income', 0.45, 'EUR', 'interessi']],
+      ['Your money’s here: 1,000 EUR from ACME SRL', ['income', 1000, 'EUR', 'ACME SRL']],
+    ]],
+    ['il totale vince sul subtotale e il nome finisce al punto giusto (24 dic 2026)', [
+      ['Subtotal Rp 50.000 Pajak Rp 5.000 Total Rp 55.000 di SOLARIA', ['expense', 55000, 'IDR', 'SOLARIA']],
+      ['Kamu telah membayar Rp 45.500 ke Warung Bu Oki lewat QRIS', ['expense', 45500, 'IDR', 'Warung Bu Oki']],
+      ['Pagamento di € 45,20 presso IPER MONTEBELLO autorizzato il 24/12/26 ore 10:33', ['expense', 45.2, 'EUR', 'IPER MONTEBELLO']],
+      ['Debit: IDR 100,000.00 at CIRCLE K LEGIAN 24-Dec-2026 10:20:11', ['expense', 100000, 'IDR', 'CIRCLE K LEGIAN']],
+      ['Imposta di bollo 34,20 EUR addebitata', ['expense', 34.2, 'EUR', 'bollo']],
+      ['Transaction Alert: SGD 14.80 charged to card ending 1234 at NTUC FAIRPRICE', ['expense', 14.8, 'SGD', 'NTUC FAIRPRICE']],
+      ['Debit Rp 300.000,- TRSF KE BUDI Saldo Rp 4.200.000,-', ['expense', 300000, 'IDR', 'BUDI']],
+      ['Voucher King 12,50 €', ['expense', 12.5, 'EUR', 'Voucher King']],
+      ['By The Sea 12,50 €', ['expense', 12.5, 'EUR', 'By Sea']],
+      ['Autodebit Rp99.000 untuk Netflix berhasil', ['expense', 99000, 'IDR', 'Netflix']],
+      ['Pembayaranmu sebesar Rp62.000 untuk GrabFood telah berhasil', ['expense', 62000, 'IDR', 'GrabFood']],
+      ['Bayar pakai saldo GoPay Rp 50.000 di KOPI KENANGAN berhasil', ['expense', 50000, 'IDR', 'KOPI KENANGAN']],
     ]],
   ] as Array<[string, Array<[string, unknown]>]>)('%s', (_n, rows) => {
     expect(rows.map(([text]) => [text, read(text)])).toEqual(rows);

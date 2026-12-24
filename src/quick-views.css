@@ -95,10 +95,10 @@
 /* ---- Ripartizione del reddito: una riga per quota ---- */
 .quota-row { width: 100%; align-items: center; padding: 12px 14px; text-align: left; }
 .quota-row > .lrow-ic { align-self: flex-start; }
-.quota-body { flex: 1 1 0; display: grid; gap: 6px; min-width: 0; }
+.quota-body { flex: 1 1 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
 .quota-body > .row { gap: 4px 10px; flex-wrap: wrap; font-size: 15px; }
 .quota-body > .row > .money { font-size: 14.5px; }
-.quota-body > small { font-size: 13px; }
+.quota-body > small { font-size: 13px; white-space: normal; }
 @media (min-width: 1024px) {
   .finance-page:has(.ux-review > .ux-col:only-child) { max-width: 760px; margin-inline: auto; width: 100%; }
   .ux-review > .ux-col:only-child { max-width: none; }
@@ -151,6 +151,7 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
 .ld-cut { position: absolute; z-index: 2; top: 3px; padding: 1px 5px; border-radius: 6px; background: var(--ink); color: var(--card); font-size: 11px; font-weight: 700; white-space: nowrap; }
 .ld-cut[data-side='right'] { left: 0; }
 .ld-cut[data-side='left'] { right: 0; }
+.mtable .cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mtable .diff { font-weight: 650; }
 .mtable th.diff { text-transform: none; white-space: normal; min-width: 62px; }
 @media (max-width: 480px) {
@@ -189,6 +190,13 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
 
 /* ---- Viaggi ---- */
 .trip-flag { width: 34px; flex: none; font-size: 26px; line-height: 1; text-align: center; }
+.trip-line > .trip-money { flex: none; }
+/* Telefono stretto: l'importo sotto il nome, che accanto a lui si riduceva a una parola per riga. */
+@media (max-width: 400px) {
+  .trip-line { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 6px; }
+  .trip-line > :is(:first-child, :last-child) { grid-row: 1 / span 2; }
+  .trip-line > .trip-money { grid-column: 2; grid-row: 2; flex-direction: row; align-items: baseline; flex-wrap: wrap; gap: 8px !important; }
+}
 .trip-fixed > .row { gap: 10px; min-height: 48px; }
 .trip-fixed a { color: inherit; text-decoration: none; min-width: 0; }
 .trip-fixed a > * { display: block; overflow-wrap: anywhere; }
@@ -230,12 +238,17 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
 .home-recent .txrow { background: none; }
 /* Periodo: una pillola sola */
 .period-one { display: flex; align-items: center; margin-left: auto; min-width: 0; background: var(--head-btn); color: var(--head-ink); border-radius: 15px; box-shadow: var(--shadow-card); }
+/* In Navy `--head-*` è fatto per la fascia blu della Home (testo bianco): su queste pagine lo sfondo è chiaro. */
+:root[data-theme='navy'] :is(.period-one, .workbench .finance-heading .iconbtn) { background: var(--card); color: var(--ink); }
 .period-one button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; min-width: 32px; height: 44px; display: grid; place-items: center; padding: 0; }
 .period-one button:disabled { opacity: .3; }
 .period-one .period-name { display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 14px; font-weight: 700; white-space: nowrap; padding: 0 3px; }
 .income-page > .period-one { align-self: flex-end; }
-.ux-paesi .finance-heading:has(.period-one) { flex-wrap: nowrap; }
-.ux-paesi .finance-heading:has(.period-one) > div { max-width: none; flex-basis: auto; }
+/* Il periodo va a capo quando il mese è lungo, mai sopra il titolo («Novembre 2026» a 320 px). */
+.ux-paesi .finance-heading:has(.period-one) { flex-wrap: wrap; }
+.ux-paesi .finance-heading:has(.period-one) > div { max-width: none; flex: 0 0 auto; margin-left: auto; }
+.ux-paesi .finance-heading:has(.period-one) h1 { flex: 1 0 auto; white-space: nowrap; }
+@media (max-width: 429px) { .ux-paesi .finance-heading:has(.period-one) h1 { font-size: 22px; } }
 /* Titoli di sezione: uno stile solo */
 .section-title, .list-head, .h2 { font-size: 17px !important; font-weight: 700; letter-spacing: -.015em; text-transform: none; color: var(--ink); font-family: var(--f-display); line-height: 1.25; }
 .section-title { margin: 12px 0 0; }
@@ -259,6 +272,42 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
   .saldo .home-balance { flex-wrap: wrap; }
   .saldo .home-balance > .spark { flex: 1 1 100%; }
   .finance-heading h1, .page-title { font-size: 21px !important; letter-spacing: -.03em; }
+  .finance-heading:has(> div .btn) h1 { font-size: 19px !important; }
+  .list .lrow:has(> .two-values) { gap: 8px; }
+  .list .lrow:has(> .two-values) > .lrow-label { font-size: 14.5px; }
+  .list .lrow > .lrow-value.money.two-values { font-size: 14px; }
   .period-one .period-name { font-size: 12px; }
   .period-one button { min-width: 26px; }
 }
+
+/* ---- Telefono di traverso: il tastierino sta accanto al modulo, sopra copriva l'importo che si scrive ---- */
+@media (max-height: 480px) and (min-width: 560px) and (max-width: 1023px) {
+  .app:has(.add-page) { max-width: none; }
+  .add-page:not(.pad-hidden) { padding: 0 calc(50% + 8px) 20px 0; }
+  .add-page:not(.pad-hidden) .padsheet { left: 50%; top: 0; display: grid; align-content: center; border-top: 0; border-left: 1px solid var(--form-border); }
+  .add-page:not(.pad-hidden) .padsheet-inner { width: 100%; }
+}
+
+/* Paesi: le note sotto un paese stanno una per riga e staccate dalla linea del paese dopo. */
+.ux-paesi .ux-countryrow ~ small { display: block; margin: -6px 0 10px; }
+
+@media (min-width: 1024px) {
+  /* La tabella dei mesi restava tagliata a metà pagina con lo spazio vuoto accanto; il titolo di Budget era l'unico piccolo. */
+  .app:has(.months-page) { max-width: 1120px; }
+  .months-page .mtable :is(td, th) { padding-inline: 7px; }
+  .months-page .mtable .diff { padding-right: 14px; }
+  .budget-page .finance-heading h1 { font-size: 34px; }
+}
+
+/* Dettaglio sui telefoni più stretti: la data si legge intera («gio 21 mag,…»). */
+@media (max-width: 359px) {
+  .list .lrow > :is(.lrow-label, .lrow-value) { font-size: 14px; }
+}
+
+/* Categoria chiusa: se non ci sta tutto va a capo (nascosto) il gruppo, la sottocategoria si legge sempre. */
+.catbtn-name { display: flex; flex-flow: row-reverse wrap; justify-content: flex-end; height: 1.4em; line-height: 1.4; overflow: hidden; }
+.catbtn-name > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.catbtn-name > .group { order: 1; }
+
+/* Dividi con due parti: non c'è ancora niente da togliere, la colonna della X resta ai nomi. */
+.workbench.ux-divisione .ux-form:not(:has(.ux-remove)) .ux-part { grid-template-columns: minmax(0, 1fr) 118px; }

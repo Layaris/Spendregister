@@ -13,7 +13,7 @@ import { daysBetween, shiftDay } from '../../shared/time';
 import { BudgetBar, runsFast, share } from '../budgetBar';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
-import { CategoryIcon, CategorySelect, ErrorBox, Loading, TopBar } from '../ui';
+import { CategoryIcon, CategorySelect, ConfirmButton, ErrorBox, Loading, TopBar } from '../ui';
 import { countOf, draftUnit, eur, fitSize, localDay, monthPeriod, unitToEur } from '../util';
 
 export function useBudget(month?: string) {
@@ -33,6 +33,13 @@ export function typedBudget(text: string, unit: { currency: string; perEur: numb
   return milli > 0 ? milli : 'Importo troppo piccolo: in euro vale meno di un millesimo';
 }
 
+/** Un tocco solo sul cestino toglieva il budget con il suo riporto e i mesi prima (24 dic 2026). */
+const RemoveBudget = ({ onRemove }: { onRemove: () => void }) => (
+  <ConfirmButton className="iconbtn" style={{ background: 'var(--sunken)', width: 'auto', minWidth: 44, padding: '0 10px' }} ask="Togliere?" label="Togli il budget" onConfirm={onRemove}>
+    <Icon name="trash" size={18} />
+  </ConfirmButton>
+);
+
 function AmountEditor({ label, initial, onSave, onRemove }: { label: string; initial: number | null; onSave: (milliEur: number) => Promise<void>; onRemove?: () => Promise<void> }) {
   const [unit] = useState(draftUnit);
   const [initialText] = useState(() => initial == null ? '' : (Math.round(initial * unit.perEur) / 1000).toFixed(currencyDecimals(unit.currency)).replace('.', ','));
@@ -51,7 +58,7 @@ function AmountEditor({ label, initial, onSave, onRemove }: { label: string; ini
         <input className="input num grow" inputMode="decimal" aria-label={label} placeholder={`Es. 1000 ${unit.currency}`} value={text} onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') save(); }} />
         <button className="btn primary" onClick={save}>Salva</button>
-        {onRemove && <button className="iconbtn" style={{ background: 'var(--sunken)' }} aria-label="Togli il budget" onClick={onRemove}><Icon name="trash" size={18} /></button>}
+        {onRemove && <RemoveBudget onRemove={onRemove} />}
       </div>
       <ErrorBox error={error} />
     </div>
@@ -131,7 +138,7 @@ function TotalEditor({ total, thisMonth, onFixed, onPercent, onRollover, onRemov
             <input className="input num grow" inputMode="decimal" aria-label="Percentuale delle entrate" value={pct} onChange={(e) => setPct(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') savePct(); }} />
             <span style={{ fontWeight: 600 }}>%</span>
             <button className="btn primary" onClick={savePct}>Salva</button>
-            {onRemove && <button className="iconbtn" style={{ background: 'var(--sunken)' }} aria-label="Togli il budget" onClick={onRemove}><Icon name="trash" size={18} /></button>}
+            {onRemove && <RemoveBudget onRemove={onRemove} />}
           </div>
           <ErrorBox error={error} />
         </>
@@ -306,7 +313,7 @@ export function Budget() {
               </div>
               <button className="btn small" onClick={() => setEditing('*')}>Modifica</button>
             </div>
-            <div className="splitbar" aria-hidden="true">
+            <div className={`splitbar${v.total.left < 0 ? ' over' : ''}`} aria-hidden="true">
               <i style={{ width: `${Math.min(100, Math.max(0, share(v.total.spent, v.total.amount)))}%` }} />
             </div>
             <div className="row between wrap">

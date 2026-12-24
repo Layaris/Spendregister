@@ -188,7 +188,7 @@ export function DayReview({ items, reload }: { items: Tx[]; reload: () => void }
       setLines([]);
       store.toast('Giornata aggiornata');
     } catch (e) {
-      setError((e as Error).message + ' Le righe completate sono segnate. Controlla il registro se chiudi.');
+      setError((e as Error).message.replace(/\.?$/, '.') + ' Le righe completate sono segnate. Controlla il registro se chiudi.');
     } finally {
       setBusy(false);
       reload();

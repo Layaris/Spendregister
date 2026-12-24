@@ -228,6 +228,8 @@ recurringApi.put('/:id', async (c) => {
     // toccato (il 28 febbraio di un abbonamento del 31) arriva con il suo giorno: salvare il pannello a febbraio lo
     // portava a 28 per sempre (B1).
     sets.push('last_date = ?', 'day = ?'); args.push(b.next_date, chosenDay(b.next_date, wanted));
+    // Una data scritta adesso vale più di un «Salta» di prima per la stessa rata.
+    sets.push("skipped_dates = (SELECT NULLIF(json_group_array(value), '[]') FROM json_each(recurring.skipped_dates) WHERE ABS(julianday(value) - julianday(?)) > 5)"); args.push(b.next_date);
   }
   // Prezzo cambiato: importo in euro e, se c'è, quello originale con la sua valuta (caso 67). Zero non è un prezzo (caso 77).
   if (b.amount_eur != null) {

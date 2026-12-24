@@ -193,8 +193,6 @@
   .side-item[aria-current], .tab[aria-current] { background: #eae1fe; color: #452885; }
   .card:not(.saldo), .movement-list { border-radius: 18px; border-color: var(--card-border); box-shadow: var(--shadow-card); }
   .card.warn { border-color: #e9a886; }
-  .home .tile { border: 1px solid #d7cce6; background: #fffaff; }
-  .home .tile:nth-child(2) { background: #fff7f4; border-color: #e8c9c7; }
   .bar { background: #eee9f8; }
   .fab { box-shadow: 0 0 0 4px #f6d4e1, 0 4px 9px #2513541c; }
   .side-badge, .tab .badge { background: #a4354a; color: white; }
@@ -216,7 +214,6 @@
   :root[data-theme='yuhi'] .card.saldo { background-position: center, 65% center; }
 }
 
-:root[data-theme='light'] .section-title + .btn.ghost { color: #176a40; }
 :root[data-theme='navy'] .subscription-help { background: var(--card); border-radius: 16px; padding-inline: 14px; }
 /* Anche oltre la prima schermata la superficie resta quella della pagina.
  * Il blu della barra di sistema non deve finire dietro le etichette. */

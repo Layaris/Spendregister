@@ -8,13 +8,12 @@ import { Icon } from '../icons';
 import { go } from '../router';
 import { useStore } from '../store';
 import { CategorySelect, ErrorBox, TopBar } from '../ui';
-import { countOf, formatDayShort, formatMoney, MONTH_NAMES } from '../util';
+import { countOf, dayWith, formatMoney, MONTH_NAMES } from '../util';
 
 interface WAccount { id: string; name: string; currency: string; type: string; archived: boolean; balance: number | null; suggest: string }
 interface WCategory { id: string; name: string; parent: string | null; group: string | null; suggest: string | null }
 interface Prep { total: number; first: string | null; ledgy: { count: number; first: string | null; wallet?: number; first_own?: string | null }; accounts: WAccount[]; categories: WCategory[]; labels: string[] }
 
-const shortDate = (day: string) => formatDayShort(day).replace(/^1 /, '1° ');
 const longDate = (day: string) => `${day.slice(8, 10) === '01' ? '1°' : Number(day.slice(8, 10))} ${MONTH_NAMES[Number(day.slice(5, 7)) - 1]} ${day.slice(0, 4)}`;
 
 const wait = (s: number) => new Promise((ok) => setTimeout(ok, s * 1000));
@@ -197,18 +196,18 @@ export function WalletImport() {
             <div className="ux-subhead">
               <h2>Periodo</h2>
               <small>{prep.total.toLocaleString('it-IT', { useGrouping: true })} {prep.total === 1 ? 'movimento' : 'movimenti'}
-                {prep.first && ` dal ${shortDate(prep.first)} ${prep.first.slice(0, 4)}`}
+                {prep.first && ` ${dayWith('dal', prep.first)} ${prep.first.slice(0, 4)}`}
               </small>
             </div>
             {prep.ledgy.count > 0 && boundary ? <>
               <div className="ux-segment" role="group" aria-label="Quali movimenti importare">
-                <button aria-pressed={onlyBefore} disabled={busy} onClick={() => setOnlyBefore(true)}>Prima del {shortDate(boundary)}</button>
+                <button aria-pressed={onlyBefore} disabled={busy} onClick={() => setOnlyBefore(true)}>Prima {dayWith('del', boundary)}</button>
                 <button aria-pressed={!onlyBefore} disabled={busy} onClick={() => setOnlyBefore(false)}>Tutto lo storico</button>
               </div>
               {onlyBefore ? <>
                 <div className="ux-window">
-                  <div><span>Da Wallet</span><b>Fino al {shortDate(shiftDay(boundary, -1))}</b></div>
-                  <div><span>Già in Ledgy</span><b>Dal {shortDate(boundary)}</b></div>
+                  <div><span>Da Wallet</span><b>Fino {dayWith('al', shiftDay(boundary, -1))}</b></div>
+                  <div><span>Già in Ledgy</span><b>Dal{dayWith('dal', boundary).slice(3)}</b></div>
                 </div>
                 <small>Il {longDate(boundary)} resta escluso. {boundary === prep.ledgy.first
                   ? `Ledgy ha già ${countOf(prep.ledgy.count, 'movimento', 'movimenti')} da quel giorno.`

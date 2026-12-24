@@ -8,8 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestProject } from 'vitest/node';
 
-const PORT = 8799;
-export const AI_PORT = 8798;
+// `LEDGY_TEST_PORT`: un'altra porta per provare più file insieme, ognuno col suo Worker e il suo database.
+const PORT = Number(process.env.LEDGY_TEST_PORT) || 8799;
+export const AI_PORT = PORT - 1;
 // Ospiti e account creati "a gennaio", per provare la pulizia notturna (tests/integration/api.test.ts).
 export const OLD = {
   emptyGuestSession: 'sessione-ospite-vuoto',

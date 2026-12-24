@@ -468,7 +468,7 @@
   .workbench .ux-pick b { font-size: 14px; }
 }
 @media (max-width:384px), (min-width:1024px) and (max-width:1080px){
-  .workbench .ux-pick .category-icon { display: grid; width: 9px; height: 9px; border-radius: 50%; background: var(--tone); }
+  .workbench .ux-pick .category-icon { display: grid; width: 9px !important; height: 9px !important; border-radius: 50%; background: var(--category-color) !important; }
   .workbench .ux-pick .category-icon svg { display: none; }
   .workbench .ux-pick b { font-size: 14px; letter-spacing: -.015em; }
 }

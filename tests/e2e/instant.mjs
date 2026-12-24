@@ -111,7 +111,12 @@ export async function checkInstant(browser, base, storageState) {
     await saveBtn().click();
     await page.waitForFunction(() => location.hash.startsWith('#/m/attesa-') && document.body.textContent.includes('Subito nuova 42'), null, { polling: 'raf', timeout: 1500 });
     assert.ok(Date.now() - t0 < 1500, 'il dettaglio della spesa nuova compare prima della risposta del server');
+    // «Dividi» aperto prima della risposta: arrivato l'id vero, la quota scritta è ancora lì (24 dic 2026).
+    await page.getByRole('button', { name: /Dividi in più categorie/ }).click();
+    await page.getByLabel('Importo della parte 2').fill('10');
     await page.waitForFunction(() => /^#\/m\/tx_/.test(location.hash), null, { timeout: 15000 });
+    await page.waitForTimeout(300);
+    assert.equal(await page.getByLabel('Importo della parte 2').inputValue(), '10', 'la divisione aperta resta aperta');
     const realId = decodeURIComponent(new URL(page.url()).hash.split('/').pop());
     assert.equal((await get(`/api/transactions/${realId}`)).amount, -42_000);
     await page.unroute('**/api/transactions', slowPost);

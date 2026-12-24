@@ -1,6 +1,7 @@
 // Scelta del periodo (mese, anno, da inizio anno, date a scelta…): la stessa per Home e Statistiche.
 import { useState } from 'react';
 import { setPeriod, usePeriodSpec } from './period';
+import { SheetDialog } from './ui';
 import { localDay, MONTH_NAMES, PERIOD_KINDS, type PeriodKind } from './util';
 
 export function PeriodSheet({ onClose }: { onClose: () => void }) {
@@ -16,8 +17,8 @@ export function PeriodSheet({ onClose }: { onClose: () => void }) {
     onClose();
   };
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal card" role="dialog" aria-modal="true" aria-label="Seleziona periodo" onClick={(e) => e.stopPropagation()} style={{ gap: 4 }}>
+    <SheetDialog label="Seleziona periodo" onClose={onClose}>
+      <div className="modal card" style={{ gap: 4 }}>
         <div className="row between"><h2 className="h2">Seleziona periodo</h2><button className="btn ghost" onClick={onClose}>Annulla</button></div>
         {PERIOD_KINDS.filter(([k]) => k !== 'custom').map(([k, label]) => (
           <button key={k} className="sheet-option" aria-pressed={spec.kind === k} onClick={() => pick(k)}>{label}</button>
@@ -47,7 +48,7 @@ export function PeriodSheet({ onClose }: { onClose: () => void }) {
             onClick={() => { setPeriod({ kind: 'custom', offset: 0, from: range.from, to: range.to }); onClose(); }}>Mostra queste date</button>
         </div>
       </div>
-    </div>
+    </SheetDialog>
   );
 }
 

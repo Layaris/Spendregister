@@ -9,14 +9,15 @@ import { ICON_NAMES } from '../../src/icons';
 import { THEME_ICON } from '../../shared/themes';
 import { isEvening, readEvening, themeNow } from '../../src/evening';
 import { runsFast } from '../../src/budgetBar';
-import { monthRange } from '../../src/pages/Movements';
+import { withoutDraft } from '../../src/pages/Assistant';
+import { monthRange, periodChip } from '../../src/pages/Movements';
 import { subscriptionGroups, whenDue } from '../../src/pages/Recurring';
 import { plainWords, ruleEffect } from '../../src/pages/Rules';
 import { chartTop } from '../../src/pages/Spending';
 import { monthChange } from '../../src/pages/Stats';
 import { splitTrips } from '../../src/pages/Trips';
 import { accountFor, hintAccount, merchantHints } from '../../src/txForm';
-import { comparison, spanText, todayBudget } from '../../src/util';
+import { comparison, dayRange, dayWith, formatWhen, spanText, todayBudget, withArticle } from '../../src/util';
 
 describe('Statistiche', () => {
   it.each([
@@ -41,6 +42,14 @@ describe('Statistiche', () => {
     expect(spanText('2025-01-01', '2025-12-23', '2026-12-22')).toBe('dal 1° gen al 22 dic 2025');
     expect(spanText('2026-12-01', '2026-12-02', '2027-01-01')).toBe('il 1° dic 2026');
     expect(spanText('2026-12-08', '2026-12-09', '2026-12-22')).toBe('l’8 dic');
+    expect(spanText('2026-10-08', '2026-11-12', '2026-12-22')).toBe('dall’8 ott all’11 nov');
+  });
+  it('24 dic 2026 · articoli davanti ai numeri («il 88%») e periodi con anni diversi («1 gen – 5 gen 2026»)', () => {
+    expect(['8%', '11%', '18%', '80%', '88%', '1%', '100%', '8/12/2026'].map((x) => withArticle('il', x)))
+      .toEqual(['l’8%', 'l’11%', 'il 18%', 'l’80%', 'l’88%', 'l’1%', 'il 100%', 'l’8/12/2026']);
+    expect([withArticle('al', '80%'), withArticle('del', '11/12/2026'), dayWith('dal', '2026-12-01')]).toEqual(['all’80%', 'dell’11/12/2026', 'dal 1° dic']);
+    expect([dayRange('2024-01-01', '2026-01-05'), dayRange('2026-12-24', '2026-12-24'), dayRange('2026-12-03', '2026-12-09')])
+      .toEqual(['1 gen 2024 – 5 gen 2026', '24 dic 2026', '3 dic – 9 dic 2026']);
   });
   it('G2 · un picco solo non schiaccia gli altri giorni, giorni simili restano in scala', () => {
     expect(chartTop([600_000, 80_000, 20_000, 0])).toEqual({ top: 120_000, cut: true, mean: 33_333 });
@@ -87,6 +96,25 @@ describe('Budget, Viaggi, Abbonamenti e Regole', () => {
 });
 
 describe('Movimenti e Aggiungi', () => {
+  it('24 dic 2026 · una data di un altro anno dice quale (dal 1° gennaio «mer 23 dic» era di prima)', () => {
+    vi.useFakeTimers({ now: new Date('2027-01-02T10:00:00') });
+    try {
+      expect([formatWhen('2026-12-23T09:15:00+08:00'), formatWhen('2027-01-01', false), formatWhen('2026-12-23', false, false)])
+        .toEqual(['mer 23 dic 2026, 09:15', 'ven 1 gen', 'mer 23 dic']);
+      expect([periodChip('2026-12-01', '2026-12-05'), periodChip('2026-12-30', '2027-01-02'), periodChip('2026-12-01')])
+        .toEqual(['1 dic – 5 dic 2026', '30 dic 2026 – 2 gen', 'dal 1° dic 2026']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('24 dic 2026 · togliendo le bozze dell’Assistente non resta un fumetto vuoto né «Salva gli altri 0»', () => {
+    const draft = { type: 'expense' as const, amount: 5, currency: 'EUR', merchant: 'Bar', date: '2026-12-24', time: null, note: null, category_id: null };
+    expect(withoutDraft({ role: 'assistant', drafts: [draft] }, 0)).toEqual({ role: 'assistant', text: 'Nessun movimento da salvare.' });
+    expect(withoutDraft({ role: 'assistant', drafts: [{ ...draft, done: true }, draft] }, 1)).toMatchObject({ saved: 1 });
+    expect(withoutDraft({ role: 'assistant', drafts: [draft, draft] }, 1).saved).toBeUndefined();
+  });
+
   it('F8 · il mese finisce nel suo ultimo giorno', () => {
     expect(monthRange('2028-02')).toEqual({ from: '2028-02-01', to: '2028-02-29' });
     expect(monthRange('2026-12')).toEqual({ from: '2026-12-01', to: '2026-12-31' });

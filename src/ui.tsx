@@ -132,8 +132,9 @@ export function CategorySelect({ value, onChange, kind = 'expense', id, placehol
     <>
       <button type="button" id={id} className="input catbtn" onClick={() => setOpen(true)} aria-haspopup="dialog">
         {c && <CategoryIcon id={c.id} size={26} />}
-        <span className="grow" style={{ textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {c ? (parent ? <><span className="muted">{parent.name} › </span>{c.name}</> : c.name) : <span className="muted">{placeholder}</span>}
+        <span className="grow catbtn-name">
+          {parent && <span className="muted group">{parent.name} › </span>}
+          {c ? <span>{c.name}</span> : <span className="muted">{placeholder}</span>}
         </span>
         <Icon name="down" size={16} />
       </button>
@@ -143,7 +144,7 @@ export function CategorySelect({ value, onChange, kind = 'expense', id, placehol
 }
 
 /** Il browser contiene il focus nel pannello in primo piano, anche se si apre una seconda scheda sopra la prima. */
-export function SheetDialog({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
+export function SheetDialog({ label, role, onClose, children }: { label: string; role?: 'alertdialog'; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const panel = ref.current!;
@@ -155,8 +156,11 @@ export function SheetDialog({ label, onClose, children }: { label: string; onClo
     };
   }, []);
   return (
-    <dialog ref={ref} className="modal-backdrop native-sheet" aria-label={label}
+    <dialog ref={ref} role={role} className="modal-backdrop native-sheet" aria-label={label}
       onCancel={(e) => { e.preventDefault(); e.stopPropagation(); onClose(); }}
+      // Al secondo Esc (o «indietro») di fila il browser chiude da sé, anche se il pannello non doveva ancora chiudersi:
+      // con «Svuota il bilancio» in corso spariva, l'errore non si vedeva e il pulsante non lo riapriva più (24 dic 2026).
+      onClose={(e) => { if (e.target === e.currentTarget) { onClose(); setTimeout(() => { if (ref.current && !ref.current.open) ref.current.showModal(); }); } }}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       {children}
     </dialog>
@@ -237,8 +241,8 @@ export function CardSheet({ value, onPick, onClose, extra }: { value: string | n
   const { data } = useApi<{ items: CardInfo[] }>('/cards');
   const [name, setName] = useState('');
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal card sheet" role="dialog" aria-modal="true" aria-label="Carta o banca" onClick={(e) => e.stopPropagation()}>
+    <SheetDialog label="Carta o banca" onClose={onClose}>
+      <div className="modal card sheet">
         <div className="row between"><h2 className="h2">Con quale carta?</h2><button className="btn ghost" onClick={onClose}>Chiudi</button></div>
         <span className="muted" style={{ fontSize: 14 }}>Vale per questa notifica e per tutte quelle con lo stesso titolo, già arrivate e future.</span>
         <div className="list" style={{ overflowY: 'auto', flexShrink: 1 }}>
@@ -262,7 +266,7 @@ export function CardSheet({ value, onPick, onClose, extra }: { value: string | n
         </div>
         {extra}
       </div>
-    </div>
+    </SheetDialog>
   );
 }
 

@@ -46,12 +46,23 @@ export async function aiSettings(db: D1Database, userId: string) {
   return db.prepare('SELECT * FROM ai_settings WHERE user_id = ?').bind(userId).first<AiSettingsRow>();
 }
 
-/** Primo testo JSON nella risposta (a volte arriva tra ``` o con una frase intorno). */
-export function jsonFrom(text: string): Record<string, unknown> {
-  const s = text.indexOf('{');
-  const e = text.lastIndexOf('}');
-  if (s < 0 || e <= s) throw new AiError('bad_response');
-  try { return JSON.parse(text.slice(s, e + 1)) as Record<string, unknown>; } catch { throw new AiError('bad_response'); }
+/**
+ * Il JSON nella risposta (a volte arriva tra ``` o con una frase intorno). I modelli economici a volte danno l'elenco dei
+ * movimenti senza l'oggetto intorno, o il ragionamento prima della risposta: valeva «risposta illeggibile» (24 dic 2026).
+ */
+export function jsonFrom(answer: string): Record<string, unknown> {
+  const text = answer.replace(/<think>[^]*?<\/think>/g, '');
+  const part = (open: string, close: string): unknown => {
+    const [s, e] = [text.indexOf(open), text.lastIndexOf(close)];
+    if (s < 0 || e <= s) return null;
+    try { return JSON.parse(text.slice(s, e + 1)); } catch { return null; }
+  };
+  const list = text.indexOf('[') >= 0 && text.indexOf('[') < (text.indexOf('{') + 1 || Infinity) ? part('[', ']') : null;
+  // Non «[1]», la nota di una fonte trovata con la ricerca.
+  if (Array.isArray(list) && (!list.length || list.some((v) => v && typeof v === 'object'))) return { transactions: list };
+  const o = part('{', '}') as Record<string, unknown> | null;
+  if (!o) throw new AiError('bad_response');
+  return 'amount' in o && !('transactions' in o) ? { transactions: [o] } : o;
 }
 
 /** Opzioni di una richiesta: ricerca sul web, lunghezza massima della risposta, un'immagine (scontrino o screenshot). */
@@ -305,7 +316,7 @@ const MESSAGES: Record<string, string> = {
   bad_response: "L'AI ha risposto in modo illeggibile: riprova.",
   network: "Il servizio dell'AI non risponde: riprova tra poco.",
 };
-export const aiMessage = (e: unknown) => (e instanceof AiError ? `${e.provider ? `${e.provider === 'gemini' ? 'Gemini' : 'NanoGPT'}: ` : ''}${MESSAGES[e.code]}` : MESSAGES.network);
+export const aiMessage = (e: unknown) => (e instanceof AiError ? `${e.provider ? `${e.provider === 'gemini' ? 'Gemini' : 'NanoGPT'}: ` : ''}${e.code === 'quota' && e.provider === 'nanogpt' ? 'troppe richieste, riprova tra poco.' : MESSAGES[e.code]}` : MESSAGES.network);
 
 /** Prova le chiavi con una domanda piccola. */
 aiApi.post('/test', async (c) => {

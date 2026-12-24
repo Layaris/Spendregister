@@ -7,7 +7,7 @@ import { Icon } from '../icons';
 import { setPeriod, usePeriodSpec } from '../period';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
-import { ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
+import { ConfirmButton, ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
 import { countOf, eur, localDay, MONTH_NAMES, periodOf } from '../util';
 import { BLOCKS, DEFAULT_PCT, defaultPlan, formatBp, INCOME_GROUPS, OUT_NAME, parsePercent, type AllocId, type CatAmount, type CatTarget, type GroupDef, type GroupId, type GroupLine, type IncomePlan, type IncomeScope, type IncomeView } from '../../shared/income';
 import { daysBetween, monthStart, shiftDay } from '../../shared/time';
@@ -288,7 +288,7 @@ function AllocRow({ l, onOpen }: { l: GroupLine; onOpen: (id: GroupId) => void }
           <span className="grow stack" style={{ gap: 1 }}><b style={{ fontSize: 16 }}>{g.name}</b><span className="muted" style={{ fontSize: 13 }}>obiettivo {formatBp(l.pct)}{t != null ? ` · ${eur(t)}` : ''}</span></span>
           <span className="chip warn">Da configurare</span>
         </span>
-        <span className="muted" style={{ fontSize: 13.5, marginLeft: 44 }}>Scegli un conto o una categoria dove finisce questa quota: finché non lo fai qui non vedi 0 €, perché Ledgy non sa riconoscerla.</span>
+        <span className="muted" style={{ fontSize: 13.5, marginLeft: 44 }}>Scegli un conto o una categoria dove finisce questa quota: finché non lo fai qui non vedi uno zero, perché Ledgy non sa riconoscerla.</span>
         <button className="btn small" style={{ marginLeft: 44, alignSelf: 'flex-start' }} onClick={() => go('/statistiche/piano-reddito?tab=base')}>Configura</button>
       </div>
     );
@@ -570,7 +570,7 @@ function PlanForm({ view, startTab, lastMonth }: { view: IncomeView; startTab: T
       <ErrorBox error={error} />
       <button className="btn block primary" disabled={!totalOk || busy} onClick={save}>{busy ? 'Salvataggio…' : 'Salva il piano'}</button>
       {!totalOk && tab !== 'pct' && <span className="muted" style={{ fontSize: 13, padding: '0 6px' }}>Per salvare sistema prima le percentuali: il totale è {formatBp(total)}.</span>}
-      {view.saved_plan && <button className="btn ghost" disabled={busy} onClick={resetAll}>Torna al piano consigliato (quote, categorie e conti)</button>}
+      {view.saved_plan && !busy && <ConfirmButton className="btn ghost" ask="Il tuo piano si perde. Confermi?" onConfirm={resetAll}>Torna al piano consigliato (quote, categorie e conti)</ConfirmButton>}
       <p className="muted" style={{ margin: 0, padding: '0 6px', fontSize: 13 }}>Cambiare o ripristinare il piano non tocca nessun movimento.</p>
     </>
   );
@@ -703,7 +703,7 @@ function BaseTab({ off, setOff, accounts, setAccounts, cats }: { off: string[]; 
             <div className="row between"><span className="row" style={{ gap: 8 }}><span className="lrow-ic" style={{ width: 28, height: 28, background: `${G[g].color}22`, color: G[g].color }}><Icon name={G[g].icon} size={16} /></span><b>{G[g].name}</b></span>
               <span className={`chip ${ok ? 'ok' : 'warn'}`}>{ok ? 'Attivo' : 'Da configurare'}</span></div>
             {ok ? <span style={{ fontSize: 14 }}>{accs.length > 0 && <>Conti: <b>{accs.join(', ')}</b> (giroconti in entrata da conti normali). </>}{cs.length > 0 && <>Categorie: <b>{cs.join(', ')}</b> (spese registrate lì).</>}</span>
-              : <span className="muted" style={{ fontSize: 13.5 }}>Scegli qui sopra un conto, o nella scheda Categorie una categoria: finché non lo fai vedrai «Da configurare», non 0 €.</span>}
+              : <span className="muted" style={{ fontSize: 13.5 }}>Scegli qui sopra un conto, o nella scheda Categorie una categoria: finché non lo fai vedrai «Da configurare», non uno zero.</span>}
           </div>
         );
       })}

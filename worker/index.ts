@@ -72,6 +72,9 @@ app.onError((err, c) => {
   if (err instanceof ChoiceNeeded) return c.json({ error: err.message, choice: err.choice, local: err.local }, 409);
   if (err instanceof QuotaError) return c.json({ error: err.message, quota: true }, 429);
   if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
+  // Una categoria, un conto o un movimento eliminato da un altro dispositivo fra il controllo e la scrittura: non è stato
+  // scritto niente, ma con un 500 l'app direbbe che il server non risponde.
+  if (err instanceof Error && /FOREIGN KEY constraint failed/i.test(err.message)) return c.json({ error: 'Qualcosa è stato eliminato nel frattempo: riapri e riprova' }, 409);
   console.error(err);
   // Un oggetto o un elenco dove il database vuole un testo o un numero: è la richiesta a essere sbagliata. Con un 500
   // l'app la crederebbe un guasto del server e la rimanderebbe uguale.
@@ -213,7 +216,7 @@ export default {
       env.DB.prepare('DELETE FROM login_attempts WHERE at < ?').bind(day),
       env.DB.prepare('DELETE FROM capture_claims WHERE created_at < ?').bind(old),
       env.DB.prepare('DELETE FROM inbound_log WHERE at < ?').bind(isoInDays(-7)),
-      env.DB.prepare("DELETE FROM captures WHERE received_at < ? AND status IN ('duplicate', 'ignored', 'unrecognized')").bind(old),
+      env.DB.prepare("DELETE FROM captures WHERE received_at < ? AND status <> 'created' AND status IN ('duplicate', 'ignored', 'unrecognized')").bind(old),
       env.DB.prepare('DELETE FROM write_quota WHERE day < ?').bind(week.slice(0, 10)),
     ]);
     // Ospiti da togliere: senza più nessuna sessione (nessuno può più vedere i dati), oppure vuoti da una settimana.

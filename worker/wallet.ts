@@ -14,7 +14,7 @@ import { bad, body, codesOf, getTimeZone, groupsOf, HttpError, newId, nowIso, pl
 import { seedId } from './seed';
 import { convertToEur, FX_MISSING, orphanReason, reasonList } from './transactions';
 import { WALLET_CHANGED } from '../shared/review';
-import { accountBalance, incompleteBalance } from './catalog';
+import { accountBalances, incompleteBalance } from './catalog';
 import { addWrites, checkWrites, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 
 export const walletApi = new Hono<AppEnv>();
@@ -608,19 +608,21 @@ walletApi.post('/finish', async (c) => {
     }
     if (results.length) for (const acc of (Array.isArray(b.blocked) ? b.blocked : []).slice(0, 200)) if (typeof acc === 'string' && !conflicts.has(acc)) hold(acc);
   }
+  const balances = await accountBalances(db, u, { asOf: now });
+  const updates: D1PreparedStatement[] = [];
   for (const [ourId, target] of targets) {
     if (blocked.has(ourId) || missing.has(ourId)) continue;
     if (conflicts.has(ourId)) continue;
-    const cur = currencyOf.get(ourId);
-    const gap = cur ? await incompleteBalance(db, ourId, u, cur, now) : null;
-    if (gap) { incomplete.set(ourId, gap); continue; }
-    const ours = await accountBalance(db, ourId, u, now);
+    const ours = balances.get(ourId);
     if (!ours) continue;
+    const gap = await incompleteBalance(db, ourId, u, ours, now);
+    if (gap) { incomplete.set(ourId, gap); continue; }
     // Un saldo già uguale non si riscrive: ogni UPDATE lascia una voce nel registro di sincronizzazione e fa dire al
     // controllo del backup che l'account è cambiato, anche se l'apertura è la stessa.
-    if (target !== ours.balance) await db.prepare('UPDATE accounts SET initial_balance = ? WHERE id = ? AND user_id = ?').bind(ours.initial + target - ours.balance, ourId, u).run();
+    if (target !== ours.balance) updates.push(db.prepare('UPDATE accounts SET initial_balance = ? WHERE id = ? AND user_id = ?').bind(ours.initial + target - ours.balance, ourId, u));
     aligned++;
   }
+  if (updates.length) await db.batch(updates);
   const pendingIds = [...new Set([...blocked.keys(), ...missing.keys(), ...incomplete.keys(), ...conflicts.keys()])];
   return c.json({ aligned, pending: pendingIds.map((account_id) => ({ account_id, currencies: [...new Set(blocked.get(account_id) ?? [])], missing: missing.get(account_id) ?? [],
     ...(incomplete.has(account_id) ? { incomplete: incomplete.get(account_id) } : {}),

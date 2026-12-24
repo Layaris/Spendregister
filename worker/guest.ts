@@ -2,7 +2,7 @@
 // anche con la cattura dal telefono. Quando entra in un account esistente sceglie cosa fare dei dati.
 import { readStages } from '../shared/stages';
 import { markReceiptTwins } from './capture';
-import { marksToKeep, nowIso, openingToAdd, otherWallet, runBatch, sameAccountAs } from './lib';
+import { absorbOpening, nowIso, otherWallet, runBatch, sameAccountAs } from './lib';
 import { orphanReason } from './transactions';
 
 export type LoginChoice = 'account' | 'merge' | 'replace';
@@ -83,13 +83,14 @@ const MAX_HOPS = 6;
  * - merge: si sommano; categorie, conti, etichette e regole uguali (stesso id iniziale o stesso nome) si uniscono.
  * I telefoni collegati dall'ospite passano all'account e continuano a funzionare.
  */
-export async function adoptGuest(db: D1Database, g: string, a: string, mode: LoginChoice): Promise<void> {
+export async function adoptGuest(db: D1Database, g: string, a: string, mode: LoginChoice, again = false): Promise<void> {
   // Le notifiche attivate su questo telefono restano attive anche dopo l'accesso, in ogni caso.
   const push = pushMove(db, g, a);
   if (mode === 'account') return runBatch(db, [aiCopy(db, g, a), push, ...deleteUserStatements(db, g)]);
   const move = (t: string) => db.prepare(`UPDATE ${t} SET user_id = ? WHERE user_id = ?`).bind(a, g);
   if (mode === 'replace') {
-    return runBatch(db, [
+    // Tutto in un colpo solo: una spesa registrata dall'ospite fra un gruppo e l'altro spariva con lui.
+    await db.batch([
       ...deleteUserStatements(db, a, false),
       ...DATA_TABLES.slice().reverse().map(move), // prima conti e categorie, poi chi li usa
       // Il piano del reddito parla di conti e categorie: con quelli dell'ospite va il suo (audit del 10 dic: D07).
@@ -98,6 +99,7 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
       push,
       ...deleteUserStatements(db, g),
     ]);
+    return;
   }
 
   const all = <T>(sql: string, id: string) => db.prepare(sql).bind(id).all<T>().then((r) => r.results);
@@ -200,31 +202,20 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
       if (target) {
         map.set(r.id, target); taken.add(target);
         // Il conto dell'ospite sparisce dentro quello dell'account: il suo saldo iniziale va sommato, altrimenti quei
-        // soldi non tornano più da nessuna parte (audit dell'11 dic 2026: 100 € persi unendo due «Banca»). La valuta è
-        // la stessa, perché i conti si abbinano solo a parità di valuta. Due conti nati dallo stesso (backup
-        // dell'account aperto come ospite) hanno però lo stesso identico saldo iniziale, che è un'apertura sola e non
-        // va sommata due volte (G5, audit del 12 dic di Codex: 83 € diventavano 183 €).
-        // Nemmeno quando i due sono lo stesso conto arrivato per altra strada: lo stesso conto Wallet importato nei
-        // due profili ha il suo codice esterno in comune, e l'ospite nato da un backup dell'account porta il segno
-        // dell'apertura che ha già preso da lì (audit del 13 dic: 420 € diventavano 920 €).
-        if (table === 'accounts' && !sameOrigin) {
-          const add = openingToAdd(r, aById.get(target) ?? { id: target });
-          // Con il segno dell'apertura presa, nella stessa scrittura: se l'unione si ferma a meta' e si rifa', il conto
-          // sa di averla gia' (audit del 19 dic 2026, S26: 298 € diventavano 498 €).
-          const marks = marksToKeep(r, aById.get(target) ?? { id: target });
-          // Gia' assorbito in un «Aggiungi» di prima e cresciuto dopo: si somma la differenza, il segno c'e' gia'.
-          if (add && !marks[0]?.startsWith(`bk:${r.id}:`)) stmts.push(db.prepare('UPDATE accounts SET initial_balance = initial_balance + ? WHERE id = ? AND user_id = ?').bind(add, target, a));
-          else if (add) {
-            stmts.push(db.prepare(`UPDATE accounts SET initial_balance = initial_balance + ?1,
-                external_id = CASE WHEN external_id IS NULL OR external_id = '' THEN ?2 ELSE external_id || ' ' || ?2 END
-              WHERE id = ?3 AND user_id = ?4 AND instr(' ' || COALESCE(external_id, ''), ' ' || ?5) = 0`).bind(add, marks.join(' '), target, a, `bk:${r.id}:`));
-          }
+        // soldi non tornano più da nessuna parte (audit dell'11 dic 2026: 100 € persi unendo due «Banca»). Vale anche per
+        // il conto con cui nasce ogni profilo («Contanti»), che è lo stesso solo di nome (24 dic 2026). Quanto passa lo
+        // dice `absorbOpening`: niente di ciò che l'account ha già. I segni si scrivono con l'importo, e solo se nel
+        // frattempo i codici non sono cambiati: un'unione fermata a metà e rifatta non somma due volte (S26).
+        if (table === 'accounts') {
+          const into = aById.get(target)!;
+          const { add, codes } = absorbOpening(r, into, true);
+          if (codes !== codesOf(into).join(' ')) stmts.push(db.prepare('UPDATE accounts SET initial_balance = initial_balance + ?, external_id = ? WHERE id = ? AND user_id = ? AND external_id IS ?').bind(add, codes, target, a, into.external_id ?? null));
         }
         // Il conto assorbito porta con sé i suoi codici esterni, altrimenti l'account perde il collegamento a Wallet e
         // la seconda importazione della stessa banca crea un conto nuovo accanto a quello già pieno (S1, audit del 12
         // dic di Codex: 420 € diventavano 840 €). Un codice già tenuto da un altro conto dell'account resta dov'è.
         if (table === 'accounts') {
-          const add = codesOf(r).filter((c) => !usedCodes.has(c));
+          const add = codesOf(r).filter((c) => !c.startsWith('bk:') && !usedCodes.has(c));
           for (const c of add) usedCodes.add(c);
           if (add.length) stmts.push(db.prepare(`UPDATE accounts SET external_id = CASE WHEN external_id IS NULL OR external_id = '' THEN ?1 ELSE external_id || ' ' || ?1 END WHERE id = ?2 AND user_id = ?3`).bind(add.join(' '), target, a));
         }
@@ -266,12 +257,14 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   const usedRules = texts.map((t) => t.r ?? '').join('\n');
   const usedChoices = texts.map((t) => t.c ?? '').join('\n');
   for (const [from, to] of catMap) {
-    stmts.push(db.prepare('UPDATE transactions SET category_id = ? WHERE user_id = ? AND category_id = ?').bind(to, g, from));
+    // Senza guardare di chi è il movimento: uno arrivato a unione cominciata può essere già passato all'account con la
+    // categoria (o il conto) dell'ospite, e l'ospite non si toglieva più (24 dic 2026).
+    stmts.push(db.prepare('UPDATE transactions SET category_id = ? WHERE category_id = ?').bind(to, from));
     if (!usedChoices.includes(`"${from}"`)) continue;
     stmts.push(db.prepare("UPDATE transactions SET review_choices = replace(review_choices, ?, ?) WHERE user_id = ? AND instr(review_choices, ?) > 0")
       .bind(`"${from}"`, `"${to}"`, g, `"${from}"`));
   }
-  for (const [from, to] of accMap) stmts.push(db.prepare('UPDATE transactions SET account_id = ? WHERE user_id = ? AND account_id = ?').bind(to, g, from));
+  for (const [from, to] of accMap) stmts.push(db.prepare('UPDATE transactions SET account_id = ? WHERE account_id = ?').bind(to, from));
   // Piano del reddito: se l'account non ne ha uno vale quello dell'ospite, con conti e categorie tradotti (D07). Con due
   // piani resta quello dell'account.
   const guestPlan = plans.find((p) => p.id === g)?.income_plan;
@@ -402,7 +395,13 @@ export async function adoptGuest(db: D1Database, g: string, a: string, mode: Log
   stmts.push(db.prepare(`UPDATE transactions SET duplicate_of = NULL, review_reason = ${orphanReason()}, updated_at = ?2
       WHERE user_id = ?1 AND deleted_at IS NULL AND duplicate_of IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM transactions x WHERE x.id = transactions.duplicate_of AND x.user_id = ?1 AND x.deleted_at IS NULL)`).bind(a, nowIso()));
-  await runBatch(db, stmts);
+  try {
+    await runBatch(db, stmts);
+  } catch (e) {
+    // Una spesa arrivata mentre si univa usa ancora un conto o una categoria dell'ospite: si rifà il giro, che la trova.
+    if (again || !/FOREIGN KEY constraint failed/i.test(String(e))) throw e;
+    return adoptGuest(db, g, a, mode, true);
+  }
   // La stessa ricevuta registrata nei due profili: la copia dell'ospite diventa un possibile doppione (caso 329).
   await markReceiptTwins(db, a);
 }

@@ -10,7 +10,7 @@ import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type 
 import { getEurRate } from './fx';
 import { civilToday, DEFAULT_TIMEZONE, isDay, isInstant, normalizePostedAt } from '../shared/time';
 import { cleanCard, fxFeeEstimate, learnSource, type CardFx } from './cards';
-import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, noChoicesSql, placeholders, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
+import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, noChoicesSql, placeholders, newId, notFound, nowIso, optText, parseJson, text, uid, type AppEnv } from './lib';
 import { seedCategory } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
@@ -272,38 +272,33 @@ export async function checkOwned(db: D1Database, table: 'categories' | 'accounts
   if (!row) bad(table === 'categories' ? 'Categoria non valida' : 'Conto non valido');
 }
 
-async function ensureLabels(db: D1Database, userId: string, names: string[]): Promise<string[]> {
-  const ids: string[] = [];
-  // Nomi brevi e al massimo 30 etichette per movimento: ogni etichetta costa due query, e un nome lungo quanto un libro
-  // finirebbe in ogni elenco e nella copia sul telefono.
-  for (const raw of names.slice(0, 30)) {
-    const name = raw.trim().slice(0, 60).trim();
-    if (!name) continue;
+/**
+ * Le istruzioni che mettono queste etichette a un movimento, creando quelle che mancano: vanno nello stesso batch del movimento.
+ * Prima erano due richieste al database per etichetta, dopo la spesa: se la risposta si perdeva in mezzo, il reinvio
+ * trovava la spesa già registrata e le etichette non arrivavano più (24 dic 2026).
+ */
+function labelStmts(db: D1Database, userId: string, txId: string, names: string[]): D1PreparedStatement[] {
+  // Nomi brevi e al massimo 30 etichette per movimento: un nome lungo quanto un libro finirebbe in ogni elenco e nella
+  // copia sul telefono.
+  return names.slice(0, 30).map((raw) => raw.trim().slice(0, 60).trim()).filter(Boolean).flatMap((name) => {
     // Stessa etichetta anche con maiuscole accentate: «CAFFÈ» e «caffè» sono una (caso 128; NOCASE vale solo per l'ASCII).
     // Creata solo se manca, in un'unica istruzione: due spese salvate insieme con la stessa etichetta nuova non ne creano
     // due né fanno fallire la seconda a metà (caso 280).
-    await db.prepare(`INSERT OR IGNORE INTO labels (id, user_id, name) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM labels WHERE user_id = ? AND ${foldSql('name')} = ?)`)
-      .bind(newId('lab'), userId, name, userId, foldSearch(name)).run();
-    const found = await db.prepare(`SELECT id FROM labels WHERE user_id = ? AND ${foldSql('name')} = ? ORDER BY rowid LIMIT 1`).bind(userId, foldSearch(name)).first<{ id: string }>();
-    if (found) ids.push(found.id);
-  }
-  return ids;
+    const found = `SELECT id FROM labels WHERE user_id = ?2 AND ${foldSql('name')} = ?3 ORDER BY rowid LIMIT 1`;
+    return [
+      db.prepare(`INSERT OR IGNORE INTO labels (id, user_id, name) SELECT ?4, ?2, ?5 WHERE NOT EXISTS (${found}) AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1)`)
+        .bind(txId, userId, foldSearch(name), newId('lab'), name),
+      db.prepare(`INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT t.id, l.id FROM transactions t, (${found}) l WHERE t.id = ?1`)
+        .bind(txId, userId, foldSearch(name)),
+    ];
+  });
 }
 
 export async function insertTransaction(db: D1Database, userId: string, t: NewTx, guard?: { sql: string; binds: unknown[] }): Promise<string> {
   const { id, stmt } = await prepareInsert(db, userId, t, guard);
-  const done = await stmt.all();
+  // Con le etichette, tutto insieme o niente.
+  const done = t.labels?.length ? (await db.batch([stmt, ...labelStmts(db, userId, id, t.labels)]))[0] : await stmt.all();
   if (!done.results.length) throw new HttpError(409, 'I dati sono cambiati nel frattempo: riprova');
-  if (t.labels?.length) {
-    try {
-      const ids = await ensureLabels(db, userId, t.labels);
-      await runBatch(db, ids.map((l) => db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) VALUES (?, ?)').bind(id, l)));
-    } catch (e) {
-      // Etichette non scritte: si toglie anche il movimento, così il reinvio lo rifà intero (caso 280).
-      await db.prepare('DELETE FROM transactions WHERE id = ? AND user_id = ?').bind(id, userId).run().catch(() => {});
-      throw e;
-    }
-  }
   return id;
 }
 
@@ -313,7 +308,8 @@ export async function insertTransaction(db: D1Database, userId: string, t: NewTx
  */
 export async function insertTransactions(db: D1Database, userId: string, list: NewTx[]): Promise<string[]> {
   const prepared = await Promise.all(list.map((t) => prepareInsert(db, userId, t)));
-  await db.batch(prepared.map((p) => p.stmt));
+  const done = await db.batch(prepared.map((p) => p.stmt));
+  if (done.some((d) => !d.results.length)) throw new HttpError(409, 'I dati sono cambiati nel frattempo: riprova');
   return prepared.map((p) => p.id);
 }
 
@@ -329,17 +325,19 @@ async function prepareInsert(db: D1Database, userId: string, t: NewTx, guard?: {
   if (missing && !reasons.includes(FX_MISSING)) reasons.push(FX_MISSING);
   const reason = reasons.join(' · ') || null;
   // Con `guard` l'inserimento avviene solo se la condizione vale ancora in quell'istante (una sola istruzione: atomica).
+  // Il profilo deve esistere ancora: entrando in un account mentre arrivava una notifica, la spesa restava all'ospite
+  // appena cancellato e spariva. Così la notifica torna in coda e si registra nell'account, dove è passato il telefono.
   const stmt = db
     .prepare(`INSERT INTO transactions (id, user_id, type, account_id, amount, currency, amount_eur, fx_rate, fx_date, occurred_at, occurred_utc, merchant_raw, merchant,
               note, category_id, nature, card, source, status, review_reason, review_choices, transfer_group, duplicate_of, capture_id, rule_ids,
               place, external_id, created_at, updated_at, country, phone_tz)
-              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard?.sql ?? '1'} RETURNING 1`)
+              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?) AND ${guard?.sql ?? '1'} RETURNING 1`)
     .bind(
       id, userId, t.type, t.account_id, t.amount, t.currency, fx?.amount_eur ?? 0, fx?.fx_rate ?? null, fx?.fx_date ?? null, t.occurred_at, toUtc(t.occurred_at),
       t.merchant_raw ?? null, t.merchant ?? null, t.note ?? null, t.category_id ?? null, t.nature ?? null, t.card ?? null, t.source,
       status, reason, t.review_choices?.length ? JSON.stringify(t.review_choices) : null, t.transfer_group ?? null, t.duplicate_of ?? null,
       t.capture_id ?? null, t.rule_ids?.length ? JSON.stringify(t.rule_ids) : null, t.place ?? null, t.external_id ?? null, now, now,
-      isCountryCode(t.country) ? t.country : null, t.phone_tz ? 1 : null, ...(guard?.binds ?? []),
+      isCountryCode(t.country) ? t.country : null, t.phone_tz ? 1 : null, userId, ...(guard?.binds ?? []),
     );
   return { id, stmt };
 }
@@ -417,7 +415,7 @@ transactionsApi.get('/', async (c) => {
   // «-» = senza categoria (caso 19: prima la scelta toglieva il filtro).
   if (q.category === '-') where.push('t.category_id IS NULL');
   else if (q.category && q.exact === '1') { where.push('t.category_id = ?'); args.push(q.category); }
-  else if (q.category) { where.push('(t.category_id = ? OR t.category_id IN (SELECT id FROM categories WHERE parent_id = ? AND user_id = ?))'); args.push(q.category, q.category, uid(c)); }
+  else if (q.category) { where.push('t.category_id IN (SELECT id FROM categories WHERE user_id = ? AND (id = ? OR parent_id = ?))'); args.push(uid(c), q.category, q.category); }
   if (q.merchant) { where.push('t.merchant = ?'); args.push(q.merchant); }
   if (q.currency && isCurrencyCode(q.currency)) { where.push('t.currency = ?'); args.push(q.currency); }
   // Paese = dove eri quel giorno (shared/countries.ts), come in Statistiche › Paesi.
@@ -653,7 +651,12 @@ transactionsApi.post('/', async (c) => {
     type === 'expense' ? db.prepare('SELECT 1 FROM recurring WHERE user_id = ? LIMIT 1').bind(userId).first() : null,
     b.account_id ? null : defaultAccountId(db, userId),
   ]);
-  if (seen) return c.json({ id: seen.id, repeated: true });
+  if (seen) {
+    // Il primo invio può essersi fermato dopo aver scritto la spesa e prima di togliere la rata già registrata: sarebbero
+    // due spese per lo stesso pagamento. Se era già tutto a posto non cambia niente.
+    const { replaced } = hasAuto ? await replaceAutoTwin(db, userId, seen.id, { chosenCategory: !!b.category_id, hasAuto: true }) : { replaced: false };
+    return c.json({ id: seen.id, repeated: true, ...(replaced ? { replaced_auto: true } : {}) });
+  }
   // Spesa che era in coda quando il bilancio è stato svuotato: l'invio arrivato dopo non la rimette (caso 314).
   if (wiped) return c.json({ discarded: true });
   if (b.category_id && !cat) bad('Categoria non valida');
@@ -968,11 +971,7 @@ transactionsApi.put('/:id', async (c) => {
       names = [...now.filter((l) => !was.has(key(l)) || wanted.has(key(l))), ...names.filter((l) => !was.has(key(l)) && !now.some((n) => key(n) === key(l)))];
     }
     // Sostituzione intera in un batch solo: due schede che cambiano le etichette insieme non ne lasciano l'unione (caso 281).
-    const ids = await ensureLabels(db, userId, names);
-    await db.batch([
-      db.prepare('DELETE FROM transaction_labels WHERE transaction_id = ?').bind(id),
-      ...ids.map((l) => db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) VALUES (?, ?)').bind(id, l)),
-    ]);
+    await db.batch([db.prepare('DELETE FROM transaction_labels WHERE transaction_id = ?').bind(id), ...labelStmts(db, userId, id, names)]);
   }
   // Carta o conto di un movimento catturato: Ledgy li ricorda per le notifiche successive della stessa fonte
   // e li mette anche ai movimenti già arrivati da lì. Il conto che riceve un prelievo non è la fonte dei pagamenti (caso 53).
@@ -1237,6 +1236,8 @@ transactionsApi.post('/:id/unsplit', async (c) => {
       WHERE user_id = ? AND split_group = ? AND deleted_at IS NULL ORDER BY created_at, id`)
     .bind(userId, row.split_group).all<{ id: string; amount: number; amount_eur: number; account_id: string | null; type: string; currency: string; fx_rate: number | null;
       fx_date: string | null; occurred_at: string; occurred_utc: string; updated_at: string }>()).results;
+  // Riunita o svuotata da un altro dispositivo dopo la lettura qui sopra.
+  if (!parts.length) throw new HttpError(409, 'La spesa è cambiata nel frattempo: riaprila e riprova');
   // Parti su conti o di tipi diversi: riunirle sposterebbe soldi tra i saldi o cambierebbe spese in entrate (caso 16).
   if (new Set(parts.map((p) => p.account_id ?? '')).size > 1) bad('Le parti sono su conti diversi: riportale sullo stesso conto prima di riunirle');
   if (new Set(parts.map((p) => p.type)).size > 1 || new Set(parts.map((p) => p.currency)).size > 1) bad('Le parti hanno tipi o valute diverse: correggile prima di riunirle');

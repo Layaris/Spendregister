@@ -16,7 +16,7 @@ import { isCountryCode } from '../shared/countries';
 import { isCurrencyCode, MAX_MILLI } from '../shared/money';
 import { readStages } from '../shared/stages';
 import { stringList } from '../shared/text';
-import { bad, body, codesOf, groupsOf, markKey, marksToKeep, openingToAdd, openMarks, originId, otherWallet, sameAccountAs, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
+import { absorbOpening, bad, body, codesOf, groupsOf, otherWallet, sameAccountAs, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
 import { toUtc, WIPED_CLIENT } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
@@ -604,9 +604,6 @@ async function importChunk(c: AppContext): Promise<Response> {
     const existing = (await db.prepare(table === 'categories' ? "SELECT id, name, COALESCE(parent_id, '') || '|' || kind AS parent_id FROM categories WHERE user_id = ?"
       : table === 'accounts' ? 'SELECT id, name, currency AS parent_id, archived, external_id FROM accounts WHERE user_id = ?' : `SELECT id, name FROM ${table} WHERE user_id = ?`)
       .bind(u).all<{ id: string; name: string; parent_id?: string | null; archived?: number; external_id?: string | null }>()).results;
-    // Conti del file già assorbiti da un conto omonimo in un «Aggiungi» di prima: il segno resta in `external_id`, così
-    // ricaricare lo stesso file non somma una seconda volta la loro apertura.
-    const absorbed = new Set(existing.flatMap((e) => [...openMarks(e.external_id).keys()].map((from) => `${e.id}|${from}`)));
     const byIdRow = new Map(existing.map((e) => [e.id, e]));
     const usedCodes = new Set(existing.flatMap((e) => codesOf(e.external_id)));
     const byId = new Set(existing.map((e) => e.id));
@@ -620,7 +617,7 @@ async function importChunk(c: AppContext): Promise<Response> {
     // Anche quelli presi nei blocchi precedenti dello stesso file (caso 291: i due omonimi in blocchi diversi diventavano
     // un conto solo).
     const claimed = new Set<string>(Object.values(maps[table] ?? {}));
-    const opened: [string, number, string][] = [];
+    const opened: [string, number, string, string | null][] = [];
     for (const r of rows) {
       const original = String(r.id);
       const id = tr(original)!;
@@ -638,19 +635,22 @@ async function importChunk(c: AppContext): Promise<Response> {
         // Il conto del file sparisce dentro un conto omonimo dell'account: il suo saldo iniziale va sommato, se no
         // quei soldi non tornano più da nessuna parte (G4, audit del 12 dic di Codex: l'apertura da 100 € spariva e il
         // saldo restava −10 €). Come nell'unione dell'ospite. Per id è lo stesso conto: l'apertura è una sola.
-        // Non sempre tutta: l'apertura che il conto del file ha preso da questo stesso conto in un «Aggiungi» di prima
-        // è già qui, e sommarla di nuovo gonfiava il saldo a ogni giro fra due profili (audit del 13 dic).
-        if (table === 'accounts' && !byId.has(id) && !absorbed.has(`${found}|${originId(original)}`)) {
-          const add = openingToAdd({ ...r, id: original }, byIdRow.get(found) ?? { id: found });
-          // Il segno si scrive anche con un'apertura di zero, e il conto prende il collegamento a Wallet di quello che
-          // assorbe, se nessun altro conto ce l'ha: rinominato dopo, lo stesso file o la stessa banca lo ritrovano
-          // invece di aprirne un secondo (audit del 19 dic 2026, S21/S22: 420 € diventavano 840, e le spese del
-          // secondo file finivano su un conto nuovo). Solo i codici di Wallet: quello dell'app (`app:`) dice quale
-          // conto era nel profilo d'origine, e due conti che l'avessero preso entrambi sembrerebbero lo stesso conto.
-          const codes = codesOf(r.external_id).filter((x) => x.startsWith('wallet:') && !usedCodes.has(x));
-          for (const x of codes) usedCodes.add(x);
-          opened.push([found, add, [...marksToKeep({ ...r, id: original }, byIdRow.get(found) ?? { id: found }), ...codes].join(' ')]);
-          absorbed.add(`${found}|${originId(original)}`);
+        // Passano solo le aperture che il conto non ha già (`absorbOpening`), anche quelle che la copia di questo stesso
+        // conto ha preso altrove prima di tornare qui (24 dic 2026).
+        if (table === 'accounts') {
+          const into = byIdRow.get(found);
+          if (into) {
+            const { add, codes } = absorbOpening({ ...r, id: original }, into);
+            // Il conto prende anche il collegamento a Wallet di quello che assorbe, se nessun altro conto ce l'ha:
+            // rinominato dopo, lo stesso file o la stessa banca lo ritrovano invece di aprirne un secondo (audit del 19
+            // dic 2026, S21/S22: 420 € diventavano 840, e le spese del secondo file finivano su un conto nuovo). Solo i
+            // codici di Wallet: quello dell'app (`app:`) dice quale conto era nel profilo d'origine, e due conti che
+            // l'avessero preso entrambi sembrerebbero lo stesso conto.
+            const wallet = byId.has(id) ? [] : codesOf(r.external_id).filter((x) => x.startsWith('wallet:') && !usedCodes.has(x));
+            for (const x of wallet) usedCodes.add(x);
+            const next = [codes, ...wallet].filter(Boolean).join(' ');
+            if (next !== codesOf(into.external_id).join(' ')) opened.push([found, add, next, into.external_id ?? null]);
+          }
         }
         map[original] = found; claimed.add(found); skipped++; continue;
       }
@@ -662,9 +662,8 @@ async function importChunk(c: AppContext): Promise<Response> {
     }
     const inserted = await insertAll(db, table, cols, toInsert, u);
     if (opened.length) {
-      await db.batch(opened.map(([acc, amount, mark]) => db.prepare(`UPDATE accounts SET initial_balance = initial_balance + ?1,
-          external_id = CASE WHEN external_id IS NULL OR external_id = '' THEN ?2 ELSE external_id || ' ' || ?2 END
-        WHERE id = ?3 AND user_id = ?4 AND instr(' ' || COALESCE(external_id, ''), ' ' || ?5) = 0`).bind(amount, mark, acc, u, markKey(mark) + ':')));
+      await db.batch(opened.map(([acc, amount, codes, before]) => db.prepare(`UPDATE accounts SET initial_balance = initial_balance + ?, external_id = ?
+        WHERE id = ? AND user_id = ? AND external_id IS ?`).bind(amount, codes, acc, u, before)));
       // Anche queste scritture entrano nel conto di oggi: il tetto è per tutto l'account Cloudflare e il chiamante
       // conta solo gli inserimenti del blocco.
       await addWrites(c.env, opened.length * updateCost('accounts'));

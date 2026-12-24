@@ -6,6 +6,7 @@ import { useList, useStore } from '../store';
 import { HowItWorks, ErrorBox, Loading, RowIcon, TopBar } from '../ui';
 import { countOf } from '../util';
 import { MAX_MERGE } from '../../shared/merchants';
+import { foldSearch } from '../../shared/text';
 
 interface Data {
   items: { merchant: string; n: number; spent: number }[];
@@ -55,9 +56,9 @@ export function Merchants() {
 
   const suggestions = (data?.suggestions ?? []).filter((s) => !hidden.has(s.names.slice().sort().join('|')));
   const found = useMemo(() => {
-    const s = q.trim().toLowerCase();
+    const s = foldSearch(q.trim());
     if (!data || s.length < 2) return [];
-    return data.items.filter((i) => i.merchant.toLowerCase().includes(s)).slice(0, 40);
+    return data.items.filter((i) => foldSearch(i.merchant).includes(s)).slice(0, 40);
   }, [data, q]);
   // Il nome da tenere è sempre uno dei nomi scelti: togliendo quello mostrato si passa al primo rimasto (caso 130).
   const toggle = (name: string) => {

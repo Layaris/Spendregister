@@ -118,32 +118,38 @@ catalogApi.post('/accounts', async (c) => {
   return c.json({ id: r.id, ...(r.repeated ? { repeated: true } : {}) }, r.repeated ? 200 : 201);
 });
 
+interface Balance { currency: string; balance: number; initial: number; same: number; other: number; /** Ha movimenti in altre valute. */ mixed: boolean }
+
 /**
- * Saldo di un conto nella sua valuta: iniziale + movimenti nella stessa valuta + gli altri (in euro) al cambio di oggi,
+ * Saldo dei conti nella loro valuta: iniziale + movimenti nella stessa valuta + gli altri (in euro) al cambio di oggi,
  * arrotondato alla precisione della valuta (caso 60). Con `asOf` esclude i movimenti datati dopo quell'istante (caso 58).
+ * Tutti i conti insieme (o solo `only`): un giro per conto superava le 50 chiamate a D1 che il piano gratuito concede a una
+ * richiesta, con 25 conti da allineare a Wallet (24 dic 2026).
  */
-export async function accountBalance(db: D1Database, accountId: string, userId: string, asOf?: string): Promise<{ currency: string; balance: number; initial: number; same: number; other: number } | null> {
-  const a = await db.prepare(`SELECT a.currency, a.initial_balance,
-      COALESCE((SELECT SUM(amount) FROM account_totals WHERE user_id = a.user_id AND account_id = a.id AND currency = a.currency), 0) AS same_cur,
-      COALESCE((SELECT SUM(amount_eur) FROM account_totals WHERE user_id = a.user_id AND account_id = a.id AND currency <> a.currency), 0) AS other_eur
-    FROM accounts a WHERE a.id = ? AND a.user_id = ?`).bind(accountId, userId).first<{ currency: string; initial_balance: number; same_cur: number; other_eur: number }>();
-  if (!a) return null;
-  let same = a.same_cur;
-  let otherEur = a.other_eur;
-  if (asOf) {
+export async function accountBalances(db: D1Database, userId: string, { asOf, only }: { asOf?: string; only?: string } = {}): Promise<Map<string, Balance>> {
+  const one = only ? [only] : [];
+  const [totals, future] = await Promise.all([
+    db.prepare(`SELECT a.id, a.currency, a.initial_balance AS initial, COALESCE(SUM(CASE WHEN t.currency = a.currency THEN t.amount END), 0) AS same,
+        COALESCE(SUM(CASE WHEN t.currency <> a.currency THEN t.amount_eur END), 0) AS other, COUNT(CASE WHEN t.currency <> a.currency AND t.n > 0 THEN 1 END) AS mixed
+      FROM accounts a LEFT JOIN account_totals t ON t.user_id = a.user_id AND t.account_id = a.id
+      WHERE a.user_id = ?${only ? ' AND a.id = ?' : ''} GROUP BY a.id`).bind(userId, ...one).all<{ id: string; currency: string; initial: number; same: number; other: number; mixed: number }>(),
     // Per data (utente, istante): si leggono solo i movimenti futuri, non tutti quelli del conto.
-    const f = await db.prepare(`SELECT COALESCE(SUM(CASE WHEN currency = ? THEN amount END), 0) AS same, COALESCE(SUM(CASE WHEN currency <> ? THEN amount_eur END), 0) AS other
-        FROM transactions INDEXED BY tx_user_time WHERE user_id = ? AND occurred_utc > ? AND account_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL`)
-      .bind(a.currency, a.currency, userId, asOf, accountId).first<{ same: number; other: number }>();
-    same -= f?.same ?? 0;
-    otherEur -= f?.other ?? 0;
-  }
-  let other = 0;
-  if (otherEur) {
-    const rate = a.currency === 'EUR' ? 1 : (await getEurRate(db, a.currency, utcToday()))?.eurPerUnit;
-    other = rate ? Math.round(otherEur / rate) : 0;
-  }
-  return { currency: a.currency, initial: a.initial_balance, same, other, balance: roundMilli(a.initial_balance + same + other, a.currency) };
+    asOf ? db.prepare(`SELECT t.account_id AS id, COALESCE(SUM(CASE WHEN t.currency = a.currency THEN t.amount END), 0) AS same,
+        COALESCE(SUM(CASE WHEN t.currency <> a.currency THEN t.amount_eur END), 0) AS other
+      FROM transactions t INDEXED BY tx_user_time CROSS JOIN accounts a ON a.id = t.account_id
+      WHERE t.user_id = ? AND t.occurred_utc > ? AND t.deleted_at IS NULL AND t.duplicate_of IS NULL${only ? ' AND t.account_id = ?' : ''} GROUP BY t.account_id`)
+      .bind(userId, asOf, ...one).all<{ id: string; same: number; other: number }>() : null,
+  ]);
+  const later = new Map(future?.results.map((f) => [f.id, f]));
+  const rows = totals.results.map((a) => ({ ...a, same: a.same - (later.get(a.id)?.same ?? 0), otherEur: a.other - (later.get(a.id)?.other ?? 0) }));
+  const today = utcToday();
+  const rates = new Map(await Promise.all([...new Set(rows.filter((a) => a.otherEur).map((a) => a.currency))]
+    .map(async (cur) => [cur, (await getEurRate(db, cur, today))?.eurPerUnit] as const)));
+  return new Map(rows.map(({ id, currency, initial, same, otherEur, mixed }) => {
+    const rate = rates.get(currency);
+    const other = otherEur && rate ? Math.round(otherEur / rate) : 0;
+    return [id, { currency, initial, same, other, mixed: !!mixed, balance: roundMilli(initial + same + other, currency) }];
+  }));
 }
 
 /**
@@ -152,9 +158,8 @@ export async function accountBalance(db: D1Database, accountId: string, userId: 
  * (caso 224), una correzione conterebbe di nuovo la spesa quando il cambio arriva. Le spese future non contano (caso 209).
  * Restituisce il messaggio da mostrare, o null.
  */
-export async function incompleteBalance(db: D1Database, accountId: string, userId: string, currency: string, asOfUtc: string): Promise<string | null> {
+export async function incompleteBalance(db: D1Database, accountId: string, userId: string, { currency, mixed }: Pick<Balance, 'currency' | 'mixed'>, asOfUtc: string): Promise<string | null> {
   // Conto con movimenti in una sola valuta (il caso normale): niente da cercare, e non si scorre tutto il suo storico.
-  const mixed = await db.prepare('SELECT 1 FROM account_totals WHERE user_id = ? AND account_id = ? AND currency <> ? AND n > 0 LIMIT 1').bind(userId, accountId, currency).first();
   if (!mixed) return null;
   const r = await db.prepare(`SELECT COUNT(CASE WHEN fx_rate IS NULL AND amount <> 0 AND amount_eur = 0 THEN 1 END) AS missing, COUNT(*) AS other
       FROM transactions INDEXED BY tx_account WHERE account_id = ? AND user_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL AND currency <> ? AND occurred_utc <= ?`)
@@ -196,13 +201,13 @@ catalogApi.post('/accounts/:id/adjust', async (c) => {
   const futureSql = `SELECT COALESCE(SUM(amount), 0) || '|' || COALESCE(SUM(amount_eur), 0) || '|' || COUNT(*) FROM transactions INDEXED BY tx_user_time
       WHERE user_id = ? AND occurred_utc > ? AND account_id = ? AND deleted_at IS NULL AND duplicate_of IS NULL`;
   const future = await db.prepare(`${futureSql.replace('SELECT', 'SELECT (').replace(' FROM', ') AS f FROM')}`).bind(u, nowUtc, accountId).first<{ f: string }>();
-  const now = await accountBalance(db, accountId, u, nowUtc);
+  const now = (await accountBalances(db, u, { asOf: nowUtc, only: accountId })).get(accountId);
   if (!now) notFound('Conto non trovato');
   // Il saldo scritto è nella valuta che l'app mostrava: se un altro dispositivo l'ha cambiata nel frattempo, 90 € non
   // diventano 90 Rp (caso 225). Le app vecchie non la mandano.
   const shown = optText(b.currency, 3, 'Valuta');
   if (shown && shown.toUpperCase() !== now.currency) throw new HttpError(409, `Il conto ora è in ${now.currency}: ricontrolla il saldo e riprova`);
-  const gap = await incompleteBalance(db, accountId, u, now.currency, nowUtc);
+  const gap = await incompleteBalance(db, accountId, u, now, nowUtc);
   if (gap) bad(gap);
   // Solo un numero vero: `null`, «», `false` e `[]` valevano zero e azzeravano il saldo (U40).
   const target = b.balance;
@@ -457,13 +462,13 @@ catalogApi.delete('/categories/:id', async (c) => {
   }
   // Le righe da spostare si cercano con una sottoquery, non con l'elenco degli id: D1 accetta al massimo 100 valori per
   // istruzione e un gruppo con 97 sottocategorie non si poteva più eliminare (audit del 12 dic 2026, secondo giro).
-  const inGone = '(category_id = ? OR category_id IN (SELECT id FROM categories WHERE user_id = ? AND parent_id = ?))';
+  const inGone = 'category_id IN (SELECT id FROM categories WHERE user_id = ? AND (id = ? OR parent_id = ?))';
   const rules = (await db.prepare('SELECT id, definition FROM rules WHERE user_id = ?').bind(u).all<{ id: string; definition: string }>()).results;
   // I movimenti spostati prendono la natura della categoria nuova, come «Applica al passato» e le rate (audit dell'8 dic sera, B4).
   const intoNature = await defaultNature(db, u, into);
   const stmts: D1PreparedStatement[] = [
     db.prepare(`UPDATE transactions SET category_id = ?, nature = COALESCE(?, nature), updated_at = ? WHERE user_id = ? AND ${inGone}`)
-      .bind(into, intoNature, nowIso(), u, id, u, id),
+      .bind(into, intoNature, nowIso(), u, u, id, id),
   ];
   const now = nowIso();
   // Regole e scelte «Chiedimi» possono essere molte e finire in un altro blocco di D1: vanno dopo le istruzioni che non si
@@ -504,15 +509,15 @@ catalogApi.delete('/categories/:id', async (c) => {
   }
   // Ogni altro riferimento segue la categoria sostitutiva (o resta senza categoria): preferiti, ricorrenti, budget e
   // scelte delle spese da rivedere non puntano più a un id cancellato (caso 123).
-  stmts.push(db.prepare(`UPDATE favorites SET category_id = ? WHERE user_id = ? AND ${inGone}`).bind(into, u, id, u, id));
-  stmts.push(db.prepare(`UPDATE recurring SET category_id = ?, updated_at = ? WHERE user_id = ? AND ${inGone}`).bind(into, now, u, id, u, id));
+  stmts.push(db.prepare(`UPDATE favorites SET category_id = ? WHERE user_id = ? AND ${inGone}`).bind(into, u, u, id, id));
+  stmts.push(db.prepare(`UPDATE recurring SET category_id = ?, updated_at = ? WHERE user_id = ? AND ${inGone}`).bind(into, now, u, u, id, id));
   // Gli stanziamenti delle categorie eliminate si sommano a quello della destinazione: nessuno si perde (caso 254:
   // gruppo €150, figlia €250 e destinazione €100 diventavano €100 invece di €500). Solo dello stesso periodo (U05: 1.200 €
   // l'anno diventavano 1.200 € al mese): la destinazione senza budget prende il periodo di quelli tolti (il mese, se ce ne
   // sono dei due tipi); con un budget di un altro periodo tiene il suo e quello della categoria tolta si lascia cadere.
   if (into) {
     const moved = (await db.prepare(`SELECT DISTINCT COALESCE(period, 'month') AS p FROM budgets WHERE user_id = ? AND ${inGone}`)
-      .bind(u, id, u, id).all<{ p: string }>()).results;
+      .bind(u, u, id, id).all<{ p: string }>()).results;
     const target = await db.prepare('SELECT COALESCE(period, \'month\') AS p FROM budgets WHERE user_id = ? AND category_id = ?').bind(u, into).first<{ p: string }>();
     const p = target?.p ?? (moved.some((m) => m.p === 'month') ? 'month' : moved[0]?.p);
     // La somma si legge dentro la scrittura, dalle righe che ci sono in quel momento, e sta nello stesso blocco della loro
@@ -521,9 +526,9 @@ catalogApi.delete('/categories/:id', async (c) => {
     if (p) stmts.push(db.prepare(`INSERT INTO budgets (user_id, category_id, amount, period, updated_at)
         SELECT ?, ?, SUM(amount), ?, ? FROM budgets WHERE user_id = ? AND ${inGone} AND COALESCE(period, 'month') = ? GROUP BY user_id
         ON CONFLICT (user_id, category_id) DO UPDATE SET amount = budgets.amount + excluded.amount, updated_at = excluded.updated_at
-        WHERE COALESCE(budgets.period, 'month') = COALESCE(excluded.period, 'month')`).bind(u, into, p === 'year' ? 'year' : null, now, u, id, u, id, p));
+        WHERE COALESCE(budgets.period, 'month') = COALESCE(excluded.period, 'month')`).bind(u, into, p === 'year' ? 'year' : null, now, u, u, id, id, p));
   }
-  stmts.push(db.prepare(`DELETE FROM budgets WHERE user_id = ? AND ${inGone}`).bind(u, id, u, id));
+  stmts.push(db.prepare(`DELETE FROM budgets WHERE user_id = ? AND ${inGone}`).bind(u, u, id, id));
   const choices = (await db.prepare(`SELECT id, type, review_choices, review_reason, duplicate_of, category_id FROM transactions WHERE user_id = ? AND review_choices IS NOT NULL AND deleted_at IS NULL`)
     .bind(u).all<{ id: string; type: string; review_choices: string; review_reason: string | null; duplicate_of: string | null; category_id: string | null }>()).results;
   stmts.push(...ruleStmts);

@@ -10,8 +10,14 @@ import { countOf, NATURE_LABEL } from '../util';
 
 const FIELDS: Array<[ConditionField, string]> = [
   ['merchant', 'Il negozio'], ['text', 'Il testo della notifica'], ['app', "L'app o carta"], ['currency', 'La valuta'],
-  ['amount_eur', "L'importo in euro"], ['hour', "L'ora"], ['weekday', 'Il giorno (1 = lunedì)'], ['source', 'La fonte'],
+  ['amount_eur', "L'importo in euro"], ['hour', "L'ora"], ['weekday', 'Il giorno'], ['source', 'Come è arrivata'],
 ];
+/** Campi con pochi valori possibili: si scelgono, non si scrivono (nessuno poteva sapere che «La fonte» voleva «capture»). */
+const CHOICES: Partial<Record<ConditionField, Array<[string, string]>>> = {
+  weekday: ['lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato', 'domenica'].map((d, i) => [String(i + 1), d]),
+  source: [['capture', 'notifica'], ['manual', 'scritta a mano']],
+};
+const choiceLabel = (field: ConditionField, value: string) => CHOICES[field]?.find(([v]) => v === value)?.[1] ?? value;
 const OPS: Array<[ConditionOp, string]> = [
   ['contains', 'contiene'], ['not_contains', 'non contiene'], ['equals', 'è uguale a'], ['starts', 'inizia con'], ['regex', 'corrisponde a (regex)'],
   ['lt', 'è minore di'], ['gte', 'è almeno'], ['gt', 'è maggiore di'], ['lte', 'è al massimo'],
@@ -70,8 +76,8 @@ export function RulesList() {
   };
   /** Quando vale: le parole del negozio da sole, le altre condizioni con il loro nome. */
   const when = (r: Rule) => r.definition.conditions.map((c) => {
-    const words = plainWords(c.op, c.value);
-    const list = words.slice(0, 4).join(', ') + (words.length > 4 ? ` e altri ${words.length - 4}` : '');
+    const words = plainWords(c.op, c.value).map((w) => choiceLabel(c.field, w));
+    const list = words.slice(0, 4).join(', ') + (words.length === 5 ? ' e un altro' : words.length > 5 ? ` e altri ${words.length - 4}` : '');
     if (c.field === 'merchant' && (c.op === 'regex' || c.op === 'contains')) return list;
     const op = c.op === 'regex' ? 'contiene' : c.op === 'between' ? 'è fra' : OPS.find((o) => o[0] === c.op)?.[1] ?? '';
     return `${FIELDS.find((f) => f[0] === c.field)?.[1].toLowerCase() ?? ''} ${op} ${list}${c.op === 'between' ? ` e ${c.value2}` : ''}`;
@@ -95,10 +101,10 @@ export function RulesList() {
             <div key={r.id} className="row rule-row">
               {r.definition.actions.category_id && !r.definition.bands?.length ? <CategoryIcon id={r.definition.actions.category_id} size={36} />
                 : <span className="lrow-ic" style={{ width: 36, height: 36 }}><Icon name={r.definition.bands?.length ? 'split' : 'store'} size={17} /></span>}
-              <a href={`#/regole/${r.id}`} className="grow stack" style={{ gap: 2, textDecoration: 'none', color: 'inherit', minWidth: 0, opacity: r.enabled ? 1 : 0.55 }}>
+              <a href={`#/regole/${r.id}`} className="grow stack" style={{ gap: 2, textDecoration: 'none', color: 'inherit', minWidth: 0, overflowWrap: 'anywhere', opacity: r.enabled ? 1 : 0.55 }}>
                 <b>{r.name}</b>
                 <span style={{ fontSize: 13.5 }}>{ruleEffect(r.definition, store.catName)}</span>
-                <span className="muted" style={{ fontSize: 12.5, overflowWrap: 'anywhere' }}>{when(r)}</span>
+                <span className="muted" style={{ fontSize: 12.5 }}>{when(r)}</span>
               </a>
               <Toggle on={r.enabled} label={`Regola ${r.name} attiva`} onChange={() => toggle(r)} />
             </div>
@@ -251,11 +257,17 @@ export function RuleEditor({ id }: { id: string }) {
         {def.conditions.map((c, i) => (
           <div key={i} className="stack" style={{ gap: 6, paddingBottom: 8, borderBottom: '1px solid var(--line)' }}>
             <div className="row" style={{ gap: 6 }}>
-              <select className="input" aria-label="Cosa guardare" value={c.field} onChange={(e) => setCond(i, { field: e.target.value as ConditionField })}>{FIELDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+              <select className="input" aria-label="Cosa guardare" value={c.field} onChange={(e) => {
+                const field = e.target.value as ConditionField;
+                const first = CHOICES[field]?.[0][0];
+                setCond(i, { field, ...(first ? { op: 'equals', value: first } : CHOICES[c.field] ? { value: '' } : {}) });
+              }}>{FIELDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
               <select className="input" aria-label="Confronto" value={c.op} onChange={(e) => setCond(i, { op: e.target.value as ConditionOp })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
             </div>
             <div className="row" style={{ gap: 6 }}>
-              <input className="input" aria-label="Valore" value={String(c.value)} onChange={(e) => setCond(i, { value: e.target.value })} />
+              {CHOICES[c.field] && CHOICES[c.field]!.some(([v]) => v === String(c.value))
+                ? <select className="input" aria-label="Valore" value={String(c.value)} onChange={(e) => setCond(i, { value: e.target.value })}>{CHOICES[c.field]!.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+                : <input className="input" aria-label="Valore" value={String(c.value)} onChange={(e) => setCond(i, { value: e.target.value })} />}
               <button className="iconbtn" style={{ background: 'var(--sunken)' }} aria-label="Togli condizione" onClick={() => setDef({ ...def, conditions: def.conditions.filter((_, j) => j !== i) })}><Icon name="close" size={18} /></button>
             </div>
           </div>

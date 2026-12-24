@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import { back } from '../router';
-import { ErrorBox, TopBar } from '../ui';
+import { ErrorBox, SheetDialog, TopBar } from '../ui';
 import { countOf } from '../util';
 
 type Mode = 'login' | 'register' | 'recover';
@@ -103,9 +103,9 @@ export function Login({ initial = 'login', onDone }: { initial?: Mode; onDone: (
         <ErrorBox error={error} />
         <button className="btn ghost" style={{ alignSelf: 'center' }} onClick={() => setPending(null)}>Annulla</button>
         {option && (
-          <div className="modal-backdrop" onClick={() => !busy && setConfirming(null)}>
-            <div className="modal card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" onClick={(e) => e.stopPropagation()}>
-              <h2 className="h2" id="confirm-title">{option.title}?</h2>
+          <SheetDialog role="alertdialog" label={`${option.title}?`} onClose={() => !busy && setConfirming(null)}>
+            <div className="modal card">
+              <h2 className="h2">{option.title}?</h2>
               <p style={{ margin: 0 }}>{option.confirm}</p>
               <div className="row" style={{ gap: 8 }}>
                 <button className="btn grow" onClick={() => setConfirming(null)} disabled={busy}>Annulla</button>
@@ -115,7 +115,7 @@ export function Login({ initial = 'login', onDone }: { initial?: Mode; onDone: (
                 </button>
               </div>
             </div>
-          </div>
+          </SheetDialog>
         )}
       </div>
     );

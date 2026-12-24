@@ -9,10 +9,20 @@ import { useStore } from '../store';
 import { parseTypedAmount } from '../../shared/money';
 import { isDay } from '../../shared/time';
 import { AccountOptions, SheetDialog, CategorySelect } from '../ui';
-import { formatDayShort, formatMoney, localDay, readStored, typedAt } from '../util';
+import { formatDayShort, formatMoney, localDay, readStored, typedAt, yearOf } from '../util';
 
 interface Draft { /** Invio tentato: l'esito può essere incerto, la bozza non si modifica più. */ tried?: boolean; account_id?: string | null; type: 'expense' | 'income'; amount: number; currency: string; merchant: string | null; date: string; time: string | null; note: string | null; category_id: string | null; cid?: string; done?: boolean }
 interface Msg { role: 'user' | 'assistant'; text?: string; image?: boolean; drafts?: Draft[]; saved?: number; error?: string }
+
+/**
+ * Il messaggio senza una bozza. Tolta l'ultima il fumetto restava vuoto; tolta l'unica non riuscita, con le altre già
+ * registrate, il pulsante diceva «Salva gli altri 0» (24 dic 2026).
+ */
+export function withoutDraft(m: Msg, index: number): Msg {
+  const drafts = m.drafts!.filter((_, j) => j !== index);
+  if (!drafts.length) return { role: m.role, text: 'Nessun movimento da salvare.' };
+  return { ...m, drafts, ...(drafts.every((d) => d.done) ? { saved: drafts.length } : {}) };
+}
 
 const IDEAS = ['Quanto ho speso questo mese?', 'Dove posso risparmiare?', 'Ristoranti: più o meno del mese scorso?', 'Quali abbonamenti pago?'];
 
@@ -93,9 +103,8 @@ export function Assistant() {
   // Uscendo dalla pagina il microfono si spegne.
   useEffect(() => () => recRef.current?.stop(), []);
 
-  const updateDraft = (mi: number, di: number, patch: Partial<Draft> | null) => setMsgs((all) => all.map((m, i) => (i !== mi ? m : {
-    ...m, drafts: patch ? m.drafts!.map((d, j) => (j === di ? { ...d, ...patch } : d)) : m.drafts!.filter((_, j) => j !== di),
-  })));
+  const updateDraft = (mi: number, di: number, patch: Partial<Draft> | null) => setMsgs((all) => all.map((m, i) => (i !== mi ? m
+    : patch ? { ...m, drafts: m.drafts!.map((d, j) => (j === di ? { ...d, ...patch } : d)) } : withoutDraft(m, di))));
 
   // Ogni bozza ha un codice stabile (client_id): un doppio tocco o un nuovo invio dopo una risposta persa non la
   // registrano due volte, e dopo un errore a metà si rimandano solo quelle non ancora salvate (caso 156).
@@ -180,7 +189,7 @@ export function Assistant() {
                     {/* Durante il salvataggio niente «Togli»: la bozza si sta già registrando (caso 238). */}
                     {!m.saved && !savingSet.has(i) && !d.done && <button className="iconbtn" style={{ width: 30, height: 30 }} aria-label="Togli" onClick={() => updateDraft(i, j, null)}><Icon name="close" size={14} /></button>}
                   </div>
-                  <span className="muted" style={{ fontSize: 13 }}>{formatDayShort(d.date)}{d.time ? `, ${d.time}` : ''}{d.note ? ` · ${d.note}` : ''}</span>
+                  <span className="muted" style={{ fontSize: 13 }}>{formatDayShort(d.date)}{yearOf(d.date)}{d.time ? `, ${d.time}` : ''}{d.note ? ` · ${d.note}` : ''}</span>
                   {!m.saved && !savingSet.has(i) && !d.done && !d.tried && <button className="btn small" onClick={() => setEditing({ mi: i, di: j })}>
                     Modifica bozza · {store.accounts.find(a => a.id === d.account_id)?.name ?? 'Conto principale'}
                   </button>}

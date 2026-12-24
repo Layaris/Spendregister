@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { TripRowForTx } from './Trips';
 import { RecurringRowForTx } from './Recurring';
 import { api, isUnreachable, type TxDetail as Detail } from '../api';
-import { dropEditField, dropPending, editFor, flushOutbox, isSending, markDropped, pending, queueEdit, whenSent } from '../outbox';
+import { dropEditField, dropPending, editFor, flushOutbox, isSending, markDropped, pending, queueEdit, serverId, whenSent } from '../outbox';
 import { localChanged } from '../localcopy';
 import { confirmTx, deleteTx, editTx } from '../optimistic';
 import { removeLater } from '../deletions';
@@ -17,8 +17,8 @@ import { currencyDecimals, parseTypedAmount } from '../../shared/money';
 import { percentageShares, points, splitByPercent } from '../shares';
 import { detailForm } from '../txForm';
 import { movedOccurredAt } from '../../shared/time';
-import { COUNTRY_CHOICES, countryInfo, type PlaceHow } from '../../shared/countries';
-import { countOf, displayCurrency, eur, fitSize, formatMoney, formatPercent, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL } from '../util';
+import { countryChoices, countryInfo, type PlaceHow } from '../../shared/countries';
+import { countOf, displayCurrency, eur, fitSize, formatMoney, formatPercent, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL, withArticle, growText } from '../util';
 
 /** `side`: aperto accanto ai Movimenti sul computer. Chiudere o cambiare movimento lo decide l'elenco, non l'indirizzo. */
 export function TxDetail({ id, side }: { id: string; side?: { close: () => void; move: (id: string) => void } }) {
@@ -78,8 +78,12 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
   // arriva: niente campi né salvataggi su quelli, e le modifiche non salvate non passano all'altro (caso 307: 35 € finivano
   // sulla prima quota). La spesa in attesa che diventa vera è lo stesso movimento.
   const lastId = useRef(id);
+  // Lo stesso movimento prima e dopo l'arrivo del suo id vero: la divisione aperta subito dopo «Salva spesa» non si chiude
+  // perdendo le quote scritte (24 dic 2026).
+  const same = useRef(id);
   if (lastId.current !== id) {
     if (!lastId.current.startsWith('attesa-')) {
+      same.current = id;
       const saveBefore = leave.current;
       queueMicrotask(() => saveBefore());
       leave.current = () => {};
@@ -168,12 +172,20 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
     if (amount && Math.round(amount * 1000) !== Math.abs(t.amount)) void save({ amount }, 'Importo salvato');
   };
 
+  const confirm = async () => {
+    try {
+      const target = await serverId(t.id);
+      await api(`/transactions/${target}/confirm`, { method: 'POST', json: {}, optimistic: confirmTx(target) });
+      reload();
+    } catch (e) { setErr((e as Error).message); }
+  };
+
   /** Categoria dall'AI (Gemini, poi NanoGPT), che cerca il negozio sul web. */
   const askAi = async () => {
     setAsking(true);
     setErr(null);
     try {
-      const r = await api<{ category_id: string; reason: string; provider: string }>(`/transactions/${t.id}/ai`, { method: 'POST' });
+      const r = await api<{ category_id: string; reason: string; provider: string }>(`/transactions/${await serverId(t.id)}/ai`, { method: 'POST' });
       await save({ category_id: r.category_id }, `${store.catName(r.category_id)}: ${r.reason}`);
     } catch (e) {
       setErr((e as Error).message);
@@ -304,7 +316,7 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
         </label>
         <label className="lrow">
           <span className="lrow-ic"><Icon name="calendar" size={18} /></span>
-          <span className="lrow-label">Data e ora</span>
+          <span className="lrow-label">Data</span>
           <span className="lrow-value set">{formatWhen(form.when ? `${form.when}:00` : t.occurred_at)}</span>
           <Icon name="next" size={18} />
           <input className="overlay" type="datetime-local" aria-label="Data e ora" value={form.when}
@@ -312,7 +324,7 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
         </label>
         <div className="lrow note">
           <span className="lrow-ic"><Icon name="note" size={18} /></span>
-          <textarea className="lrow-input" rows={1} placeholder="Aggiungi una descrizione" aria-label="Descrizione" value={form.note}
+          <textarea className="lrow-input" rows={1} ref={(el) => growText(el)} placeholder="Aggiungi una descrizione" aria-label="Descrizione" value={form.note}
             onChange={(e) => edit('note', e.target.value)} onBlur={onBlur('note', t.note)} />
         </div>
       </div>
@@ -322,7 +334,7 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
       </button>}
       {picking && <CategorySheet value={t.category_id} kind={income ? 'income' : 'expense'} onPick={(v) => { setPicking(false); save({ category_id: v }, 'Categoria salvata'); }} onClose={() => setPicking(false)} />}
 
-      {t.type !== 'transfer' && <SplitCard key={t.id} t={t} onSaved={reload} onMove={side?.move} />}
+      {t.type !== 'transfer' && <SplitCard key={same.current} t={t} onSaved={reload} onMove={side?.move} />}
 
       <span className="section-title">Dettagli</span>
       <div className="list">
@@ -377,13 +389,13 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
         {t.type === 'expense' && <RecurringRowForTx t={{ ...t, merchant: t.merchant ?? '' }} />}
         <a className="lrow" href={`#/regole/nuova?da=${t.id}`}>
           <span className="lrow-ic"><Icon name="rules" size={18} /></span>
-          <span className="lrow-label grow">Crea una regola{t.merchant ? ` per ${t.merchant}` : ''}</span>
+          <span className="lrow-label grow" style={{ overflowWrap: 'anywhere' }}>Crea una regola{t.merchant ? ` per ${t.merchant}` : ''}</span>
           <Icon name="next" size={18} />
         </a>
       </div>
 
       {t.status === 'review' && (t.type === 'transfer' ? !openChecks(t).length : t.category_id) && (
-        <button className="btn primary block" onClick={async () => { await api(`/transactions/${t.id}/confirm`, { method: 'POST', json: {}, optimistic: confirmTx(t.id) }); reload(); }}>Conferma</button>
+        <button className="btn primary block" onClick={confirm}>Conferma</button>
       )}
 
       {(t.capture || t.rules.length > 0) && (
@@ -451,7 +463,7 @@ function CountryRowForTx({ t, onChange }: { t: Detail; onChange: (country: strin
       <Icon name="next" size={18} />
       <select className="overlay" aria-label="Paese" value={t.country ?? ''} onChange={(e) => onChange(e.target.value || null)}>
         <option value="">Automatico: dove eri quel giorno</option>
-        {COUNTRY_CHOICES.map((c) => <option key={c.code} value={c.code}>{c.flag} {c.name}</option>)}
+        {countryChoices().map((c) => <option key={c.code} value={c.code}>{c.flag} {c.name}</option>)}
       </select>
     </label>
   );
@@ -477,7 +489,7 @@ function FxCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
     const v = parseTypedAmount(charged, currency);
     if (!v) { setErr("Scrivi l'importo addebitato"); return; }
     try {
-      const r = await api<{ markup_bp: number }>('/cards/calibrate', { method: 'POST', json: { tx_id: t.id, charged: v, currency } });
+      const r = await api<{ markup_bp: number }>('/cards/calibrate', { method: 'POST', json: { tx_id: await serverId(t.id), charged: v, currency } });
       store.toast(`${t.card}: ricarico sul cambio ${formatPercent(r.markup_bp / 100)}%`);
       setOpen(false);
       onSaved();
@@ -508,7 +520,7 @@ function FxCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
         <span className="muted" style={{ fontSize: 14 }}>
           {isSample
             ? <>Qui {t.card} ha addebitato <b style={{ color: 'var(--ink)' }}>{formatMoney(fx!.sample_charged ?? 0, fx!.currency!)}</b>: il suo ricarico sul cambio è {pct}%.</>
-            : <>Stima: {t.card} ricarica circa il {pct}% sul cambio ufficiale (in {fx!.currency}). Calcolato da una tua spesa.</>}
+            : <>Stima: {t.card} ricarica circa {withArticle('il', `${pct}%`)} sul cambio ufficiale (in {fx!.currency}). Calcolato da una tua spesa.</>}
         </span>
       ) : (
         <span className="muted" style={{ fontSize: 14 }}>Quanto ti ha addebitato {t.card} nella sua valuta? Scrivilo una volta: Ledgy calcola il ricarico della carta e lo stima su tutte le spese successive.</span>
@@ -650,7 +662,7 @@ function SplitCard({ t, onSaved, onMove = (id) => { location.hash = `#/m/${id}`;
     if (Math.abs(rest) > 0.0005) { setErr(`Le parti devono fare ${formatMoney(Math.abs(t.amount), t.currency)}`); return; }
     setSaving(true);
     try {
-      await api(`/transactions/${t.id}/split`, { method: 'POST', json: { parts: filled } });
+      await api(`/transactions/${await serverId(t.id)}/split`, { method: 'POST', json: { parts: filled } });
       store.toast(`${words.what} divisa in ${filled.length} parti`);
       setOpen(false);
       onSaved();

@@ -294,6 +294,17 @@ export const isSending = (clientId: string) => sending.has(clientId);
 /** Aspetta la risposta del server per una spesa in viaggio: id del movimento registrato, o null. */
 export const whenSent = (clientId: string) => sending.get(clientId) ?? Promise.resolve(confirmedIdFor(clientId) ?? sentIdFor(clientId));
 
+/**
+ * L'id con cui il server conosce un movimento. Una spesa appena salvata ha ancora l'id provvisorio (`attesa-<codice>`):
+ * dividere, confermare o chiedere all'AI aspettano la sua risposta, se no il server rispondeva «Non trovato» (24 dic 2026).
+ */
+export async function serverId(txId: string): Promise<string> {
+  const held = /^attesa-(.+)$/.exec(txId);
+  const id = held ? await whenSent(held[1]) : txId;
+  if (id) return id;
+  throw new Error('Il movimento è ancora solo sul telefono: riprova quando è arrivato al server');
+}
+
 let flushing = false;
 /**
  * Invia le spese in attesa di questo account, le più vecchie prima. Si ferma al primo segno che il server non risponde
@@ -404,6 +415,11 @@ export function dropEditField(id: string, key: string) {
     return Object.keys(patch).length ? [...rest, { ...old, conflicts: Object.keys(conflicts).length ? conflicts : undefined, patch, at: new Date().toISOString() }] : rest;
   });
 }
+/** Movimento eliminato: le modifiche fatte senza rete e non ancora partite non servono più. */
+export const dropEdits = (id: string) => changeEdits((list) => {
+  const rest = list.filter((e) => e.id !== id || (!!e.owner && e.owner !== owner));
+  return rest.length < list.length ? rest : null;
+});
 export const editFor = (id: string) => pendingEdits().find((e) => e.id === id && (!e.owner || e.owner === owner))?.patch ?? null;
 
 /**
