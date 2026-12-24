@@ -45,6 +45,13 @@ export async function checkGestures(browser, base) {
     const filters = page.getByRole('button', { name: 'Filtri' });
     await filters.click();
     await panel.waitFor();
+    // Il dito sul pannello non fa scorrere la pagina dietro: chiudendolo si resta dov'eri.
+    await page.evaluate(() => { document.querySelector('.app').style.paddingBottom = '3000px'; });
+    await page.waitForTimeout(300);
+    const [px, py] = await middle(panel.locator('footer'));
+    await touch([0, 1, 2, 3, 4, 5, 6].map((k) => [px, py - k * 50]));
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => scrollY), 0, 'con un pannello aperto la pagina dietro sta ferma');
     await page.goBack();
     await panel.waitFor({ state: 'detached' });
     assert.equal(await url(), '#/movimenti', '«indietro» chiude il pannello, non la pagina');

@@ -160,10 +160,12 @@ function SheetDialog({ label, role, onClose, children }: { label: string; role?:
     const panel = ref.current!;
     const trigger = document.activeElement;
     panel.showModal();
+    document.documentElement.toggleAttribute('data-panel', true);
     const gone = openPanel(() => close.current());
     return () => {
       gone();
       panel.close();
+      document.documentElement.toggleAttribute('data-panel', !!document.querySelector('dialog[open]'));
       if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
     };
   }, []);
