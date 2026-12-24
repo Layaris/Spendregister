@@ -104,6 +104,8 @@ describe('lettura notifiche', () => {
     expect(cleanMerchantName('Grab* A-A359GUFW36UCAV')).toBe('Grab');
     expect(cleanMerchantName('GOJEK RECURRING NON3DS')).toBe('Gojek');
     expect(cleanMerchantName('KIMBERLY SPA BATU BOLONG')).toBe('Kimberly Spa Batu Bolong');
+    // Accenti e apostrofi: «CaffÈ L'OrÉAl» e «Mcdonald'S» (24 dic 2026).
+    expect(cleanMerchantName("CAFFÈ L'ORÉAL MCDONALD'S")).toBe("Caffè L'Oréal Mcdonald's");
   });
   it('WeChat e Alipay: il negozio è dopo l\'asterisco, i QR personali tengono il codice del venditore', () => {
     expect(cleanMerchantName('WEIXIN*COFFEEAROUND (H')).toBe('Coffeearound');

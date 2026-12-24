@@ -745,7 +745,12 @@ export function cleanMerchantName(raw: string | null | undefined): string | null
   let s = src.replace(/\*.*$/, '').replace(/\b(recurring|non3ds|3ds|pos|purchase|payment|pembayaran)\b/gi, '');
   s = s.replace(/\b[A-Z0-9]*\d[A-Z0-9-]{4,}\b/g, '').replace(/[-_]+$/, '').replace(/\s+/g, ' ').trim();
   if (!s) return raw.trim();
-  if (s === s.toUpperCase() && s.length > 3) s = s.toLowerCase().replace(/\b\p{L}/gu, (c) => c.toUpperCase());
+  // Iniziali maiuscole anche con gli accenti («Caffè», non «CaffÈ»: \b conosce solo a-z) e con l'apostrofo («L'Angolo»,
+  // ma «McDonald's»: una lettera sola in fondo resta minuscola).
+  if (s === s.toUpperCase() && s.length > 3) {
+    s = s.toLowerCase().replace(/(^|[^\p{L}\p{M}\p{N}_])(\p{L})(?=([\p{L}\p{M}\p{N}])?)/gu, (_, before: string, c: string, more?: string) =>
+      before + (more || !/['’]/.test(before) ? c.toUpperCase() : c));
+  }
   return s;
 }
 
