@@ -590,12 +590,12 @@ describe('contabilità e dati (confronto fra quattro audit)', () => {
   });
 });
 
-/** La prima istruzione che corrisponde a `punto`, da sola o dentro un batch, fa `invece` al posto suo. Restituisce come si toglie. */
-function fermaA(db: D1Database, punto: RegExp, invece: () => Promise<never>): () => void {
+/** La prima istruzione che corrisponde a `punto`, da sola o dentro un batch, fa `invece` al posto suo (`go` la esegue). Restituisce come si toglie. */
+function fermaA(db: D1Database, punto: RegExp, invece: (go: () => Promise<unknown>) => Promise<never>): () => void {
   const [prepare, batch] = [db.prepare, db.batch];
   const suoi = new WeakSet<object>();
   let prima = true;
-  const forse = <T>(go: () => Promise<T>): Promise<T> => { if (!prima) return go(); prima = false; return invece(); };
+  const forse = <T>(go: () => Promise<T>): Promise<T> => { if (!prima) return go(); prima = false; return invece(go); };
   const segna = (s: any): any => {
     suoi.add(s);
     const [bind, first, all, run] = [s.bind, s.first, s.all, s.run];
@@ -3253,5 +3253,18 @@ describe('audit del 24 dic 2026', () => {
     await g.put('/ai', { nanogpt_key: 'chiave' });
     vi.stubGlobal('fetch', async () => new Response('', { status: 429 }));
     try { expect((await g.post('/ai/test', {})).json.error).toBe('NanoGPT: troppe richieste, riprova tra poco.'); } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('spesa scritta ma risposta di D1 persa: il reinvio ha le etichette e toglie la rata già registrata', async () => {
+    const g = await guest();
+    await g.post('/recurring', { merchant: 'Affitto', amount_eur: 300_000, period: 'month', next_date: giorno(-1), auto_add: true, account_id: g.account });
+    await runRecurring(env(g.db));
+    const invia = () => g.post('/transactions', { amount: 300, currency: 'EUR', merchant: 'Affitto', account_id: g.account, occurred_at: `${OGGI}T00:10:00+08:00`, client_id: 'persa-000001', labels: ['casa', 'villa'] });
+    const togli = fermaA(g.db, /INSERT INTO transactions /, async (go) => { await go(); throw new Error('D1_ERROR: Network connection lost.'); });
+    expect((await invia()).status).toBe(500);
+    togli();
+    const r = (await invia()).json;
+    expect(r).toMatchObject({ repeated: true, replaced_auto: true });
+    expect((await g.get('/transactions')).json.items.map((t: { id: string; labels: string[] }) => [t.id, [...t.labels].sort()])).toEqual([[r.id, ['casa', 'villa']]]);
   });
 });

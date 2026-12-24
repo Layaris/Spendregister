@@ -10,7 +10,7 @@ import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type 
 import { getEurRate } from './fx';
 import { civilToday, DEFAULT_TIMEZONE, isDay, isInstant, normalizePostedAt } from '../shared/time';
 import { cleanCard, fxFeeEstimate, learnSource, type CardFx } from './cards';
-import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, noChoicesSql, placeholders, newId, notFound, nowIso, optText, parseJson, runBatch, text, uid, type AppEnv } from './lib';
+import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, noChoicesSql, placeholders, newId, notFound, nowIso, optText, parseJson, text, uid, type AppEnv } from './lib';
 import { seedCategory } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
@@ -272,38 +272,33 @@ export async function checkOwned(db: D1Database, table: 'categories' | 'accounts
   if (!row) bad(table === 'categories' ? 'Categoria non valida' : 'Conto non valido');
 }
 
-async function ensureLabels(db: D1Database, userId: string, names: string[]): Promise<string[]> {
-  const ids: string[] = [];
-  // Nomi brevi e al massimo 30 etichette per movimento: ogni etichetta costa due query, e un nome lungo quanto un libro
-  // finirebbe in ogni elenco e nella copia sul telefono.
-  for (const raw of names.slice(0, 30)) {
-    const name = raw.trim().slice(0, 60).trim();
-    if (!name) continue;
+/**
+ * Le istruzioni che mettono queste etichette a un movimento, creando quelle che mancano: vanno nello stesso batch del movimento.
+ * Prima erano due richieste al database per etichetta, dopo la spesa: se la risposta si perdeva in mezzo, il reinvio
+ * trovava la spesa già registrata e le etichette non arrivavano più (24 dic 2026).
+ */
+function labelStmts(db: D1Database, userId: string, txId: string, names: string[]): D1PreparedStatement[] {
+  // Nomi brevi e al massimo 30 etichette per movimento: un nome lungo quanto un libro finirebbe in ogni elenco e nella
+  // copia sul telefono.
+  return names.slice(0, 30).map((raw) => raw.trim().slice(0, 60).trim()).filter(Boolean).flatMap((name) => {
     // Stessa etichetta anche con maiuscole accentate: «CAFFÈ» e «caffè» sono una (caso 128; NOCASE vale solo per l'ASCII).
     // Creata solo se manca, in un'unica istruzione: due spese salvate insieme con la stessa etichetta nuova non ne creano
     // due né fanno fallire la seconda a metà (caso 280).
-    await db.prepare(`INSERT OR IGNORE INTO labels (id, user_id, name) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM labels WHERE user_id = ? AND ${foldSql('name')} = ?)`)
-      .bind(newId('lab'), userId, name, userId, foldSearch(name)).run();
-    const found = await db.prepare(`SELECT id FROM labels WHERE user_id = ? AND ${foldSql('name')} = ? ORDER BY rowid LIMIT 1`).bind(userId, foldSearch(name)).first<{ id: string }>();
-    if (found) ids.push(found.id);
-  }
-  return ids;
+    const found = `SELECT id FROM labels WHERE user_id = ?2 AND ${foldSql('name')} = ?3 ORDER BY rowid LIMIT 1`;
+    return [
+      db.prepare(`INSERT OR IGNORE INTO labels (id, user_id, name) SELECT ?4, ?2, ?5 WHERE NOT EXISTS (${found}) AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1)`)
+        .bind(txId, userId, foldSearch(name), newId('lab'), name),
+      db.prepare(`INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) SELECT t.id, l.id FROM transactions t, (${found}) l WHERE t.id = ?1`)
+        .bind(txId, userId, foldSearch(name)),
+    ];
+  });
 }
 
 export async function insertTransaction(db: D1Database, userId: string, t: NewTx, guard?: { sql: string; binds: unknown[] }): Promise<string> {
   const { id, stmt } = await prepareInsert(db, userId, t, guard);
-  const done = await stmt.all();
+  // Con le etichette, tutto insieme o niente.
+  const done = t.labels?.length ? (await db.batch([stmt, ...labelStmts(db, userId, id, t.labels)]))[0] : await stmt.all();
   if (!done.results.length) throw new HttpError(409, 'I dati sono cambiati nel frattempo: riprova');
-  if (t.labels?.length) {
-    try {
-      const ids = await ensureLabels(db, userId, t.labels);
-      await runBatch(db, ids.map((l) => db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) VALUES (?, ?)').bind(id, l)));
-    } catch (e) {
-      // Etichette non scritte: si toglie anche il movimento, così il reinvio lo rifà intero (caso 280).
-      await db.prepare('DELETE FROM transactions WHERE id = ? AND user_id = ?').bind(id, userId).run().catch(() => {});
-      throw e;
-    }
-  }
   return id;
 }
 
@@ -653,7 +648,12 @@ transactionsApi.post('/', async (c) => {
     type === 'expense' ? db.prepare('SELECT 1 FROM recurring WHERE user_id = ? LIMIT 1').bind(userId).first() : null,
     b.account_id ? null : defaultAccountId(db, userId),
   ]);
-  if (seen) return c.json({ id: seen.id, repeated: true });
+  if (seen) {
+    // Il primo invio può essersi fermato dopo aver scritto la spesa e prima di togliere la rata già registrata: sarebbero
+    // due spese per lo stesso pagamento. Se era già tutto a posto non cambia niente.
+    const { replaced } = hasAuto ? await replaceAutoTwin(db, userId, seen.id, { chosenCategory: !!b.category_id, hasAuto: true }) : { replaced: false };
+    return c.json({ id: seen.id, repeated: true, ...(replaced ? { replaced_auto: true } : {}) });
+  }
   // Spesa che era in coda quando il bilancio è stato svuotato: l'invio arrivato dopo non la rimette (caso 314).
   if (wiped) return c.json({ discarded: true });
   if (b.category_id && !cat) bad('Categoria non valida');
@@ -968,11 +968,7 @@ transactionsApi.put('/:id', async (c) => {
       names = [...now.filter((l) => !was.has(key(l)) || wanted.has(key(l))), ...names.filter((l) => !was.has(key(l)) && !now.some((n) => key(n) === key(l)))];
     }
     // Sostituzione intera in un batch solo: due schede che cambiano le etichette insieme non ne lasciano l'unione (caso 281).
-    const ids = await ensureLabels(db, userId, names);
-    await db.batch([
-      db.prepare('DELETE FROM transaction_labels WHERE transaction_id = ?').bind(id),
-      ...ids.map((l) => db.prepare('INSERT OR IGNORE INTO transaction_labels (transaction_id, label_id) VALUES (?, ?)').bind(id, l)),
-    ]);
+    await db.batch([db.prepare('DELETE FROM transaction_labels WHERE transaction_id = ?').bind(id), ...labelStmts(db, userId, id, names)]);
   }
   // Carta o conto di un movimento catturato: Ledgy li ricorda per le notifiche successive della stessa fonte
   // e li mette anche ai movimenti già arrivati da lì. Il conto che riceve un prelievo non è la fonte dei pagamenti (caso 53).
