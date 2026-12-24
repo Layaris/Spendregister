@@ -856,6 +856,9 @@ function looseVisual(pattern: string): string {
   return out + '$';
 }
 
+/** Subito dopo il nome del negozio: una data o un'ora. */
+const WHEN_NEXT = new RegExp(`^\\s+(?:\\d{1,4}[/.:-]\\d{1,2}(?!\\d)|\\d{1,2}[ -]${MONTH})`, 'i');
+
 /**
  * Propone il modello di un lettore per una notifica: importo, valuta e negozio come gruppi, il resto come
  * testo fisso vicino. Restituisce null se il modello proposto non rilegge la notifica stessa.
@@ -871,6 +874,10 @@ export function suggestPattern(text: string): string | null {
   let shop: [number, number] | null = null;
   const mm = findMerchant(text);
   if (mm && mm.name.trim().length >= 2) shop = [mm.start, mm.start + mm.name.trimEnd().length];
+  // Il negozio che la lettura generica trova in un altro modo (la prima riga di Google Wallet): senza, si proponeva ciò
+  // che segue l'importo e ogni spesa si chiamava «con Visa ••1234» (24 dic 2026).
+  const known = expected?.merchant ? text.indexOf(expected.merchant) : -1;
+  if (!shop && known >= 0) shop = [known, known + expected!.merchant!.length];
   if (!shop) {
     const rest = text.slice(hit.end);
     const skip = rest.match(/^[^\p{L}\d\n]*/u)![0].length;
@@ -902,14 +909,16 @@ export function suggestPattern(text: string): string | null {
     if (second === 'shop') {
       const after = text.slice(shop[1]).split('\n')[0];
       const next = after.match(/^[^\d]{1,20}/)?.[0].replace(/\s+\S*$/, (x) => (after.length > 20 ? '' : x)) ?? '';
-      p += next.trim() ? literal(next.trimEnd()) : '(?=\\n|$)';
+      // Dopo il nome c'è una data o un'ora («di TOKO BUKU 09/12/26 14:32»): il nome finisce lì. Prima entravano nel nome, e
+      // ogni spesa dello stesso negozio ne aveva uno diverso (24 dic 2026).
+      p += next.trim() ? literal(next.trimEnd()) : WHEN_NEXT.test(after) ? `(?=${WHEN_NEXT.source.slice(1)}|\\n|$)` : '(?=\\n|$)';
     }
     return p;
   };
   for (const withShop of [true, false]) {
     const pattern = build(withShop);
     const r = parseWithParser({ id: 'prova', name: 'prova', app: '', pattern, flags: 'i', direction: 'expense', default_currency: null }, text);
-    if (r && expected && r.amount === expected.amount && r.currency === expected.currency && (!withShop || r.merchant)) return pattern;
+    if (r && expected && r.amount === expected.amount && r.currency === expected.currency && (!withShop || (known >= 0 ? r.merchant?.startsWith(expected.merchant!) : r.merchant))) return pattern;
   }
   return null;
 }

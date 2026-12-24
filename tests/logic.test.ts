@@ -330,6 +330,16 @@ describe('lettore proposto da una notifica vera', () => {
     check('You spent 12.50 SGD at Ya Kun Kaya Toast', { amount: 12.5, currency: 'SGD', merchant: 'Ya Kun Kaya Toast' });
     check('Transaksi berhasil Rp 48.500 di INDOMARET SEMINYAK', { amount: 48500, currency: 'IDR', merchant: 'INDOMARET SEMINYAK' });
   });
+  // La data entrava nel nome, e con Google Wallet il nome era «con Visa ••1234» per ogni spesa (24 dic 2026).
+  it.each([
+    ['Trx Kartu Debit Rp500.000,00 di TOKO BUKU 09/12/26 14:32', 'TOKO BUKU', 'Trx Kartu Debit Rp70.000,00 di LIDL 11/12/26 09:05'],
+    ['Debit: IDR 100,000.00 at CIRCLE K 24-Dec-2026 10:20:11', 'CIRCLE K', 'Debit: IDR 70,000.00 at LIDL 2-Jan-2027 08:01:00'],
+    ['Esselunga\n€ 23,40 con Visa ••1234', 'Esselunga', 'LIDL\n€ 7,00 con Visa ••1234'],
+  ])('il negozio del lettore proposto finisce dove finisce il nome: %s', (text, merchant, next) => {
+    const pattern = suggestPattern(text)!;
+    const read = (t: string) => parseWithParser({ id: 'x', name: 'x', app: 'x', pattern, flags: 'i', direction: 'expense', default_currency: null }, t)?.merchant;
+    expect([read(text), read(next)]).toEqual([merchant, 'LIDL']);
+  });
   it('senza importo non propone nulla', () => {
     expect(suggestPattern('Il tuo codice di verifica è 482913')).toBeNull();
   });
