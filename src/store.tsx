@@ -17,8 +17,8 @@ interface Store extends Bootstrap {
   catName: (id: string | null | undefined) => string;
   discreet: boolean;
   setDiscreet: (v: boolean) => void;
-  /** `action`: un pulsante nell'avviso (per esempio «Annulla»), che allora resta più a lungo. */
-  toast: (msg: string, action?: ToastAction) => void;
+  /** `action`: un pulsante nell'avviso (per esempio «Annulla»), che allora resta più a lungo. Restituisce come chiuderlo. */
+  toast: (msg: string, action?: ToastAction) => () => void;
 }
 
 export interface ToastAction { label: string; run: () => void }
@@ -58,7 +58,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return v;
   });
   const [message, setMessage] = useState<{ text: string; action?: ToastAction } | null>(null);
-  const toast = useCallback((text: string, action?: ToastAction) => setMessage({ text, action }), []);
+  const toast = useCallback((text: string, action?: ToastAction) => {
+    const mine = { text, action };
+    setMessage(mine);
+    return () => setMessage((now) => (now === mine ? null : now));
+  }, []);
 
   const refreshVersion = useRef(0);
   const refresh = useCallback(async () => {

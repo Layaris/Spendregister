@@ -36,13 +36,14 @@ const same = (a: Choice, b: Choice) => a.id === b.id && a.at === b.at;
 const forget = (c: Choice) => { write(read().filter((x) => !same(x, c))); };
 
 const send = (c: Choice) => {
-  const rest = { json: { category_id: c.category_id }, optimistic: choiceChange(c), background: true, choice: true };
+  const rest = { json: { category_id: c.category_id }, optimistic: choiceChange(c), background: true, choice: c.at };
   const path = `/transactions/${encodeURIComponent(c.id)}`;
   return c.confirm ? api(`${path}/confirm`, { method: 'POST', ...rest }) : api(path, { method: 'PUT', ...rest });
 };
 
-/** La scelta in viaggio: quella non si annulla più. */
+/** La scelta in viaggio: quella non si annulla più, e il suo avviso con «Annulla» se ne va. */
 let inFlight: Choice | null = null;
+let notice: { at: number; close: () => void } | null = null;
 let sending: Promise<number> | null = null;
 /**
  * Manda le scelte il cui tempo è finito (`now`: tutte, o solo quella di `only`, senza aspettare). Una rifiutata torna com'era
@@ -59,6 +60,7 @@ export function flushChoices(now = false, onRefused?: (msg: string) => void, onl
       // Annullata, o cambiata di nuovo, mentre partivano le altre.
       if (!read().some((x) => same(x, c))) continue;
       inFlight = c;
+      if (notice?.at === c.at) { notice.close(); notice = null; }
       try { await send(c); done++; } catch (e) {
         if (isUnreachable(e) || (e instanceof ApiError && [401, 403, 408, 429].includes(e.status))) break;
         // Il movimento non c'è più (eliminato qui o altrove): non resta niente da scegliere.
@@ -97,7 +99,7 @@ export function supersedeChoice(path: string, json: unknown) {
   if (mine) forget(mine);
 }
 
-type Toast = (msg: string, action?: { label: string; run: () => void }) => void;
+type Toast = (msg: string, action?: { label: string; run: () => void }) => (() => void) | void;
 
 /** Dà una categoria a un movimento: si vede subito, con «Annulla» per qualche secondo. */
 export function chooseLater(t: Pick<Tx, 'id' | 'status' | 'merchant'>, category: string | null, name: string, toast: Toast) {
@@ -111,7 +113,7 @@ export function chooseLater(t: Pick<Tx, 'id' | 'status' | 'merchant'>, category:
   }
   localChanged();
   setTimeout(() => { void flushChoices(false, toast); }, UNDO_MS + 50);
-  toast(text, {
+  const close = toast(text, {
     label: 'Annulla',
     run() {
       if (inFlight && same(inFlight, c) || !read().some((x) => same(x, c))) { toast('Ormai è salvato'); return; }
@@ -120,4 +122,5 @@ export function chooseLater(t: Pick<Tx, 'id' | 'status' | 'merchant'>, category:
       toast('Rimesso com’era');
     },
   });
+  if (close) notice = { at: c.at, close };
 }

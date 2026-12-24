@@ -228,13 +228,13 @@ export function rememberHomeAppearance(session: number, patch: HomeAppearance) {
 // ---- Modifiche mostrate subito (src/optimistic.ts) ----
 // Un ritocco sta sopra la copia finché il server non ha risposto e una sincronizzazione partita dopo la risposta ha
 // portato la riga vera. La copia salvata e il cursore non cambiano mai per un ritocco.
-interface Touch { change: Change; /** Numero dell'ultima sincronizzazione partita quando il server ha risposto. */ settled: number | null }
+interface Touch { change: Change; /** Quando è stata fatta: i ritocchi si applicano in quest'ordine, scelte di categoria comprese. */ at: number; /** Numero dell'ultima sincronizzazione partita quando il server ha risposto. */ settled: number | null }
 const touches: Touch[] = [];
 let syncSeq = 0;
 
 /** Mostra subito una modifica. `commit`: il server l'ha accettata (resta finché arriva la riga vera); `rollback`: rifiutata. */
-export function optimistic(change: Change): { commit: () => void; rollback: () => void } {
-  const touch: Touch = { change, settled: null };
+export function optimistic(change: Change, at = Date.now()): { commit: () => void; rollback: () => void } {
+  const touch: Touch = { change, at, settled: null };
   if (!db) return { commit() {}, rollback() {} };
   touches.push(touch);
   emit();
@@ -279,7 +279,8 @@ function withPending(): LocalDb | null {
     snap.tables.transactions = [...snap.tables.transactions, ...extra];
     pendingDb = new LocalDb(snap);
     // Ogni ritocco nell'ordine in cui è stato fatto: un errore in uno non ferma le letture.
-    for (const t of [...touches, ...chosen.map((c) => ({ change: choiceChange(c) })), ...gone.map((id) => ({ change: deleteTx(id) }))]) { try { t.change.apply(pendingDb.tables.transactions, pendingDb.tables.categories); } catch { /* resta la riga della copia */ } }
+    const layers = [...touches, ...chosen.map((c) => ({ change: choiceChange(c), at: c.at }))].sort((a, b) => a.at - b.at);
+    for (const t of [...layers, ...gone.map((id) => ({ change: deleteTx(id) }))]) { try { t.change.apply(pendingDb.tables.transactions, pendingDb.tables.categories); } catch { /* resta la riga della copia */ } }
   }
   return pendingDb ?? db;
 }

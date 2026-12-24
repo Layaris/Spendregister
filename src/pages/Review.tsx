@@ -1,8 +1,8 @@
 import { DayReview } from './DayReview';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, localDetail, type Tx } from '../api';
 import { ReviewChecks, openChecks, withoutArrivals } from '../ReviewChecks';
-import { chooseLater } from '../choices';
+import { chooseLater, flushChoices } from '../choices';
 import { removeLater } from '../deletions';
 import { confirmTx, keepTx, mergeTx } from '../optimistic';
 import { Icon } from '../icons';
@@ -24,6 +24,8 @@ export function Review() {
   const asks = (kind: Tx['type']) => decisions.some((t) => t.type === kind && !t.category_id && !t.review_choices.length);
   const usualExpense = useUsual('expense', asks('expense'));
   const usualIncome = useUsual('income', asks('income'));
+  // Uscendo dalla pagina le scelte appena fatte partono subito, senza aspettare i secondi di «Annulla» (proposta 16).
+  useEffect(() => () => { void flushChoices(true, store.toast); }, [store.toast]);
   const active = !decisions.length || (showReady && ready.length > 0);
   const total = Math.max(store.review_count, items.length);
   const commonReason = ready.every((t) => t.review_reason === ready[0]?.review_reason) ? ready[0]?.review_reason : null;

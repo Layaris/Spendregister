@@ -13,6 +13,16 @@ const HOLD_MS = 420;
 
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+/** Il dito è ancora giù quando il pannello sale: il tocco che arriva alzandolo finirebbe su ciò che ora sta lì sotto (un preferito). */
+function ignoreLift() {
+  const ignore = (e: Event) => { e.preventDefault(); e.stopPropagation(); };
+  const done = () => { setTimeout(() => document.removeEventListener('click', ignore, true), 80); };
+  document.addEventListener('click', ignore, true);
+  for (const up of ['pointerup', 'pointercancel', 'touchend']) window.addEventListener(up, done, { once: true, capture: true });
+  // Dopo tanto il telefono non lo conta più come un tocco.
+  setTimeout(done, 3000);
+}
+
 /** La sezione in cui sei già: un tocco riporta in cima; in Movimenti, già in cima, apre la ricerca. */
 function again(e: MouseEvent<HTMLAnchorElement>) {
   if (e.currentTarget.hash !== (location.hash || '#/')) return;
@@ -25,23 +35,19 @@ export function TabBar({ current }: { current: (section: string) => boolean }) {
   const { review_count } = useStore();
   const [quick, setQuick] = useState(false);
   const hold = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
-  const held = useRef(false);
   const stop = () => { if (hold.current) clearTimeout(hold.current.timer); hold.current = null; };
   useEffect(() => stop, []);
   const press = {
     onPointerDown: (e: PointerEvent) => {
-      held.current = false;
       stop();
       if (e.button) return;
-      hold.current = { x: e.clientX, y: e.clientY, timer: setTimeout(() => { held.current = true; hold.current = null; setQuick(true); }, HOLD_MS) };
+      hold.current = { x: e.clientX, y: e.clientY, timer: setTimeout(() => { hold.current = null; ignoreLift(); setQuick(true); }, HOLD_MS) };
     },
     // Il dito che scivola via non sta tenendo premuto.
     onPointerMove: (e: PointerEvent) => { if (hold.current && Math.hypot(e.clientX - hold.current.x, e.clientY - hold.current.y) > 12) stop(); },
     onPointerUp: stop, onPointerCancel: stop, onPointerLeave: stop,
     // Il menu del telefono per i collegamenti.
     onContextMenu: (e: MouseEvent) => e.preventDefault(),
-    // Alzando il dito dopo la pressione lunga arriva anche il tocco: non deve aprire una spesa sotto il pannello.
-    onClick: (e: MouseEvent) => { if (held.current) { e.preventDefault(); held.current = false; } },
   };
   const tab = (section: string, icon: string, name: string, badge = 0) => (
     <a href={`#/${section}`} className="tab" onClick={again} aria-current={current(section) ? 'page' : undefined}>

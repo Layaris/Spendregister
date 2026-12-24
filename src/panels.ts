@@ -27,8 +27,6 @@ const mark = (): number | null => {
 function setup() {
   if (ready) return;
   ready = true;
-  // Pagina ricaricata con un pannello aperto: la voce resta ma il pannello non c'è più.
-  if (mark() != null) { const { [MARK]: _gone, ...rest } = history.state as Record<string, unknown>; history.replaceState(rest, ''); }
   window.addEventListener('popstate', () => {
     arrived();
     const m = mark();
@@ -120,3 +118,7 @@ export function redirect(hash: string) {
 export function whenSettled(run: () => void) {
   if (closing || dropping) waiting.push(run); else run();
 }
+
+// Pagina ricaricata con un pannello aperto: la sua voce è rimasta ma il pannello no. Si toglie subito, se no il primo «indietro»
+// non farebbe niente.
+if (typeof history !== 'undefined' && mark() != null) { setup(); drop(); }

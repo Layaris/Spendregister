@@ -406,17 +406,18 @@ function TransferForm({ start, typed: before, currency, close }: { start: string
   const [picked, setPicked] = useState<{ from?: string; to?: string }>({});
   const a = find(picked.from ?? '') ?? [find(start), ...accounts].find((x) => x && mates(x.id).length) ?? accounts[0];
   const b = mates(a?.id).find((x) => x.id === picked.to) ?? mates(a?.id)[0];
+  const [locked, setLocked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  // Partito (o senza risposta): importo, conti e data restano quelli mandati, anche dai tasti del computer.
+  const still = busy || locked;
   // L'importo già scritto resta, se la valuta è la stessa.
-  const { press, precision, amount, shown, sum, setTyped } = useKeypad(a?.currency ?? 'EUR', a?.currency === currency ? before : { parts: [], digits: '' });
+  const { press, precision, amount, shown, sum, setTyped } = useKeypad(a?.currency ?? 'EUR', a?.currency === currency ? before : { parts: [], digits: '' }, !still);
   useEffect(() => { if (a) setTyped((t) => toPrecision(t, a.currency)); }, [a?.currency]);
   const [date, setDate] = useState(() => localIso().slice(0, 16));
   const [client] = useState(newClientId);
-  const [locked, setLocked] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [offline, setOffline] = useState(getOffline().offline);
   useEffect(() => onOffline((o) => setOffline(o.offline)), []);
-  const still = busy || locked;
   const submit = async () => {
     if (!a || !b || !amount || !date || busy) return;
     setBusy(true); setError('');
