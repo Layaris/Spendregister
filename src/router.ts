@@ -1,4 +1,6 @@
+import { flushSync } from 'react-dom';
 import { useEffect, useState } from 'react';
+import { navigate, whenSettled } from './panels';
 
 /**
  * Posizione dello scorrimento per ogni voce della cronologia (9 dic 2026: dopo aver eliminato una spesa da
@@ -52,6 +54,18 @@ let memory: ScrollMemory | null = null;
 /** La schermata di adesso è stata raggiunta tornando indietro (o avanti) nella cronologia. */
 let returning = false;
 let stopRestore: (() => void) | null = null;
+/** Come ci si è arrivati: una voce nuova, la freccia «indietro» dell'app, oppure il gesto o il tasto del telefono. */
+type Way = 'new' | 'back' | 'gesture';
+let way: Way = 'new';
+/** `back()` è partito da qui: serve a distinguerlo dal gesto del telefono. */
+let mine = false;
+/** Dove riprendere lo scorrimento della schermata che sta per comparire. */
+let resumeAt = 0;
+/** La schermata che si vede. */
+let shown: Route = { parts: [], hash: '' };
+let draw: (next: Route) => void = () => {};
+/** Da quale pagina si è aperta questa voce («movimenti»…). */
+const FROM = 'ledgyFrom';
 
 /**
  * Riporta lo scorrimento a `y`. La pagina di ritorno si ridisegna da zero e i dati arrivano un attimo dopo
@@ -87,38 +101,123 @@ function setup(): ScrollMemory {
   // Registrato prima delle schermate: la posizione della voce lasciata è già salvata dall'ascolto dello scorrimento.
   window.addEventListener('hashchange', () => {
     const { assign, y } = m.navigate(entryOf(history.state));
-    if (assign != null) history.replaceState({ ...(history.state ?? {}), [KEY]: assign }, '');
+    if (assign != null) history.replaceState({ ...(history.state ?? {}), [KEY]: assign, [FROM]: shown.parts[0] ?? '' }, '');
     // In cima alla lista la posizione è zero, ma anche qui si devono ritrovare ricerca e filtri.
     returning = assign == null;
-    restore(y);
+    way = assign != null ? 'new' : mine ? 'back' : 'gesture';
+    mine = false;
+    resumeAt = y;
   });
+  letTouchesThrough();
   memory = m;
   return m;
 }
+
+/** La pagina da cui si è aperta questa, anche dopo esserci tornati. */
+export const cameFrom = (): string | undefined => (history.state as Record<string, string> | null)?.[FROM];
 
 /** Vero se la schermata è stata raggiunta tornando indietro a una posizione salvata (per riprendere anche ricerca e righe caricate). */
 export function isReturning(): boolean {
   return returning;
 }
 
+// ---- Passaggi fra schermate (quarto giro, proposta 11) ----
+export type Motion = 'in' | 'back' | 'fade' | null;
+/** Le sezioni della barra in basso; le quattro viste di Statistiche sono la stessa pagina. */
+const VIEWS = ['spese', 'entrate', 'flusso', 'saldo'];
+const isTab = (p: string[]) => (p[0] === 'statistiche' ? !p[1] || VIEWS.includes(p[1]) : p.length < 2 && ['', 'movimenti', 'altro'].includes(p[0] ?? ''));
+const pageOf = (p: string[]) => (p[0] === 'statistiche' && isTab(p) ? 'statistiche' : `${p[0] ?? ''}/${p[0] === 'statistiche' || p[0] === 'altro' ? p[1] ?? '' : p.length}`);
+
+/**
+ * Come cambia la schermata: una pagina più interna entra da destra, con la freccia «indietro» esce, fra due sezioni della
+ * barra c'è una dissolvenza. Niente quando la pagina è la stessa (un'altra vista di Statistiche, la spesa in attesa che
+ * diventa quella vera) e col gesto del telefono, che ha già la sua animazione: ce ne sarebbero due.
+ */
+export function motionFor(now: string[], next: string[], how: Way): Motion {
+  if (how === 'gesture' || pageOf(now) === pageOf(next)) return null;
+  if (how === 'back') return isTab(now) ? 'fade' : 'back';
+  return isTab(next) ? 'fade' : 'in';
+}
+
+interface Transition { ready?: Promise<unknown>; finished?: Promise<unknown>; skipTransition?: () => void }
+type Animated = Document & { startViewTransition?: (update: () => void) => Transition };
+/** Solo dove il browser li sa fare (iOS 18, Chrome), sul telefono, e se non hai chiesto meno movimento. */
+const animates = () => typeof (document as Animated).startViewTransition === 'function' && document.visibilityState === 'visible'
+  && !matchMedia('(prefers-reduced-motion: reduce)').matches && !matchMedia('(min-width: 1024px)').matches;
+
+/** Il passaggio che si sta vedendo. */
+let moving: Transition | null = null;
+/**
+ * Mentre due pagine si danno il cambio il browser non fa arrivare i tocchi a nessuna delle due: chi apriva una spesa con + e
+ * scriveva subito perdeva la prima cifra. Al primo tocco il passaggio finisce e il tocco va a ciò che c'è sotto il dito. Non il
+ * secondo di un doppio tocco, nello stesso punto: quello finirebbe su un pulsante della pagina nuova.
+ */
+function letTouchesThrough() {
+  let last = { x: -99, y: -99 };
+  let early = false;
+  window.addEventListener('pointerdown', (e) => {
+    early = !!moving && Math.hypot(e.clientX - last.x, e.clientY - last.y) > 30;
+    if (early) moving?.skipTransition?.();
+  }, true);
+  window.addEventListener('click', (e) => {
+    last = { x: e.clientX, y: e.clientY };
+    if (!early) return;
+    early = false;
+    if (e.target !== document.documentElement) return;
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    under?.closest<HTMLElement>('input, textarea, select')?.focus();
+    under?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY }));
+  }, true);
+}
+
+export interface Route { parts: string[]; /** L'indirizzo di questa schermata: durante un passaggio quello del browser è già il successivo. */ hash: string }
+const readRoute = (): Route => ({ parts: (location.hash.replace(/^#\/?/, '') || '').split('?')[0].split('/').filter(Boolean), hash: location.hash });
+
 /** Navigazione con l'hash (#/movimenti, #/m/<id>): funziona ovunque, anche nella PWA. */
-export function useRoute(): string[] {
-  const read = () => (location.hash.replace(/^#\/?/, '') || '').split('?')[0].split('/').filter(Boolean);
-  const [parts, setParts] = useState(read);
+export function useRoute(): Route {
+  const [route, setRoute] = useState(readRoute);
   useEffect(() => {
     setup();
-    const on = () => setParts(read());
+    shown = readRoute();
+    draw = setRoute;
+    const on = () => {
+      const next = readRoute();
+      const motion = animates() ? motionFor(shown.parts, next.parts, way) : null;
+      shown = next;
+      if (!motion) { moving?.skipTransition?.(); setRoute(next); restore(resumeAt); return; }
+      document.documentElement.dataset.nav = motion;
+      // La pagina si disegna un attimo dopo: vale l'indirizzo di allora, che può essere già cambiato (la spesa appena salvata
+      // che prende il suo indirizzo vero).
+      const now = moving = (document as Animated).startViewTransition!(() => { flushSync(() => setRoute(shown)); restore(resumeAt); });
+      const over = () => { if (moving === now) moving = null; };
+      now.finished?.then(over, over);
+      now.ready?.catch(() => {}); // un passaggio interrotto da quello dopo non è un errore
+    };
     window.addEventListener('hashchange', on);
     return () => window.removeEventListener('hashchange', on);
   }, []);
-  return parts;
+  return route;
+}
+
+/** Un altro contenuto nella stessa schermata (il movimento dopo): niente voce nuova, e lo scorrimento resta dov'è. */
+export function swap(path: string) {
+  history.replaceState(history.state, '', `#${path}`);
+  shown = readRoute();
+  draw(shown);
 }
 
 export function go(path: string) {
-  location.hash = path.startsWith('#') ? path : `#${path}`;
+  navigate(path.startsWith('#') ? path : `#${path}`);
 }
 
 export function back(fallback = '/') {
-  if (history.length > 1) history.back();
-  else go(fallback);
+  whenSettled(() => {
+    // Nella prima voce dell'app non c'è niente a cui tornare, anche se la cronologia ne ha altre: quella di un pannello
+    // chiuso resta «avanti», e la freccia non faceva niente.
+    if (history.length > 1 && entryOf(history.state) !== 0) {
+      mine = true;
+      setTimeout(() => { mine = false; }, 1000);
+      history.back();
+    } else go(fallback);
+  });
 }

@@ -17,8 +17,8 @@ interface Store extends Bootstrap {
   catName: (id: string | null | undefined) => string;
   discreet: boolean;
   setDiscreet: (v: boolean) => void;
-  /** `action`: un pulsante nell'avviso (per esempio «Annulla»), che allora resta più a lungo. */
-  toast: (msg: string, action?: ToastAction) => void;
+  /** `action`: un pulsante nell'avviso (per esempio «Annulla»), che allora resta più a lungo. Restituisce come chiuderlo. */
+  toast: (msg: string, action?: ToastAction) => () => void;
 }
 
 export interface ToastAction { label: string; run: () => void }
@@ -58,7 +58,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return v;
   });
   const [message, setMessage] = useState<{ text: string; action?: ToastAction } | null>(null);
-  const toast = useCallback((text: string, action?: ToastAction) => setMessage({ text, action }), []);
+  const toast = useCallback((text: string, action?: ToastAction) => {
+    const mine = { text, action };
+    setMessage(mine);
+    return () => setMessage((now) => (now === mine ? null : now));
+  }, []);
 
   const refreshVersion = useRef(0);
   const refresh = useCallback(async () => {
@@ -115,7 +119,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       saveAppearance,
       cat,
       parentOf: (id) => { const c = cat(id); return c?.parent_id ? cat(c.parent_id) : c; },
-      catName: (id) => cat(id)?.name ?? (id ? off.get(id)?.name : undefined) ?? 'Senza categoria',
+      // Finché le categorie non sono arrivate (primo avvio su un telefono nuovo) il nome non si sa: non è «Senza categoria».
+      catName: (id) => cat(id)?.name ?? (id ? off.get(id)?.name : undefined) ?? (id && !loaded ? '…' : 'Senza categoria'),
       discreet,
       setDiscreet: (v) => { setHiddenAmounts(v); setDiscreetState(v); try { localStorage.setItem('ledgy-discreet', v ? '1' : '0'); } catch { /* ignora */ } },
       toast,
@@ -193,6 +198,14 @@ export function useApi<T>(path: string | null, deps: unknown[] = [], first: (pat
   const [data, setData] = useState<T | null>(() => ((path ? first(path) : null) ?? null) as T | null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  // Cambiato l'indirizzo (il movimento dopo, un altro periodo): se la copia sa già rispondere si passa subito a quello, senza
+  // un fotogramma con i dati di prima o con la pagina vuota, che riportava anche lo scorrimento in cima.
+  const [asked, setAsked] = useState(path);
+  if (asked !== path) {
+    setAsked(path);
+    const now = path ? first(path) : undefined;
+    if (now != null) setData(now as T);
+  }
   // Lettura fallita perché il server non rispondeva: si rifà da sola quando torna (audit del 13 dic, blocco 15).
   const failed = useRef(false);
   // Dati cambiati nella copia sul telefono (sincronizzazione): si rilegge.

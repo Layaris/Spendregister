@@ -34,6 +34,23 @@ export function balanceSeries(range: { start: string; days: number }, before: nu
   return series;
 }
 
+/**
+ * Il saldo di ogni giorno andando all'indietro da quello di adesso (`now`), che conta anche i movimenti con data futura: per un
+ * conto solo, nella sua valuta. `deltas` in qualunque ordine, da `from` in poi.
+ */
+export function balanceBack(now: number, deltas: Array<{ day: string; delta: number }>, from: string, today: string) {
+  const byDay = new Map<string, number>();
+  let balance = now;
+  for (const { day, delta } of deltas) if (day > today) balance -= delta; else byDay.set(day, (byDay.get(day) ?? 0) + delta);
+  const series: Array<{ day: string; balance: number }> = [];
+  for (let time = stamp(today); time >= stamp(from); time -= DAY_MS) {
+    const day = isoDay(time);
+    series.push({ day, balance });
+    balance -= byDay.get(day) ?? 0;
+  }
+  return series.reverse();
+}
+
 /** Conti attivi come in Home. La partenza è ricostruita, non è uno
  * storico dei cambi. Le rettifiche e gli spostamenti restano separati. */
 export interface BalanceDetails {

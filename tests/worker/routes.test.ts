@@ -3188,6 +3188,34 @@ describe('proposte del 22 dic 2026: server e copia sul telefono', () => {
   });
 });
 
+// Quarto giro di proposte (24 dic 2026): la scheda di un negozio e il numero sull'icona dell'app.
+describe('quarto giro di proposte: server e copia sul telefono', () => {
+  it('18 · un negozio scritto in maiuscolo è lo stesso, uguale sul server e sul telefono', async () => {
+    const g = await guest();
+    for (const [merchant, amount] of [['Pepito Market', 10], ['PEPITO MARKET', 20], ['Pepito Market 2', 40]] as const) await g.post('/transactions', { merchant, amount, currency: 'EUR', category_id: g.expense[0] });
+    const { LocalDb, LOCAL_TABLES } = await import('../../shared/local');
+    const { cursor, ...extras } = (await g.get('/sync?since=0')).json;
+    const tables: Record<string, any[]> = {};
+    for (const t of LOCAL_TABLES) tables[t] = (await g.get(`/sync/full?table=${t}&after=0&limit=1000`)).json.rows;
+    const path = `/transactions?merchant=${encodeURIComponent('pepito market')}&sum=1&limit=50`;
+    const seen = [(await g.get(path)).json, new LocalDb({ cursor, extras, tables } as any).get(path) as any].map((r) => [r.items.map((t: any) => t.amount).sort(), r.total]);
+    expect(seen[0][0]).toEqual([-10_000, -20_000]);
+    expect(seen[1]).toEqual(seen[0]);
+  });
+  it('26 · con ogni notifica arriva anche quanti movimenti ci sono da rivedere', async () => {
+    const g = await guest();
+    const endpoint = 'https://web.push.apple.com/numero';
+    await g.post('/push/subscribe', { endpoint });
+    const pending = async () => (await g.post('/push-public/pending', { endpoint })).json.review;
+    const id = (await g.post('/transactions', { amount: 5, currency: 'EUR', merchant: 'Da capire' })).json.id;
+    expect(await pending()).toBe(0);
+    await g.db.prepare("UPDATE transactions SET status = 'review' WHERE id = ?").bind(id).run();
+    expect(await pending()).toBe(1);
+    await g.del(`/transactions/${id}`);
+    expect(await pending()).toBe(0);
+  });
+});
+
 describe('audit del 22 dic 2026, secondo giro', () => {
   // Il piano gratuito concede 50 chiamate a D1 per giro del cron (un batch vale una): oltre, quello che resta non si fa.
   it('cron con 20 abbonamenti automatici: poche chiamate a D1, rate registrate e pulizia fatta', async () => {

@@ -4,7 +4,7 @@ import { api, type Tx } from '../api';
 import { newClientId } from '../outbox';
 import { dayMatches } from '../reviewMath';
 import { useStore } from '../store';
-import { CategorySelect, ErrorBox, SheetDialog, AccountOptions } from '../ui';
+import { CategorySelect, ErrorBox, Sheet, AccountOptions } from '../ui';
 import { defaultTime, formatDayShort, formatMoney, localDay, readStored, typedAt } from '../util';
 import { toMilli } from '../../shared/money';
 import { Icon } from '../icons';
@@ -217,14 +217,28 @@ export function DayReview({ items, reload }: { items: Tx[]; reload: () => void }
         </button>
       </div>
       {open && (
-        <SheetDialog label="Racconta la giornata" onClose={close}>
-          <div className="modal card sheet stack ld-day">
-            <div className="row between">
-              <h2 className="h2">{lines.length ? 'Controlla le categorie' : 'Racconta la giornata'}</h2>
-              <button className="btn small" disabled={busy} onClick={close}>
-                Chiudi
+        <Sheet
+          title={lines.length ? 'Controlla le categorie' : 'Racconta la giornata'}
+          label="Racconta la giornata"
+          onClose={close}
+          className="ld-day"
+          footer={
+            lines.length ? (
+              <button className="btn primary grow" disabled={!valid || busy} onClick={save}>
+                {busy ? 'Salvo…' : locked ? 'Riprova le righe rimaste' : `Classifica ${existing.length} e aggiungi ${added.length}`}
               </button>
-            </div>
+            ) : (
+              <>
+                <button className="btn" disabled={busy} onClick={record}>
+                  {listening ? 'Ferma' : 'Detta'}
+                </button>
+                <button className="btn primary grow" disabled={busy || listening || !phrase.trim()} onClick={propose}>
+                  {busy ? 'Analizzo…' : 'Proponi categorie'}
+                </button>
+              </>
+            )
+          }
+        >
             <ErrorBox error={error} />
             {!lines.length ? (
               <>
@@ -247,14 +261,6 @@ export function DayReview({ items, reload }: { items: Tx[]; reload: () => void }
                 <small className="muted">
                   L’AI riceve la frase, la valuta e le categorie. Gli abbinamenti avvengono sul dispositivo. Puoi sempre scegliere a mano.
                 </small>
-                <div className="row">
-                  <button className="btn" disabled={busy} onClick={record}>
-                    {listening ? 'Ferma' : 'Detta'}
-                  </button>
-                  <button className="btn primary grow" disabled={busy || listening || !phrase.trim()} onClick={propose}>
-                    {busy ? 'Analizzo…' : 'Proponi categorie'}
-                  </button>
-                </div>
                 {eligible
                   .filter((t) => t.occurred_at.startsWith(day))
                   .map((t) => (
@@ -340,13 +346,9 @@ export function DayReview({ items, reload }: { items: Tx[]; reload: () => void }
                     Modifica la frase
                   </button>
                 )}
-                <button className="btn primary" disabled={!valid || busy} onClick={save}>
-                  {busy ? 'Salvo…' : locked ? 'Riprova le righe rimaste' : `Classifica ${existing.length} e aggiungi ${added.length}`}
-                </button>
               </>
             )}
-          </div>
-        </SheetDialog>
+        </Sheet>
       )}
     </>
   );

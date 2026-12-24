@@ -1,7 +1,7 @@
 // Scelta del periodo (mese, anno, da inizio anno, date a scelta…): la stessa per Home e Statistiche.
 import { useState } from 'react';
 import { setPeriod, usePeriodSpec } from './period';
-import { SheetDialog } from './ui';
+import { Sheet } from './ui';
 import { localDay, MONTH_NAMES, PERIOD_KINDS, type PeriodKind } from './util';
 
 export function PeriodSheet({ onClose }: { onClose: () => void }) {
@@ -17,13 +17,12 @@ export function PeriodSheet({ onClose }: { onClose: () => void }) {
     onClose();
   };
   return (
-    <SheetDialog label="Seleziona periodo" onClose={onClose}>
-      <div className="modal card" style={{ gap: 4 }}>
-        <div className="row between"><h2 className="h2">Seleziona periodo</h2><button className="btn ghost" onClick={onClose}>Annulla</button></div>
+    <Sheet title="Periodo" label="Seleziona periodo" onClose={onClose}>
+      <div className="stack" style={{ gap: 0 }}>
         {PERIOD_KINDS.filter(([k]) => k !== 'custom').map(([k, label]) => (
           <button key={k} className="sheet-option" aria-pressed={spec.kind === k} onClick={() => pick(k)}>{label}</button>
         ))}
-        <div className="stack" style={{ gap: 8, padding: '10px 0', borderBottom: '1px solid var(--line)' }}>
+        <div className="stack" style={{ gap: 8, padding: '14px 0', borderBottom: '1px solid var(--line)' }}>
           <span className="label">Da un mese a oggi</span>
           <div className="row" style={{ gap: 8 }}>
             <select className="input" style={{ flex: '1 1 0', minWidth: 0, width: 'auto' }} aria-label="Mese di partenza" value={since.slice(5, 7)} onChange={(e) => setSince(`${since.slice(0, 4)}-${e.target.value}`)}>
@@ -38,7 +37,7 @@ export function PeriodSheet({ onClose }: { onClose: () => void }) {
             {sinceOk ? `Da ${MONTH_NAMES[Number(since.slice(5, 7)) - 1]} ${since.slice(0, 4)} a oggi` : 'Scegli un mese passato'}
           </button>
         </div>
-        <div className="stack" style={{ gap: 8, paddingTop: 8 }}>
+        <div className="stack" style={{ gap: 8, paddingTop: 14 }}>
           <span className="label">Dal … al …</span>
           <div className="row" style={{ gap: 8 }}>
             <input className="input grow" type="date" aria-label="Dal" value={range.from} max={range.to} onChange={(e) => setRange({ ...range, from: e.target.value })} />
@@ -48,7 +47,7 @@ export function PeriodSheet({ onClose }: { onClose: () => void }) {
             onClick={() => { setPeriod({ kind: 'custom', offset: 0, from: range.from, to: range.to }); onClose(); }}>Mostra queste date</button>
         </div>
       </div>
-    </SheetDialog>
+    </Sheet>
   );
 }
 

@@ -22,9 +22,15 @@ export async function checkNewDay(browser, base, storageState) {
     await awayUntil('2027-04-01T08:00:00+08:00');
     await page.getByRole('button', { name: /Aprile 2027/ }).waitFor({ timeout: 5000 });
 
-    await page.goto(`${base}/#/aggiungi`);
+    // Anche il giroconto, che ha la sua data (24 dic 2026).
+    await page.goto(`${base}/#/aggiungi/giroconto`);
     const when = page.getByLabel('Data e ora');
     assert.equal(await when.inputValue(), '2027-04-01T08:00');
+    await awayUntil('2027-04-01T19:00:00+08:00');
+    assert.equal(await when.inputValue(), '2027-04-01T19:00');
+    await page.goto(`${base}/#/aggiungi`);
+    await page.getByRole('heading', { name: 'Nuova spesa' }).waitFor();
+    assert.equal(await when.inputValue(), '2027-04-01T19:00');
     await awayUntil('2027-04-02T09:30:00+08:00');
     assert.equal(await when.inputValue(), '2027-04-02T09:30');
     // Con una spesa già iniziata l'ora resta quella in cui la stavi scrivendo.

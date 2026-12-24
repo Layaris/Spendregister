@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import { back } from '../router';
-import { ErrorBox, SheetDialog, TopBar } from '../ui';
+import { ErrorBox, Sheet, TopBar } from '../ui';
 import { countOf } from '../util';
 
 type Mode = 'login' | 'register' | 'recover';
@@ -103,19 +103,16 @@ export function Login({ initial = 'login', onDone }: { initial?: Mode; onDone: (
         <ErrorBox error={error} />
         <button className="btn ghost" style={{ alignSelf: 'center' }} onClick={() => setPending(null)}>Annulla</button>
         {option && (
-          <SheetDialog role="alertdialog" label={`${option.title}?`} onClose={() => !busy && setConfirming(null)}>
-            <div className="modal card">
-              <h2 className="h2">{option.title}?</h2>
-              <p style={{ margin: 0 }}>{option.confirm}</p>
-              <div className="row" style={{ gap: 8 }}>
-                <button className="btn grow" onClick={() => setConfirming(null)} disabled={busy}>Annulla</button>
-                <button className={`btn grow ${option.danger ? '' : 'primary'}`} disabled={busy} onClick={() => send(option.id)}
-                  style={option.danger ? { background: 'var(--danger-soft)', color: 'var(--danger)' } : undefined}>
-                  {busy ? 'Un momento…' : 'Conferma'}
-                </button>
-              </div>
-            </div>
-          </SheetDialog>
+          <Sheet role="alertdialog" title={`${option.title}?`} onClose={() => { if (!busy) setConfirming(null); }}
+            footer={<>
+              <button className="btn grow" onClick={() => setConfirming(null)} disabled={busy}>Annulla</button>
+              <button className={`btn grow ${option.danger ? '' : 'primary'}`} disabled={busy} onClick={() => send(option.id)}
+                style={option.danger ? { background: 'var(--danger-soft)', color: 'var(--danger)' } : undefined}>
+                {busy ? 'Un momento…' : 'Conferma'}
+              </button>
+            </>}>
+            <p style={{ margin: 0 }}>{option.confirm}</p>
+          </Sheet>
         )}
       </div>
     );

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { api, type Stats, type Tx } from '../api';
 import { Icon } from '../icons';
 import { BrandMark, BudgetWallet } from '../Brand';
@@ -8,8 +8,10 @@ import { useApi, useStore } from '../store';
 import { outboxOwner } from '../outbox';
 import { ThemePicker } from '../ThemePicker';
 import { accountIcon } from '../categoryIcons';
-import { RowIcon, TxRow, CategoryIcon, SheetDialog } from '../ui';
-import { addDays, catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath, todayBudget, withArticle } from '../util';
+import { TripNow } from '../TripNow';
+import { roundMilli } from '../../shared/money';
+import { RowIcon, TxRow, CategoryIcon, Loading, Sheet } from '../ui';
+import { catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath, todayBudget, withArticle } from '../util';
 import { BudgetBar, runsFast, share } from '../budgetBar';
 import type { BudgetView } from '../../shared/budget';
 import { useRecurring } from '../subscriptions';
@@ -74,7 +76,6 @@ export function Home() {
   const spec = usePeriodSpec();
   const [picker, setPicker] = useState(false);
   const [customize, setCustomize] = useState(false);
-  const customizeTrigger = useRef<HTMLButtonElement>(null);
   const [showAlerts, setShowAlerts] = useState(false);
   const known = new Set(HOME_WIDGETS.map(([k]) => k));
   const layout = (store.settings.home_layout ?? DEFAULT_HOME).filter((k) => known.has(k));
@@ -286,7 +287,10 @@ export function Home() {
       </a>
     ),
     alerts: (() => {
-      const list = alertList;
+      // Il budget superato è già scritto nella sua scheda: qui resta solo ciò che non si vede altrove. Nella campanella ci
+      // sono tutti (quarto giro, proposta 27).
+      const thisMonth = spec.kind === 'month' && spec.offset === 0;
+      const list = alertList.filter((a) => !(a.kind === 'budget' && !a.yearly && thisMonth && on(a.category_id === '*' ? 'hero' : 'budget')));
       if (!list.length) return null;
       return (
         <section className="card warn" style={{ gap: 10 }}>
@@ -325,7 +329,8 @@ export function Home() {
         </section>
       );
     })() : null,
-    forecast: insights.data?.forecast && insights.data.forecast.spent != null ? (() => {
+    // Senza i conti il saldo a fine mese sarebbe un altro numero: la scheda li aspetta.
+    forecast: store.loaded && insights.data?.forecast && insights.data.forecast.spent != null ? (() => {
       const f = insights.data.forecast as { months: number; spent: number; expected_spend: number; income: number; expected_income: number; after_today?: number };
       // Dal saldo di oggi: i movimenti con una data dopo oggi (anche del mese prossimo) sono nei saldi dei conti ma non
       // nella previsione, che conta solo fino a oggi (audit del 10 dic, D29).
@@ -387,7 +392,7 @@ export function Home() {
         {!on('balance') && partialTotalNote(store.accounts) && <small className="muted">{partialTotalNote(store.accounts)}</small>}
         <div className="accounts ld-account-list">
           {store.accounts.map((a) => (
-            <a key={a.id} href={`#/movimenti?account=${encodeURIComponent(a.id)}&from=${period.from}&to=${addDays(period.to, -1)}`} className="tile" style={a.color ? { '--tile-tint': `${a.color}1f`, '--tile-ink': a.color } as React.CSSProperties : undefined}>
+            <a key={a.id} href={`#/conto/${encodeURIComponent(a.id)}`} className="tile" style={a.color ? { '--tile-tint': `${a.color}1f`, '--tile-ink': a.color } as CSSProperties : undefined}>
               <Icon name={accountIcon(a)} size={22} />
               <span className="grow">{a.name}</span>
               {a.currency!==displayCurrency() && <small className="money">{formatMoney(a.balance,a.currency)}</small>}
@@ -446,7 +451,7 @@ export function Home() {
     recent: (
       <section className="card">
         <CardTitle icon="list" title="Ultimi movimenti" right={<a href="#/movimenti" style={{ fontSize: 14, fontWeight: 600, textDecoration: 'none' }}>Tutti</a>} />
-        {recent.data?.items.length ? <div className="movement-list home-recent">{recent.data.items.map((t) => <TxRow key={t.id} t={t} inMovements />)}</div> : (
+        {!recent.data ? <Loading error={recent.error} /> : recent.data.items.length ? <div className="movement-list home-recent">{recent.data.items.map((t) => <TxRow key={t.id} t={t} inMovements day />)}</div> : (
           <p className="empty" style={{ padding: 8 }}>Nessun movimento. Aggiungine uno con + oppure collega un telefono.</p>
         )}
       </section>
@@ -468,7 +473,7 @@ export function Home() {
         </div>
         <button className="head-btn" aria-label={alertCount ? `Avvisi: ${alertCount}` : 'Avvisi'} onClick={() => setShowAlerts(true)}><Icon name="bell" size={20} />{alertCount > 0 && <span className="ping" />}</button>
         <a className="head-btn opt" href="#/altro" aria-label="Account e impostazioni"><Icon name="user" size={20} /></a>
-        <button ref={customizeTrigger} className="head-btn" aria-label="Personalizza la Home" onClick={() => setCustomize(true)}><Icon name="rules" size={20} /></button>
+        <button className="head-btn" aria-label="Personalizza la Home" onClick={() => setCustomize(true)}><Icon name="rules" size={20} /></button>
       </div>
 
       {!store.account.email && (
@@ -478,14 +483,14 @@ export function Home() {
         </a>
       )}
 
+      {spec.offset === 0 && spec.kind !== 'custom' && store.settings.features?.trip_home !== false && <TripNow />}
+
       {layout.map((k) => widgets[k] ? <div key={k} className="widget stack" data-widget={k}>{widgets[k]}</div> : null)}
 
       {picker && <PeriodSheet onClose={() => setPicker(false)} />}
-      {customize && <CustomizeHome layout={layout} onClose={() => { setCustomize(false); customizeTrigger.current?.focus(); }} />}
+      {customize && <CustomizeHome layout={layout} onClose={() => setCustomize(false)} />}
       {showAlerts && (
-        <SheetDialog label="Avvisi" onClose={() => setShowAlerts(false)}>
-          <div className="modal card sheet">
-            <div className="row between"><h2 className="h2">Avvisi</h2><button className="btn ghost" onClick={() => setShowAlerts(false)}>Chiudi</button></div>
+        <Sheet title="Avvisi" onClose={() => setShowAlerts(false)}>
             {!alertList.length ? <p className="muted" style={{ margin: 0 }}>Nessun avviso. Spese insolite, doppioni, commissioni e budget quasi finito compaiono qui.</p> : alertList.map((a) => {
               const t = alertText(a, store.catName);
               return (
@@ -498,8 +503,7 @@ export function Home() {
                 </div>
               );
             })}
-          </div>
-        </SheetDialog>
+        </Sheet>
       )}
     </div>
   );
@@ -511,17 +515,14 @@ function CustomizeHome({ layout, onClose }: { layout: string[]; onClose: () => v
   const [order, setOrder] = useState<string[]>(() => [...layout, ...HOME_WIDGETS.map(([k]) => k).filter((k) => !layout.includes(k))]);
   const [enabled, setEnabled] = useState<Set<string>>(() => new Set(layout));
   const label = Object.fromEntries(HOME_WIDGETS);
-  const dialog = useRef<HTMLDialogElement>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    const panel = dialog.current;
-    panel?.showModal();
-    return () => panel?.close();
-  }, []);
-  const dismiss = () => {
-    dialog.current?.close();
-    onClose();
+  const trip = store.settings.features?.trip_home !== false;
+  const toggleTrip = async () => {
+    try {
+      await api('/settings', { method: 'PUT', json: { features: { trip_home: !trip } } });
+      await store.refresh();
+    } catch (err) { setError((err as Error).message); }
   };
   const save = async (nextOrder: string[], nextOn: Set<string>) => {
     if (saving) return;
@@ -548,17 +549,18 @@ function CustomizeHome({ layout, onClose }: { layout: string[]; onClose: () => v
     save(next, enabled);
   };
   return (
-    <dialog ref={dialog} className="customize-dialog" aria-label="Personalizza la Home" onCancel={(e) => { e.preventDefault(); dismiss(); }}
-      onClick={(e) => { if (e.target === e.currentTarget) dismiss(); }}>
-      <div className="customize-panel">
-        <header className="row between"><h2>Personalizza la Home</h2><button className="btn ghost" disabled={saving} onClick={dismiss}>{saving ? "Salvo…" : "Fatto"}</button></header>
-        <div className="customize-content">
+    <Sheet title="Personalizza la Home" onClose={onClose} className="customize-panel">
           <h3>Tema</h3>
           <ThemePicker />
           <div className="privacy-row">
             <strong>Nascondi gli importi</strong>
             <button className="customize-switch" role="switch" aria-checked={store.discreet} aria-label="Nascondi gli importi"
               onClick={() => store.setDiscreet(!store.discreet)}><span /></button>
+          </div>
+          <div className="privacy-row">
+            <span className="stack" style={{ gap: 0 }}><strong>Viaggio in corso</strong><small className="muted">In cima alla Home, solo nei suoi giorni</small></span>
+            <button className="customize-switch" role="switch" aria-checked={trip} aria-label="Viaggio in corso nella Home"
+              onClick={() => void toggleTrip()}><span /></button>
           </div>
           <h3>Schede della Home</h3>
           {error && <p className="error" role="alert">{error}</p>}
@@ -578,13 +580,11 @@ function CustomizeHome({ layout, onClose }: { layout: string[]; onClose: () => v
               </div>
             ))}
           </div>
-        </div>
         <button className="btn customize-reset" disabled={saving}
           onClick={() => save([...DEFAULT_HOME, ...HOME_WIDGETS.map(([k]) => k).filter((k) => !DEFAULT_HOME.includes(k))], new Set(DEFAULT_HOME))}>
           Ripristina la disposizione iniziale
         </button>
-      </div>
-    </dialog>
+    </Sheet>
   );
 }
 
@@ -620,13 +620,29 @@ function BalanceCard({ series, total, note }: { series: Array<{ day: string; bal
       </svg>
     );
   }
+  // Il totale nelle altre valute dei conti, solo per guardare: la valuta dell'app resta quella scelta (quarto giro, proposta 9).
+  const store = useStore();
+  const units = [...new Set([displayCurrency(), ...store.accounts.map((x) => x.currency)])];
+  const [picked, setPicked] = useState<string | null>(null);
+  const unit = picked && units.includes(picked) ? picked : units[0];
+  const fx = useApi<{ eurPerUnit: number | null }>(unit === units[0] || unit === 'EUR' ? null : `/fx?currency=${unit}`).data;
+  const rate = unit === 'EUR' ? 1 : fx?.eurPerUnit;
+  const text = unit === units[0] || !rate ? eur(total) : formatMoney(roundMilli(total / rate, unit), unit);
+  const cents = /^(.*\d)(,\d+)(.*)$/.exec(text);
   return (
+    <div className="saldo-card">
+    <span className="saldo-tools">
+      {units.length > 1 && !store.discreet && (
+        <button type="button" aria-label={`Totale in ${unit}: vedilo in ${units[(units.indexOf(unit) + 1) % units.length]}`} onClick={() => setPicked(units[(units.indexOf(unit) + 1) % units.length])}>{unit}<Icon name="transfer" size={13} /></button>
+      )}
+      <button type="button" aria-pressed={store.discreet} aria-label="Nascondi gli importi" onClick={() => store.setDiscreet(!store.discreet)}><Icon name="eye" size={17} /></button>
+    </span>
     <a href="#/statistiche/saldo" className="card saldo" style={{ textDecoration: 'none' }}>
       <h2 className="saldo-title">Saldo totale dei conti</h2>
       {/* Saldo a sinistra e andamento a destra nella stessa scheda (tavola 01, approvata l'11 dic 2026). */}
       <div className="home-balance">
         <div className="fig stack" style={{ gap: 4 }}>
-          <span className="saldo-amount money" style={{ fontSize: eur(total).length <= 11 ? 26 : fitSize(eur(total), 26) }}>{eur(total)}</span>
+          <span className="saldo-amount money" style={{ fontSize: text.length <= 11 ? 28 : fitSize(text, 28) }}>{cents ? <>{cents[1]}<small>{cents[2]}{cents[3]}</small></> : text}</span>
           {pct != null && (
             <span className="row" style={{ gap: 6, fontSize: 14 }}>
               <b style={{ color: pct >= 0 ? 'var(--pos)' : 'var(--neg)' }}>{pct > 0 ? '+' : ''}{pct}%</b>
@@ -643,5 +659,6 @@ function BalanceCard({ series, total, note }: { series: Array<{ day: string; bal
         )}
       </div>
     </a>
+    </div>
   );
 }

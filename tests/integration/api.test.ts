@@ -1592,7 +1592,7 @@ describe('avvisi, previsione e riepilogo settimanale', () => {
     expect(r.forecast.expected_spend).toBeGreaterThanOrEqual(r.forecast.spent);
     expect(r.week).toBeNull();
     await c.put('/api/settings', { features: { weekly_summary: true, inventata: true } });
-    expect((await c.get('/api/bootstrap')).json.settings.features).toEqual({ alerts: true, forecast: true, weekly_summary: true, atm_transfer: true, push_budget: true, push_capture: true, push_review: true, sub_reminders: false });
+    expect((await c.get('/api/bootstrap')).json.settings.features).toEqual({ alerts: true, forecast: true, weekly_summary: true, atm_transfer: true, push_budget: true, push_capture: true, push_review: true, sub_reminders: false, trip_home: true });
     const w = (await c.get('/api/insights?today=2026-11-17')).json.week;
     expect(w).toMatchObject({ from: '2026-11-11', to: '2026-11-17', spent: 84_000, count: 3 });
     const fresh = new Client('10.56.0.2');

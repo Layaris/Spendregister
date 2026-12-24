@@ -3,7 +3,7 @@ import type { Stats, Tx } from '../api';
 import { shiftDay } from '../../shared/time';
 import { Icon } from '../icons';
 import { useStore, useApi } from '../store';
-import { CategoryIcon, TxRow, ErrorBox } from '../ui';
+import { CategoryIcon, TxRow, ErrorBox, Loading } from '../ui';
 import { percentageShares } from '../shares';
 import { bucketize, catLink, countOf, eur, eurRound, formatPercent, localDay, NATURE_LABEL } from '../util';
 
@@ -92,7 +92,7 @@ function Payments({ range, category, card }: { range: Range; category?: string |
           )}
         </div>
       ) : (
-        !error && <small>Caricamento…</small>
+        !error && <Loading />
       )}
     </section>
   );
@@ -402,14 +402,17 @@ export function Spending({ s, label, delta, warning }: { s: Stats; label: string
   const merchants = !!s.by_merchant.length && (
     <details className="card ld-merchants">
       <summary>Dove spendi di più</summary>
-      {s.by_merchant.slice(0, 8).map((m) => (
-        <div key={m.merchant} className="row between">
-          <span>
-            {m.merchant} · {m.count}
-          </span>
-          <b className="money">{eur(m.total)}</b>
-        </div>
-      ))}
+      <div>
+        {s.by_merchant.slice(0, 8).map((m) => (
+          <a key={m.merchant} className="row shop" href={`#/negozio/${encodeURIComponent(m.merchant)}`}>
+            <span className="grow">
+              {m.merchant} · {m.count}
+            </span>
+            <b className="num money">{eur(m.total)}</b>
+            <Icon name="next" size={15} />
+          </a>
+        ))}
+      </div>
     </details>
   );
   return (

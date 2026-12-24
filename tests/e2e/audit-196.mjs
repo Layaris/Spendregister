@@ -12,7 +12,7 @@ export async function checkAudit196(browser, base, storageState) {
     // 225 · A scrive 90 nel campo in EUR, B passa il conto in IDR, A conferma: rifiutato, nessuna correzione.
     const acc = (await post('/api/accounts', { name: 'Conto 225', currency: 'EUR', initial_balance: 100 })).id;
     await page.goto(`${base}/#/altro/conti`);
-    await page.getByRole('button', { name: /Conto 225/ }).click();
+    await page.getByRole('link', { name: /Conto 225/ }).click();
     await page.getByLabel(/Saldo vero oggi, in EUR/).fill('90');
     // La pagina non deve ancora sapere del cambio (su un computer lento la sincronizzazione arrivava prima del tocco):
     // si fermano le letture finché non si è premuto Correggi.
@@ -37,6 +37,7 @@ export async function checkAudit196(browser, base, storageState) {
     const month = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(new Date()).slice(0, 7);
     const before = (await get(`/api/budgets?month=${month}`)).total?.amount ?? null;
     await page.goto(`${base}/#/budget`);
+    await page.getByRole('heading', { name: 'Budget', exact: true }).waitFor(); // anche la scheda del conto ha un «Modifica»
     const field = page.getByLabel('Budget totale del mese');
     await page.getByRole('heading', { name: 'Budget totale del mese' }).or(page.getByRole('button', { name: 'Modifica' }).first()).first().waitFor();
     if (!(await field.isVisible())) await page.getByRole('button', { name: 'Modifica' }).first().click();

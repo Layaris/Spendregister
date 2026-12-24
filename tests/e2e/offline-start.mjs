@@ -118,3 +118,44 @@ export async function checkFastStart(page) {
     await tab.close();
   }
 }
+
+// Primo avvio su un telefono nuovo, senza copia e con la rete lenta: ciò che non è ancora arrivato non si dà per mancante.
+// La Home diceva «Nessun movimento» e «Senza categoria», e un saldo a fine mese senza i conti (24 dic 2026).
+export async function checkNewPhone(browser, base) {
+  const options = { baseURL: base, viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Makassar', serviceWorkers: 'block' };
+  const old = await browser.newContext(options);
+  let phone;
+  let free;
+  const gate = new Promise((ok) => { free = ok; });
+  try {
+    const page = await old.newPage();
+    await page.goto(base);
+    await page.waitForSelector('.tabbar');
+    const { categories } = await (await old.request.get('/api/bootstrap')).json();
+    const category_id = categories.find((c) => c.id.split('~')[0] === 'cat_food_bar').id;
+    // Una spesa di adesso e una in ognuno dei due mesi prima, che danno la previsione.
+    const now = new Date(Date.now() + 8 * 3600e3).toISOString();
+    const before = (n) => new Date(Date.UTC(+now.slice(0, 4), +now.slice(5, 7) - 1 - n, 15)).toISOString().slice(0, 10);
+    for (const occurred_at of [`${now.slice(0, 10)} 00:01:00`, `${before(1)} 10:00:00`, `${before(2)} 10:00:00`]) {
+      assert.ok((await old.request.post('/api/transactions', { data: { amount: 12, currency: 'EUR', merchant: 'Bar Telefono', category_id, occurred_at } })).ok());
+    }
+    phone = await browser.newContext({ ...options, storageState: { cookies: (await old.storageState()).cookies, origins: [] } });
+    const tab = await phone.newPage();
+    await tab.route(/\/api\/(bootstrap|transactions|sync)/, async (route) => { await gate; await route.continue().catch(() => {}); });
+    const insights = tab.waitForResponse((r) => r.url().includes('/api/insights'));
+    await tab.goto(base);
+    await tab.getByText('Spese principali').waitFor();
+    await insights;
+    await tab.waitForTimeout(200);
+    const seen = await tab.locator('main').innerText();
+    assert.doesNotMatch(seen, /Nessun movimento|Senza categoria|Saldo a fine mese/, 'mentre aspetta, la Home non dice ciò che non sa');
+    free();
+    await tab.getByText('Saldo a fine mese').waitFor();
+    await tab.locator('.txrow', { hasText: 'Bar Telefono' }).first().waitFor();
+    assert.match(await tab.locator('main').innerText(), /Bar e caffè/);
+  } finally {
+    free();
+    await phone?.close();
+    await old.close();
+  }
+}

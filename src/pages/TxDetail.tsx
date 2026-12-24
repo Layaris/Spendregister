@@ -8,7 +8,10 @@ import { dropEditField, dropPending, editFor, flushOutbox, isSending, markDroppe
 import { localChanged } from '../localcopy';
 import { confirmTx, deleteTx, editTx } from '../optimistic';
 import { removeLater } from '../deletions';
-import { back } from '../router';
+import { fetchNext, placeOf } from '../listOrder';
+import { grouped } from '../Keypad';
+import { redirect } from '../panels';
+import { back, cameFrom, go, swap } from '../router';
 import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
 import { accountIcon } from '../categoryIcons';
@@ -45,7 +48,7 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
   // La spesa in attesa è stata registrata: si passa al movimento vero (stesso schermo, indirizzo nuovo).
   useEffect(() => {
     if (!t || t.id === id || !id.startsWith('attesa-')) return;
-    if (side) side.move(t.id); else location.replace(`#/m/${encodeURIComponent(t.id)}`);
+    if (side) side.move(t.id); else redirect(`#/m/${encodeURIComponent(t.id)}`);
   }, [t, id]);
   // Nel pannello si passa a un altro movimento mentre il salvataggio è ancora in viaggio: un rifiuto non avrebbe più dove
   // comparire e la modifica sembrerebbe salvata.
@@ -234,7 +237,7 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
 
   return (
     <div className={`stack tx-detail ${store.discreet ? 'discreet' : ''}`} style={{ gap: 12 }}>
-      {!side && <TopBar backTo="/movimenti" />}
+      {!side && <TopBar backTo="/movimenti" right={<Steps id={t.id} />} />}
 
       <section className="card tx-head">
         <CategoryIcon id={t.category_id} size={52} />
@@ -355,7 +358,7 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
           <span className="lrow-ic"><Icon name="income" size={18} /></span>
           <span className="lrow-label">Importo</span>
           <input className="lrow-input num" inputMode="decimal" aria-label={`Importo in ${t.currency}`} autoComplete="off"
-            value={hideAmount ? HIDDEN_AMOUNT : form.amount} onChange={(e) => edit('amount', e.target.value)}
+            value={hideAmount ? HIDDEN_AMOUNT : amountOpen ? form.amount : amountText(form.amount)} onChange={(e) => edit('amount', e.target.value)}
             onFocus={() => setAmountOpen(true)}
             onBlur={() => { setAmountOpen(false); saveAmount(); }} />
           <span className="muted" style={{ fontWeight: 600 }}>{t.currency}</span>
@@ -422,6 +425,37 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
         <button className="btn ghost" style={{ color: 'var(--danger)', alignSelf: 'center' }} onClick={() => { if (t.id.startsWith('attesa-')) setConfirmDelete(true); else void remove(); }}>Elimina movimento</button>
       )}
     </div>
+  );
+}
+
+/** L'importo quando non lo si sta scrivendo: «160.000», non «160000». Un testo che non è un importo resta com'è. */
+export const amountText = (text: string) => (/^\d+(,\d+)?$/.test(text) ? grouped(text) : text);
+
+/**
+ * «12 di 340» e le due frecce, nell'ordine dell'elenco di Movimenti da cui si è arrivati (quarto giro, proposta 22). Da un'altra
+ * pagina non c'è un elenco da seguire. «Indietro» torna sempre all'elenco.
+ */
+function Steps({ id }: { id: string }) {
+  const place = cameFrom() === 'movimenti' ? placeOf(id) : null;
+  const [, grown] = useState(0);
+  const { query, more, ids } = place?.order ?? { query: '', more: false, ids: [] };
+  const last = place ? place.index >= ids.length - 3 : false;
+  useEffect(() => {
+    if (!place || !more || !last) return;
+    let here = true;
+    fetchNext(place.order).then(() => { if (here) grown((n) => n + 1); }, () => { /* senza rete ci si ferma alle righe già viste */ });
+    return () => { here = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, more, last]);
+  const total = useApi<{ summary?: { count: number } }>(more ? `/transactions?${query}${/(^|&)sum=1/.test(query) ? '' : '&sum=1'}&limit=1` : null).data?.summary?.count;
+  if (!place) return null;
+  const to = (index: number) => swap(`/m/${encodeURIComponent(ids[index])}`);
+  return (
+    <span className="tx-steps">
+      <small className="num">{place.index + 1} di {total ?? ids.length}</small>
+      <button className="iconbtn" aria-label="Movimento prima" disabled={place.index === 0} onClick={() => to(place.index - 1)}><Icon name="down" size={18} /></button>
+      <button className="iconbtn" aria-label="Movimento dopo" disabled={place.index === ids.length - 1} onClick={() => to(place.index + 1)}><Icon name="down" size={18} /></button>
+    </span>
   );
 }
 
@@ -584,7 +618,7 @@ export function splitTotal(parts: Array<{ amount: number; amount_eur: number; cu
   return { amount: parts.reduce((a, p) => a + Math.abs(p.amount_eur), 0), currency: 'EUR' };
 }
 
-function SplitCard({ t, onSaved, onMove = (id) => { location.hash = `#/m/${id}`; } }: { t: Detail; onSaved: () => void; onMove?: (id: string) => void }) {
+function SplitCard({ t, onSaved, onMove = (id) => go(`/m/${id}`) }: { t: Detail; onSaved: () => void; onMove?: (id: string) => void }) {
   const store = useStore();
   const kind = t.amount < 0 ? 'expense' : 'income';
   const words = splitWords(kind);

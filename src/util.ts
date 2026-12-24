@@ -33,6 +33,18 @@ export const eurRound = (milli: number) => {
   // Arrotondato e poi senza la virgola: tagliare la stringa scriveva «1 €» per 1,99 € (12 dic, quinto giro).
   return formatMoney(Math.round(v / 1000) * 1000, display.currency).replace(/,\d+(?=\D*$)/, '');
 };
+/** Come eurRound(), dove l'importo intero non ci sta (colonne dei mesi, in rupie si sovrapponevano): «850 mila», «62,4 mln». */
+export const eurShort = (milli: number) => {
+  const full = eurRound(milli);
+  if (full.length <= 8) return full;
+  const n = Math.abs(toDisplay(milli)) / 1000;
+  const sign = milli < 0 ? '−' : '';
+  if (n < 10_000) return full.replace(/\u00a0.*$/, '');
+  const k = Math.round(n / 1000);
+  if (k < 1000) return `${sign}${k}\u00a0mila`;
+  const [m, unit] = n < 999_500_000 ? [n / 1e6, 'mln'] : [n / 1e9, 'mld'];
+  return `${sign}${m.toFixed(m < 99.95 ? 1 : 0).replace('.', ',').replace(',0', '')}\u00a0${unit}`;
+};
 export const movementAmount = (t: MovementAmount) => maskAmount(formatMovementAmount(t, display.currency, display.perEur));
 /** Carattere più piccolo per gli importi lunghi, così stanno su una riga: base fino a 9 caratteri, poi scende. */
 export const fitSize = (text: string, base: number, min = Math.round(base * 0.6)) => Math.max(min, Math.min(base, Math.round(base * (10 / Math.max(text.length, 10)))));

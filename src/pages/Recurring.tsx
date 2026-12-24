@@ -8,7 +8,7 @@ import { api, ApiError } from '../api';
 import { Icon } from '../icons';
 import { useApi, useStore } from '../store';
 import { useRecurring, type Confirmed, type Period, type RenewalCheck, type Suggestion } from '../subscriptions';
-import { AccountOptions, CategoryIcon, CategorySelect, ConfirmButton, ErrorBox, Loading, SheetDialog, TopBar } from '../ui';
+import { AccountOptions, CategoryIcon, CategorySelect, ConfirmButton, ErrorBox, Loading, Sheet, TopBar } from '../ui';
 import { draftUnit, eur, formatDayShort, onDay, formatMoney, localDay, unitToEur, countOf } from '../util';
 
 /**
@@ -266,18 +266,18 @@ export function Recurring() {
           <Icon name="repeat" size={19} /><span className="grow">{d.suggestions.length === 1 ? `${d.suggestions[0].merchant} sembra un abbonamento` : `${d.suggestions.length} spese sembrano abbonamenti`}</span><b>Controlla</b>
         </button>
       ))}
-      {exception && <SheetDialog label={exception.skip ? 'Salta una rata' : 'Ripristina una rata'} onClose={() => !saving && setException(null)}>
-        <div className="stack">
-          <h2 className="h2">{exception.name} · {formatDayShort(exception.date)} {exception.date.slice(0, 4)}</h2>
-          <div>{exception.skip ? 'Ledgy salterà solo questa registrazione automatica.' : 'Ledgy registrerà di nuovo questa rata alla scadenza.'} Il contratto resta invariato. I pagamenti reali verranno comunque registrati.</div>
-          <button disabled={saving} className="btn primary" onClick={async () => {
+      {exception && <Sheet title={exception.skip ? 'Salta una rata' : 'Ripristina una rata'} onClose={() => { if (!saving) setException(null); }}
+        sub={<>{exception.name} · {formatDayShort(exception.date)} {exception.date.slice(0, 4)}</>}
+        footer={<>
+          <button disabled={saving} className="btn grow" onClick={() => setException(null)}>Annulla</button>
+          <button disabled={saving} className="btn primary grow" onClick={async () => {
             setSaving(true);
             await act(() => api(`/recurring/${exception.id}/skip`, { method: 'PUT', json: { date: exception.date, skip: exception.skip } }));
             setException(null); setSaving(false);
           }}>Conferma su Ledgy</button>
-          <button disabled={saving} className="btn" onClick={() => setException(null)}>Annulla</button>
-        </div>
-      </SheetDialog>}
+        </>}>
+        <div>{exception.skip ? 'Ledgy salterà solo questa registrazione automatica.' : 'Ledgy registrerà di nuovo questa rata alla scadenza.'} Il contratto resta invariato. I pagamenti reali verranno comunque registrati.</div>
+      </Sheet>}
       <details className="subscription-help"><summary>Come funzionano gli abbonamenti</summary>
         <p>Ledgy propone un abbonamento se lo stesso negozio torna almeno 3 volte con importo simile e a intervalli regolari. Decidi tu se lo è.</p>
         <p>«Dalla carta» aspetta la notifica della carta. Con «Automatico» (PayPal, bonifico, contanti…), Ledgy registra la spesa il giorno previsto. Se arriva anche la spesa vera, tiene quella e toglie la sua copia.</p>
@@ -433,9 +433,7 @@ function RecurringSheet({ t, item, onClose, onSaved }: { t: Parameters<typeof Re
     onSaved();
   };
   return (
-    <SheetDialog label="Spesa ricorrente" onClose={onClose}>
-      <div className="modal card sheet" role="dialog" aria-modal="true" aria-label="Spesa ricorrente" onClick={(e) => e.stopPropagation()} style={{ overflowY: 'auto', gap: 12 }}>
-        <div className="row between"><h2 className="h2">Spesa ricorrente</h2><button className="btn ghost" onClick={onClose}>Chiudi</button></div>
+    <Sheet title="Spesa ricorrente" onClose={onClose} footer={<button className="btn primary grow" onClick={save}>{item ? 'Salva' : 'È ricorrente'}</button>}>
         {t.merchant
           ? <span className="muted" style={{ fontSize: 14 }}>{t.merchant} · <span className="num money">{formatMoney(Math.abs(t.amount), t.currency)}</span></span>
           : <label className="field"><span>Nome (come appare nelle spese)</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Es. Netflix, Internet, Affitto" /></label>}
@@ -447,9 +445,7 @@ function RecurringSheet({ t, item, onClose, onSaved }: { t: Parameters<typeof Re
         </label>
         <PayModeChoice auto={auto} onChange={setAuto} account={account} onAccount={setAccount} />
         <ErrorBox error={error} />
-        <button className="btn primary" onClick={save}>{item ? 'Salva' : 'È ricorrente'}</button>
         {item && <ConfirmButton className="btn ghost" style={{ color: 'var(--danger)' }} onConfirm={remove}>Non è più ricorrente</ConfirmButton>}
-      </div>
-    </SheetDialog>
+    </Sheet>
   );
 }

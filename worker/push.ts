@@ -239,7 +239,8 @@ pushApi.post('/test', async (c) => {
 
 /**
  * Chiamata dal service worker quando arriva una spinta: l'indirizzo dell'iscrizione fa da chiave (lo conoscono solo
- * il telefono e il servizio di push). Ogni telefono riceve gli avvisi arrivati dopo la sua ultima richiesta.
+ * il telefono e il servizio di push). Ogni telefono riceve gli avvisi arrivati dopo la sua ultima richiesta, e quanti
+ * movimenti ci sono da rivedere: è il numero sull'icona dell'app, che ad app chiusa si aggiorna solo qui.
  */
 export const pushPublicApi = new Hono<AppEnv>();
 pushPublicApi.post('/pending', async (c) => {
@@ -248,9 +249,12 @@ pushPublicApi.post('/pending', async (c) => {
   const sub = await db.prepare('SELECT id, user_id, last_ok_at FROM push_subscriptions WHERE endpoint = ?').bind(sameEndpoint(b.endpoint)).first<{ id: string; user_id: string; last_ok_at: string | null }>();
   if (!sub) return c.json({ items: [] });
   const since = sub.last_ok_at ?? isoInDays(-1);
-  const { results } = await db.prepare('SELECT id, title, body, url, created_at FROM notify_queue WHERE user_id = ? AND created_at > ? ORDER BY created_at LIMIT 5')
-    .bind(sub.user_id, since).all<{ id: string; title: string; body: string; url: string; created_at: string }>();
+  const [{ results }, review] = await Promise.all([
+    db.prepare('SELECT id, title, body, url, created_at FROM notify_queue WHERE user_id = ? AND created_at > ? ORDER BY created_at LIMIT 5')
+      .bind(sub.user_id, since).all<{ id: string; title: string; body: string; url: string; created_at: string }>(),
+    db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE user_id = ? AND status = 'review' AND deleted_at IS NULL").bind(sub.user_id).first<{ n: number }>(),
+  ]);
   const last = results.at(-1)?.created_at ?? null;
   if (last) await db.prepare('UPDATE push_subscriptions SET last_ok_at = ? WHERE id = ?').bind(last, sub.id).run();
-  return c.json({ items: results.map(({ id, title, body: text, url }) => ({ id, title, body: text, url })) });
+  return c.json({ items: results.map(({ id, title, body: text, url }) => ({ id, title, body: text, url })), review: review?.n ?? 0 });
 });

@@ -8,7 +8,7 @@ import { removeLater } from './deletions';
 import { sync } from './localcopy';
 import { confirmTx, editTx } from './optimistic';
 import { useApi, useStore } from './store';
-import { AccountOptions, CategorySheet, SheetDialog } from './ui';
+import { AccountOptions, CategorySheet, Sheet } from './ui';
 import { countOf } from './util';
 
 /** Una spesa ancora solo sul telefono non ha un movimento sul server da modificare. */
@@ -93,9 +93,8 @@ export function BulkBar({ items, total, onAll, onKeep, onDelete }: {
       </div>
       {sheet === 'category' && <CategorySheet value={null} kind={kind} onPick={(id) => void category(id)} onClose={() => setSheet(null)} />}
       {sheet && sheet !== 'category' && (
-        <SheetDialog label={{ account: 'Cambia conto', trip: 'Metti in un viaggio', label: 'Aggiungi un’etichetta' }[sheet]} onClose={() => setSheet(null)}>
-          <div className="modal card sheet">
-            <h2 className="h2">{{ account: 'Conto', trip: 'Viaggio', label: 'Etichetta' }[sheet]}</h2>
+        <Sheet title={{ account: 'Conto', trip: 'Viaggio', label: 'Etichetta' }[sheet]} onClose={() => setSheet(null)}
+          label={{ account: 'Cambia conto', trip: 'Metti in un viaggio', label: 'Aggiungi un’etichetta' }[sheet]}>
             {note}
             {sheet === 'account' && (
               <select className="input" aria-label="Conto" value="" onChange={(e) => void run(put({ account_id: e.target.value }), store.accounts.find((a) => a.id === e.target.value)?.name ?? 'conto cambiato')}>
@@ -123,9 +122,7 @@ export function BulkBar({ items, total, onAll, onKeep, onDelete }: {
                 <button className="btn primary" disabled={!label.trim()}>Aggiungi</button>
               </form>
             )}
-            <button className="btn" onClick={() => setSheet(null)}>Annulla</button>
-          </div>
-        </SheetDialog>
+        </Sheet>
       )}
     </>
   );

@@ -1,10 +1,12 @@
-// Altro › Negozi: lo stesso negozio arrivato con nomi diversi ("STARBUCKS SEMINYAK", "Starbucks Coffee") si unisce
-// in un nome solo. Le proposte vengono dal server; si può anche cercare e unire a mano.
+// Altro › Negozi: l'elenco dei negozi, ognuno con la sua scheda (quarto giro, proposta 18). Lo stesso negozio arrivato con nomi
+// diversi ("STARBUCKS SEMINYAK", "Starbucks Coffee") si unisce in un nome solo: le proposte vengono dal server, e si può anche
+// scegliere a mano.
 import { useMemo, useState } from 'react';
 import { api } from '../api';
 import { useList, useStore } from '../store';
+import { Icon } from '../icons';
 import { HowItWorks, ErrorBox, Loading, RowIcon, TopBar } from '../ui';
-import { countOf } from '../util';
+import { countOf, eur } from '../util';
 import { MAX_MERGE } from '../../shared/merchants';
 import { foldSearch } from '../../shared/text';
 
@@ -14,6 +16,8 @@ interface Data {
   aliases: { alias: string; merchant: string }[];
 }
 
+/** Quanti negozi si vedono prima di «Mostra tutti». */
+const FEW = 12;
 const HIDDEN_KEY = 'ledgy-merge-hidden';
 function hiddenSet(): Set<string> {
   try { return new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? '[]') as string[]); } catch { return new Set(); }
@@ -28,6 +32,8 @@ export function Merchants() {
   const [picked, setPicked] = useState<string[]>([]);
   const [into, setInto] = useState('');
   const [busy, setBusy] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [all, setAll] = useState(false);
 
   const merge = async (target: string, names: string[]) => {
     setErr(null);
@@ -37,6 +43,7 @@ export function Merchants() {
       store.toast(`Uniti in “${target}” (${countOf(r.changed, 'movimento', 'movimenti')})`);
       setPicked([]);
       setInto('');
+      setJoining(false);
       reload();
     } catch (e) {
       setErr((e as Error).message);
@@ -57,9 +64,9 @@ export function Merchants() {
   const suggestions = (data?.suggestions ?? []).filter((s) => !hidden.has(s.names.slice().sort().join('|')));
   const found = useMemo(() => {
     const s = foldSearch(q.trim());
-    if (!data || s.length < 2) return [];
-    return data.items.filter((i) => foldSearch(i.merchant).includes(s)).slice(0, 40);
+    return (data?.items ?? []).filter((i) => !s || foldSearch(i.merchant).includes(s));
   }, [data, q]);
+  const shown = all ? found : found.slice(0, FEW);
   // Il nome da tenere è sempre uno dei nomi scelti: togliendo quello mostrato si passa al primo rimasto (caso 130).
   const toggle = (name: string) => {
     const next = picked.includes(name) ? picked.filter((x) => x !== name) : [...picked, name];
@@ -74,38 +81,51 @@ export function Merchants() {
       <ErrorBox error={error ?? err} />
       {!data ? !error && <Loading /> : (
         <>
-          <span className="section-title">Da unire?</span>
-          {!suggestions.length ? (
-            <div className="card muted">Nessun nome simile da proporre. Puoi cercare e unire a mano qui sotto.</div>
-          ) : (
+          {suggestions.length > 0 && <>
+            <span className="section-title">Da unire?</span>
             <div className="stack" style={{ gap: 8 }}>
               {suggestions.map((s) => (
                 <SuggestionCard key={s.names.join('|')} s={s} busy={busy} onMerge={merge} onHide={() => hide(s.names.slice().sort().join('|'))} />
               ))}
             </div>
-          )}
+          </>}
 
-          <span className="section-title">Unisci a mano</span>
-          <div className="card stack" style={{ gap: 8 }}>
-            <input className="input" placeholder="Cerca un negozio" aria-label="Cerca un negozio" value={q} onChange={(e) => setQ(e.target.value)} />
-            {found.map((i) => (
-              <label key={i.merchant} className="row" style={{ gap: 10 }}>
-                <input type="checkbox" checked={picked.includes(i.merchant)} onChange={() => toggle(i.merchant)} />
-                <span className="grow">{i.merchant}</span>
-                <span className="muted" style={{ fontSize: 13 }}>{i.n}×</span>
-              </label>
-            ))}
+          <div className="row between shops-head">
+            <span className="section-title">I tuoi negozi</span>
+            {data.items.length > 1 && <button className="btn small" aria-pressed={joining} onClick={() => { setJoining(!joining); setPicked([]); }}>{joining ? 'Fine' : 'Unisci nomi'}</button>}
+          </div>
+          <div className="card shops">
+            <input className="input" type="search" placeholder="Cerca un negozio" aria-label="Cerca un negozio" value={q} onChange={(e) => setQ(e.target.value)} />
+            {joining && <p className="muted" style={{ margin: 0, fontSize: 14 }}>Scegli i nomi che sono lo stesso negozio.</p>}
             {picked.length >= 2 && (
-              <div className="stack" style={{ gap: 6 }}>
-                <span className="muted" style={{ fontSize: 13 }}>Nome da tenere</span>
-                <select className="input" value={into} onChange={(e) => setInto(e.target.value)} aria-label="Nome da tenere">
-                  {picked.map((p) => <option key={p} value={p}>{p}</option>)}
-                </select>
+              <div className="context-banner stack">
+                <label className="field"><span>Nome da tenere</span>
+                  <select className="input" value={into} onChange={(e) => setInto(e.target.value)} aria-label="Nome da tenere">
+                    {picked.map((p) => <option key={p} value={p}>{p}</option>)}
+                  </select>
+                </label>
                 {/* Al massimo MAX_MERGE nomi per volta: prima quelli in più restavano fuori senza dirlo (audit del 10 dic, D19). */}
                 {picked.length > MAX_MERGE && <span className="muted" role="status" style={{ fontSize: 13 }}>Al massimo {MAX_MERGE} nomi per volta: togline {picked.length - MAX_MERGE}.</span>}
                 <button className="btn primary" disabled={busy || picked.length > MAX_MERGE} onClick={() => merge(picked.includes(into) ? into : picked[0], picked)}>Unisci {picked.length} nomi</button>
               </div>
             )}
+            <div>
+              {shown.map((i) => (joining ? (
+                <label key={i.merchant} className="row shop">
+                  <input type="checkbox" checked={picked.includes(i.merchant)} onChange={() => toggle(i.merchant)} />
+                  <span className="grow">{i.merchant}</span>
+                  <span className="muted" style={{ fontSize: 13 }}>{i.n}×</span>
+                </label>
+              ) : (
+                <a key={i.merchant} className="row shop" href={`#/negozio/${encodeURIComponent(i.merchant)}`}>
+                  <span className="grow"><b>{i.merchant}</b><small className="muted">{countOf(i.n, 'volta', 'volte')}</small></span>
+                  {i.spent > 0 && <span className="num money">{eur(i.spent)}</span>}
+                  <Icon name="next" size={15} />
+                </a>
+              )))}
+            </div>
+            {!found.length && <p className="muted" style={{ margin: 0 }}>{q.trim() ? 'Nessun negozio con questo nome.' : 'I negozi compaiono qui con le prime spese.'}</p>}
+            {!all && found.length > FEW && <button className="btn ghost" onClick={() => setAll(true)}>Mostra tutti e {found.length}</button>}
           </div>
 
           {data.aliases.length > 0 && (

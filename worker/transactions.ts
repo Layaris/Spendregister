@@ -416,7 +416,8 @@ transactionsApi.get('/', async (c) => {
   if (q.category === '-') where.push('t.category_id IS NULL');
   else if (q.category && q.exact === '1') { where.push('t.category_id = ?'); args.push(q.category); }
   else if (q.category) { where.push('t.category_id IN (SELECT id FROM categories WHERE user_id = ? AND (id = ? OR parent_id = ?))'); args.push(uid(c), q.category, q.category); }
-  if (q.merchant) { where.push('t.merchant = ?'); args.push(q.merchant); }
+  // Come l'elenco dei negozi: maiuscole e minuscole sono lo stesso nome.
+  if (q.merchant) { where.push('t.merchant = ? COLLATE NOCASE'); args.push(q.merchant); }
   if (q.currency && isCurrencyCode(q.currency)) { where.push('t.currency = ?'); args.push(q.currency); }
   // Paese = dove eri quel giorno (shared/countries.ts), come in Statistiche › Paesi.
   if (isPlaceCode(q.country)) {
@@ -453,7 +454,8 @@ transactionsApi.get('/', async (c) => {
   const offset = intBetween(q.offset, 0, 0, MAX_OFFSET);
   const sql = where.join(' AND ');
   // Con una data d'inizio si legge solo quel periodo (senza, l'ordine per data porterebbe a scorrere dal più recente in giù).
-  const by = q.from ? ' INDEXED BY tx_user_occurred' : '';
+  // Per un negozio si parte dal suo nome: ordinando prima per data si leggeva tutto lo storico.
+  const by = q.from ? ' INDEXED BY tx_user_occurred' : q.merchant && !q.trip ? ' INDEXED BY tx_user_merchant' : '';
   const [{ results }, sum] = await Promise.all([
     c.env.DB.prepare(`SELECT t.* FROM transactions t${by} WHERE ${sql} ORDER BY t.occurred_utc DESC, t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`).bind(...args, limit, offset).all<TxRow>(),
     // Totali di tutto il filtro (non solo della pagina), solo alla prima pagina se richiesti.

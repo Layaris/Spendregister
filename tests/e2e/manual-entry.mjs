@@ -39,7 +39,7 @@ export async function checkManualEntry(browser, base, storageState) {
     for (const key of ['1', 'Virgola dei decimali', '9']) await press(key);
     const currency = page.getByLabel('Valuta', { exact: true });
     await currency.selectOption('IDR');
-    assert.equal(await page.getByLabel('Virgola dei decimali').isDisabled(), true);
+    assert.equal(await page.getByLabel('Virgola dei decimali').count(), 0);
     assert.equal(await page.locator('.hero-amount').textContent(), '−2');
     await currency.selectOption('EUR');
     await page.getByRole('button', { name: 'Salva anche nei preferiti' }).click();
