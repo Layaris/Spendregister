@@ -177,12 +177,13 @@ describe('verifica 30 nov · comando iPhone v4/v5 (file della coda)', () => {
     const r = await c.req('POST', `${url}/batch?v=5`, file, { 'content-type': 'text/plain' });
     expect(r.status).toBe(200);
     expect(r.json.count).toBe(115); // il telefono (v5) svuota il file solo con «count»: allora ci devono essere tutte
-    // Il server registra 5 notifiche per giro (CPU): servono 23 giri. Si fanno partire i giri e si guarda l'elenco solo
-    // quando possono essere finiti, invece di rileggerlo a ogni giro: la prova scendeva a filo del tempo massimo.
-    for (let i = 0; i < 60; i++) {
+    // Il server registra 2 notifiche per giro (`DRAIN_MAX`): servono almeno 58 giri, e due giri che si accavallano ne
+    // fanno uno solo. Si guarda l'elenco quando possono essere finiti, non a ogni giro (sarebbe lento), e si dà margine:
+    // con 60 giri in tutto la prova si fermava a volte a 114 (24 dic 2026).
+    for (let i = 0; i < 200; i++) {
       await c.get('/api/sync?since=0');
       await new Promise((res) => setTimeout(res, 50));
-      if (i >= 22 && (await items(c)).length >= 115) break;
+      if (i >= 55 && i % 5 === 0 && (await items(c)).length >= 115) break;
     }
     const all = await items(c);
     expect(all).toHaveLength(115);

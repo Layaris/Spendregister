@@ -7,7 +7,7 @@ import { Icon } from '../icons';
 import { setPeriod, usePeriodSpec } from '../period';
 import { go } from '../router';
 import { useApi, useStore } from '../store';
-import { ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
+import { ConfirmButton, ErrorBox, Loading, SheetDialog, Toggle, TopBar } from '../ui';
 import { countOf, eur, localDay, MONTH_NAMES, periodOf } from '../util';
 import { BLOCKS, DEFAULT_PCT, defaultPlan, formatBp, INCOME_GROUPS, OUT_NAME, parsePercent, type AllocId, type CatAmount, type CatTarget, type GroupDef, type GroupId, type GroupLine, type IncomePlan, type IncomeScope, type IncomeView } from '../../shared/income';
 import { daysBetween, monthStart, shiftDay } from '../../shared/time';
@@ -570,7 +570,7 @@ function PlanForm({ view, startTab, lastMonth }: { view: IncomeView; startTab: T
       <ErrorBox error={error} />
       <button className="btn block primary" disabled={!totalOk || busy} onClick={save}>{busy ? 'Salvataggio…' : 'Salva il piano'}</button>
       {!totalOk && tab !== 'pct' && <span className="muted" style={{ fontSize: 13, padding: '0 6px' }}>Per salvare sistema prima le percentuali: il totale è {formatBp(total)}.</span>}
-      {view.saved_plan && <button className="btn ghost" disabled={busy} onClick={resetAll}>Torna al piano consigliato (quote, categorie e conti)</button>}
+      {view.saved_plan && !busy && <ConfirmButton className="btn ghost" ask="Il tuo piano si perde. Confermi?" onConfirm={resetAll}>Torna al piano consigliato (quote, categorie e conti)</ConfirmButton>}
       <p className="muted" style={{ margin: 0, padding: '0 6px', fontSize: 13 }}>Cambiare o ripristinare il piano non tocca nessun movimento.</p>
     </>
   );

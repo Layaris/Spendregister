@@ -32,6 +32,7 @@ export function Receipt({ t, apply }: { t: Tx; apply: (rows: Array<{ amount: num
     setError(null);
     try {
       const r = await api<Scan>('/assistant', { method: 'POST', json: { mode: 'receipt', currency, image: await shrink(file) } });
+      if (!r.lines.length) throw new Error('Non ho letto nessun articolo: prova con una foto più nitida o scrivili a mano.');
       setItems(
         r.lines.map((a) => ({
           label: [a.merchant, a.note].filter(Boolean).join(' · '),
@@ -41,6 +42,7 @@ export function Receipt({ t, apply }: { t: Tx; apply: (rows: Array<{ amount: num
         }))
       );
       setDiscount(numberText(r.discount));
+      if (r.lines.some((a) => a.amount != null && a.currency !== currency)) setError(`Alcuni prezzi sono in un’altra valuta: scrivili in ${currency}.`);
     } catch (e) {
       setError((e as Error).message);
     } finally {

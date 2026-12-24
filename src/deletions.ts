@@ -5,7 +5,7 @@
 import { api, ApiError, isUnreachable } from './api';
 import { hasCopy, localChanged, sync } from './localcopy';
 import { deleteTx } from './optimistic';
-import { outboxOwner } from './outbox';
+import { dropEdits, outboxOwner } from './outbox';
 import { countOf } from './util';
 
 export const DELETIONS_KEY = 'ledgy-deletions';
@@ -52,6 +52,7 @@ export function flushDeletions(now = false, onRefused?: (msg: string) => void): 
       // Annullata mentre partivano le altre.
       if (!read().some((x) => x.id === d.id)) continue;
       inFlight = d.id;
+      let refusedNow = false;
       try {
         await api(`/transactions/${encodeURIComponent(d.id)}`, { method: 'DELETE', optimistic: deleteTx(d.id), background: true });
         done++;
@@ -59,9 +60,12 @@ export function flushDeletions(now = false, onRefused?: (msg: string) => void): 
         // Già tolto da un altro dispositivo, da un'altra scheda o con l'altro lato del giroconto: è quello che si voleva.
         if (e instanceof ApiError && e.status === 404) done++;
         else if (isUnreachable(e) || (e instanceof ApiError && [401, 403, 408, 429].includes(e.status))) break;
-        else refused = (e as Error).message;
+        else { refused = (e as Error).message; refusedNow = true; }
       }
       forget(new Set([d.id]));
+      // Una modifica fatta senza rete prima di eliminarlo partiva dopo, e l'app diceva «non è stata accettata: Non
+      // trovato» per un movimento che non c'è più (24 dic 2026).
+      if (!refusedNow) await dropEdits(d.id);
     }
     if (done) await sync().catch(() => {});
     localChanged();

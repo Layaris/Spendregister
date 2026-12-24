@@ -92,8 +92,12 @@ export function countryInfo(code: string): Country & { code: string; currency: s
   return d ? { code, name: d[0], flag: flagOf(code), currency: d[3] } : { code, name: code, flag: '🌐', currency: code };
 }
 
-/** Paesi da scegliere a mano, in ordine di nome. */
-export const COUNTRY_CHOICES: Array<Country & { code: string }> = Object.keys(DEFS)
+let choices: Array<Country & { code: string }> | null = null;
+/**
+ * Paesi da scegliere a mano, in ordine di nome. L'elenco si ordina la prima volta che serve: fatto all'avvio, il primo
+ * confronto fra nomi costava 7 ms a ogni partenza del Worker e dell'app, che di solito non lo usano (24 dic 2026).
+ */
+export const countryChoices = () => choices ??= Object.keys(DEFS)
   .map((code) => ({ code, name: DEFS[code][0], flag: flagOf(code) }))
   .sort((a, b) => a.name.localeCompare(b.name, 'it'));
 
@@ -116,14 +120,16 @@ const PLACES: Record<string, string> = {
   'new york': 'US', 'los angeles': 'US', 'san francisco': 'US', miami: 'US', 'las vegas': 'US', hawaii: 'US',
 };
 const placeWords = (s: string) => ` ${stripMarks(s.toLowerCase()).replace(/[^a-z0-9]+/g, ' ').trim()} `;
-const PLACE_KEYS = Object.entries(PLACES).map(([k, code]) => [placeWords(k), code] as const);
-const COUNTRY_KEYS = Object.entries(DEFS).filter(([code]) => code !== 'EU').map(([code, d]) => [placeWords(d[0]), code] as const);
+let placeKeys: Array<readonly [string, string]> | null = null;
 
 /** Paese da proporre per un viaggio dal nome o dal luogo scritti («Bangkok», «Tokyo e Kyoto», «Giappone»), o null. */
 export function guessCountry(text: string): string | null {
   const t = placeWords(text);
   if (!t.trim()) return null;
-  for (const [k, code] of [...COUNTRY_KEYS, ...PLACE_KEYS]) if (t.includes(k)) return code;
+  // Prima i paesi, poi città e isole.
+  placeKeys ??= [...Object.entries(DEFS).filter(([code]) => code !== 'EU').map(([code, d]) => [d[0], code]), ...Object.entries(PLACES)]
+    .map(([name, code]) => [placeWords(name), code] as const);
+  for (const [k, code] of placeKeys) if (t.includes(k)) return code;
   return null;
 }
 

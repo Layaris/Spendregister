@@ -2595,6 +2595,10 @@ describe('copia completa sul telefono', () => {
     const pochi = await c.get(`/api/sync?since=${db.cursor}`);
     expect([pochi.json.changes.transactions.length, pochi.rows < 150]).toEqual([3, true]);
     for (const id of tre) await c.put(`/api/transactions/${id}`, { place: null });
+    // Eliminare una categoria legge le sue spese, non i movimenti di tutti: il controllo delle chiavi esterne non aveva
+    // un indice e rileggeva l'archivio per ogni categoria tolta (24 dic 2026: 11.000 righe qui, 440.000 per un ospite).
+    const nuova = (await c.post('/api/categories', { name: 'Da togliere', kind: 'expense' })).json.id;
+    expect((await c.del(`/api/categories/${nuova}`)).rows).toBeLessThan(1000);
   });
 
   it('account con tutto (viaggi, etichette, divise, ricorrenti, carte, budget): uguale anche dopo le modifiche, scaricando solo i cambi', async () => {

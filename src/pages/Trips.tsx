@@ -1,7 +1,7 @@
 import { TripStages, type StageTrip } from './TripStages';
 // Viaggi: luogo e date. Le spese restano nelle loro categorie; qui si vede quanto è costato il viaggio.
 import { useState } from 'react';
-import { COUNTRY_CHOICES, countryInfo, guessCountry } from '../../shared/countries';
+import { countryChoices, countryInfo, guessCountry } from '../../shared/countries';
 import { daysBetween } from '../../shared/time';
 import { percentageShares } from '../shares';
 import { api } from '../api';
@@ -62,7 +62,7 @@ function TripForm({ initial, onSaved, onCancel }: { initial?: TripRow; onSaved: 
       <label className="field"><span>Paese</span>
         <select className="input" aria-label="Paese del viaggio" value={shown} onChange={(e) => { setCountry(e.target.value); setTouched(true); }}>
           <option value="">Nessuno: decidono le spese di ogni giorno</option>
-          {COUNTRY_CHOICES.map((c) => <option key={c.code} value={c.code}>{c.flag} {c.name}</option>)}
+          {countryChoices().map((c) => <option key={c.code} value={c.code}>{c.flag} {c.name}</option>)}
         </select>
       </label>
       <span className="muted" style={{ fontSize: 13 }}>In Statistiche › Paesi i giorni del viaggio contano in questo paese, anche gli abbonamenti pagati in quei giorni. Per un viaggio in più paesi scegli «Nessuno».</span>
@@ -99,7 +99,7 @@ function TripLine({ t, today }: { t: TripRow; today: string }) {
         {running && <span className="chip ok" style={{ alignSelf: 'flex-start' }}>In corso · giorno {daysBetween(t.start_date, today) + 1} di {days}</span>}
         {future && <span className="chip" style={{ alignSelf: 'flex-start' }}>{away === 1 ? 'Parti domani' : `Fra ${away} giorni`}</span>}
       </span>
-      {(!future || t.spent > 0 || !!t.missing) && <span className="stack" style={{ gap: 1, textAlign: 'right' }}>
+      {(!future || t.spent > 0 || !!t.missing) && <span className="stack trip-money" style={{ gap: 1, textAlign: 'right' }}>
         <b className="num money">{eur(t.spent)}{t.missing ? ' + ?' : ''}</b>
         {!future && t.spent > 0 && <small className="muted num money">{eur(perDay)} al giorno</small>}
       </span>}

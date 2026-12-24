@@ -216,7 +216,6 @@
   :root[data-theme='yuhi'] .card.saldo { background-position: center, 65% center; }
 }
 
-:root[data-theme='light'] .section-title + .btn.ghost { color: #176a40; }
 :root[data-theme='navy'] .subscription-help { background: var(--card); border-radius: 16px; padding-inline: 14px; }
 /* Anche oltre la prima schermata la superficie resta quella della pagina.
  * Il blu della barra di sistema non deve finire dietro le etichette. */

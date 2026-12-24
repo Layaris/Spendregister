@@ -306,7 +306,7 @@ export function Budget() {
               </div>
               <button className="btn small" onClick={() => setEditing('*')}>Modifica</button>
             </div>
-            <div className="splitbar" aria-hidden="true">
+            <div className={`splitbar${v.total.left < 0 ? ' over' : ''}`} aria-hidden="true">
               <i style={{ width: `${Math.min(100, Math.max(0, share(v.total.spent, v.total.amount)))}%` }} />
             </div>
             <div className="row between wrap">

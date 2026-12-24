@@ -359,6 +359,8 @@ describe('eliminare con «Annulla»', () => {
   });
   it('a tempo scaduto parte una sola richiesta', async () => {
     const { lc, remove } = await open();
+    // Una nota scritta senza rete prima di eliminarlo non parte più: il server risponderebbe «Non trovato» (24 dic 2026).
+    memory.set('ledgy-edits', JSON.stringify(['tx_0007', 'tx_0008'].map((id) => ({ id, patch: { note: 'x' }, at: '2026-12-01' }))));
     remove();
     await vi.advanceTimersByTimeAsync(6_000);
     expect(sent).toEqual([]);
@@ -366,6 +368,7 @@ describe('eliminare con «Annulla»', () => {
     await written(() => expect(memory.has('ledgy-deletions')).toBe(false));
     expect(sent).toHaveLength(1);
     expect(view(lc)[0]).toBe(false);
+    await written(() => expect(JSON.parse(memory.get('ledgy-edits')!).map((e: { id: string }) => e.id)).toEqual(['tx_0008']));
   });
   it('rifiutata dal server, il movimento torna e si dice', async () => {
     const { lc, toasts, remove } = await open();

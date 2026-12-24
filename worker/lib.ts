@@ -159,7 +159,10 @@ export { intBetween } from '../shared/money';
 /** Codici esterni di un conto: quelli veri (`wallet:…`, `app:…`) e i segni delle aperture assorbite (`bk:…`). */
 export const codesOf = (externalId: unknown) => String(externalId ?? '').split(' ').filter(Boolean);
 
-/** Segno «l'apertura di questo conto comprende quella del conto <id> di un altro profilo, che valeva <amount>». */
+/**
+ * Segno «l'apertura di questo conto comprende quella del conto <id> di un altro profilo, che valeva <amount>». L'importo
+ * è la sola parte di quel conto: se ne aveva già assorbiti altri, i loro segni passano ognuno con il suo.
+ */
 export const openMark = (id: string, amount: number) => `bk:${id}:${amount}`;
 
 /**
@@ -170,34 +173,34 @@ export const openMark = (id: string, amount: number) => `bk:${id}:${amount}`;
  */
 export const originId = (id: string) => id.split('~').slice(0, id.startsWith('acc_cash~') ? 2 : 1).join('~');
 
-/** La parte di segno che individua il conto d'origine, senza l'importo: due importazioni dello stesso file si riconoscono. */
-export const markKey = (code: string) => code.split(':').slice(0, 2).join(':');
-
 /**
- * Quanto dell'apertura di `row` va sommata al conto `target` che se lo prende. Normalmente tutta; niente se i due sono
- * lo stesso conto reale (un codice esterno in comune, per esempio lo stesso conto Wallet importato nei due profili);
- * solo la parte nuova se l'apertura di `row` comprende già quella di `target`, che è il caso del backup che torna al
- * profilo da cui era partito (audit del 13 dic: 100 € di apertura diventavano 200 € a ogni giro).
- * Un segno vecchio senza importo non dice quanto valesse: si considera tutta derivata, per non sommare due volte.
- * Vale anche al contrario (`row.id`): se e' `target` ad aver gia' preso l'apertura di `row` in un «Aggiungi» di prima,
- * quella parte e' gia' li' (audit del 19 dic 2026: il conto rinominato e poi riunito contava l'apertura due volte).
+ * Cosa cambia nell'apertura di `target` quando si prende il conto `row`: quanto sommare e i suoi codici esterni con i
+ * segni nuovi. L'apertura di un conto è la somma di contributi, uno per conto d'origine: i suoi segni `bk:` più la parte
+ * sua. Passano solo i contributi che `target` non ha già, quindi in qualunque ordine si aggiungano e si uniscano i
+ * profili ogni apertura conta una volta sola (24 dic 2026: con il segno che valeva l'intera apertura, comprese quelle
+ * prese da altri, un conto da 100 € riunito con il suo backup tornava a zero e un giro fra tre profili ne perdeva 8).
+ * La parte sua non passa se i due sono lo stesso conto reale: stesso conto d'origine, `target` già compreso in `row` o un
+ * codice esterno in comune (per esempio lo stesso conto Wallet importato nei due profili).
+ * `grown`: il conto già assorbito e cambiato dopo porta la differenza (unione dell'ospite, che poi sparisce).
  */
-export function openingToAdd(row: { id?: string; initial_balance?: unknown; external_id?: unknown }, target: { id: string; external_id?: unknown }): number {
-  const total = Number(row.initial_balance) || 0;
-  if (!total) return 0;
-  const his = new Set(codesOf(target.external_id).filter((c) => !c.startsWith('bk:')));
-  if (codesOf(row.external_id).some((c) => !c.startsWith('bk:') && his.has(c))) return 0;
+export function absorbOpening(row: { id: string; initial_balance?: unknown; external_id?: unknown }, target: { id: string; external_id?: unknown }, grown = false): { add: number; codes: string } {
   const theirs = openMarks(target.external_id), mine = openMarks(row.external_id);
-  // `target` ha gia' assorbito `row`: di lui c'e' gia' tutto quello che valeva allora, comprese le aperture che a sua
-  // volta aveva preso da altri (anche da `target` stesso). Resta solo quello che e' cresciuto dopo.
-  const rowId = row.id && originId(row.id);
-  if (rowId && theirs.has(rowId)) return total - (theirs.get(rowId) ?? total);
-  // Altrimenti si tolgono le aperture che `row` ha preso da `target` o da un conto che anche `target` ha gia' preso:
-  // due profili che hanno aggiunto lo stesso backup e poi si uniscono contano quell'apertura una volta sola (audit del
-  // 19 dic 2026, S01/S08: 590 € diventavano 690 €).
-  let derived = 0;
-  for (const [id, amount] of mine) if (id === originId(target.id) || theirs.has(id)) derived += amount ?? total;
-  return total - derived;
+  const from = originId(row.id), to = originId(target.id);
+  const own = (Number(row.initial_balance) || 0) - [...mine.values()].reduce<number>((a, n) => a + (n ?? 0), 0);
+  const real = new Set(codesOf(target.external_id).filter((c) => !c.startsWith('bk:')));
+  const same = from === to || codesOf(row.external_id).some((c) => !c.startsWith('bk:') && real.has(c));
+  let codes = codesOf(target.external_id);
+  let add = 0;
+  // Un segno vecchio senza importo non dice quanto valesse: se è in comune si considera già tutto qui.
+  const unknown = [...mine].some(([id, n]) => n === null && (id === to || theirs.has(id)));
+  const take = (id: string, amount: number) => { add += amount; codes = [...codes, openMark(id, amount)]; };
+  if (from !== to && !theirs.has(from)) take(row.id, same || unknown ? 0 : own);
+  else if (grown && from !== to && !same && theirs.get(from) != null) {
+    const more = own - theirs.get(from)!;
+    if (more) { add += more; codes = [...codes.filter((c) => !c.startsWith('bk:') || originId(c.split(':')[1]) !== from), openMark(from, own)]; }
+  }
+  for (const [id, amount] of mine) if (id !== to && !theirs.has(id)) take(id, unknown ? 0 : amount ?? 0);
+  return { add, codes: codes.join(' ') };
 }
 
 /**
@@ -218,20 +221,6 @@ export function openMarks(externalId: unknown): Map<string, number | null> {
   for (const [id, n] of byId) {
     const o = originId(id), before = out.get(o);
     out.set(o, n === null || before === null ? null : Math.max(before ?? n, n));
-  }
-  return out;
-}
-
-/**
- * I segni da scrivere sul conto che assorbe `row`: il suo (con tutta l'apertura di adesso) e quelli che `row` porta,
- * cosi' il conto sa di contenere anche le aperture arrivate di seconda mano. Solo quelli che non ha gia'.
- */
-export function marksToKeep(row: { id: string; initial_balance?: unknown; external_id?: unknown }, target: { id: string; external_id?: unknown }): string[] {
-  const has = openMarks(target.external_id);
-  const out = has.has(originId(row.id)) ? [] : [openMark(row.id, Number(row.initial_balance) || 0)];
-  for (const c of codesOf(row.external_id)) {
-    const id = c.startsWith('bk:') ? originId(c.split(':')[1]) : '';
-    if (id && id !== originId(target.id) && !has.has(id) && !out.some((x) => originId(x.split(':')[1]) === id)) out.push(c);
   }
   return out;
 }

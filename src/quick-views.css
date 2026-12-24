@@ -95,10 +95,10 @@
 /* ---- Ripartizione del reddito: una riga per quota ---- */
 .quota-row { width: 100%; align-items: center; padding: 12px 14px; text-align: left; }
 .quota-row > .lrow-ic { align-self: flex-start; }
-.quota-body { flex: 1 1 0; display: grid; gap: 6px; min-width: 0; }
+.quota-body { flex: 1 1 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
 .quota-body > .row { gap: 4px 10px; flex-wrap: wrap; font-size: 15px; }
 .quota-body > .row > .money { font-size: 14.5px; }
-.quota-body > small { font-size: 13px; }
+.quota-body > small { font-size: 13px; white-space: normal; }
 @media (min-width: 1024px) {
   .finance-page:has(.ux-review > .ux-col:only-child) { max-width: 760px; margin-inline: auto; width: 100%; }
   .ux-review > .ux-col:only-child { max-width: none; }
@@ -151,6 +151,7 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
 .ld-cut { position: absolute; z-index: 2; top: 3px; padding: 1px 5px; border-radius: 6px; background: var(--ink); color: var(--card); font-size: 11px; font-weight: 700; white-space: nowrap; }
 .ld-cut[data-side='right'] { left: 0; }
 .ld-cut[data-side='left'] { right: 0; }
+.mtable .cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mtable .diff { font-weight: 650; }
 .mtable th.diff { text-transform: none; white-space: normal; min-width: 62px; }
 @media (max-width: 480px) {
@@ -189,6 +190,13 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
 
 /* ---- Viaggi ---- */
 .trip-flag { width: 34px; flex: none; font-size: 26px; line-height: 1; text-align: center; }
+.trip-line > .trip-money { flex: none; }
+/* Telefono stretto: l'importo sotto il nome, che accanto a lui si riduceva a una parola per riga. */
+@media (max-width: 400px) {
+  .trip-line { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 6px; }
+  .trip-line > :is(:first-child, :last-child) { grid-row: 1 / span 2; }
+  .trip-line > .trip-money { grid-column: 2; grid-row: 2; flex-direction: row; align-items: baseline; flex-wrap: wrap; gap: 8px !important; }
+}
 .trip-fixed > .row { gap: 10px; min-height: 48px; }
 .trip-fixed a { color: inherit; text-decoration: none; min-width: 0; }
 .trip-fixed a > * { display: block; overflow-wrap: anywhere; }
@@ -230,6 +238,8 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
 .home-recent .txrow { background: none; }
 /* Periodo: una pillola sola */
 .period-one { display: flex; align-items: center; margin-left: auto; min-width: 0; background: var(--head-btn); color: var(--head-ink); border-radius: 15px; box-shadow: var(--shadow-card); }
+/* In Navy `--head-*` è fatto per la fascia blu della Home (testo bianco): su queste pagine lo sfondo è chiaro. */
+:root[data-theme='navy'] :is(.period-one, .workbench .finance-heading .iconbtn) { background: var(--card); color: var(--ink); }
 .period-one button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; min-width: 32px; height: 44px; display: grid; place-items: center; padding: 0; }
 .period-one button:disabled { opacity: .3; }
 .period-one .period-name { display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 14px; font-weight: 700; white-space: nowrap; padding: 0 3px; }

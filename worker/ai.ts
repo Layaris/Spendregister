@@ -305,7 +305,7 @@ const MESSAGES: Record<string, string> = {
   bad_response: "L'AI ha risposto in modo illeggibile: riprova.",
   network: "Il servizio dell'AI non risponde: riprova tra poco.",
 };
-export const aiMessage = (e: unknown) => (e instanceof AiError ? `${e.provider ? `${e.provider === 'gemini' ? 'Gemini' : 'NanoGPT'}: ` : ''}${MESSAGES[e.code]}` : MESSAGES.network);
+export const aiMessage = (e: unknown) => (e instanceof AiError ? `${e.provider ? `${e.provider === 'gemini' ? 'Gemini' : 'NanoGPT'}: ` : ''}${e.code === 'quota' && e.provider === 'nanogpt' ? 'troppe richieste, riprova tra poco.' : MESSAGES[e.code]}` : MESSAGES.network);
 
 /** Prova le chiavi con una domanda piccola. */
 aiApi.post('/test', async (c) => {

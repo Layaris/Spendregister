@@ -10,7 +10,7 @@ import { isReturning } from '../router';
 import { CategorySelect, ErrorBox, Loading, SheetDialog, TxRow, useWide } from '../ui';
 import type { TxDetail } from './TxDetail';
 import { subscriptionTest, useRecurring } from '../subscriptions';
-import { addDays, displayCurrency, draftUnit, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod, MONTH_NAMES, pad, readStored, countOf } from '../util';
+import { addDays, displayCurrency, draftUnit, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod, MONTH_NAMES, pad, readStored, countOf, yearOf } from '../util';
 
 const PAGE = 60;
 
@@ -54,8 +54,9 @@ export function amountFilter(text: string | undefined, currency: string): { mill
 
 /** Etichetta del periodo filtrato, uguale all'intervallo chiesto (caso 20). */
 export function periodChip(from?: string, to?: string): string {
-  if (from && to) return `${formatDayShort(from)} – ${formatDayShort(to)}`;
-  return from ? `dal ${formatDayShort(from)}` : `fino al ${formatDayShort(to!)}`;
+  const [a, b] = [from ? yearOf(from) : '', to ? yearOf(to) : ''];
+  if (from && to) return `${formatDayShort(from)}${from.slice(0, 4) === to.slice(0, 4) ? '' : a} – ${formatDayShort(to)}${b}`;
+  return from ? `dal ${formatDayShort(from)}${a}` : `fino al ${formatDayShort(to!)}${b}`;
 }
 
 function movementQuery(search: string, filters: Filters) {
@@ -320,7 +321,7 @@ export function Movements({ category, Detail }: { category?: string; Detail: Com
         <section key={day} className="movement-day">
           {monthTotals && day.slice(0, 7) !== days[i - 1]?.slice(0, 7) && <MonthHead month={day.slice(0, 7)} query={monthQuery(day.slice(0, 7))} money={money} onPick={() => setMonths(true)} />}
           <header className="row between">
-            <h2><time dateTime={day}>{formatWhen(day, false)}</time></h2>
+            <h2><time dateTime={day}>{formatWhen(day, false, !monthTotals)}</time></h2>
             {/* Il netto del giorno è un'entrata o un'uscita: si legge col colore degli importi delle righe, non in nero
                 (audit grafico del 12 dic 2026). Lo zero resta neutro. */}
             <span>Netto <strong className="num money" style={{ color: (net[day] ?? 0) > 0 ? 'var(--pos)' : (net[day] ?? 0) < 0 ? 'var(--neg)' : undefined }}>{money(net[day] ?? 0)}</strong></span>

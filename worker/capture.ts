@@ -797,8 +797,8 @@ inboundApi.post('/:token/hint', async (c) => {
 export async function pendingHints(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, userId?: string): Promise<void> {
   const from = isoInDays(-2);
   const to = new Date(Date.now() - 3 * 60_000).toISOString();
-  const { results } = await env.DB.prepare(`SELECT id, user_id, transaction_id FROM captures WHERE ${userId ? 'user_id = ? AND ' : ''}received_at >= ? AND received_at < ?
-      AND detail LIKE '%' || ? || '%' AND transaction_id IS NOT NULL LIMIT 10`)
+  const { results } = await env.DB.prepare(`SELECT id, user_id, transaction_id FROM captures WHERE ${userId ? 'user_id = ? AND ' : "status <> 'created' AND "}received_at >= ? AND received_at < ?
+      AND instr(detail, ?) > 0 AND transaction_id IS NOT NULL LIMIT 10`)
     .bind(...(userId ? [userId] : []), from, to, WAIT_HINT).all<{ id: string; user_id: string; transaction_id: string }>();
   for (const r of results) {
     // Solo chi toglie davvero il segno passa all'AI (U23): due giri insieme non la chiamano due volte.

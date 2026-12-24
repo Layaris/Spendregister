@@ -12,7 +12,7 @@ import { shiftDay } from '../../shared/time';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, HowItWorks, ErrorBox, Loading, TopBar, TxRow } from '../ui';
 import { IncomePage, IncomeTile, PlanEditor } from './IncomeSplit';
-import { bucketize, catLink, displayCurrency, eur, eurRound, formatMoney, formatPercent, localDay, periodOf, periodChange, comparison, countOf, svgPath, formatDayShort } from '../util';
+import { bucketize, catLink, displayCurrency, eur, eurRound, formatMoney, formatPercent, localDay, periodOf, periodChange, comparison, countOf, svgPath, formatDayShort, yearOf } from '../util';
 
 const GREY = '#A9B6C7';
 
@@ -327,7 +327,7 @@ function Line({ values, first, last }: { values: number[]; first: string; last: 
         <path d={`${line} L${pts.at(-1)![0]} ${h} L4 ${h} Z`} fill="var(--accent-soft)" />
         <path d={line} fill="none" stroke="var(--accent)" strokeWidth={2.5} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
       </svg>
-      <div className="row between muted" style={{ fontSize: 12 }}><span>{formatDayShort(first)}</span><span>{last === localDay() ? 'oggi' : formatDayShort(last)}</span></div>
+      <div className="row between muted" style={{ fontSize: 12 }}><span>{formatDayShort(first)}{yearOf(first)}</span><span>{last === localDay() ? 'oggi' : formatDayShort(last) + yearOf(last)}</span></div>
     </div>
   );
 }
@@ -428,7 +428,7 @@ function Months() {
   const start = Math.max(0, r.data?.totals.findIndex((v) => v !== 0) ?? 0);
   const diffCell = (values: number[]) => {
     const d = monthChange(values, start);
-    if (d == null || Math.abs(d) < 1000) return <td className="num">{d == null ? '' : '='}</td>;
+    if (d == null || Math.abs(d) < 1000) return <td className="num diff">{d == null ? '' : '='}</td>;
     return <td className="num money diff" style={{ color: d > 0 ? 'var(--neg)' : 'var(--pos)' }}>{d > 0 ? '+' : '−'}{eurRound(Math.abs(d))}</td>;
   };
   return (
@@ -451,7 +451,7 @@ function Months() {
                   return (
                     <tr key={c.category_id ?? 'none'} onClick={() => go(`/movimenti/${c.category_id ? encodeURIComponent(c.category_id) : '-'}`)}>
                       {/* Un collegamento vero: si raggiunge con Tab e si apre con Invio (caso 153). */}
-                      <td><a href={`#/movimenti/${c.category_id ? encodeURIComponent(c.category_id) : '-'}`} className="row" style={{ gap: 8, color: 'inherit', textDecoration: 'none' }} onClick={(e) => e.stopPropagation()}><span className="dot" style={{ background: store.cat(c.category_id)?.color ?? GREY }} />{store.catName(c.category_id)}</a></td>
+                      <td><a href={`#/movimenti/${c.category_id ? encodeURIComponent(c.category_id) : '-'}`} className="row" style={{ gap: 8, color: 'inherit', textDecoration: 'none' }} onClick={(e) => e.stopPropagation()}><span className="dot" style={{ background: store.cat(c.category_id)?.color ?? GREY }} /><span className="cut">{store.catName(c.category_id)}</span></a></td>
                       {c.values.map((v, i) => <td key={i} className="num money" style={{ background: v ? `color-mix(in srgb, ${store.cat(c.category_id)?.color ?? GREY} ${Math.round((v / max) * 22)}%, transparent)` : undefined }}>{short(v)}</td>)}
                       {diffCell(c.values)}
                     </tr>

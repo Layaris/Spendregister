@@ -1700,6 +1700,33 @@ describe('saldi iniziali fra due profili (audit del 13 dic 2026)', () => {
     expect(await B.saldo('Cassa')).toBe(298_000);
   });
 
+  // 24 dic 2026: il conto con cui nasce ogni profilo è lo stesso solo di nome, e l'apertura scritta dall'ospite spariva.
+  // E il segno di un conto valeva tutta la sua apertura, comprese quelle prese da altri: dopo due passaggi la stessa
+  // parte si toglieva due volte, o non arrivava più.
+  it('l’ospite che entra nell’account porta l’apertura dei suoi «Contanti»', async () => {
+    const db = memoryD1();
+    const [A, B] = [await guest(db), await guest(db)];
+    await A.post('/register', login);
+    await A.put(`/accounts/${A.account}`, { initial_balance: 50 });
+    await B.put(`/accounts/${B.account}`, { initial_balance: 100 });
+    expect((await B.post('/login', { ...login, choice: 'merge' })).status).toBe(200);
+    expect(await B.saldo('Contanti')).toBe(150_000);
+  });
+  it('fra più profili ogni apertura conta una volta, in qualunque ordine si passino i file', async () => {
+    const db = memoryD1();
+    const ps = [await guest(db), await guest(db), await guest(db)];
+    const [A, B, C] = ps;
+    for (const [i, g] of ps.entries()) await g.post('/accounts', { name: 'Cassa', currency: 'EUR', initial_balance: [8, 9, 16][i] });
+    await aggiungi(C, await file(db, B));
+    await aggiungi(B, await file(db, A));
+    await aggiungi(C, await file(db, B)); // B adesso porta anche l'apertura di A
+    expect(await C.saldo('Cassa')).toBe(33_000);
+    // C torna nel profilo da cui era partita una parte: B ha già le aperture di A e di B, prende solo quella di C.
+    await B.post('/register', { ...login, choice: 'keep' });
+    expect((await C.post('/login', { ...login, choice: 'merge' })).status).toBe(200);
+    expect(await C.saldo('Cassa')).toBe(33_000);
+  });
+
   // 22 dic 2026: C ha il file di B, B entra nell'account e poi entra anche C. La copia arrivata in C ha un suffisso in
   // più del conto già assorbito e sembrava un conto nuovo; con un omonimo in C, l'omonimo si prendeva il conto e la copia
   // restava accanto.
@@ -3171,5 +3198,49 @@ describe('audit del 22 dic 2026, secondo giro', () => {
     vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => { prompt = String(init.body); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"transactions":[]}' }] } }] })); });
     try { expect((await g.post('/assistant', { mode: 'parse', text: `${'pranzo al warung 45k, '.repeat(40)}ultima spesa farmacia 80k`, today: OGGI })).status).toBe(200); } finally { vi.unstubAllGlobals(); }
     expect(prompt).toContain('farmacia 80k');
+  });
+});
+
+describe('audit del 24 dic 2026', () => {
+  it('ogni chiave esterna ha un indice: eliminare una riga non rilegge i movimenti di tutti', async () => {
+    // Il controllo di `categories` cercava i movimenti per sola categoria: togliere un ospite vuoto leggeva 441.803 righe.
+    const db = memoryD1();
+    const all = async (sql: string) => (await db.prepare(sql).all<any>()).results;
+    const slow: string[] = [];
+    for (const { name } of await all("SELECT name FROM sqlite_master WHERE type = 'table'")) {
+      for (const fk of await all(`PRAGMA foreign_key_list(${name})`)) {
+        const plan = (await all(`EXPLAIN QUERY PLAN SELECT 1 FROM ${name} WHERE ${fk.from} = 'x'`)).map((p) => p.detail).join();
+        if (!plan.startsWith('SEARCH')) slow.push(`${name}.${fk.from}`);
+      }
+    }
+    // I telefoni non si cancellano (si scollegano): un indice su ogni notifica costerebbe più di quanto rende.
+    expect(slow).toEqual(['captures.device_id']);
+  });
+
+  it('Wallet, 30 conti da allineare: dentro le 50 chiamate a D1 del piano gratuito, saldi uguali a Wallet', async () => {
+    const g = await guest();
+    const names = Array.from({ length: 30 }, (_, i) => `w${i}`);
+    const rows = names.map((id, i) => ({ id, name: `Conto ${id}`, currencyCode: i % 3 ? 'EUR' : 'IDR', accountType: 'Cash', balance: { currentBalance: 100 + i, currencyCode: i % 3 ? 'EUR' : 'IDR' } }));
+    vi.stubGlobal('fetch', async () => Response.json({ accounts: rows }));
+    const { accounts } = (await g.post('/import/wallet/start', { accounts: rows.map((a) => ({ id: a.id, name: a.name, type: 'Cash', currency: a.currencyCode, target: 'new' })), labels: [] })).json;
+    // In un conto anche una spesa in un'altra valuta e una di domani, che oggi non conta.
+    await g.post('/transactions', { amount: 20, currency: 'USD', merchant: 'Bar', account_id: accounts.w1 });
+    await g.post('/transactions', { amount: 5, currency: 'EUR', merchant: 'Bar', account_id: accounts.w1, occurred_at: `${giorno(1)}T23:00:00+08:00` });
+    const { db, stats } = countingD1(g.db);
+    try {
+      const res = await worker.fetch(new Request('https://ledgy.test/api/import/wallet/finish', {
+        method: 'POST', headers: { cookie: g.cookie, 'content-type': 'application/json' }, body: JSON.stringify({ token: 'solo-dati-di-prova', align: accounts }),
+      }), env(db), ctx as never);
+      expect(await res.json()).toMatchObject({ aligned: 30, pending: [] });
+    } finally { vi.unstubAllGlobals(); }
+    expect(stats.queries).toBeLessThanOrEqual(50);
+    expect(await Promise.all(['Conto w0', 'Conto w1', 'Conto w29'].map(g.saldo))).toEqual([100_000, 96_000, 129_000]);
+  });
+
+  it('NanoGPT senza richieste disponibili: il messaggio non dà la colpa a Gemini', async () => {
+    const g = await guest();
+    await g.put('/ai', { nanogpt_key: 'chiave' });
+    vi.stubGlobal('fetch', async () => new Response('', { status: 429 }));
+    try { expect((await g.post('/ai/test', {})).json.error).toBe('NanoGPT: troppe richieste, riprova tra poco.'); } finally { vi.unstubAllGlobals(); }
   });
 });

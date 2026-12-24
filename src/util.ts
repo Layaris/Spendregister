@@ -81,12 +81,18 @@ export function monthPeriod(offset = 0, base = new Date()): Period {
   return { from: localDay(d), to: localDay(next), label };
 }
 
-/** "dom 15 nov, 14:32" dalla stringa con fuso, senza convertirla nel fuso del browser. */
-export function formatWhen(iso: string, withTime = true): string {
+/** L'anno da scrivere accanto a una data: niente se è quello in corso. Da gennaio «mer 23 dic» non dice più quale. */
+export const yearOf = (day: string, today = localDay()) => (day.slice(0, 4) === today.slice(0, 4) ? '' : ` ${day.slice(0, 4)}`);
+
+/**
+ * "dom 15 nov, 14:32" dalla stringa con fuso, senza convertirla nel fuso del browser. `year`: anche l'anno, quando non è
+ * quello in corso (no sotto un'intestazione che lo dice già).
+ */
+export function formatWhen(iso: string, withTime = true, year = true): string {
   const [date, time = ''] = iso.split('T');
   const [y, m, d] = date.split('-').map(Number);
   const wd = DAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
-  const base = `${wd} ${d} ${MONTHS_SHORT[m - 1]}`;
+  const base = `${wd} ${d} ${MONTHS_SHORT[m - 1]}${year ? yearOf(date) : ''}`;
   return withTime && time ? `${base}, ${time.slice(0, 5)}` : base;
 }
 
@@ -233,7 +239,7 @@ export function spanText(from: string, to: string, today = localDay()): string {
   const month = (d: string) => MONTHS_SHORT[Number(d.slice(5, 7)) - 1];
   const [a, b] = [Number(from.slice(8, 10)), Number(last.slice(8, 10))];
   // Confrontando gli anni «dal 1° gen al 22 dic» sembrava l'anno in corso.
-  const year = last.slice(0, 4) === today.slice(0, 4) ? '' : ` ${last.slice(0, 4)}`;
+  const year = yearOf(last, today);
   if (from === last) return `${onDay(from)}${year}`;
   return `${from1(a)}${from.slice(0, 7) === last.slice(0, 7) ? '' : ` ${month(from)}`} ${to1(b)} ${month(last)}${year}`;
 }
@@ -251,7 +257,7 @@ export function comparison(s: Pick<Stats, 'spent' | 'income' | 'daily' | 'previo
 }
 
 /** «1 movimento», «3 movimenti»: il numero con la parola al singolare o al plurale. */
-export const countOf = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+export { countOf } from '../shared/text';
 
 /**
  * Conti rimasti fuori dal saldo totale perché oggi la loro valuta non ha un cambio: il totale è parziale e va detto

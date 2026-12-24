@@ -415,7 +415,7 @@ export function Home() {
       <section className="card">
         <a href="#/statistiche/spese" className="row between" style={{ textDecoration: 'none', color: 'inherit' }} aria-label="Apri tutte le spese per categoria">
           <div className="ctitle"><Icon name="stats" size={23} /><h2 className="h2">Spese principali</h2></div>
-          <span className="row" style={{ gap: 2, color: 'var(--accent)', fontSize: 14, fontWeight: 600 }}>Tutte <Icon name="next" size={16} /></span>
+          <span className="row" style={{ gap: 2, color: 'var(--accent-deep)', fontSize: 14, fontWeight: 600 }}>Tutte <Icon name="next" size={16} /></span>
         </a>
         {s.by_category.slice(0, 4).map((c) => (
           <a key={c.category_id ?? 'none'} href={`#${catLink(c.category_id, period.from, period.to, 'expense')}`} className="stack" style={{ gap: 6, textDecoration: 'none', color: 'inherit' }}>
