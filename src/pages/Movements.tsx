@@ -418,7 +418,7 @@ function FilterSheet({ value, onApply, onClose, lockCategory, cards, trips }: { 
   ];
   return (
     <SheetDialog label="Filtri" onClose={onClose}>
-      <div className="modal card sheet" style={{ maxHeight: '86vh', overflowY: 'auto' }}>
+      <div className="modal card sheet" style={{ overflowY: 'auto' }}>
         <div className="row between"><h2 className="h2">Filtri</h2><button className="btn ghost" onClick={onClose}>Annulla</button></div>
         <div className="seg" role="group" aria-label="Tipo">
           {TYPES.map(([k, l]) => <button key={k} aria-pressed={(f.type ?? '') === k} onClick={() => set({ type: k || undefined })}>{l}</button>)}
@@ -476,7 +476,7 @@ function FilterSheet({ value, onApply, onClose, lockCategory, cards, trips }: { 
           <input className="input grow num" inputMode="decimal" placeholder="A" aria-label="Importo a" value={f.max ?? ''} onChange={(e) => set({ max: e.target.value || undefined })} />
         </div>
         {amountError && <p className="error" role="alert" style={{ margin: 0 }}>{amountError}</p>}
-        <div className="row" style={{ gap: 8, paddingTop: 4 }}>
+        <div className="row sheet-actions">
           <button className="btn grow" onClick={() => setF({})}>Azzera</button>
           <button className="btn primary grow" disabled={!!amountError}
             onClick={() => onApply(Object.fromEntries(Object.entries(f).filter(([k, v]) => v && (k !== 'country' || f.from))) as Filters)}>Mostra</button>
