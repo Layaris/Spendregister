@@ -58,7 +58,8 @@ export function jsonFrom(answer: string): Record<string, unknown> {
     try { return JSON.parse(text.slice(s, e + 1)); } catch { return null; }
   };
   const list = text.indexOf('[') >= 0 && text.indexOf('[') < (text.indexOf('{') + 1 || Infinity) ? part('[', ']') : null;
-  if (Array.isArray(list)) return { transactions: list };
+  // Non «[1]», la nota di una fonte trovata con la ricerca.
+  if (Array.isArray(list) && (!list.length || list.some((v) => v && typeof v === 'object'))) return { transactions: list };
   const o = part('{', '}') as Record<string, unknown> | null;
   if (!o) throw new AiError('bad_response');
   return 'amount' in o && !('transactions' in o) ? { transactions: [o] } : o;

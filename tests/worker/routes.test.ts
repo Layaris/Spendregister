@@ -378,6 +378,7 @@ describe('bozze dell’Assistente (U38, U04)', () => {
     ['elenco senza oggetto', '```json\n[null, {"amount": 5, "merchant": "Bar"}, {"amount": 7, "merchant": "Taxi"}]\n```', 2],
     ['un movimento solo', 'Ecco: {"amount": 5, "merchant": "Bar"}', 1],
     ['ragionamento prima', '<think>forse {"amount": 9}</think>{"transactions": [{"amount": 5}]}', 1],
+    ['nota di una fonte prima', 'Fonte [1] {"type": "expense", "amount": 5}', 1],
     ['controllo: come richiesto', 'Nota [1]: {"transactions": [{"amount": 5}, {"amount": 6}]}', 2],
   ])('risposta dell’AI: %s', async (_n, text, n) => {
     const [{ cleanDrafts }, { jsonFrom }] = [await import('../../worker/assistant'), await import('../../worker/ai')];

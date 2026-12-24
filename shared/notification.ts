@@ -593,7 +593,7 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
     if (FUTURE_CHARGE.test(sentence)) return null;
     if (blocked && (isNotPayment(sentence) || !(PAID.test(sentence) || /\b(?:purchase|acquisto)\b/i.test(sentence)))) return null;
   }
-  const merchant = cleanMerchant(findMerchant(text)?.name) ?? cleanMerchant(text.match(MERCHANT_CJK)?.[1]) 
+  const merchant = cleanMerchant(findMerchant(text)?.name) ?? cleanMerchant(text.match(MERCHANT_CJK)?.[1])
     // «Il tuo pagamento di 85,00 € è stato ricevuto»: ciò che resta della frase non è un negozio.
     ?? (MY_PAYMENT_IN.test(text) ? null : merchantFromLine(text, best.start, best.end));
   return {
