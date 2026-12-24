@@ -79,8 +79,8 @@ export async function checkGestures(browser, base) {
     const seven = await middle(page.locator('.pad').getByRole('button', { name: '7', exact: true }));
     await page.goBack();
     await touch([await middle(plus)], 60);
+    await page.waitForURL('**/#/aggiungi'); // comincia a entrare adesso: prima il dito toccherebbe ancora la Home
     await touch([seven], 30);
-    await page.waitForURL('**/#/aggiungi');
     await page.locator('.amount-card .amount').filter({ hasText: '−7' }).waitFor();
     await page.goBack();
 
@@ -147,8 +147,9 @@ export async function checkGestures(browser, base) {
       await wide.goto(base);
       await wide.locator('.sidenav').waitFor();
       await wide.keyboard.press('n');
-      await wide.waitForURL('**/#/aggiungi');
+      await wide.getByRole('heading', { name: 'Nuova spesa' }).waitFor();
       await wide.goBack();
+      await wide.waitForFunction(() => location.hash.length < 3); // tornati davvero: `goBack` può rispondere un attimo prima
       await wide.keyboard.press('/');
       await wide.waitForURL('**/#/movimenti');
       await wide.getByRole('searchbox', { name: 'Cerca movimenti' }).waitFor();
