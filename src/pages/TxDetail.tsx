@@ -11,7 +11,7 @@ import { removeLater } from '../deletions';
 import { fetchNext, placeOf } from '../listOrder';
 import { grouped } from '../Keypad';
 import { redirect } from '../panels';
-import { back, cameFrom, swap } from '../router';
+import { back, cameFrom, go, swap } from '../router';
 import { useApi, useStore } from '../store';
 import { Icon } from '../icons';
 import { accountIcon } from '../categoryIcons';
@@ -618,7 +618,7 @@ export function splitTotal(parts: Array<{ amount: number; amount_eur: number; cu
   return { amount: parts.reduce((a, p) => a + Math.abs(p.amount_eur), 0), currency: 'EUR' };
 }
 
-function SplitCard({ t, onSaved, onMove = (id) => { location.hash = `#/m/${id}`; } }: { t: Detail; onSaved: () => void; onMove?: (id: string) => void }) {
+function SplitCard({ t, onSaved, onMove = (id) => go(`/m/${id}`) }: { t: Detail; onSaved: () => void; onMove?: (id: string) => void }) {
   const store = useStore();
   const kind = t.amount < 0 ? 'expense' : 'income';
   const words = splitWords(kind);

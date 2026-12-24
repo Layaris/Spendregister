@@ -104,14 +104,14 @@ function Analyses({ from, to, forecast }: { from: string; to: string; forecast: 
   const [ready, setReady] = useState(false);
   useEffect(() => { const t = setTimeout(() => setReady(true), 200); return () => clearTimeout(t); }, []);
   const countries = useApi<CountriesData>(ready ? `/stats/countries?from=${from}&to=${to}` : null, [review_count]).data?.countries ?? [];
-  const row = (icon: string, title: string, note: ReactNode, href: string, value?: string) => (
-    <a className="lrow" href={href}><RowIcon name={icon} /><span className="grow"><b>{title}</b><small className="muted">{note}</small></span>{value && <span className="num money">{value}</span>}<Icon name="next" size={16} /></a>
-  );
+  const text = (icon: string, title: string, note: ReactNode) => <><RowIcon name={icon} /><span className="grow"><b>{title}</b><small className="muted">{note}</small></span></>;
+  const row = (icon: string, title: string, note: ReactNode, href: string) => <a className="lrow" href={href}>{text(icon, title, note)}<Icon name="next" size={16} /></a>;
   return (
     <section className="stack" style={{ gap: 10 }}>
       <h2 className="section-title">Altre analisi</h2>
       <div className="list analyses">
-        {forecast && row('target', 'A fine periodo', <>Spesi {eur(forecast.spent_to_date)} in {forecast.days.elapsed} di {forecast.days.total} giorni{forecast.planned ? `, già fissati ${eur(forecast.planned)}` : ''}</>, '#/statistiche/spese', eur(forecast.forecast))}
+        {/* La previsione è solo un numero: non ha una pagina sua, quindi niente freccia. */}
+        {forecast && <div className="lrow" style={{ cursor: 'default' }}>{text('target', 'A fine periodo', <>Spesi {eur(forecast.spent_to_date)} in {forecast.days.elapsed} di {forecast.days.total} giorni{forecast.planned ? `, già fissati ${eur(forecast.planned)}` : ''}</>)}<span className="num money">{eur(forecast.forecast)}</span></div>}
         {row('split', 'Ripartizione del reddito', ready ? <IncomeShare from={from} to={to} /> : 'Casa, spesa, sfizi e risparmio', '#/statistiche/reddito')}
         {row('days', 'Mese per mese', 'Ogni categoria negli ultimi mesi: dove la spesa cresce', '#/statistiche/mesi')}
         {row('plane', 'Paesi', countries.length > 1 ? countries.slice(0, 3).map((c) => `${c.flag} ${c.name}`).join(' · ') : 'Quanto spendi dove sei', '#/statistiche/paesi')}

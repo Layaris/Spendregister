@@ -495,6 +495,18 @@ describe('categoria scelta con «Annulla»', () => {
   });
 });
 
+describe('nuovi dall’ultima volta (quarto giro, proposta 15)', () => {
+  it('si contano tutti, non solo quelli delle righe già caricate, anche con una data vecchia', async () => {
+    const lc = await start();
+    const arrived = Array.from({ length: 70 }, (_, i) => tx(500 + i, { source: 'capture', created_at: '2026-12-01T00:00:00Z' }));
+    steps.push({ cursor: 9, changes: { transactions: arrived } });
+    await lc.sync();
+    const { arrivedSince, recentRows } = await import('../../src/arrivals');
+    const loaded = (lc.localGet('/transactions?limit=60') as { items: any[] }).items;
+    expect(arrivedSince(recentRows(loaded), '2026-11-02T00:00:00Z')).toHaveLength(70);
+  });
+});
+
 describe('letture dalla copia e notifiche in registrazione (23 dic 2026)', () => {
   it('la stessa lettura torna lo stesso oggetto finché la copia non cambia, poi si ricalcola', async () => {
     const lc = await start();

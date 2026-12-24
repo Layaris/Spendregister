@@ -1,5 +1,5 @@
 // Cosa è arrivato da solo dall'ultima volta che hai guardato l'elenco (quarto giro, proposta 15). Solo su questo dispositivo.
-import type { Tx } from './api';
+import { localNow, type Tx } from './api';
 import { outboxOwner } from './outbox';
 
 /** Registrati senza di te: letti da una notifica, o la rata che Ledgy segna alla scadenza. */
@@ -21,3 +21,24 @@ export function looked(rows: Row[]) {
 }
 export const arrivedSince = <T extends Row>(rows: T[], look: string | null): T[] =>
   (look ? rows.filter((t) => BY_ITSELF.has(t.source) && (t.created_at ?? '') > look) : []);
+
+/**
+ * I movimenti in cui cercare i nuovi: gli ultimi 500 della copia sul telefono, non solo le righe già caricate. Possono essere più
+ * di una pagina, o avere una data vecchia, e il conto cresceva scorrendo. Senza copia valgono le righe che ci sono.
+ */
+export const recentRows = (loaded: Tx[]): Tx[] => (localNow('/transactions?limit=500') as { items: Tx[] } | undefined)?.items ?? loaded;
+
+/** Fuori dall'app più di così, tornando è un'altra visita. */
+const NEW_VISIT_MS = 5 * 60_000;
+/**
+ * `note`: si lascia la pagina o l'app, fin qui è visto. `again`: si torna dopo una pausa lunga. L'elenco può restare aperto per
+ * giorni con l'app in secondo piano: senza, i «nuovi dall'ultima volta» sarebbero sempre di più.
+ */
+export function watchVisits(note: () => void, again: () => void): () => void {
+  let left = 0;
+  const change = () => {
+    if (document.visibilityState === 'hidden') { left = Date.now(); note(); } else if (left && Date.now() - left > NEW_VISIT_MS) again();
+  };
+  document.addEventListener('visibilitychange', change);
+  return () => { document.removeEventListener('visibilitychange', change); note(); };
+}

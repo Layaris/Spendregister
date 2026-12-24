@@ -8,7 +8,7 @@ import { accountIcon, categoryIcon } from '../../src/categoryIcons';
 import { ICON_NAMES } from '../../src/icons';
 import { THEME_ICON } from '../../shared/themes';
 import { isEvening, readEvening, themeNow } from '../../src/evening';
-import { arrivedSince, lastLook, looked } from '../../src/arrivals';
+import { arrivedSince, lastLook, looked, watchVisits } from '../../src/arrivals';
 import { pointAt } from '../../src/BalanceLine';
 import { runsFast } from '../../src/budgetBar';
 import { digitsOf, grouped, pressKey, toPrecision, totalMilli, type Typed } from '../../src/Keypad';
@@ -302,6 +302,22 @@ describe('Quarto giro di proposte (24 dic 2026)', () => {
     looked([row('vecchio', 'capture', '2026-12-01T00:00:00Z')]); // un elenco filtrato non riporta indietro il segno
     const rows = [row('c', 'capture', '2026-12-24T03:00:00Z'), row('d', 'manual', '2026-12-24T03:00:00Z'), row('e', 'recurring', '2026-12-24T03:00:00Z'), ...seen];
     expect(arrivedSince(rows, lastLook()).map((t) => t.id)).toEqual(['c', 'e']);
+  });
+  it('15 · l’elenco lasciato aperto: tornando dopo una pausa lunga è un’altra visita, dopo un attimo no', () => {
+    vi.useFakeTimers();
+    let on = () => {};
+    const page = { visibilityState: 'visible', addEventListener: (_k: string, f: () => void) => { on = f; }, removeEventListener: () => { on = () => {}; } };
+    vi.stubGlobal('document', page);
+    const calls: string[] = [];
+    const away = (ms: number) => { page.visibilityState = 'hidden'; on(); vi.advanceTimersByTime(ms); page.visibilityState = 'visible'; on(); };
+    const stop = watchVisits(() => calls.push('visto'), () => calls.push('di nuovo'));
+    away(20_000);
+    expect(calls).toEqual(['visto']);
+    away(3 * 3600_000);
+    expect(calls).toEqual(['visto', 'visto', 'di nuovo']);
+    stop();
+    expect(calls.at(-1)).toBe('visto');
+    vi.useRealTimers();
   });
   it('22 · il posto nell’elenco esiste solo per i movimenti che ci stanno', () => {
     setOrder({ query: 'type=expense', ids: ['a', 'b', 'c'], more: false });

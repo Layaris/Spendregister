@@ -2,7 +2,7 @@ import { countryInfo } from '../../shared/countries';
 import { Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type MouseEvent } from 'react';
 import { displayValue, parseTypedAmount } from '../../shared/money';
 import { api, localNow, type Tx } from '../api';
-import { arrivedSince, lastLook, looked } from '../arrivals';
+import { arrivedSince, lastLook, looked, recentRows, watchVisits } from '../arrivals';
 import { BulkBar, pickable } from '../BulkBar';
 import { chooseLater } from '../choices';
 import { Icon } from '../icons';
@@ -169,9 +169,11 @@ export function Movements({ category, hash: listKey, Detail }: { category?: stri
   const visibleCount = useRef(0);
   const resumeCount = useRef(Math.max(PAGE, resume?.count ?? 0));
   // Cosa è arrivato da solo dall'ultima volta. Tornando da un movimento è ancora la stessa visita.
-  const [look] = useState(() => (resume ? resume.look : lastLook()));
+  const [look, setLook] = useState(() => (resume ? resume.look : lastLook()));
+  const since = useRef(look);
+  since.current = look;
 
-  const remember = () => { lastList = { key: listKey, q: q.trim(), count: visibleCount.current, filters, look }; };
+  const remember = () => { lastList = { key: listKey, q: q.trim(), count: visibleCount.current, filters, look: since.current }; };
   const load = useCallback(async (offset = 0, count = PAGE) => {
     const request = ++generation.current;
     setBusy(true);
@@ -280,19 +282,19 @@ export function Movements({ category, hash: listKey, Detail }: { category?: stri
   const scoped = (category || filters.account) && (filters.from || filters.to);
   const filtering = chips.length > 0 || !!q.trim();
   const whole = !filtering && !category;
-  const arrived = arrivedSince(items ?? [], look);
+  const recent = whole && items ? recentRows(items) : null;
+  const arrived = arrivedSince(recent ?? [], look);
   const fresh = new Set(arrived.map((t) => t.id));
   // Un'uscita può essere anche solo un'entrata: si scrive il verso di quello che è arrivato.
   const arrivedNet = arrived.reduce((sum, t) => sum + (t.type === 'transfer' ? 0 : t.amount_eur), 0);
-  // Visto fin qui: quando si lascia la pagina o l'app, e solo se si guardava l'elenco intero.
+  // Visto fin qui: solo se si guardava l'elenco intero.
   const seen = useRef<Tx[] | null>(null);
-  seen.current = whole ? items : null;
-  useEffect(() => {
-    const note = () => { if (seen.current) looked(seen.current); };
-    const hidden = () => { if (document.visibilityState === 'hidden') note(); };
-    document.addEventListener('visibilitychange', hidden);
-    return () => { document.removeEventListener('visibilitychange', hidden); note(); };
-  }, []);
+  seen.current = recent;
+  useEffect(() => watchVisits(() => { if (seen.current) looked(seen.current); }, () => {
+    const now = lastLook();
+    setLook(now);
+    if (lastList) lastList.look = now;
+  }), []);
   // Totali e netti arrivano già nella valuta delle righe; se il suo cambio manca, in euro convertiti come prima.
   const money = (x: number) => (base !== 'EUR' && base === displayCurrency() ? formatMoney(x, base) : eur(x));
   // Un mese solo già detto dal riquadro in alto (una categoria aperta dalle Statistiche): niente seconda intestazione.
