@@ -317,3 +317,10 @@ export function deviceSignal(d: { created_at?: string | null; last_seen_at: stri
   if (d.last_seen_at) return recent(d.last_seen_at) ? 'ok' : 'stale';
   return recent(d.created_at) ? 'waiting' : 'stale';
 }
+
+/** `ref` di un campo di testo a più righe: alto quanto il testo (fino a sei righe), così una nota lunga si legge intera. */
+export function growText(el: HTMLTextAreaElement | null): void {
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(el.scrollHeight, 148)}px`;
+}

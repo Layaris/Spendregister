@@ -18,7 +18,7 @@ import { percentageShares, points, splitByPercent } from '../shares';
 import { detailForm } from '../txForm';
 import { movedOccurredAt } from '../../shared/time';
 import { countryChoices, countryInfo, type PlaceHow } from '../../shared/countries';
-import { countOf, displayCurrency, eur, fitSize, formatMoney, formatPercent, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL, withArticle } from '../util';
+import { countOf, displayCurrency, eur, fitSize, formatMoney, formatPercent, formatWhen, missingExchangeRate, movementAmount, NATURE_LABEL, withArticle, growText } from '../util';
 
 /** `side`: aperto accanto ai Movimenti sul computer. Chiudere o cambiare movimento lo decide l'elenco, non l'indirizzo. */
 export function TxDetail({ id, side }: { id: string; side?: { close: () => void; move: (id: string) => void } }) {
@@ -324,7 +324,7 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
         </label>
         <div className="lrow note">
           <span className="lrow-ic"><Icon name="note" size={18} /></span>
-          <textarea className="lrow-input" rows={1} placeholder="Aggiungi una descrizione" aria-label="Descrizione" value={form.note}
+          <textarea className="lrow-input" rows={1} ref={(el) => growText(el)} placeholder="Aggiungi una descrizione" aria-label="Descrizione" value={form.note}
             onChange={(e) => edit('note', e.target.value)} onBlur={onBlur('note', t.note)} />
         </div>
       </div>

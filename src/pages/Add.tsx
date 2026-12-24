@@ -9,7 +9,7 @@ import { Icon } from '../icons';
 import { back, go } from '../router';
 import { useApi, useStore } from '../store';
 import { AccountOptions, CategoryIcon, CategorySheet, ErrorBox, SheetDialog } from '../ui';
-import { CURRENCIES, displayCurrency, eur, formatMoney, formatWhen, localDay, localIso } from '../util';
+import { CURRENCIES, displayCurrency, eur, formatMoney, formatWhen, localDay, localIso, growText } from '../util';
 
 type Kind = 'expense' | 'income';
 interface Favorite { id: string; name: string; type: Kind; amount: number | null; currency: string; merchant: string | null; category_id: string | null; account_id: string | null; note: string | null }
@@ -373,7 +373,7 @@ export function Add({ initialKind = 'expense', draft }: { initialKind?: Kind; dr
         <label className="lrow note">
           <span className="lrow-ic"><Icon name="note" size={18} /></span>
           <span className="lrow-label">Descrizione</span>
-          <textarea className="lrow-input" rows={1} placeholder="Aggiungi una nota" aria-label="Descrizione" value={note}
+          <textarea className="lrow-input" rows={1} ref={(el) => growText(el)} placeholder="Aggiungi una nota" aria-label="Descrizione" value={note}
             onChange={(e) => setNote(e.target.value)} onFocus={hidePad} />
         </label>
         <label className="lrow">
