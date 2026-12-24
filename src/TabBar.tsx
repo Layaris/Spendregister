@@ -1,6 +1,6 @@
 // La barra in basso del telefono e ciò che si apre tenendo premuto + (quarto giro, proposte 13 e 21).
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
-import { photoFor } from './assistantMedia';
+import { handPhoto } from './assistantMedia';
 import { Icon } from './icons';
 import type { Favorite } from './pages/Add';
 import { go } from './router';
@@ -84,7 +84,7 @@ function QuickAdd({ onClose }: { onClose: () => void }) {
         {ways.map(([icon, name, run]) => <button key={name} type="button" onClick={run}><span><Icon name={icon} size={26} /></span>{name}</button>)}
       </div>
       {/* La foto la legge l'Assistente: arriva lì già scelta. */}
-      <input ref={camera} type="file" accept="image/*" hidden onChange={(e) => { photoFor.assistant = e.target.files?.[0] ?? null; if (photoFor.assistant) open('/assistente'); }} />
+      <input ref={camera} type="file" accept="image/*" hidden onChange={(e) => { const photo = e.target.files?.[0]; if (photo) { open('/assistente'); handPhoto(photo); } }} />
       {favs.length > 0 && (
         <>
           <h3 className="h2">Preferiti</h3>

@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
 import { api, type Tx } from './api';
 import { categoryIcon } from './categoryIcons';
 import { Icon } from './icons';
-import { navigate, openPanel } from './panels';
+import { follow, openPanel } from './panels';
 import { back } from './router';
 import { useApi, useStore } from './store';
 import { countOf, displayCurrency, formatDayShort, formatMoney, formatWhen, localDay, missingExchangeRate, movementAmount, addDays, yearOf } from './util';
@@ -172,12 +172,6 @@ function SheetDialog({ label, role, onClose, children }: { label: string; role?:
   // Il tocco fuori vale se è anche cominciato fuori: il dito che si alza dopo aver tenuto premuto +, o un testo
   // selezionato trascinando oltre il bordo, non chiudono niente.
   const outside = useRef(false);
-  const follow = (e: MouseEvent) => {
-    const a = (e.target as Element).closest?.<HTMLAnchorElement>('a[href^="#"]');
-    if (!a || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-    e.preventDefault();
-    navigate(a.getAttribute('href')!);
-  };
   return (
     <dialog ref={ref} role={role} className="modal-backdrop native-sheet" aria-label={label}
       onCancel={(e) => { e.preventDefault(); e.stopPropagation(); onClose(); }}

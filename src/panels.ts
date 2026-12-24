@@ -35,6 +35,8 @@ function setup() {
     for (const p of [...open].reverse()) if (p.id > (m ?? 0)) leave(p);
     flush();
   });
+  // Un collegamento toccato nell'istante in cui la voce si toglie: il ritorno arriverebbe dopo, e riporterebbe alla pagina di prima.
+  window.addEventListener('click', (e) => { if (closing || dropping) follow(e); });
 }
 
 /** «Indietro» sul pannello: se non può chiudersi (un'operazione in corso) la sua voce torna al suo posto. */
@@ -98,6 +100,14 @@ export function navigate(hash: string) {
   if (hash === (location.hash || '#/')) return;
   if (closing) { clearTimeout(closing); closing = null; }
   location.replace(hash);
+}
+
+/** Un tocco semplice su un collegamento dell'app; con Ctrl, Cmd o Maiusc, o se l'ha già preso qualcuno, il browser fa come sempre. */
+export function follow(e: Pick<MouseEvent, 'target' | 'defaultPrevented' | 'button' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey' | 'preventDefault'>) {
+  const a = (e.target as Element).closest?.('a[href^="#"]');
+  if (!a || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  navigate(a.getAttribute('href')!);
 }
 
 /**

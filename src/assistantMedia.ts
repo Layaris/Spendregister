@@ -34,5 +34,16 @@ export const SpeechCtor = (): (new () => Recognition) | null => {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 };
 
-/** La foto scelta tenendo premuto +: l'Assistente la prende appena si apre (src/TabBar.tsx). */
-export const photoFor: { assistant: File | null } = { assistant: null };
+// La foto scelta tenendo premuto + (src/TabBar.tsx): l'Assistente la prende appena si apre, o subito se è già aperto.
+let handed: File | null = null;
+let taker: ((photo: File) => void) | null = null;
+export function handPhoto(photo: File) {
+  if (taker) taker(photo); else handed = photo;
+}
+/** La funzione che torna smette di prenderle. */
+export function takePhotos(take: (photo: File) => void): () => void {
+  taker = take;
+  if (handed) take(handed);
+  handed = null;
+  return () => { taker = null; };
+}

@@ -56,8 +56,8 @@ it('una pagina già scaricata si disegna subito, senza passare da «Caricamento�
 describe('pannelli e tasto «indietro» (src/panels.ts)', () => {
   let entries: Array<{ state: Record<string, unknown> | null; hash: string }>;
   let at: number;
-  const on: Record<string, Array<() => void>> = {};
-  const fire = (type: string) => { for (const fn of on[type] ?? []) fn(); };
+  const on: Record<string, Array<(e?: unknown) => void>> = {};
+  const fire = (type: string, e?: unknown) => { for (const fn of on[type] ?? []) fn(e); };
   const move = (to: number) => {
     if (!entries[to]) return;
     const was = entries[at].hash;
@@ -133,6 +133,16 @@ describe('pannelli e tasto «indietro» (src/panels.ts)', () => {
     panels.navigate('#/conto/a');
     await settle();
     expect(entries.map((e) => e.hash)).toEqual(['', '#/movimenti', '#/conto/a']);
+  });
+  it('un collegamento toccato mentre la voce si toglie porta alla sua pagina', async () => {
+    const panels = await start();
+    panel(panels).close();
+    await vi.advanceTimersByTimeAsync(2); // «indietro» è partito e non è ancora arrivato
+    const tap = { button: 0, defaultPrevented: false, preventDefault() { tap.defaultPrevented = true; }, target: { closest: () => ({ getAttribute: () => '#/statistiche' }) } };
+    fire('click', tap);
+    if (!tap.defaultPrevented) location.hash = '#/statistiche';
+    await settle();
+    expect(entries.slice(0, at + 1).map((e) => e.hash)).toEqual(['', '#/movimenti', '#/statistiche']);
   });
   it('con un’operazione in corso il pannello resta, e il prossimo «indietro» vale ancora per lui', async () => {
     const panels = await start();

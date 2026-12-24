@@ -1,4 +1,4 @@
-import { photoFor, shrink, SpeechCtor, type Recognition } from '../assistantMedia';
+import { shrink, SpeechCtor, takePhotos, type Recognition } from '../assistantMedia';
 // Assistente AI: domande sulle spese, spese scritte o dettate, scontrini e screenshot.
 // Le risposte usano i dati veri calcolati dal server; i movimenti trovati si confermano prima di salvarli.
 import { useEffect, useRef, useState } from 'react';
@@ -77,12 +77,9 @@ export function Assistant() {
     send({ mode: 'image', image }, { role: 'user', text: 'Scontrino o screenshot', image: true });
   };
 
-  useEffect(() => {
-    const chosen = photoFor.assistant;
-    photoFor.assistant = null;
-    if (chosen) void photo(chosen);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const take = useRef(photo);
+  take.current = photo;
+  useEffect(() => takePhotos((file) => void take.current(file)), []);
 
   // La conversazione vive solo in questa sessione del telefono (sessionStorage, ultimi 30 messaggi), mai su D1:
   // svuotarla serve a ripartire da capo, perché gli ultimi messaggi vanno all'AI come contesto.

@@ -84,6 +84,17 @@ export async function checkGestures(browser, base) {
     await page.locator('.amount-card .amount').filter({ hasText: '−7' }).waitFor();
     await page.goBack();
 
+    // 21 · Lo scontrino scelto dal + con l'Assistente già aperto parte subito: restava da parte fino alla volta dopo.
+    await page.evaluate(() => { location.hash = '#/assistente'; });
+    await page.getByLabel('Domanda').waitFor();
+    await page.waitForTimeout(500); // la pagina sta ancora entrando
+    await touch([await middle(plus)], 900);
+    await page.waitForTimeout(200); // appena alzato il dito i tocchi non valgono ancora (`ignoreLift`)
+    const buffer = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    await panel.locator('input[type=file]').setInputFiles({ name: 'scontrino.png', mimeType: 'image/png', buffer });
+    await page.locator('.bubble.user').filter({ hasText: 'Scontrino o screenshot' }).waitFor();
+    await panel.waitFor({ state: 'detached' });
+
     // 14 · Dall'icona si cambia categoria senza lasciare l'elenco; con «Annulla» il server non sa niente.
     await page.click('.tabbar a:has-text("Movimenti")');
     const row = page.locator('.txrow').filter({ hasText: 'Gesto 3' });
