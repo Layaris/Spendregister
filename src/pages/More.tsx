@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { parseSignedAmount } from '../../shared/money';
 import { TIMEZONES } from '../../shared/time';
 import { api, clearCache, pushEndpoint } from '../api';
-import { editsHere, flushEdits, isSending, onOutbox, recentReceipts, resolveField, dropMany, heldHere, newClientId } from '../outbox';
+import { dropEdits, editsHere, flushEdits, isSending, onOutbox, recentReceipts, resolveField, dropMany, heldHere, newClientId } from '../outbox';
 import { PreviewChanged, previewRestore, backupToCsv, downloadFile, exportBackup, importBackup, parseBackup, summarize, type Backup } from '../backup';
 import { Icon } from '../icons';
 import { useApi, useList, useStore, THEMES, resolvedTheme } from '../store';
@@ -802,14 +802,19 @@ function DeviceQueue({ pending = false }: { pending?: boolean }) {
   const held = heldHere(), edits = editsHere(), received = recentReceipts();
   const count = edits.length + held.length;
   if (pending !== count > 0) return null;
-  return <details className="card device-queue" open={edits.some(e => e.conflicts) || undefined}>
+  return <details className="card device-queue" open={edits.some(e => e.conflicts || e.gone) || undefined}>
     <summary>Questo dispositivo · {count ? count + ' da verificare' : 'Nessun invio in attesa'}</summary>
     <div className="stack">
       {held.map(p => <div key={p.client_id} className="row between wrap">
         <a href={p.rejected ? `#/aggiungi/attesa-${p.client_id}` : `#/m/attesa-${p.client_id}`}>{String(p.json.merchant || 'Movimento')}</a>
         <b>{p.drop ? 'Eliminazione' : p.rejected ? 'Da correggere' : isSending(p.client_id) ? 'Invio…' : 'In attesa'}</b>
       </div>)}
-      {edits.map(e => <div key={e.id} className="stack">
+      {edits.map(e => e.gone ? <div key={e.id} className="stack">
+        <b>{e.about ?? 'Movimento'} · eliminato da un altro dispositivo</b>
+        {Object.entries(e.patch).map(([key, value]) => <span key={key}>{fieldNames[key]} · {(Array.isArray(value) ? value.join(', ') : String(value ?? '')) || 'Vuoto'}</span>)}
+        <small className="muted">L’eliminazione resta valida. Avevi scritto questo quando eri senza rete: copialo se ti serve ancora.</small>
+        <button className="btn" onClick={() => void dropEdits(e.id)}>Ho letto, togli</button>
+      </div> : <div key={e.id} className="stack">
         <a href={`#/m/${encodeURIComponent(e.id)}`}>{Object.keys(e.patch).map(k => fieldNames[k]).join(', ')} · {e.conflicts ? 'Da confrontare' : 'In attesa'}</a>
         {Object.entries(e.conflicts ?? {}).map(([key, server]) => <div key={key} className="stack">
           <b>{fieldNames[key]} · quale versione vuoi tenere?</b>

@@ -1,7 +1,7 @@
 // Accesso all'API del Worker. In caso di 401 (sessione persa) l'app riparte, come ospite se serve.
 // Le letture che la copia completa sul telefono sa fare (src/localcopy.ts) non vanno al server.
 import type { Theme } from '../shared/themes';
-import { clearLocal, confirmedIdFor, copyOwner, localGet, onSyncStatus, optimistic, readSignal, sync, touched } from './localcopy';
+import { clearLocal, confirmedIdFor, copyCursor, copyOwner, localGet, onSyncStatus, optimistic, readSignal, realigned, sync, touched } from './localcopy';
 // outbox.ts importa a sua volta questo file (come localcopy.ts): la sua funzione si usa solo dentro `api()`, mai al caricamento.
 import { supersededEdits } from './outbox';
 import { flushDeletions } from './deletions';
@@ -124,6 +124,9 @@ export function retryWhenOnline(failed: () => boolean, again: () => void) {
   return onOffline((o) => { if (!o.offline && failed()) again(); });
 }
 
+/** Il server chiede di riallineare la copia prima di scrivere (`requireAligned` in worker/sync.ts). */
+const wantsResync = async (res: Response) => res.status === 409 && !!((await res.clone().json().catch(() => null)) as { resync?: boolean } | null)?.resync;
+
 /** Il server non ha risposto (rete assente o errore suo): la richiesta si può riprovare più tardi. */
 export const isUnreachable = (e: unknown) => e instanceof ApiError && e.status >= 500;
 
@@ -206,18 +209,29 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   // guardano prima della richiesta e si tolgono se il server la accetta (audit del 10 dic, secondo giro).
   const superseded = rest.method === 'PUT' ? supersededEdits(path, json) : null;
   const unreachable = () => new Response(JSON.stringify({ error: 'Server non raggiungibile' }), { status: 599, headers: { 'content-type': 'application/json' } });
-  let res: Response;
-  try {
-    res = await fetch(`/api${path}`, {
-      credentials: 'same-origin',
-      ...(fresh ? { cache: 'no-store' as RequestCache } : {}),
-      ...(!rest.method || rest.method === 'GET' ? { signal: readSignal() } : {}),
-      ...rest,
-      headers: { ...(json !== undefined ? { 'content-type': 'application/json' } : {}), ...(rest.headers ?? {}) },
-      body: json !== undefined ? JSON.stringify(json) : rest.body,
-    });
-  } catch {
-    res = unreachable();
+  const ask = async () => {
+    try {
+      return await fetch(`/api${path}`, {
+        credentials: 'same-origin',
+        ...(fresh ? { cache: 'no-store' as RequestCache } : {}),
+        ...(isGet ? { signal: readSignal() } : {}),
+        ...rest,
+        // A che punto è la copia: il server ferma una scrittura da una copia più vecchia delle tracce che ha tolto.
+        headers: { ...(json !== undefined ? { 'content-type': 'application/json' } : {}), ...(isGet ? {} : { 'x-ledgy-sync': String(copyCursor()) }), ...(rest.headers ?? {}) },
+        body: json !== undefined ? JSON.stringify(json) : rest.body,
+      });
+    } catch {
+      return unreachable();
+    }
+  };
+  // Copia ferma da più di un giorno: prima si riallinea. Senza copia (primo avvio, accesso) non c'è niente da riallineare.
+  if (!isGet && !AUTH_PATHS.includes(path) && copyCursor()) await realigned();
+  let res = await ask();
+  if (!isGet && await wantsResync(res)) {
+    await sync().catch(() => {});
+    res = await ask();
+    // Ancora indietro: come se il server non rispondesse, così ogni coda tiene ciò che ha e riprova.
+    if (await wantsResync(res)) res = unreachable();
   }
   if (res.status === 401 && !AUTH_PATHS.includes(path)) { clearCache(); void clearLocal(); onUnauthorized(); }
   const isJson = () => !!res.headers.get('content-type')?.includes('json');

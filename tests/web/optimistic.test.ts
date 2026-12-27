@@ -299,9 +299,10 @@ describe('spesa in attesa che parte dalla coda (audit dell’8 dic sera, A11)', 
       changed.push(real);
       return { status, body: { id } };
     };
-    hold = { release() {} };
+    const still = () => {};
+    hold = { release: still };
     const flushing = ob.flushOutbox();
-    while (!ob.isSending('c9')) await tick();
+    while (!ob.isSending('c9') || hold.release === still) await tick(); // la richiesta è davvero partita
     // In viaggio non è «in attesa», ma è ancora sul telefono: correzione del saldo e svuotamento la contano
     // e la correzione aspetta la risposta (audit del 10 dic, D24 e D26).
     expect(ob.outboxState().waiting).toEqual([]);

@@ -1,6 +1,6 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, clearCache, getOffline, knownAccount, onOffline, setUnauthorizedHandler } from './api';
-import { clearLocal, sync } from './localcopy';
+import { clearLocal, realigned, sync } from './localcopy';
 import { flushChoices } from './choices';
 import { flushDeletions } from './deletions';
 import { adoptPending, dropPending, flushEdits, flushOutbox, editsHere, pendingEdits, onOutbox, outboxState, pending, setOutboxOwner, waitingLabel } from './outbox';
@@ -127,6 +127,8 @@ function ConnectionBanner() {
   useEffect(() => onOutbox(() => setTick((t) => t + 1)), []);
   useEffect(() => {
     const send = async () => {
+      // Un telefono rimasto spento a lungo prima si riallinea, poi manda (src/localcopy.ts).
+      if (!await realigned()) return;
       // Categorie scelte ed eliminazioni rimaste indietro (app chiusa prima del tempo, o senza rete): src/choices.ts e src/deletions.ts.
       await flushChoices(false, store.toast);
       await flushDeletions(false, store.toast);
@@ -146,9 +148,10 @@ function ConnectionBanner() {
   }, []);
   const { waiting, rejected, others, dropping } = outboxState();
   const here = editsHere();
-  const edits = here.filter(e => !e.conflicts).length;
-  const conflicts = here.length - edits;
-  if (!conn.offline && !waiting.length && !rejected.length && !others.length && !edits && !conflicts && !dropping.length) return null;
+  const gone = here.filter(e => e.gone).length;
+  const edits = here.filter(e => !e.conflicts && !e.gone).length;
+  const conflicts = here.length - edits - gone;
+  if (!conn.offline && !waiting.length && !rejected.length && !others.length && !edits && !conflicts && !gone && !dropping.length) return null;
   const time = conn.since ? new Date(conn.since).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
   return (
     <div className="conn" role="status">
@@ -157,6 +160,7 @@ function ConnectionBanner() {
         {conn.offline ? <>Server non raggiungibile{time ? <>: dati del {time}</> : null}.</> : null}
         {waiting.length ? <> {waitingLabel(waiting)}: parte da sola appena il server risponde.</> : conn.offline ? ' Le spese che aggiungi restano sul telefono e partono da sole.' : null}
         {conflicts > 0 && <a href="#/altro"> Modifiche da confrontare in Questo dispositivo · {conflicts}</a>}
+        {gone > 0 && <a href="#/altro"> {gone === 1 ? 'Una tua modifica riguarda un movimento eliminato' : `${gone} tue modifiche riguardano movimenti eliminati`} da un altro dispositivo</a>}
         {edits ? <> {edits === 1 ? '1 modifica in attesa' : `${edits} modifiche in attesa`} di invio.</> : null}
         {dropping.length ? <> {dropping.length === 1 ? '1 eliminazione in attesa' : `${dropping.length} eliminazioni in attesa`}: il server non ha ancora confermato.</> : null}
         {/* Rifiutate dal server (caso 02): restano qui finché non si correggono, con lo stesso codice. */}

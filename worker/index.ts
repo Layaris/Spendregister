@@ -9,12 +9,12 @@ import { aiApi } from './ai';
 import { cardsApi } from './cards';
 import { merchantsApi } from './merchants';
 import { dailyPush, pushApi, pushPublicApi } from './push';
-import { pruneSyncLog, syncApi } from './sync';
+import { pruneSyncLog, requireAligned, syncApi } from './sync';
 import { catalogApi } from './catalog';
 import { configureFixedRates } from './fx';
 import { body, HttpError, isoInDays, placeholders, nowIso, type AppEnv, type Env } from './lib';
 import { statsApi } from './stats';
-import { transactionsApi, WIPED_CLIENT } from './transactions';
+import { forgetApps, transactionsApi, WIPED_CLIENT } from './transactions';
 import { walletApi } from './wallet';
 import { budgetsApi } from './budgets';
 import { tripsApi } from './trips';
@@ -121,6 +121,7 @@ app.route('/api/push-public', pushPublicApi);
 // ---- Tutto il resto: solo con un account e solo sui suoi dati ----
 const priv = new Hono<AppEnv>();
 priv.use('*', requireSession);
+priv.use('*', requireAligned);
 priv.get('/me', async (c) => c.json(await me(c)));
 priv.post('/recovery-code', async (c) => {
   const b = await body<{ password?: string }>(c);
@@ -149,13 +150,14 @@ priv.post('/account/wipe-transactions', async (c) => {
   const u = c.get('userId');
   const counts = await db.prepare(`SELECT (SELECT COUNT(*) FROM transactions INDEXED BY tx_user_occurred WHERE user_id = ?1) AS all_tx,
       (SELECT COUNT(*) FROM transactions INDEXED BY tx_user_occurred WHERE user_id = ?1 AND deleted_at IS NULL) AS live,
-      (SELECT COUNT(*) FROM captures WHERE user_id = ?1) AS caps`).bind(u).first<{ all_tx: number; live: number; caps: number }>();
+      (SELECT COUNT(*) FROM transactions INDEXED BY tx_user_occurred WHERE user_id = ?1 AND instr(external_id, 'app:') = 1) AS apps,
+      (SELECT COUNT(*) FROM captures WHERE user_id = ?1) AS caps`).bind(u).first<{ all_tx: number; live: number; apps: number; caps: number }>();
   const n = counts?.live ?? 0;
   // Movimenti tolti davvero (anche quelli già cancellati uno per uno): un DELETE su D1 conta solo la riga, più totale
   // del conto e registro (circa 4 righe), meno che segnarli come cancellati (5, e restavano a pesare su ogni lettura).
   // Anche le notifiche arrivate col database giù e non ancora registrate: dopo lo svuotamento non tornano (caso 05).
   const queued = await db.prepare('SELECT COUNT(*) AS n FROM inbound_queue WHERE token_hash IN (SELECT token_hash FROM devices WHERE user_id = ?)').bind(u).first<{ n: number }>();
-  const estimate = (counts?.all_tx ?? 0) * ROWS_PER_TX_DELETE + (counts?.caps ?? 0) + (queued?.n ?? 0) + discard.length;
+  const estimate = (counts?.all_tx ?? 0) * ROWS_PER_TX_DELETE + (counts?.caps ?? 0) + (queued?.n ?? 0) + discard.length + (counts?.apps ?? 0);
   await checkWrites(c.env, estimate, 'Svuota il bilancio');
   await db.batch([
     db.prepare('DELETE FROM inbound_queue WHERE token_hash IN (SELECT token_hash FROM devices WHERE user_id = ?)').bind(u),
@@ -165,6 +167,7 @@ priv.post('/account/wipe-transactions', async (c) => {
     db.prepare('DELETE FROM inbound_log WHERE user_id = ?').bind(u),
     db.prepare('DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ?)').bind(u),
     db.prepare('DELETE FROM trip_items WHERE user_id = ?').bind(u),
+    forgetApps(db, u),
     db.prepare('DELETE FROM transactions WHERE user_id = ?').bind(u),
     db.prepare('DELETE FROM captures WHERE user_id = ?').bind(u),
     db.prepare('UPDATE devices SET last_capture_at = NULL WHERE user_id = ?').bind(u),
@@ -205,7 +208,7 @@ export default {
     await pendingHints(env, ctx).catch(() => {});
     await runRecurring(env).catch(() => 0);
     await dailyPush(env).catch(() => {});
-    await pruneSyncLog(env.DB).catch(() => {});
+    await pruneSyncLog(env).catch((e) => console.error('pulizia delle tracce', e));
     // Pulizia notturna: sessioni scadute, tentativi vecchi, notifiche scartate da oltre 90 giorni.
     const now = new Date().toISOString();
     const day = isoInDays(-1);

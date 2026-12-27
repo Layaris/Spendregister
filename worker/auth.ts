@@ -134,9 +134,12 @@ async function currentGuest(c: AppContext): Promise<string | null> {
 export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
   const id = await currentSessionId(c);
   if (!id) return c.json({ error: 'Accesso richiesto' }, 401);
-  const row = await c.env.DB.prepare('SELECT user_id, expires_at FROM sessions WHERE id = ?').bind(id).first<{ user_id: string; expires_at: string }>();
+  // Il pavimento del registro si legge qui, nello stesso viaggio verso D1: serve a ogni scrittura (`requireAligned`).
+  const row = await c.env.DB.prepare("SELECT user_id, expires_at, (SELECT value FROM settings WHERE key = 'sync_floor') AS floor FROM sessions WHERE id = ?")
+    .bind(id).first<{ user_id: string; expires_at: string; floor: string | null }>();
   if (!row || row.expires_at < nowIso()) return c.json({ error: 'Sessione scaduta' }, 401);
   c.set('userId', row.user_id);
+  c.set('syncFloor', Number(row.floor) || 0);
   // Rinnovo al massimo una volta a settimana: chi usa l'app non resta mai fuori.
   if (row.expires_at < isoInDays(DAYS - 7)) {
     await c.env.DB.prepare('UPDATE sessions SET expires_at = ? WHERE id = ?').bind(isoInDays(DAYS), id).run();

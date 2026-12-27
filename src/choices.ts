@@ -73,8 +73,8 @@ export function flushChoices(now = false, onRefused?: (msg: string) => void, onl
       if (notice?.at === c.at) { notice.close(); notice = null; }
       try { await send(c); done++; } catch (e) {
         if (isUnreachable(e) || (e instanceof ApiError && [401, 403, 408, 429].includes(e.status))) break;
-        // Il movimento non c'è più (eliminato qui o altrove): non resta niente da scegliere.
-        if (!(e instanceof ApiError && e.status === 404)) refused = (e as Error).message;
+        // Eliminato da un altro dispositivo (qui l'eliminazione toglie prima la scelta): vale l'eliminazione, e si dice.
+        refused = e instanceof ApiError && e.status === 404 ? 'il movimento a cui davi una categoria è stato eliminato da un altro dispositivo' : (e as Error).message;
       }
       forget(c);
     }
