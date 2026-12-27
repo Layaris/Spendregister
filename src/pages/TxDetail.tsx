@@ -554,7 +554,7 @@ function FxCard({ t, onSaved }: { t: Detail; onSaved: () => void }) {
         <span className="muted" style={{ fontSize: 14 }}>
           {isSample
             ? <>Qui {t.card} ha addebitato <b style={{ color: 'var(--ink)' }}>{formatMoney(fx!.sample_charged ?? 0, fx!.currency!)}</b>: il suo ricarico sul cambio è {pct}%.</>
-            : <>Stima: {t.card} ricarica circa {withArticle('il', `${pct}%`)} sul cambio ufficiale (in {fx!.currency}). Calcolato da una tua spesa.</>}
+            : <>Stima: {t.card} ricarica circa {withArticle('il', `${pct}%`)} sul cambio ufficiale (in {fx!.currency}). {fx!.sample_tx_id ? 'Calcolato da una tua spesa.' : 'Si corregge in Statistiche, Costi bancari.'}</>}
         </span>
       ) : (
         <span className="muted" style={{ fontSize: 14 }}>Quanto ti ha addebitato {t.card} nella sua valuta? Scrivilo una volta: Ledgy calcola il ricarico della carta e lo stima su tutte le spese successive.</span>

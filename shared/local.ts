@@ -591,7 +591,8 @@ export class LocalDb {
 
   /** Costi bancari per carta (worker/stats.ts, /stats/fees). */
   fees(from: string, to: string) {
-    const fees = this.withChildren(this.seed('cat_fin_fees'));
+    const feesId = this.seed('cat_fin_fees');
+    const fees = this.withChildren(feesId);
     const atm = this.seed('cat_fin_atm');
     const cash = (t: Row) => (t.type === 'expense' && t.category_id === atm) || (t.type === 'transfer' && t.transfer_group != null && t.source === 'capture' && t.amount < 0);
     const groups = new Map<string, { card: string; currency: string; fees: number; fees_n: number; cash: number; cash_n: number; paid: number; paid_missing: number }>();
@@ -608,7 +609,7 @@ export class LocalDb {
       }
       groups.set(k, g);
     }
-    return feesView([...groups.values()].sort((a, b) => cmp(a.card, b.card) || cmp(a.currency, b.currency)), this.rows('card_settings') as CardFx[]);
+    return feesView([...groups.values()].sort((a, b) => cmp(a.card, b.card) || cmp(a.currency, b.currency)), this.rows('card_settings') as CardFx[], { fees: feesId, cash: atm });
   }
 
   /** Movimenti, viaggi e abbonamenti per sapere dove eri dal giorno `from` a `to` (worker/places.ts, loadPlaces). */
@@ -717,7 +718,8 @@ export class LocalDb {
       const dups = this.period(shiftDay(today, -15), null).filter((t) => L(t) && t.type !== 'transfer').slice(0, 2000)
         .map((t) => ({ id: t.id, merchant: t.merchant, amount: t.amount, currency: t.currency, type: t.type, amount_eur: t.amount_eur, occurred_utc: t.occurred_utc, split_group: t.split_group }));
       for (const d of findDuplicates(dups, shiftDay(today, -14))) out.alerts.push(d);
-      const feeCats = this.withChildren(this.seed('cat_fin_fees'));
+      const feesId = this.seed('cat_fin_fees');
+      const feeCats = this.withChildren(feesId);
       const feeBy = new Map<string, number>();
       // Solo fino a oggi: una commissione con data futura non è «di questo mese» già pagata (caso 141).
       for (const t of this.period(monthStart(today), plusDay(today))) {
@@ -727,7 +729,7 @@ export class LocalDb {
       }
       const fees = [...feeBy].map(([card, total]) => ({ card, total })).sort((a, b) => b.total - a.total || cmp(a.card, b.card));
       const feeTotal = sumBy(fees, (f) => f.total);
-      if (feeTotal >= 1000) out.alerts.push({ id: `fees:${today.slice(0, 7)}`, kind: 'fees', amount: feeTotal, cards: fees.filter((f) => f.card) });
+      if (feeTotal >= 1000) out.alerts.push({ id: `fees:${today.slice(0, 7)}`, kind: 'fees', category_id: feesId, amount: feeTotal, cards: fees.filter((f) => f.card) });
       const budget = this.budgetView(today.slice(0, 7), today);
       out.alerts.push(...budgetAlerts(budget, today));
       out.alerts = hideDismissed(out.alerts, this.extras.settings.dismissed_alerts);

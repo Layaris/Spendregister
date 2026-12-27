@@ -56,7 +56,7 @@ insightsApi.get('/', async (c) => {
     for (const d of findDuplicates(dups.results, shiftDay(today, -14))) out.alerts.push(d);
     const feeTotal = fees.results.reduce((s, f) => s + f.total, 0);
     if (feeTotal >= 1000) {
-      out.alerts.push({ id: `fees:${today.slice(0, 7)}`, kind: 'fees', amount: feeTotal, cards: fees.results.filter((f) => f.card) });
+      out.alerts.push({ id: `fees:${today.slice(0, 7)}`, kind: 'fees', category_id: feeCategory, amount: feeTotal, cards: fees.results.filter((f) => f.card) });
     }
     out.alerts.push(...budgetAlerts(budget, today));
     // Chiusi con la X su qualunque telefono: non tornano (1 dic 2026, prima restavano solo nel browser).

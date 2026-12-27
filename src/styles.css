@@ -222,7 +222,8 @@ textarea.input { min-height: 90px; resize: vertical; }
 .logo { width: 42px; height: 42px; border-radius: 14px; background: var(--primary-grad); color: #ffffff; display: grid; place-items: center; flex-shrink: 0; box-shadow: 0 6px 16px rgba(15, 34, 51, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.25); }
 .vdiv { width: 1px; height: 34px; background: color-mix(in srgb, var(--head-ink) 18%, transparent); flex-shrink: 0; }
 .head-btn { width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--card-border); background: var(--head-btn); color: var(--head-ink); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; position: relative; box-shadow: var(--shadow-card); text-decoration: none; }
-.head-btn .ping { position: absolute; top: 9px; right: 10px; width: 9px; height: 9px; border-radius: 50%; background: var(--pos); box-shadow: 0 0 0 2px var(--head-btn); }
+/* Quanti avvisi ci sono dentro (27 dic 2026): prima era solo un puntino. */
+.head-btn .ping { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 4px; display: grid; place-items: center; border-radius: 9px; background: #a65f06; color: #fff; font-size: 11px; font-weight: 700; line-height: 1; box-shadow: 0 0 0 2px var(--card); }
 .ctitle { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .ctitle > svg { color: var(--accent); flex-shrink: 0; }
 .ctitle .h2 { font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }

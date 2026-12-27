@@ -187,7 +187,7 @@ statsApi.get('/fees', async (c) => {
       .bind(u, fees, atm, from, to).all<{ card: string; currency: string; fees: number; fees_n: number; cash: number; cash_n: number; paid: number; paid_missing: number }>(),
     cardFxAll(c.env.DB, u),
   ]);
-  return c.json(feesView(rows, cardsFx));
+  return c.json(feesView(rows, cardsFx, { fees, cash: atm }));
 });
 
 /**

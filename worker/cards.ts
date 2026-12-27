@@ -97,6 +97,9 @@ export async function cardFxAll(db: D1Database, u: string): Promise<CardFx[]> {
   return (await db.prepare('SELECT card, currency, markup_bp, sample_tx_id, sample_charged, updated_at FROM card_settings WHERE user_id = ?').bind(u).all<CardFx>()).results;
 }
 
+/** Ricarichi credibili, in centesimi di punto. */
+const MARKUP_MIN = -500, MARKUP_MAX = 2000;
+
 /** Su una spesa: quanto ha addebitato la carta nella sua valuta → ricarico della carta. */
 cardsApi.post('/calibrate', async (c) => {
   const b = await body<{ tx_id?: string; charged?: number; currency?: string }>(c);
@@ -121,11 +124,23 @@ cardsApi.post('/calibrate', async (c) => {
   }
   if (!official) bad('Importo della spesa non valido');
   const markup = Math.round((charged / official - 1) * 10000);
-  if (markup < -500 || markup > 2000) bad(`Il ricarico verrebbe ${(markup / 100).toFixed(1)}%: controlla l'importo e la valuta`);
+  if (markup < MARKUP_MIN || markup > MARKUP_MAX) bad(`Il ricarico verrebbe ${(markup / 100).toFixed(1)}%: controlla l'importo e la valuta`);
   await db.prepare(`INSERT INTO card_settings (user_id, card, currency, markup_bp, sample_tx_id, sample_charged, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (user_id, card) DO UPDATE SET currency = excluded.currency, markup_bp = excluded.markup_bp, sample_tx_id = excluded.sample_tx_id, sample_charged = excluded.sample_charged, updated_at = excluded.updated_at`)
     .bind(u, tx.card, cur, markup, tx.id, charged, nowIso()).run();
   return c.json({ card: tx.card, currency: cur, markup_bp: markup, official: Math.round(official) });
+});
+
+/** Il ricarico scritto a mano (Statistiche › Costi bancari): non viene più dalla spesa di riferimento. */
+cardsApi.put('/fx', async (c) => {
+  const b = await body<{ card?: string; markup_bp?: number }>(c);
+  const markup = b.markup_bp;
+  if (typeof markup !== 'number' || !Number.isInteger(markup)) bad('Percentuale non valida');
+  if (markup < MARKUP_MIN || markup > MARKUP_MAX) bad('Il ricarico va da −5% a 20%');
+  const { results } = await c.env.DB.prepare(`UPDATE card_settings SET markup_bp = ?, sample_tx_id = NULL, sample_charged = NULL, updated_at = ?
+      WHERE user_id = ? AND card = ? AND currency IS NOT NULL RETURNING 1`).bind(markup, nowIso(), uid(c), cleanCard(b.card) ?? '').all();
+  if (!results.length) notFound('Questa carta non ha ancora un ricarico');
+  return c.json({ ok: true, markup_bp: markup });
 });
 
 /** Toglie il ricarico calcolato di una carta. */

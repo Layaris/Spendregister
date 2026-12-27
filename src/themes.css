@@ -111,7 +111,7 @@
   .side-label { color: #9cb2b5; }
   .side-brand { color: var(--ink); }
   .fab { color: var(--accent-ink); box-shadow: 0 0 0 4px #173d37, 0 4px 12px #0003; }
-  .side-badge, .tab .badge { color: var(--accent-ink); background: var(--warn); }
+  .side-badge, .tab .badge, .head-btn .ping { color: var(--accent-ink); background: var(--warn); }
   .customize-switch[aria-checked='true'] { --switch-thumb: var(--accent-ink); }
   .category-icon { box-shadow: inset 0 0 0 1px #ffffff19; }
   .card.warn { border: 1px solid var(--warn-line); }
@@ -195,7 +195,7 @@
   .card.warn { border-color: #e9a886; }
   .bar { background: #eee9f8; }
   .fab { box-shadow: 0 0 0 4px #f6d4e1, 0 4px 9px #2513541c; }
-  .side-badge, .tab .badge { background: #a4354a; color: white; }
+  .side-badge, .tab .badge, .head-btn .ping { background: #a4354a; color: white; }
   .periodpill { border: 1px solid #dfd1e2; background: white; }
   .periodpill-sub { color: #5d4b7a; }
   .movements-page .page-title {
