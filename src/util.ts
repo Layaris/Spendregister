@@ -257,6 +257,9 @@ export function periodChange(now: number, before: number): number | null {
   return Number.isFinite(pct) && Math.abs(pct) <= 300 ? pct : null;
 }
 
+/** Una variazione: «+12%», «−8%», con il meno degli importi. */
+export const signedPercent = (pct: number): string => `${pct > 0 ? '+' : pct < 0 ? '−' : ''}${Math.abs(pct)}%`;
+
 /** «dal 1° al 22 nov», «dal 28 ott al 3 nov», «il 5 nov», con l'anno se non è quello di oggi; fine esclusa. */
 export function spanText(from: string, to: string, today = localDay()): string {
   const last = addDays(to, -1);

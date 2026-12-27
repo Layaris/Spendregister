@@ -3388,4 +3388,9 @@ describe('costi bancari da aprire e correggere (27 dic 2026)', () => {
     expect(await put({ card: 'Visa', markup_bp: 150 })).toBe(200);
     expect(await g.db.prepare('SELECT markup_bp, sample_tx_id, currency FROM card_settings').first()).toEqual({ markup_bp: 150, sample_tx_id: null, currency: 'USD' });
   });
+  it('un pagamento con la commissione scritta accanto non diventa una commissione', async () => {
+    const g = await conTelefono();
+    expect(await g.send('Hai inviato 998,70 USD. Commissione 4,10 USD')).toBe(200);
+    expect(await g.db.prepare("SELECT amount, category_id, status FROM transactions").first()).toEqual({ amount: -998_700, category_id: null, status: 'review' });
+  });
 });

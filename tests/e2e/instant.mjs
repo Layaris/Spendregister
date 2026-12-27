@@ -138,6 +138,39 @@ export async function checkInstant(browser, base, storageState) {
     await page.getByRole('button', { name: 'Salva spesa', exact: true }).click();
     await page.waitForFunction(() => /^#\/m\/tx_/.test(location.hash), null, { timeout: 15000 });
     assert.equal((await get('/api/transactions?limit=200&q=Rifiutata%2043')).items.length, 1, 'corretta e registrata una volta sola');
+
+    // Si passa ad altro mentre arriva la risposta: la pagina nuova resta (27 dic 2026, si veniva riportati indietro).
+    await fill('Altrove 44', ['4', '4']);
+    // Il tocco cade fra la riga vera appena arrivata e il dettaglio che passa al suo indirizzo.
+    await page.evaluate(() => {
+      const real = window.fetch;
+      window.fetch = async (...a) => {
+        const r = await real(...a);
+        if (!String(a[0]).includes('/api/sync?') || !location.hash.startsWith('#/m/attesa-')) return r;
+        window.fetch = real;
+        const json = r.json.bind(r);
+        r.json = async () => {
+          const v = await json();
+          // Il primo ridisegno con la riga nuova: il dettaglio non ha ancora cambiato indirizzo.
+          new MutationObserver((_, seen) => { seen.disconnect(); location.hash = '#/budget'; }).observe(document.getElementById('root'), { subtree: true, childList: true, characterData: true, attributes: true });
+          return v;
+        };
+        return r;
+      };
+    });
+    await saveBtn().click();
+    await page.waitForFunction(() => location.hash === '#/budget', null, { timeout: 15000 });
+    await page.waitForTimeout(800);
+    assert.equal(new URL(page.url()).hash, '#/budget', 'il movimento appena registrato non porta via dalla pagina aperta dopo');
+    await page.goto(`${base}/#/viaggi`);
+    await page.getByRole('button', { name: 'Nuovo', exact: true }).click();
+    await page.getByLabel('Nome', { exact: true }).fill('Viaggio lento');
+    await page.route('**/api/trips', slow);
+    await page.getByRole('button', { name: 'Salva', exact: true }).click();
+    await page.evaluate(() => { location.hash = '#/budget'; });
+    await page.waitForTimeout(3500);
+    assert.equal(new URL(page.url()).hash, '#/budget', 'nemmeno un viaggio salvato con la rete lenta');
+    for (const trip of (await get('/api/trips')).items) if (trip.name === 'Viaggio lento') await context.request.delete(`/api/trips/${trip.id}`);
   } finally {
     await context.close();
   }

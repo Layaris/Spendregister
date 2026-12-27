@@ -3,7 +3,7 @@ import type { Band, Condition, ConditionField, ConditionOp, Rule, RuleActions, R
 import { parseTypedAmount } from '../../shared/money';
 import { api, type Tx } from '../api';
 import { Icon } from '../icons';
-import { go } from '../router';
+import { whenDone } from '../router';
 import { useApi, useList, useStore } from '../store';
 import { HowItWorks, CategoryIcon, CategorySelect, ConfirmButton, ErrorBox, Loading, Toggle, TopBar } from '../ui';
 import { countOf, NATURE_LABEL } from '../util';
@@ -209,6 +209,7 @@ export function RuleEditor({ id }: { id: string }) {
     if (busy) return;
     setBusy(true);
     setError(null);
+    const leave = whenDone();
     try {
       const payload = { name, priority, definition: clean() };
       const saved = isNew ? await api<{ id: string; updated_at?: string }>('/rules', { method: 'POST', json: payload })
@@ -226,7 +227,7 @@ export function RuleEditor({ id }: { id: string }) {
         }
         store.toast(`Regola salvata, ${changed === 1 ? '1 movimento aggiornato' : `${changed} movimenti aggiornati`}`);
       } else store.toast('Regola salvata');
-      go(from ? `/m/${from}` : '/regole');
+      leave(from ? `/m/${from}` : '/regole');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -235,9 +236,10 @@ export function RuleEditor({ id }: { id: string }) {
   };
 
   const remove = async () => {
+    const leave = whenDone();
     await api(`/rules/${id}`, { method: 'DELETE' });
     store.toast('Regola eliminata');
-    go('/regole');
+    leave('/regole');
   };
 
   if (!isNew && !existing.data) return <Loading error={existing.error} />;

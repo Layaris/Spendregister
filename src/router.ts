@@ -210,6 +210,15 @@ export function go(path: string) {
   navigate(path.startsWith('#') ? path : `#${path}`);
 }
 
+/**
+ * Da prendere prima di aspettare il server: porta alla pagina dopo solo se si è ancora qui. Chi intanto aveva aperto
+ * un'altra pagina veniva portato via da quella (27 dic 2026).
+ */
+export function whenDone() {
+  const at = location.hash;
+  return (path: string) => { if (location.hash === at) go(path); };
+}
+
 export function back(fallback = '/') {
   whenSettled(() => {
     // Nella prima voce dell'app non c'è niente a cui tornare, anche se la cronologia ne ha altre: quella di un pannello

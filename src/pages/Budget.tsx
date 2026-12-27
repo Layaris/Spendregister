@@ -320,7 +320,7 @@ export function Budget() {
               <span>{spentLabel(v.total.spent, v.total.amount)} · <b className="money">{eur(v.total.spent)}</b></span>
               <span>{ro ? 'Con riporto' : 'Tetto'} <b className="money">{eur(v.total.amount)}</b></span>
             </div>
-            {current && <div className="plan-daily">
+            {current && v.total.per_day > 0 && <div className="plan-daily">
               <b className="money">{eur(v.total.per_day)}</b> al giorno per {countOf(daysLeft, 'giorno', 'giorni')}
             </div>}
             </div>

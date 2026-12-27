@@ -5,7 +5,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { Icon } from '../icons';
 import { setPeriod, usePeriodSpec } from '../period';
-import { go } from '../router';
+import { go, whenDone } from '../router';
 import { useApi, useStore } from '../store';
 import { ConfirmButton, ErrorBox, Loading, Sheet, Toggle, TopBar } from '../ui';
 import { countOf, eur, localDay, MONTH_NAMES, periodOf } from '../util';
@@ -474,21 +474,23 @@ function PlanForm({ view, startTab, lastMonth }: { view: IncomeView; startTab: T
   const save = async () => {
     if (!totalOk) return;
     setBusy(true); setError(null);
+    const leave = whenDone();
     try {
       const next: Omit<IncomePlan, 'updated_at'> = { v: 1, pct, cats, income_off: off, accounts };
       await api('/settings', { method: 'PUT', json: { income_plan: next } });
       await store.refresh();
       store.toast('Piano salvato: i movimenti non cambiano');
-      go('/statistiche/reddito');
+      leave('/statistiche/reddito');
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   const resetAll = async () => {
     setBusy(true); setError(null);
+    const leave = whenDone();
     try {
       await api('/settings', { method: 'PUT', json: { income_plan: null } });
       await store.refresh();
       store.toast('Piano consigliato ripristinato');
-      go('/statistiche/reddito');
+      leave('/statistiche/reddito');
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
 
