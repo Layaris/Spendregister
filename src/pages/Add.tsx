@@ -9,7 +9,7 @@ import { accountIcon } from '../categoryIcons';
 import { Icon } from '../icons';
 import { digitsOf, Keypad, toPrecision, useKeypad, type Typed } from '../Keypad';
 import { redirect } from '../panels';
-import { back, go } from '../router';
+import { back, go, whenDone } from '../router';
 import { useApi, useList, useStore } from '../store';
 import { AccountOptions, CategoryIcon, CategorySheet, ErrorBox, Sheet } from '../ui';
 import { CURRENCIES, displayCurrency, eur, formatMoney, formatWhen, localDay, localIso, growText } from '../util';
@@ -206,6 +206,7 @@ export function Add({ initialKind = 'expense', draft, transferFirst = false, fav
     }
 
     // Il telefono non riesce a conservare la spesa (spazio pieno): si manda e si aspetta la risposta, come prima.
+    const leave = whenDone();
     let result: SaveResult;
     try {
       result = await api('/transactions', { method: 'POST', json: { ...movement, client_id: clientId }, background: !held });
@@ -223,7 +224,7 @@ export function Add({ initialKind = 'expense', draft, transferFirst = false, fav
     if (!outcome.saved) {
       if (held) await store.refresh().catch(() => {});
       store.toast(outcome.message);
-      go(outcome.path);
+      leave(outcome.path);
       setBusy(false);
       return;
     }
@@ -238,7 +239,7 @@ export function Add({ initialKind = 'expense', draft, transferFirst = false, fav
     }
     if (held) await store.refresh().catch(() => {});
     store.toast(message);
-    go(outcome.path);
+    leave(outcome.path);
     setBusy(false);
   };
 
@@ -427,12 +428,13 @@ function TransferForm({ start, typed: before, currency, close }: { start: string
   const submit = async () => {
     if (!a || !b || !amount || !date || busy) return;
     setBusy(true); setError('');
+    const leave = whenDone();
     try {
       const result = await api<{ id: string }>('/transactions/transfer', { method: 'POST',
         json: { from: a.id, to: b.id, amount, currency: a.currency, occurred_at: localIso(new Date(date)), client_id: client } });
       await store.refresh().catch(() => {});
       store.toast('Giroconto registrato');
-      go('/m/' + result.id);
+      leave('/m/' + result.id);
     } catch (err) {
       if (isUnreachable(err)) setLocked(true);
       setError((err as Error).message);

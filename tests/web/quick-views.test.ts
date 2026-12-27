@@ -17,6 +17,7 @@ import { placeOf, setOrder } from '../../src/listOrder';
 import { accountFlows } from '../../src/pages/Account';
 import { withoutDraft } from '../../src/pages/Assistant';
 import { feeLines, feeRows } from '../../src/pages/Fees';
+import { feesText } from '../../src/pages/Home';
 import { merchantVisits } from '../../src/pages/Merchant';
 import { monthRange, periodChip } from '../../src/pages/Movements';
 import { subscriptionGroups, whenDue } from '../../src/pages/Recurring';
@@ -380,6 +381,12 @@ describe('Costi bancari (27 dic 2026)', () => {
       t('prelievo', { type: 'transfer', transfer_group: 'g', source: 'capture' }), t('contanti', { type: 'transfer', transfer_group: 'g', source: 'capture', amount: 1 }), t('giroconto', { type: 'transfer', transfer_group: 'h' })];
     const ids = (card: string, kind: 'fees' | 'cash') => feeRows(rows, card, kind).map((x) => x.id);
     expect([ids('', 'fees'), ids('Visa', 'fees'), ids('', 'cash')]).toEqual([['senza'], ['visa'], ['senza', 'prelievo']]);
+  });
+  it('l’avviso dice anche le commissioni senza carta: l’elenco fa il totale', () => {
+    const said = (amount: number, cards: Array<{ card: string; total: number }>) => feesText({ amount, cards }).replace(/\u00a0/g, ' ');
+    expect(said(900_830, [{ card: 'Revolut', total: 2000 }])).toBe('Revolut 2,00 € · Senza carta 898,83 €');
+    expect(said(2000, [{ card: 'Revolut', total: 2000 }])).toBe('Revolut 2,00 €');
+    expect(said(998_700, [])).toBe('Tocca per vederle una per una');
   });
   it('un ricarico a zero resta in vista, se no non si potrebbe più correggere', () => {
     const c = { card: 'Visa', fees: 0, fees_n: 1, cash: 0, cash_n: 0, fx: 0, fx_pct: 0, fx_missing: 0 };

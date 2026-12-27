@@ -17,7 +17,7 @@ import { useRows } from '../rows';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, HowItWorks, ErrorBox, Loading, RowIcon, TopBar, TxRow } from '../ui';
 import { IncomePage, IncomeShare, PlanEditor } from './IncomeSplit';
-import { bucketize, catLink, displayCurrency, eur, eurRound, fitSize, formatMoney, localDay, monthPeriod, periodOf, periodChange, comparison, countOf, formatDayShort, withArticle } from '../util';
+import { bucketize, catLink, displayCurrency, eur, eurRound, fitSize, formatMoney, localDay, monthPeriod, periodOf, periodChange, comparison, countOf, formatDayShort, withArticle, signedPercent } from '../util';
 
 const GREY = '#A9B6C7';
 
@@ -41,7 +41,7 @@ function Delta({ now, before, up, span }: { now: number; before: number; up: 'go
   return (
     <span className="delta">
     <span className="chip num" style={{ background: good == null ? 'var(--sunken)' : good ? 'var(--pos-soft)' : 'var(--neg-soft)', color: good == null ? 'var(--muted)' : good ? 'var(--pos)' : 'var(--neg)', fontSize: 13 }}>
-      {pct > 0 ? '+' : ''}{pct}%
+      {signedPercent(pct)}
     </span>
     <small className="muted">su <span className="money">{eur(before)}</span> {span}</small>
     </span>

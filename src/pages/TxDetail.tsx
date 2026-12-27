@@ -48,7 +48,9 @@ export function TxDetail({ id, side }: { id: string; side?: { close: () => void;
   // La spesa in attesa è stata registrata: si passa al movimento vero (stesso schermo, indirizzo nuovo).
   useEffect(() => {
     if (!t || t.id === id || !id.startsWith('attesa-')) return;
-    if (side) side.move(t.id); else redirect(`#/m/${encodeURIComponent(t.id)}`);
+    // Toccando «+» o «indietro» proprio mentre arriva la riga vera, l'indirizzo è già di un'altra pagina e questa è ancora
+    // qui: senza guardarlo si veniva riportati indietro (27 dic 2026).
+    if (side) side.move(t.id); else if (location.hash === `#/m/${encodeURIComponent(id)}`) redirect(`#/m/${encodeURIComponent(t.id)}`);
   }, [t, id]);
   // Nel pannello si passa a un altro movimento mentre il salvataggio è ancora in viaggio: un rifiuto non avrebbe più dove
   // comparire e la modifica sembrerebbe salvata.

@@ -12,7 +12,7 @@ import { TripNow } from '../TripNow';
 import { roundMilli } from '../../shared/money';
 import { RowIcon, TxRow, CategoryIcon, Loading, Sheet } from '../ui';
 import { shiftDay } from '../../shared/time';
-import { catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath, todayBudget, withArticle } from '../util';
+import { catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath, todayBudget, withArticle, signedPercent } from '../util';
 import { BudgetBar, runsFast, share } from '../budgetBar';
 import type { BudgetView } from '../../shared/budget';
 import { useRecurring } from '../subscriptions';
@@ -21,12 +21,20 @@ interface Alert { id: string; kind: 'unusual' | 'duplicate' | 'fees' | 'budget' 
 interface Forecast { months: number; spent: number | null; expected_spend?: number; income?: number; expected_income?: number }
 interface Insights { alerts: Alert[]; forecast: Forecast | null; week: { from: string; to: string; spent: number; count: number; previous: number; top: Array<{ category_id: string | null; total: number }>; missing_fx?: number; previous_missing_fx?: number } | null }
 
+/** Di chi sono le commissioni del mese: anche quelle senza carta, se no l'elenco non faceva il totale scritto sopra. */
+export function feesText(a: Pick<Alert, 'amount' | 'cards'>): string {
+  const cards = a.cards ?? [];
+  const rest = (a.amount ?? 0) - cards.reduce((sum, c) => sum + c.total, 0);
+  if (!cards.length) return 'Tocca per vederle una per una';
+  return [...cards, ...(rest >= 10 ? [{ card: 'Senza carta', total: rest }] : [])].map((c) => `${c.card} ${eur(c.total)}`).join(' · ');
+}
+
 /** Titolo, testo e link di un avviso (importi nella valuta di visualizzazione). */
 function alertText(a: Alert, catName: (id: string | null | undefined) => string): { title: string; text: string; href: string } {
   if (a.kind === 'unusual') return { title: `Spesa insolita: ${a.merchant}`, text: `${eur(a.amount ?? 0)}, di solito circa ${eur(a.avg ?? 0)}`, href: `#/m/${a.tx}` };
   if (a.kind === 'duplicate') return { title: `Possibile doppione${a.merchant ? `: ${a.merchant}` : ''}`, text: `Due movimenti da ${eur(a.amount ?? 0)} a meno di un’ora. Se è lo stesso, eliminane uno.`, href: `#/m/${a.tx}` };
   if (a.kind === 'capture_silent') return { title: `Nessuna spesa dal telefono da ${a.days} giorni`, text: `${a.device ?? 'Il telefono'} non manda notifiche: controlla la batteria, i permessi o il comando. Se non hai speso con la carta, ignora.`, href: '#/cattura' };
-  if (a.kind === 'fees') return { title: `Commissioni bancarie: ${eur(a.amount ?? 0)} questo mese`, text: a.cards?.length ? a.cards.map((c) => `${c.card} ${eur(c.total)}`).join(' · ') : 'Guarda quali carte le addebitano', href: a.category_id ? `#${catLink(a.category_id, `${a.id.slice(5)}-01`, shiftDay(localDay(), 1), 'expense')}` : '#/statistiche/spese' };
+  if (a.kind === 'fees') return { title: `Commissioni bancarie: ${eur(a.amount ?? 0)} questo mese`, text: feesText(a), href: a.category_id ? `#${catLink(a.category_id, `${a.id.slice(5)}-01`, shiftDay(localDay(), 1), 'expense')}` : '#/statistiche/spese' };
   const name = a.category_id === '*' ? 'Budget del mese' : `Budget ${a.yearly ? 'annuale ' : ''}${catName(a.category_id)}`;
   const left = a.amount ?? 0;
   return { title: `${name}: ${(a.pct ?? 0) >= 100 ? 'superato' : left <= 0 ? 'finito' : withArticle('al', `${a.pct}%`)}`, text: left >= 0 ? `Ti restano ${eur(left)}` : `Sei oltre di ${eur(-left)}`, href: '#/budget' };
@@ -210,7 +218,7 @@ export function Home() {
       return (
         <section className="card hero-card" style={{ gap: 12 }}>
           <CardTitle icon="wallet" title={monthNow ? 'Spesa del mese' : spentLabel}
-            right={diff != null ? <span className={`chip ${diff > 0 ? 'warn' : 'ok'}`} title={`Prima: ${eur(cmp!.before.spent)}`}>{diff > 0 ? '+' : ''}{diff}% su {cmp!.span}</span> : undefined} />
+            right={diff != null ? <span className={`chip ${diff > 0 ? 'warn' : 'ok'}`} title={`Prima: ${eur(cmp!.before.spent)}`}>{signedPercent(diff)} su {cmp!.span}</span> : undefined} />
           <div className="bud-body">
             {ring(dayPct ?? 100, 'var(--accent)', s ? `${s.days.elapsed}/${s.days.total}` : '…', 'giorni')}
             <div className="grow stack" style={{ gap: 10, minWidth: 0 }}>
@@ -323,7 +331,7 @@ export function Home() {
           <CardTitle icon="calendar" title="La tua settimana" right={<span className="muted" style={{ fontSize: 13 }}>{formatDayShort(w.from)} – {formatDayShort(w.to)}</span>} />
           <div className="row between" style={{ alignItems: 'flex-end' }}>
             <span className="num money" style={{ font: `700 ${fitSize(eur(w.spent), 26)}px var(--f-display)` }}>{eur(w.spent)}</span>
-            {d != null && <span className={`chip ${d > 0 ? 'warn' : 'ok'}`}>{d > 0 ? '+' : ''}{d}% sulla settimana prima</span>}
+            {d != null && <span className={`chip ${d > 0 ? 'warn' : 'ok'}`}>{signedPercent(d)} sulla settimana prima</span>}
           </div>
           {w.missing_fx ? <span className="muted" style={{ fontSize: 12.5 }}>{countOf(w.missing_fx, 'spesa senza cambio non contata', 'spese senza cambio non contate')}</span> : null}
           {w.top.map((c) => <div key={c.category_id ?? 'none'} className="row between" style={{ fontSize: 14 }}><span>{store.catName(c.category_id)}</span><b className="num money">{eur(c.total)}</b></div>)}
@@ -646,7 +654,7 @@ function BalanceCard({ series, total, note }: { series: Array<{ day: string; bal
           <span className="saldo-amount money" style={{ fontSize: text.length <= 11 ? 28 : fitSize(text, 28) }}>{cents ? <>{cents[1]}<small>{cents[2]}{cents[3]}</small></> : text}</span>
           {pct != null && (
             <span className="row" style={{ gap: 6, fontSize: 14 }}>
-              <b style={{ color: pct >= 0 ? 'var(--pos)' : 'var(--neg)' }}>{pct > 0 ? '+' : ''}{pct}%</b>
+              <b style={{ color: pct >= 0 ? 'var(--pos)' : 'var(--neg)' }}>{signedPercent(pct)}</b>
               <span className="saldo-sub" style={{ padding: 0 }}>in {countOf(values.length - 1, 'giorno', 'giorni')}</span>
             </span>
           )}

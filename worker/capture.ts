@@ -9,7 +9,7 @@ import { parseMacroBody } from '../shared/macrodroid';
 import { QUEUE_SEPARATOR, splitShortcutQueue } from '../shared/shortcutQueue';
 import { budgetPush } from './push';
 import { replaceAutoTwin } from './recurring';
-import { VISUAL, cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
+import { VISUAL, categoryText, cleanMerchantName, isQrMerchant, parseNotification, parseWithParser, type AiHint, type ParserDef } from '../shared/notification';
 import { DEFAULT_TIMEZONE, hasZoneOffset, normalizePostedAt } from '../shared/time';
 import { bad, body, fxMissingSql, groupsOf, HttpError, intBetween, isoInDays, placeholders, newId, notFound, nowIso, optText, randomToken, runBatchCount, text, uid, type AppEnv, type Env } from './lib';
 import { aiCategorizeLater, applyCategory, WAIT_HINT } from './ai';
@@ -450,7 +450,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const rules = await classify(db, userId, {
     merchant, merchant_raw: merchantRaw, text, app: p.app ?? null, card, currency: parsed.currency, account_id: null,
     amount_eur: (conv?.amount_eur ?? 0) / 1000, amount_known: parsed.currency === 'EUR' || !!conv, occurred_at: occurred, source: 'capture',
-  }, parsed.direction, [hint?.category, text], rulesOf);
+  }, parsed.direction, [hint?.category, categoryText(text, parsed.amount)], rulesOf);
   if (rules.ignore) {
     await save('ignored', `Ignorata dalla regola ${rules.matched.join(', ')}`);
     return { status: 'ignored', capture_id: captureId };

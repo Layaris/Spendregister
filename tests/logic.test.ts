@@ -1,7 +1,7 @@
 import { categoryFromKeywords, KEYWORD_COUNT } from '../shared/keywords';
 import { describe, expect, it } from 'vitest';
 import { amountAppearsInText, formatMoney, formatMovementAmount, missingExchangeRate, parseAmount, roundMilli, toMilli } from '../shared/money';
-import { cleanMerchantName, parseFromHint, parseGeneric, parseNotification, parseWithParser, suggestPattern } from '../shared/notification';
+import { categoryText, cleanMerchantName, parseFromHint, parseGeneric, parseNotification, parseWithParser, suggestPattern } from '../shared/notification';
 import { evaluateRules, type Rule, type RuleInput } from '../shared/rules';
 import { foldSearch, foldsLikeSql } from '../shared/text';
 import { isLikelyDuplicate } from '../shared/dedupe';
@@ -85,6 +85,7 @@ describe('lettura notifiche', () => {
   });
   it('ignora i codici OTP', () => {
     expect(parseGeneric('Il tuo codice di verifica è 123456')).toBeNull();
+    expect(parseGeneric('Masukkan 482913 untuk pembayaran Rp 50.000 di ZORBAX. Jangan bagikan OTP ini')).toBeNull();
   });
   it('usa un lettore salvato quando l’app corrisponde', () => {
     const parser = {
@@ -271,6 +272,7 @@ describe('categoria dalle parole chiave, in più lingue', () => {
     ['Max.com', 'cat_subs_streaming'], ['Telkomsel', 'cat_subs_phone'], ['Airalo', 'cat_subs_phone'], ['NordVPN', 'cat_subs_cloud'],
     ['Pertamina SPBU 54.801.12', 'cat_vehicle_fuel'], ['Bali Bike Rental', 'cat_vehicle_rent'], ['Genki Sushi', 'cat_food_restaurant'], ['Genki', 'cat_health_insurance'],
     ['Pullman Bali Legian Beach', 'cat_travel_hotel'], ['Amazon Kindle', 'cat_edu_books'], ['Buy Me a Coffee', 'cat_gifts_charity'], ['火锅店', 'cat_food_restaurant'],
+    ['PT Angkasa Pura', 'cat_vehicle_parking'], ['PLN Prepaid', 'cat_home_energy'], ['Sukawati Art Market', 'cat_shop_other'], ['MC DONALDS', 'cat_food_fastfood'],
   ];
   for (const [text, id] of more) it(`${text} → ${id}`, () => expect(categoryFromKeywords('expense', text)).toBe(id));
   it('molte voci, nessun rallentamento', () => {
@@ -1805,5 +1807,54 @@ describe('regole: «è uguale a» su importo, ora e giorno (22 dic 2026)', () =>
   ] as const)('%s = %s → %s', (field, value, hit) => {
     const input: RuleInput = { ...baseInput, amount_eur: -2.5, occurred_at: '2026-12-21T09:15:00+08:00' };
     expect(evaluateRules([{ id: 'r', name: 'r', enabled: true, priority: 1, definition: { conditions: [{ field, op: 'equals', value }], actions: { category_id: 'x' } } }], input).category_id).toBe(hit ? 'x' : undefined);
+  });
+});
+
+it.each([
+  ['Paid $12.50 to ZORBAX. You can request a refund within 14 days', 'expense', 12.5],
+  ['Hai pagato 12,50 € a ZORBAX. Refunds may take 5 days', 'expense', 12.5],
+  ['Your refund of $12.50 from ZORBAX may take 5 days', 'income', 12.5],
+  ['Min. transaksi Rp 100.000. Pembayaran Rp 50.000 ke ZORBAX berhasil', 'expense', 50000],
+  ['Hai ricevuto 12,50 € da ZORBAX. If declined, contact us', 'income', 12.5],
+  ['Kamu menerima Rp 50.000 dari ZORBAX\nJika transaksi gagal, dana dikembalikan', 'income', 50000],
+  ['ZORBAX\n$12.50. If declined, contact us', 'expense', 12.5],
+  ['You received $12.50 from ZORBAX. You can request a refund at any time', 'income', 12.5],
+])('contorno, verso e importo (27 dic 2026): %s', (text, direction, amount) => expect(parseGeneric(text)).toMatchObject({ direction, amount }));
+it.each(['If declined, contact us', 'Jika transaksi gagal, dana Rp 50.000 dikembalikan', 'Pembayaran Rp 50.000 gagal. Jika perlu, hubungi kami'])('resta fuori: %s', (text) => expect(parseGeneric(text)).toBeNull());
+
+describe('le frasi di contorno non decidono nome e categoria (27 dic 2026)', () => {
+  // Nome e categoria di ogni testo. Prima la spesa intera finiva in Commissioni bancarie, Tasse, Taxi o Prelievi.
+  it.each([
+    ['Hai inviato 998,70 USD. Commissione 4,10 USD', null, null],
+    ['Purchase of $998.70. Transaction fees may apply.', null, null],
+    ['Transfer BI-FAST Rp 5.000.000 ke ANDI PRATAMA berhasil', 'ANDI PRATAMA', null],
+    ['Pembayaran listrik PLN Rp 500.000 berhasil. Biaya admin Rp 2.500', 'listrik PLN', 'cat_home_energy'],
+    ['Biaya admin Rp 6.500 untuk transfer Rp 500.000 ke BUDI', 'BUDI', null],
+    ['You paid $20.00 at ZORBAX. No foreign transaction fee.', 'ZORBAX', null],
+    ['Hai speso 20,00 € presso ZORBAX, service charge incluso', 'ZORBAX', null],
+    ['Pembayaran Rp 55.000 di ZORBAX berhasil, termasuk pajak Rp 5.000', 'ZORBAX', null],
+    ['Kamu bayar Rp 55.000 ke ZORBAX. Dapat voucher Grab Rp 10.000', 'ZORBAX', null],
+    ['Debit kartu Rp 55.000 di ZORBAX pada 27/12/26 melalui ATM/EDC BCA', 'ZORBAX', null],
+    // Le frasi di contorno della banca: saldo, fonte dei soldi, rate offerte, il nome della banca stessa.
+    ['You paid $12.50 at ZORBAX. New balance: $40.00', 'ZORBAX', null],
+    ['Paid $12.50. New balance: $40.00. Thank you for using bunq', null, null],
+    ['bunq: You spent $12.50 at ZORBAX', 'ZORBAX', null],
+    ['Pembayaran Rp 50.000 ke ZORBAX berhasil. Sumber dana: Tabungan', 'ZORBAX', null],
+    ['Pembayaran Rp 50.000 ke ZORBAX berhasil. Ubah jadi cicilan 0%', 'ZORBAX', null],
+    ['Transfer Rp 500.000 ke BCA ****1234 a.n. BUDI ZORB berhasil', 'BUDI ZORB', null],
+    ['Avviso di spesa\nHai pagato 12,50 € presso ZORBAX', 'ZORBAX', null],
+    ['Transaksi pada kartu\nRp 50.000 di ZORBAX', 'ZORBAX', null],
+    ['Pembayaran Rp 50.000 di ZORBAX\nJangan bagikan OTP', 'ZORBAX', null],
+    ['You have $60.00 left to spend. Paid $12.50 to ZORBAX', 'ZORBAX', null],
+    // Quando la spesa è proprio quella, resta com'era.
+    ['Sent $100.00 to Rainy day savings pot', 'Rainy day savings pot', 'cat_invest'],
+    ['Biaya admin bulanan Rp 15.000 telah didebet dari rekening Anda', null, 'cat_fin_fees'],
+    ["You've been charged a $3.50 ATM fee", "You've ATM fee", 'cat_fin_fees'],
+    ['€3,95\nCanone mensile, commissione', null, 'cat_fin_fees'],
+    ['Pembayaran pajak Rp 500.000 berhasil', 'pajak', 'cat_fin_taxes'],
+    ['Tarik tunai Rp 500.000 melalui ATM BCA', null, 'cat_fin_atm'],
+  ])('%s', (text, merchant, category) => {
+    const p = parseGeneric(text)!;
+    expect([p.merchant, categoryFromKeywords('expense', p.merchant, categoryText(text, p.amount))]).toEqual([merchant, category]);
   });
 });

@@ -62,6 +62,7 @@ function AccountCard({ a }: { a: Account }) {
   const half = (milli = 0) => ({ fontSize: Math.min(18, fitSize(money(milli), 21, 11)) });
   const month = monthPeriod(0);
   const name = month.label.split(' ')[0].toLowerCase();
+  const inName = `${/^a/.test(name) ? 'ad' : 'a'} ${name}`;
   const list = `#/movimenti?account=${encodeURIComponent(a.id)}`;
   const inMonth = `${list}&from=${month.from}&to=${addDays(month.to, -1)}`;
   const moved = flows && [flows.movedIn && `+${money(flows.movedIn)}`, flows.movedOut && `−${money(flows.movedOut)}`].filter(Boolean).join(' e ');
@@ -81,8 +82,8 @@ function AccountCard({ a }: { a: Account }) {
         {!!flows?.future && <small className="muted">Nel saldo ci sono già {money(flows.future)} di movimenti con una data dopo oggi.</small>}
       </section>
       <div className="place-two">
-        <a className="card" href={`${inMonth}&type=income`}><span className="muted">Entrati a {name}</span><b className="num money pos" style={half(flows?.income)}>{flows ? money(flows.income) : '…'}</b></a>
-        <a className="card" href={`${inMonth}&type=expense`}><span className="muted">Usciti a {name}</span><b className="num money" style={half(flows?.spent)}>{flows ? money(flows.spent) : '…'}</b></a>
+        <a className="card" href={`${inMonth}&type=income`}><span className="muted">Entrati {inName}</span><b className="num money pos" style={half(flows?.income)}>{flows ? money(flows.income) : '…'}</b></a>
+        <a className="card" href={`${inMonth}&type=expense`}><span className="muted">Usciti {inName}</span><b className="num money" style={half(flows?.spent)}>{flows ? money(flows.spent) : '…'}</b></a>
         {moved && <a className="muted" href={`${inMonth}&type=transfer`}>Più giroconti e prelievi: <span className="num money">{moved}</span><Icon name="next" size={13} /></a>}
       </div>
       <AccountMoney account={a} />

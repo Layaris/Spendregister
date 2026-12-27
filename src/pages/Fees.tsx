@@ -67,6 +67,7 @@ export function Fees({ from, to }: { from: string; to: string }) {
               </section>
             );
           })}
+          <small className="muted">Apri una riga per vedere i movimenti e toccane uno per modificarlo. Se non è una commissione, tocca la sua icona e scegli la categoria giusta.</small>
         </div>
       )}
     </>
@@ -88,7 +89,6 @@ function Rows({ card, kind, category, from, to }: { card: string; kind: 'fees' |
       <div className="movement-list fee-rows" onClickCapture={pick.onClickCapture} onClick={() => setOrder({ query, ids: rows.map((t) => t.id), more: false })}>
         {rows.map((t) => <TxRow key={t.id} t={t} inMovements day />)}
       </div>
-      <small className="muted">{kind === 'fees' ? 'Tocca un movimento per modificarlo. Se non è una commissione, tocca la sua icona e scegli la categoria giusta.' : 'Tocca un movimento per modificarlo.'}</small>
       {pick.sheet}
     </>
   );

@@ -6,10 +6,10 @@ import { daysBetween } from '../../shared/time';
 import { percentageShares } from '../shares';
 import { api } from '../api';
 import { Icon } from '../icons';
-import { go } from '../router';
+import { go, whenDone } from '../router';
 import { useApi, useStore } from '../store';
 import { HowItWorks, CategoryIcon, ErrorBox, Loading, TopBar } from '../ui';
-import { countOf, dayRange, eur, displayCurrency, formatDayShort, formatMoney, localDay, tripPerDay } from '../util';
+import { countOf, dayRange, eur, displayCurrency, formatDayShort, formatMoney, localDay, tripPerDay, signedPercent } from '../util';
 
 interface TripRow { id: string; name: string; place: string | null; start_date: string; end_date: string; spent: number; missing?: number; country?: string | null }
 interface TripView extends TripRow, StageTrip {
@@ -21,7 +21,7 @@ interface TripView extends TripRow, StageTrip {
   fixed?: Array<{ id: string; merchant: string; day: string; spent: number; category_id: string | null }>;
 }
 
-function TripForm({ initial, onSaved, onCancel }: { initial?: TripRow; onSaved: (id: string) => void; onCancel?: () => void }) {
+function TripForm({ initial, onSaved, onCancel }: { initial?: TripRow; onSaved?: () => void; onCancel?: () => void }) {
   const [name, setName] = useState(initial?.name ?? '');
   const [place, setPlace] = useState(initial?.place ?? '');
   const [start, setStart] = useState(initial?.start_date ?? localDay());
@@ -38,10 +38,11 @@ function TripForm({ initial, onSaved, onCancel }: { initial?: TripRow; onSaved: 
     if (busy) return;
     setError(null);
     setBusy(true);
+    const leave = whenDone();
     try {
       const json = { name, place, start_date: start, end_date: end, country: shown || null };
-      if (initial) { await api(`/trips/${initial.id}`, { method: 'PUT', json }); onSaved(initial.id); }
-      else onSaved((await api<{ id: string }>('/trips', { method: 'POST', json })).id);
+      if (initial) { await api(`/trips/${initial.id}`, { method: 'PUT', json }); onSaved?.(); }
+      else leave(`/viaggi/${(await api<{ id: string }>('/trips', { method: 'POST', json })).id}`);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -114,7 +115,7 @@ export function Trips() {
     <div className="stack" style={{ gap: 14 }}>
       <TopBar heading title="Viaggi" backTo="/altro" right={!adding ? <button className="btn primary" onClick={() => setAdding(true)}><Icon name="plus" size={18} />Nuovo</button> : undefined} />
       <HowItWorks>Scegli luogo, date e paese: Ledgy ti dice quanto hai speso in viaggio. Le spese restano nelle loro categorie (il ristorante resta Ristoranti).</HowItWorks>
-      {adding && <TripForm onSaved={(id) => go(`/viaggi/${id}`)} onCancel={() => setAdding(false)} />}
+      {adding && <TripForm onCancel={() => setAdding(false)} />}
       {!list.data ? <Loading error={list.error} /> : !list.data.items.length && !adding ? <p className="empty">Nessun viaggio. Creane uno con Nuovo.</p> : (
         (() => {
           const { next, past } = splitTrips(list.data.items, today);
@@ -183,7 +184,8 @@ export function TripDetail({ id }: { id: string }) {
           <div className="row" style={{ gap: 8 }}>
             <button className="btn grow" disabled={deleting} style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }} onClick={async () => {
               setDeleting(true);
-              try { await api(`/trips/${t.id}`, { method: 'DELETE' }); go('/viaggi'); }
+              const leave = whenDone();
+              try { await api(`/trips/${t.id}`, { method: 'DELETE' }); leave('/viaggi'); }
               catch (e) { setDeleteError((e as Error).message); setDeleting(false); }
             }}>Elimina il viaggio</button>
             <button className="btn" disabled={deleting} onClick={() => setConfirm(false)}>Annulla</button>
@@ -213,7 +215,7 @@ export function TripDetail({ id }: { id: string }) {
           <div className="ux-compare">
             <div className="ux-sides">
               <h2>Media giornaliera</h2>
-              {diff != null && !store.discreet && <span className="ux-delta">{diff > 0 ? '+' : ''}{diff}%</span>}
+              {diff != null && !store.discreet && <span className="ux-delta">{signedPercent(diff)}</span>}
             </div>
             {average('In viaggio', perDay)}
             {t.normal_per_day != null && t.normal_per_day > 0 && average('Di solito', t.normal_per_day)}
