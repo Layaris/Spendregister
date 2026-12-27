@@ -1810,6 +1810,13 @@ describe('regole: «è uguale a» su importo, ora e giorno (22 dic 2026)', () =>
   });
 });
 
+it.each([
+  ['Paid $12.50 to ZORBAX. You can request a refund within 14 days', 'expense', 12.5],
+  ['Hai pagato 12,50 € a ZORBAX. Refunds may take 5 days', 'expense', 12.5],
+  ['Your refund of $12.50 from ZORBAX may take 5 days', 'income', 12.5],
+  ['Min. transaksi Rp 100.000. Pembayaran Rp 50.000 ke ZORBAX berhasil', 'expense', 50000],
+])('contorno, verso e importo (27 dic 2026): %s', (text, direction, amount) => expect(parseGeneric(text)).toMatchObject({ direction, amount }));
+
 describe('le frasi di contorno non decidono nome e categoria (27 dic 2026)', () => {
   // Nome e categoria di ogni testo. Prima la spesa intera finiva in Commissioni bancarie, Tasse, Taxi o Prelievi.
   it.each([
@@ -1833,6 +1840,7 @@ describe('le frasi di contorno non decidono nome e categoria (27 dic 2026)', () 
     ['Avviso di spesa\nHai pagato 12,50 € presso ZORBAX', 'ZORBAX', null],
     ['Transaksi pada kartu\nRp 50.000 di ZORBAX', 'ZORBAX', null],
     ['Pembayaran Rp 50.000 di ZORBAX\nJangan bagikan OTP', 'ZORBAX', null],
+    ['You have $60.00 left to spend. Paid $12.50 to ZORBAX', 'ZORBAX', null],
     // Quando la spesa è proprio quella, resta com'era.
     ['Sent $100.00 to Rainy day savings pot', 'Rainy day savings pot', 'cat_invest'],
     ['Biaya admin bulanan Rp 15.000 telah didebet dari rekening Anda', null, 'cat_fin_fees'],

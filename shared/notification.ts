@@ -154,6 +154,8 @@ const MY_PAYMENT_IN = new RegExp([
   String.raw`\b(?:your payment|il (?:tuo|vostro|suo) pagamento|pembayaran(?:mu| anda| kamu))\b(?:[^.!?\n]|\.\d){0,60}\b(?:received|ricevuto|diterima|kami terima)\b(?! (?:from|dari|da)\b)`,
 ].join('|'), 'i');
 
+/** Come funzionano i rimborsi, non un rimborso: «You can request a refund within 14 days» faceva diventare entrata l'acquisto (27 dic 2026). */
+const REFUND_POLICY = /\brefunds?\s[^.\d\n]{0,20}\b(?:may|might|can|could|take|within|policy)\b|\b(?:can|may|could) (?:request|get|claim|ask for)\b[^.\d\n]{0,20}\brefund|\b(?:puoi|potrai|per) (?:richiedere|chiedere|ottenere|avere)\b[^.\d\n]{0,20}\brimborso|\b(?:bisa|dapat) (?:mengajukan|meminta)\b[^.\d\n]{0,20}\b(?:refund|pengembalian)/i;
 /** Entrata o spesa dal testo della notifica. */
 export function directionOf(text: string): Direction {
   // In un pagamento la frase del cashback («Hai ricevuto 0,40 EUR di cashback») non fa diventare entrata l'acquisto (caso 216).
@@ -176,7 +178,7 @@ export function directionOf(text: string): Direction {
   // «Masuk ke aplikasi» è l'invito ad accedere all'app, non «dana masuk» (caso 311).
   // «Il destinatario ha ricevuto il pagamento», «Dana sudah diterima oleh penerima»: a incassare è l'altro, la frase
   // non rende entrata il pagamento (T4, audit del 12 dic di Codex). Vale solo se resta un'altra frase.
-  const kept = named.split(/(?:[.!](?=\s|$)|[\n|。])+/).filter((x) => !RECIPIENT.test(x) && !IF_CLAUSE.test(x) && !FUTURE_CREDIT.test(x));
+  const kept = named.split(/(?:[.!](?=\s|$)|[\n|。])+/).filter((x) => !RECIPIENT.test(x) && !IF_CLAUSE.test(x) && !FUTURE_CREDIT.test(x) && !REFUND_POLICY.test(x));
   // «Resta un'altra frase» vuol dire che resta una frase che dice qualcosa sul verso: il titolo della notifica («Banca
   // Demo») è una riga a sé e teneva in vita il filtro anche quando l'unica frase informativa era stata scartata, così
   // «Hai ricevuto un bonifico di 95,00 EUR da Marco, beneficiario Luca» diventava una spesa (audit del 13 dic 2026).
@@ -307,7 +309,7 @@ const STATUS_TAIL = /(?:\s+(?:(?:(?:was|is|has been|telah)\s+)?(?:berhasil|sukse
 // Anche il numero da solo quando subito dopo dice a chi è intestato («Ke 1234567890 a.n. KETUT»: senza «rekening»
 // davanti il nome diventava «1234567890 a.n»; scartato, la lettura riparte da «a.n.», D3). Un numero di telefono scritto
 // a gruppi («ke 0812 3456 7890 Rp 50.000») non è un nome. Nemmeno il titolo «Avviso di spesa» o «Allo Bank».
-const NOT_A_NAME = /^(?:cui\b|(?:spesa|pagamento|addebito|accredito|acquisto|transazione|operazione|prelievo|bonifico|bank|carta|debito|credito|rate|app|kartu|rekening)(?:\s(?:online|pos|contactless|effettuat[ao]|eseguit[ao]|su carta|lain))?$|merchant(?:$|\s*[:\d])|(?:anda|kamu)$|(?:rekening|kartu|saldo|akun|gopay|ovo|dana)(?:mu\b|\s(?:anda|kamu)\b)|kantong\b[^\n]{0,40}\sdari\s|(?:purchase|payment|charge|refund|transaction|transfer|deposit|withdrawal|new|total)\s+of\b|(?:your|my)\s+(?:card|account)\b|card\s+ending\b|(?:no\.?\s*)?(?:rekening|rek\.?|account|acct|a\/c|conto|iban)\s+[\d*x-]{4,}|[A-Za-z]{2,10}\s+\d{8,}\b|(?:[A-Za-z]{2,10}\s+)?[\d*x-]{4,}\s+(?:a\.?n\b|a\/n\b|atas nama\b)|\+?\d[\d ]{6,}$|\d{1,2}:\d{2})/i;
+const NOT_A_NAME = /^(?:cui\b|spend\b|opt\b|friends?$|refund\b|(?:spesa|pagamento|addebito|accredito|acquisto|transazione|operazione|prelievo|bonifico|bank|carta|debito|credito|rate|app|kartu|rekening)(?:\s(?:online|pos|contactless|effettuat[ao]|eseguit[ao]|su carta|lain))?$|merchant(?:$|\s*[:\d])|(?:anda|kamu)$|(?:rekening|kartu|saldo|akun|gopay|ovo|dana)(?:mu\b|\s(?:anda|kamu)\b)|kantong\b[^\n]{0,40}\sdari\s|(?:purchase|payment|charge|refund|transaction|transfer|deposit|withdrawal|new|total)\s+of\b|(?:your|my)\s+(?:card|account)\b|card\s+ending\b|(?:no\.?\s*)?(?:rekening|rek\.?|account|acct|a\/c|conto|iban)\s+[\d*x-]{4,}|[A-Za-z]{2,10}\s+\d{8,}\b|(?:[A-Za-z]{2,10}\s+)?[\d*x-]{4,}\s+(?:a\.?n\b|a\/n\b|atas nama\b)|\+?\d[\d ]{6,}$|\d{1,2}:\d{2})/i;
 
 // Data e ora in fondo al nome («GRAMEDIA 09/12/26 14:32», «AMAZON MKTP IT in data 09/12/2026»).
 // Un solo modo di leggere gli spazi (mai `\s+…\s*` di fila: su un testo con migliaia di spazi il tempo esplodeva).
@@ -523,7 +525,7 @@ export function parseGeneric(text: string, defaultCurrency?: string | null): Par
   // massimo è il confine di una promozione, non quello che hai pagato. Non dipende dal sostantivo che lo precede, che
   // può essere «promo», «cashback», «voucher» o nessuno (audit del 12 dic 2026, secondo giro: con «untuk transaksi
   // berikutnya» nella stessa frase anche il filtro della frase di pagamento restava cieco).
-  const threshold = (i: number) => /\b(minimal|minimum|minimo|minima|spesa minima|min\.|hingga|sampai dengan|up to|fino a)\b[^\d\n]{0,30}$/i.test(before(i));
+  const threshold = (i: number) => /\b(?:(?:minimal|minimum|minimo|minima|spesa minima|hingga|sampai dengan|up to|fino a)\b|min\.\s)[^\d\n]{0,30}$/i.test(before(i));
   // «Pagamento originale: 85,00 EUR» in fondo alla notifica di un rimborso parziale da 12 € è il richiamo all'acquisto
   // di prima, non l'importo di adesso; in cinese «原支付金额» (G90-4, 19 dic 2026: +85 € invece di +12).
   const reference = (i: number) => /(?:\b(?:original[ei]?|originari[oa]|iniziale|initial|awal|semula)\b[^\d\n]{0,24}|原(?:支付|交易|订单|付款|消费)?(?:金额|价)[^\d\n]{0,6})$/i.test(before(i));
@@ -794,7 +796,7 @@ const COURTESY = /[.!]\s+(?:terima kasih|thank you|thanks|grazie)\b[^.\n]*|\bnew
 /** Parole di una commissione, e quelle con cui se ne parla senza che sia questa la spesa. */
 const FEE_WORDS = /\b(?:(?:foreign|transaction|transfer|service|bank|admin|processing|conversion) )*(?:fees?|charges?)\b|\b(?:commission[ei]?|biaya|admin|pajak|ppn|iva|vat|tax(?:es)?)\b/i;
 /** Premi, punti e buoni di altri negozi: «Dapat voucher Grab», «Earn 20 points at Starbucks». */
-const REWARD = /\b(?:voucher|earn(?:ed)?|points?|poin|dapat(?:kan)?|cashback|promo|guadagn\w+|punti|diskon|discount|sconto)\b/i;
+const REWARD = /\b(?:voucher|earn(?:ed)?|points?|poin|dapat(?:kan)?|cashback|promo|guadagn\w+|punti|diskon|discount|sconto|ongkir)\b/i;
 /** Pagato con la carta a uno sportello o a un terminale della banca: non è un prelievo. */
 const VIA_ATM = /\b(?:atm\s?\/\s?edc|edc\s?\/\s?atm|(?:melalui|via|lewat|through)\s(?:mesin\s)?atm)\b/gi;
 const WITHDRAWAL = /\b(?:tarik|penarikan|withdraw\w*|preliev\w*|prelevament\w*|cash)\b/i;
