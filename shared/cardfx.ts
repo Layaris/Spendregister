@@ -15,9 +15,9 @@ export interface FeeRow { card: string; currency: string; fees: number; fees_n: 
 /**
  * Risposta di `/stats/fees` (server e copia sul telefono): per carta commissioni, prelievi e costo del cambio stimato,
  * cioè il ricarico della carta sulle spese in una valuta diversa dalla sua. Le spese senza cambio valgono 0 € e il loro
- * costo non si sa: si contano a parte (`fx_missing`, U34), non come zero.
+ * costo non si sa: si contano a parte (`fx_missing`, U34), non come zero. `categories`: dove l'app trova i movimenti contati.
  */
-export function feesView(rows: FeeRow[], cardsFx: CardFx[]) {
+export function feesView(rows: FeeRow[], cardsFx: CardFx[], categories: { fees: string; cash: string }) {
   const fxBy = new Map(cardsFx.map((f) => [f.card, f]));
   const by = new Map<string, { card: string; fees: number; fees_n: number; cash: number; cash_n: number; fx: number; fx_pct: number | null; fx_missing: number }>();
   for (const r of rows) {
@@ -28,9 +28,10 @@ export function feesView(rows: FeeRow[], cardsFx: CardFx[]) {
     if (est != null) { x.fx += est; x.fx_pct = (f!.markup_bp ?? 0) / 100; x.fx_missing += r.paid_missing; }
     by.set(r.card, x);
   }
-  const cards = [...by.values()].filter((x) => x.fees > 0 || x.cash > 0 || x.fx > 0 || x.fx_missing > 0).sort((p, q) => q.fees + q.fx - (p.fees + p.fx));
+  // Una commissione ancora senza cambio vale 0 € ma c'è: si deve poter aprire e correggere. Lo stesso un ricarico dello 0%.
+  const cards = [...by.values()].filter((x) => x.fees_n > 0 || x.cash_n > 0 || x.fx_pct != null).sort((p, q) => q.fees + q.fx - (p.fees + p.fx));
   const sum = (f: (x: (typeof cards)[number]) => number) => cards.reduce((a, x) => a + f(x), 0);
-  return { cards, fees: sum((x) => x.fees), cash: sum((x) => x.cash), fx: sum((x) => x.fx), fx_missing: sum((x) => x.fx_missing) };
+  return { cards, categories, fees: sum((x) => x.fees), cash: sum((x) => x.cash), fx: sum((x) => x.fx), fx_missing: sum((x) => x.fx_missing) };
 }
 
 /**

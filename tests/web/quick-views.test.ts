@@ -1,6 +1,7 @@
 // Proposte grafiche del 22 dic 2026: le regole che decidono cosa si vede, senza browser.
 import { existsSync, readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { feesView } from '../../shared/cardfx';
 import { leftThisMonth } from '../../shared/recurring';
 import { sameDaysBefore } from '../../shared/time';
 import { bulkTargets, pickable } from '../../src/BulkBar';
@@ -15,6 +16,7 @@ import { digitsOf, grouped, pressKey, toPrecision, totalMilli, type Typed } from
 import { placeOf, setOrder } from '../../src/listOrder';
 import { accountFlows } from '../../src/pages/Account';
 import { withoutDraft } from '../../src/pages/Assistant';
+import { feeLines, feeRows } from '../../src/pages/Fees';
 import { merchantVisits } from '../../src/pages/Merchant';
 import { monthRange, periodChip } from '../../src/pages/Movements';
 import { subscriptionGroups, whenDue } from '../../src/pages/Recurring';
@@ -368,5 +370,22 @@ describe('Quarto giro di proposte (24 dic 2026)', () => {
     const pay = (merchant: string | null, amount_eur: number, extra = {}) => tx({ type: 'income', merchant, amount_eur, ...extra });
     expect(payers([pay('Cliente', 500), pay('Studio', 900), pay('CLIENTE', 600), pay(null, 50), pay('Studio', 900, { duplicate_of: 'x' })] as never))
       .toEqual([{ name: 'Cliente', total: 1_100, count: 2 }, { name: 'Studio', total: 900, count: 1 }, { name: null, total: 50, count: 1 }]);
+  });
+});
+
+describe('Costi bancari (27 dic 2026)', () => {
+  it('sotto una riga ci sono solo i movimenti contati nel suo totale', () => {
+    const t = (id: string, o: object) => ({ id, type: 'expense', card: null, duplicate_of: null, transfer_group: null, source: 'manual', amount: -1, ...o }) as never;
+    const rows = [t('senza', {}), t('visa', { card: 'Visa' }), t('copia', { duplicate_of: 'senza' }),
+      t('prelievo', { type: 'transfer', transfer_group: 'g', source: 'capture' }), t('contanti', { type: 'transfer', transfer_group: 'g', source: 'capture', amount: 1 }), t('giroconto', { type: 'transfer', transfer_group: 'h' })];
+    const ids = (card: string, kind: 'fees' | 'cash') => feeRows(rows, card, kind).map((x) => x.id);
+    expect([ids('', 'fees'), ids('Visa', 'fees'), ids('', 'cash')]).toEqual([['senza'], ['visa'], ['senza', 'prelievo']]);
+  });
+  it('un ricarico a zero resta in vista, se no non si potrebbe più correggere', () => {
+    const c = { card: 'Visa', fees: 0, fees_n: 1, cash: 0, cash_n: 0, fx: 0, fx_pct: 0, fx_missing: 0 };
+    expect(feeLines(c)).toEqual(['fees', 'fx']);
+    expect(feeLines({ ...c, fx_pct: null, cash_n: 2 })).toEqual(['fees', 'cash']);
+    const row = { card: 'Visa', currency: 'IDR', fees: 0, fees_n: 0, cash: 0, cash_n: 0, paid: 5000, paid_missing: 0 };
+    expect(feesView([row], [{ card: 'Visa', currency: 'USD', markup_bp: 0, sample_tx_id: null, sample_charged: null, updated_at: '' }], { fees: 'f', cash: 'c' }).cards.length).toBe(1);
   });
 });

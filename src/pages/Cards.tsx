@@ -137,7 +137,7 @@ function CardDetails({ card, desktop, rename, saving }: {
           {fx?.markup_bp != null && <strong>{discreet ? '••••' : `${formatPercent(fx.markup_bp / 100)}%`}</strong>}
         </div>
         {fx?.markup_bp != null ? <>
-          <p>Stima da una spesa in valuta estera.{fx.currency && ` Carta in ${fx.currency}.`}</p>
+          <p>{fx.sample_tx_id ? 'Stima da una spesa in valuta estera.' : 'Si corregge in Statistiche, Costi bancari.'}{fx.currency && ` Carta in ${fx.currency}.`}</p>
           {fx.sample_tx_id && <a href={`#/m/${fx.sample_tx_id}`}>Vedi la spesa di riferimento<Icon name="next" size={15} /></a>}
         </> : <p>Per stimarlo, apri una spesa in valuta estera pagata con {card.name} e inserisci l’addebito effettivo della carta.</p>}
       </div>

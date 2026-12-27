@@ -4,14 +4,14 @@ import { displayValue, parseTypedAmount } from '../../shared/money';
 import { api, localNow, type Tx } from '../api';
 import { arrivedSince, lastLook, looked, recentRows, watchVisits } from '../arrivals';
 import { BulkBar, pickable } from '../BulkBar';
-import { chooseLater } from '../choices';
 import { Icon } from '../icons';
 import { setOrder } from '../listOrder';
 import { onLocalChange } from '../localcopy';
+import { useRecategorize } from '../recategorize';
 import { useApi, useStore } from '../store';
 import { isReturning } from '../router';
 import { busyKeys } from '../shortcuts';
-import { CategorySelect, CategorySheet, ErrorBox, Loading, Sheet, TxRow, useWide } from '../ui';
+import { CategorySelect, ErrorBox, Loading, Sheet, TxRow, useWide } from '../ui';
 import type { TxDetail } from './TxDetail';
 import { subscriptionTest, useRecurring } from '../subscriptions';
 import { addDays, displayCurrency, draftUnit, eur, formatDayShort, formatMoney, formatWhen, localDay, monthPeriod, MONTH_NAMES, pad, readStored, countOf, dayWith, yearOf } from '../util';
@@ -162,8 +162,6 @@ export function Movements({ category, hash: listKey, Detail }: { category?: stri
   const [picked, setPicked] = useState<Set<string> | null>(null);
   const [pickMonth, setPickMonth] = useState(false);
   const [busy, setBusy] = useState(false);
-  // La riga di cui si sta scegliendo la categoria, toccata sull'icona (quarto giro, proposta 14).
-  const [recategorize, setRecategorize] = useState<Tx | null>(null);
   const [net, setNet] = useState<Record<string, number>>(first?.page.day_net ?? {});
   const generation = useRef(0);
   const visibleCount = useRef(0);
@@ -249,6 +247,7 @@ export function Movements({ category, hash: listKey, Detail }: { category?: stri
     else byDay.set(day, [t]);
   }
   const days = [...byDay.keys()].sort().reverse();
+  const recategorize = useRecategorize(items, !!picked);
   const chosen = picked ? (items ?? []).filter((t) => picked.has(t.id)) : [];
   // Le frecce del dettaglio seguono l'ordine che si vede qui.
   if (items) setOrder({ query, ids: days.flatMap((d) => byDay.get(d)!.map((t) => t.id)), more });
@@ -416,14 +415,7 @@ export function Movements({ category, hash: listKey, Detail }: { category?: stri
           {arrivedNet !== 0 && <b className="num money">{eur(arrivedNet, arrivedNet > 0)}</b>}
         </div>
       )}
-      <div ref={list} className="movement-months" onClickCapture={(e) => {
-        const row = picked ? null : (e.target as Element).closest?.('.category-icon')?.closest<HTMLAnchorElement>('a.txrow');
-        const t = row && items?.find((x) => x.id === decodeURIComponent(row.hash.slice(4)));
-        if (!t || t.type === 'transfer' || !pickable(t) || e.ctrlKey || e.metaKey || e.shiftKey) return;
-        e.preventDefault();
-        e.stopPropagation();
-        setRecategorize(t);
-      }}>
+      <div ref={list} className="movement-months" onClickCapture={recategorize.onClickCapture}>
       {!items ? (error ? <button className="btn" onClick={() => load()}>Riprova</button> : <Loading />) : !items.length ? <p className="empty">Nessun movimento trovato.</p> : months.map((m) => (
         <section key={m.month} className="movement-month">
         {monthTotals && <MonthHead month={m.month} query={monthQuery(m.month)} money={money} onPick={() => setPickMonth(true)} />}
@@ -444,11 +436,7 @@ export function Movements({ category, hash: listKey, Detail }: { category?: stri
         </section>
       ))}
       </div>
-      {recategorize && <CategorySheet subject={recategorize} value={recategorize.category_id} kind={recategorize.type === 'income' ? 'income' : 'expense'} onClose={() => setRecategorize(null)}
-        onPick={(id) => {
-          setRecategorize(null);
-          if (id !== recategorize.category_id || recategorize.status === 'review') chooseLater(recategorize, id, store.catName(id), store.toast);
-        }} />}
+      {recategorize.sheet}
       {picked && <BulkBar items={chosen} total={money(chosen.reduce((sum, t) => sum + displayValue(t, base === displayCurrency() ? base : null, draftUnit().perEur), 0))}
         onAll={() => setPicked(new Set((items ?? []).filter(pickable).map((t) => t.id)))} onKeep={(ids) => setPicked(ids && new Set(ids))}
         // Il dettaglio accanto non resta aperto su un movimento che non c'è più.

@@ -20,6 +20,7 @@ import { checkAudit233 } from './audit-233.mjs';
 import { checkAudit287 } from './audit-287.mjs';
 import { checkInstant } from './instant.mjs';
 import { checkSidePanel } from './side-panel.mjs';
+import { checkFees } from './fees.mjs';
 import { checkNewDay } from './new-day.mjs';
 import { checkConfirm } from './confirm.mjs';
 import { checkAssistantClear } from './assistant-clear.mjs';
@@ -413,6 +414,8 @@ check(true, 'paese di una spesa con un tocco, paese del viaggio proposto dal nom
 
 await checkSidePanel(browser, BASE, await page.context().storageState());
 check(true, 'computer: dettaglio accanto ai movimenti, «Indietro», elimina con «Annulla» e tutta pagina');
+await checkFees(browser, BASE, await page.context().storageState());
+check(true, 'costi bancari: si aprono sui movimenti, «indietro» li ritrova aperti, categoria dall’icona');
 await checkGestures(browser, BASE);
 check(true, 'pannelli e «indietro», + tenuto premuto, categoria dall’icona, elenco dal dettaglio, scheda del conto, tasti al computer');
 await checkNewDay(browser, BASE, await page.context().storageState());

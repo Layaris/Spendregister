@@ -1,3 +1,4 @@
+import { Fees } from './Fees';
 import { Spending } from './Spending';
 // Statistiche come in Wallet: schede riassuntive (Saldo, Spesa, Flusso di cassa, Previsioni, Entrate),
 // ognuna con il suo dettaglio, e il periodo scelto in basso uguale per tutte.
@@ -16,7 +17,7 @@ import { useRows } from '../rows';
 import { useApi, useStore } from '../store';
 import { CategoryIcon, HowItWorks, ErrorBox, Loading, RowIcon, TopBar, TxRow } from '../ui';
 import { IncomePage, IncomeShare, PlanEditor } from './IncomeSplit';
-import { bucketize, catLink, displayCurrency, eur, eurRound, fitSize, formatMoney, formatPercent, localDay, monthPeriod, periodOf, periodChange, comparison, countOf, formatDayShort, withArticle } from '../util';
+import { bucketize, catLink, displayCurrency, eur, eurRound, fitSize, formatMoney, localDay, monthPeriod, periodOf, periodChange, comparison, countOf, formatDayShort, withArticle } from '../util';
 
 const GREY = '#A9B6C7';
 
@@ -406,37 +407,6 @@ export function PeriodPicker() {
   );
 }
 
-
-/** Commissioni, costo del cambio e prelievi del periodo: una riga con il totale, che si apre carta per carta. */
-function Fees({ from, to }: { from: string; to: string }) {
-  const store = useStore();
-  const [open, setOpen] = useState(false);
-  const { data } = useApi<{ cards: Array<{ card: string; fees: number; fees_n: number; cash: number; cash_n: number; fx: number; fx_pct: number | null }>; fees: number; cash: number; fx: number; fx_missing?: number }>(`/stats/fees?from=${from}&to=${to}`, [store.review_count]);
-  const some = !!data?.cards.length;
-  const head = <><RowIcon name="card" /><span className="grow"><b>Costi bancari</b><small className="muted">{data && !some ? 'Nessuna commissione in questo periodo' : 'Commissioni, cambio stimato e prelievi, per carta'}</small></span></>;
-  if (!some) return <div className="lrow" style={{ cursor: 'default' }}>{head}</div>;
-  return (
-    <>
-      <button type="button" className="lrow" aria-expanded={open} onClick={() => setOpen(!open)}>{head}<span className="num money">{eur(data.fees + data.fx)}</span><Icon name={open ? 'down' : 'next'} size={16} /></button>
-      {open && (
-        <div className="stack fees">
-          {!!data.fx_missing && <span className="muted" style={{ fontSize: 13 }}>Costo del cambio parziale: {countOf(data.fx_missing, 'spesa', 'spese')} senza cambio non {data.fx_missing === 1 ? 'è contata' : 'sono contate'}.</span>}
-          {data.cards.map((c) => (
-            <div key={c.card} className="row between" style={{ fontSize: 15, alignItems: 'flex-start' }}>
-              <span>{c.card || <span className="muted">Senza carta</span>}</span>
-              <span className="stack" style={{ gap: 2, alignItems: 'flex-end' }}>
-                {c.fees > 0 && <span className="num money">{eur(c.fees)} <span className="muted" style={{ fontSize: 13 }}>{c.fees_n === 1 ? 'commissione' : `${c.fees_n} commissioni`}</span></span>}
-                {c.fx > 0 && <span className="num money">{eur(c.fx)} <span className="muted" style={{ fontSize: 13 }}>cambio ({formatPercent(c.fx_pct ?? 0)}%)</span></span>}
-                {c.cash > 0 && <span className="num money muted" style={{ fontSize: 13 }}>{c.cash_n === 1 ? '1 prelievo' : `${c.cash_n} prelievi`} · {eur(c.cash)}</span>}
-              </span>
-            </div>
-          ))}
-          <span className="muted" style={{ fontSize: 13 }}>Il costo del cambio si stima dalle carte di cui hai scritto un addebito.</span>
-        </div>
-      )}
-    </>
-  );
-}
 
 /** Mese per mese: le categorie principali negli ultimi mesi, con quanti euro in più o in meno ha preso l'ultimo mese intero rispetto alla media dei mesi prima. */
 /**

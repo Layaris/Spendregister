@@ -3369,3 +3369,23 @@ describe('audit del 24 dic 2026', () => {
     expect((await g.get('/transactions')).json.items.map((t: { merchant: string }) => t.merchant)).toEqual(['Hypermart']);
   });
 });
+
+describe('costi bancari da aprire e correggere (27 dic 2026)', () => {
+  it('dice dove stanno i movimenti contati, mostra una commissione senza cambio e corregge il ricarico a mano', async () => {
+    const g = await guest();
+    const cats = (await g.db.prepare("SELECT id FROM categories WHERE id LIKE 'cat_fin_fees~%'").first<{ id: string }>())!;
+    const id = (await g.post('/transactions', { amount: 3, currency: 'EUR', merchant: 'Banca', category_id: cats.id })).json.id;
+    await g.db.prepare('UPDATE transactions SET amount_eur = 0, fx_rate = NULL WHERE id = ?').bind(id).run();
+    const span = `from=${shiftDay(OGGI, -2)}&to=${shiftDay(OGGI, 2)}`;
+    const fees = (await g.get(`/stats/fees?${span}`)).json;
+    expect(fees).toMatchObject({ categories: { fees: cats.id }, cards: [{ card: '', fees: 0, fees_n: 1 }] });
+    expect((await g.get(`/transactions?category=${fees.categories.fees}&type=expense&${span}`)).json.items.map((t: { id: string }) => t.id)).toEqual([id]);
+
+    const put = async (json: unknown) => (await g.put('/cards/fx', json)).status;
+    expect(await put({ card: 'Visa', markup_bp: 150 })).toBe(404);
+    await g.db.prepare("INSERT INTO card_settings (user_id, card, currency, markup_bp, sample_tx_id, sample_charged, updated_at) VALUES (?, 'Visa', 'USD', 200, 'x', 5, '2026-12-01')").bind(g.user).run();
+    for (const markup_bp of ['150', 1.5, null, 2001, -501]) expect(await put({ card: 'Visa', markup_bp })).toBe(400);
+    expect(await put({ card: 'Visa', markup_bp: 150 })).toBe(200);
+    expect(await g.db.prepare('SELECT markup_bp, sample_tx_id, currency FROM card_settings').first()).toEqual({ markup_bp: 150, sample_tx_id: null, currency: 'USD' });
+  });
+});

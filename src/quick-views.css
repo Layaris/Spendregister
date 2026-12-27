@@ -371,7 +371,18 @@ details[open] > summary:not(:has(.disclosure-chevron, .rules-chevron))::after, .
 /* Senza freccia il numero resta incolonnato con quelli che ce l'hanno. */
 .analyses .lrow > .num:last-child { padding-right: 28px; }
 .analyses small { display: block; font-size: 13px; line-height: 1.35; }
-.analyses .fees { gap: 10px; padding: 4px 16px 16px 60px; border-top: 0; }
+.analyses .fees { display: grid; gap: 4px; padding: 0 14px 14px; border-top: 0; }
+.fees .fee-line { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 50px; padding: 6px 2px; border: 0; background: none; color: inherit; font: inherit; font-size: 15px; text-align: left; cursor: pointer; }
+.fees .fee-line > .grow { min-width: 0; overflow-wrap: anywhere; }
+.fees .fee-line b { font-weight: 600; }
+.fees .fee-line > svg { flex: none; }
+.fees .fee-rows { margin: 0 0 8px; }
+.fees .fee-fx { gap: 10px; padding-bottom: 8px; }
+.fee-fx form { gap: 10px; }
+.fee-fx label { gap: 8px; }
+.fee-fx .input { width: 100%; min-width: 0; }
+.fee-rows a.txrow > .category-icon { position: relative; }
+.fee-rows a.txrow > .category-icon::after { content: ''; position: absolute; inset: -7px -6px -7px -12px; }
 .shop { gap: 9px; min-height: 50px; padding: 4px 0; color: inherit; text-decoration: none; }
 .shop + .shop { border-top: 1px solid var(--line); }
 .shop .grow { min-width: 0; overflow-wrap: anywhere; }

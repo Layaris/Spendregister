@@ -11,6 +11,7 @@ import { accountIcon } from '../categoryIcons';
 import { TripNow } from '../TripNow';
 import { roundMilli } from '../../shared/money';
 import { RowIcon, TxRow, CategoryIcon, Loading, Sheet } from '../ui';
+import { shiftDay } from '../../shared/time';
 import { catLink, displayCurrency, eur, fitSize, formatDayShort, formatMoney, localDay, monthPeriod, pct, periodOf, periodChange, comparison, readStored, countOf, partialTotalNote, svgPath, todayBudget, withArticle } from '../util';
 import { BudgetBar, runsFast, share } from '../budgetBar';
 import type { BudgetView } from '../../shared/budget';
@@ -25,7 +26,7 @@ function alertText(a: Alert, catName: (id: string | null | undefined) => string)
   if (a.kind === 'unusual') return { title: `Spesa insolita: ${a.merchant}`, text: `${eur(a.amount ?? 0)}, di solito circa ${eur(a.avg ?? 0)}`, href: `#/m/${a.tx}` };
   if (a.kind === 'duplicate') return { title: `Possibile doppione${a.merchant ? `: ${a.merchant}` : ''}`, text: `Due movimenti da ${eur(a.amount ?? 0)} a meno di un’ora. Se è lo stesso, eliminane uno.`, href: `#/m/${a.tx}` };
   if (a.kind === 'capture_silent') return { title: `Nessuna spesa dal telefono da ${a.days} giorni`, text: `${a.device ?? 'Il telefono'} non manda notifiche: controlla la batteria, i permessi o il comando. Se non hai speso con la carta, ignora.`, href: '#/cattura' };
-  if (a.kind === 'fees') return { title: `Commissioni bancarie: ${eur(a.amount ?? 0)} questo mese`, text: a.cards?.length ? a.cards.map((c) => `${c.card} ${eur(c.total)}`).join(' · ') : 'Guarda quali carte le addebitano', href: '#/statistiche/spese' };
+  if (a.kind === 'fees') return { title: `Commissioni bancarie: ${eur(a.amount ?? 0)} questo mese`, text: a.cards?.length ? a.cards.map((c) => `${c.card} ${eur(c.total)}`).join(' · ') : 'Guarda quali carte le addebitano', href: a.category_id ? `#${catLink(a.category_id, `${a.id.slice(5)}-01`, shiftDay(localDay(), 1), 'expense')}` : '#/statistiche/spese' };
   const name = a.category_id === '*' ? 'Budget del mese' : `Budget ${a.yearly ? 'annuale ' : ''}${catName(a.category_id)}`;
   const left = a.amount ?? 0;
   return { title: `${name}: ${(a.pct ?? 0) >= 100 ? 'superato' : left <= 0 ? 'finito' : withArticle('al', `${a.pct}%`)}`, text: left >= 0 ? `Ti restano ${eur(left)}` : `Sei oltre di ${eur(-left)}`, href: '#/budget' };
@@ -471,7 +472,7 @@ export function Home() {
           </button>
           <button className="iconbtn" aria-label="Periodo successivo" onClick={() => setPeriod({ ...spec, offset: spec.offset + 1 })} disabled={!periodArrows(spec.kind) || spec.offset >= 0}><Icon name="next" size={18} /></button>
         </div>
-        <button className="head-btn" aria-label={alertCount ? `Avvisi: ${alertCount}` : 'Avvisi'} onClick={() => setShowAlerts(true)}><Icon name="bell" size={20} />{alertCount > 0 && <span className="ping" />}</button>
+        <button className="head-btn" aria-label={alertCount ? `Avvisi: ${alertCount}` : 'Avvisi'} onClick={() => setShowAlerts(true)}><Icon name="bell" size={20} />{alertCount > 0 && <span className="ping">{alertCount > 99 ? '99+' : alertCount}</span>}</button>
         <a className="head-btn opt" href="#/altro" aria-label="Account e impostazioni"><Icon name="user" size={20} /></a>
         <button className="head-btn" aria-label="Personalizza la Home" onClick={() => setCustomize(true)}><Icon name="rules" size={20} /></button>
       </div>
