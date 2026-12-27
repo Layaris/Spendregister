@@ -255,7 +255,13 @@ const PERIOD = String.raw`(?:this|last) (?:week|month)|quest[ao] (?:settimana|me
 const SUMMARY = new RegExp(String.raw`\b(?:(?:weekly|monthly|daily) (?:spending|spend|summary|report)|spending (?:summary|report)|(?:ringkasan|rangkuman) (?:pengeluaran|mingguan|bulanan)|riepilogo (?:settimanale|mensile|giornaliero|(?:delle )?spese|della settimana|del mese)|(?:spent|speso|spending|pengeluaran)\b(?:[^.!?\n]|\.\d){0,50}\b(?:${PERIOD})|(?:${PERIOD})\b(?:[^.!?\n]|\.\d){0,40}\b(?:spent|speso|spending|pengeluaran))\b`, 'i');
 /** Un addebito annunciato: quello vero arriva con la sua notifica (24 dic 2026). Si guarda solo la frase dell'importo. */
 const FUTURE_CHARGE = /\b(?:will be (?:charged|debited|taken)|(?:verr[àa]|sar[àa]) addebitat[aoie]|akan (?:didebit|ditagih|didebet)|scheduled payment\b(?:[^.!?\n]|\.\d){0,60}\b(?:is|due) (?:tomorrow|on|in)|addebiteremo|pagamento programmato (?:per|il)|we(?:['’]ll| will) (?:charge|debit|take))(?![\p{L}])/iu;
-export const isNotPayment = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text) || HOLD.test(text) || PASSWORD_ONLY(text)
+/**
+ * «Jika transaksi gagal, dana dikembalikan», «If declined, contact us»: dicono cosa succede in quel caso, non che è successo. Con un
+ * accredito o con un importo da solo la notifica non si registrava (27 dic 2026). Una frase con un importo resta.
+ */
+const withoutIfs = (text: string) => text.split(/((?:[.!](?=\s|$)|[\n|。])+)/).filter((x) => /\d/.test(x) || !(IF_CLAUSE.test(x) || REFUND_POLICY.test(x))).join('');
+export const isNotPayment = (text: string) => refuses(withoutIfs(text));
+const refuses = (text: string) => SKIP_WORDS.test(text) || SKIP_INTL.test(text) || SKIP_CJK.test(text) || HOLD.test(text) || PASSWORD_ONLY(text)
   || NOT_YET.test(text) || NOT_DONE.test(text) || REQUEST.test(text) || REQUEST_CJK.test(text) || isCode(text) || isPriceAlert(text) || isReminderOrPromo(text) || FUTURE_CREDIT.test(text) || FUTURE_CREDIT_CJK.test(text);
 // «kepada» (a) e «a.n.»/«atas nama» (intestato a) in indonesiano. Il nome finisce prima del mezzo di pagamento («pakai
 // GoPay», «menggunakan Kartu Debit», «sul conto *9012»), di «for», «in data», «was/is», «Ref», di un'ora o una data
