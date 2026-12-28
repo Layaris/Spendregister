@@ -1,7 +1,7 @@
 // Spese inserite quando il server non risponde: restano sul telefono e partono da sole appena torna.
 // Ogni spesa ha un client_id: se la risposta si perde ma il server l'aveva salvata, al nuovo invio non si duplica.
 import { api, ApiError, isUnreachable } from './api';
-import { confirmedIdFor, localChanged, sync } from './localcopy';
+import { confirmedIdFor, copyCursor, describeHere, localChanged, realigned, sync } from './localcopy';
 import type { SaveResult } from './txForm';
 
 /** Chiave della coda nel browser (la leggono tutte le schede). */
@@ -17,6 +17,12 @@ export interface Pending {
   client_id: string; json: Record<string, unknown>; at: string; owner?: string; rejected?: string; rate?: number | null;
   /** Eliminata dalla riga provvisoria senza sapere se il server l'aveva registrata: parte una DELETE, non il POST (D03). */
   drop?: boolean;
+  /**
+   * A che punto era la copia quando la spesa è partita la prima volta: da lì in poi il server può averla registrata, e
+   * un altro dispositivo eliminata. Se intanto il server ha tolto le tracce di allora non lo sa più dire, e chiede
+   * (27 dic 2026). `null`: mai partita. Manca nelle voci scritte da una versione di prima: non si sa.
+   */
+  tried?: number | null;
   /** Solo nell'elenco delle spese registrate ma non ancora nella copia (`SENT`): id del movimento e quando il server ha risposto. */
   done?: string; doneAt?: number;
 }
@@ -140,7 +146,8 @@ export function setOutboxOwner(id: string | null) {
 export const outboxOwner = () => owner;
 
 export function enqueue(item: Pending) {
-  const stamped: Pending = { ...item, owner: item.owner ?? owner ?? undefined };
+  // Salvata a mano, adesso: è una spesa voluta, anche se era già partita una volta.
+  const stamped: Pending = { ...item, owner: item.owner ?? owner ?? undefined, tried: null };
   delete stamped.rejected;
   delete stamped.drop;
   return change((list) => [...list.filter((p) => p.client_id !== item.client_id), stamped]);
@@ -257,7 +264,7 @@ export async function saveNow(item: Pending, hooks: SaveHooks = {}): Promise<boo
     try {
       // Non `background`: la risposta arriva solo dopo la sincronizzazione (al massimo 4 s), così la riga vera è già
       // nella copia quando quella provvisoria si toglie (provisionalRows la nasconde da quel momento: niente doppioni).
-      const result = understood(await api<SaveResult>('/transactions', { method: 'POST', json: { ...item.json, client_id: id } }));
+      const result = await post(id, item.json);
       // Sincronizzazione più lenta di 4 secondi: si aspetta ancora, altrimenti la spesa sparirebbe per un momento.
       if (result.id && !result.discarded && !confirmedIdFor(id)) await sync().catch(() => {});
       // Ancora niente (rete caduta dopo la risposta): la riga provvisoria resta finché la copia non ha quella vera.
@@ -305,6 +312,20 @@ export async function serverId(txId: string): Promise<string> {
   throw new Error('Il movimento è ancora solo sul telefono: riprova quando è arrivato al server');
 }
 
+/**
+ * Manda una spesa in coda, dopo aver riallineato una copia ferma da tempo. Prima di partire segna nella coda a che punto
+ * è la copia (il segno del primo invio resta), e al server dice il segno degli invii di PRIMA di questo. Senza rete non
+ * parte niente, quindi non si segna: una spesa scritta in aereo e mandata mesi dopo non lascia dubbi.
+ */
+async function post(id: string, json: Record<string, unknown>): Promise<SaveResult> {
+  if (!await realigned()) throw new ApiError(599, 'Server non raggiungibile');
+  const item = pending().find((p) => p.client_id === id);
+  const before = item && item.tried === undefined ? 0 : item?.tried ?? null;
+  const mark = (tried: number | null) => change((list) => list.map((p) => (p.client_id === id ? { ...p, tried } : p)));
+  if (item && item.tried == null && (typeof navigator === 'undefined' || navigator.onLine !== false)) await mark(before ?? copyCursor());
+  return understood(await api<SaveResult>('/transactions', { method: 'POST', json: { ...json, client_id: id, ...(before != null ? { tried: before } : {}) } }));
+}
+
 let flushing = false;
 /**
  * Invia le spese in attesa di questo account, le più vecchie prima. Si ferma al primo segno che il server non risponde
@@ -315,6 +336,7 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
   flushing = true;
   let sent = 0;
   try {
+    if (!await realigned()) return 0;
     // Le voci delle versioni precedenti non hanno il proprietario: sono dell'account attivo (l'uscita era bloccata).
     await change((list) => list.map((p) => (p.owner ? p : { ...p, owner: owner! })));
     // Prima le eliminazioni rimaste in sospeso: il server toglie la spesa se l'aveva e la segna come scartata.
@@ -338,7 +360,7 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
       let registered: string | null = null;
       try {
         const profile = owner;
-        const result = understood(await api<SaveResult>('/transactions', { method: 'POST', json: { ...item.json, client_id: item.client_id } }));
+        const result = await post(item.client_id, item.json);
         registered = result.id && !result.discarded ? result.id : null;
         if (registered && !confirmedIdFor(item.client_id)) keepSent(item.client_id, registered);
         // La voce esce dalla coda mentre è ancora «in viaggio», e solo dopo si avvisa chi aspetta la risposta
@@ -370,7 +392,11 @@ export async function flushOutbox(onRejected?: (msg: string) => void): Promise<n
 const EDITS = 'ledgy-edits';
 export interface PendingEdit { conflicts?: Record<string, unknown>; id: string; patch: Record<string, unknown>; owner?: string; at: string;
   /** Valore che il campo aveva quando la modifica è stata scritta: il server non la applica se nel frattempo è cambiato. */
-  base?: Record<string, unknown> }
+  base?: Record<string, unknown>;
+  /** Di quale movimento si parla: se viene eliminato altrove la copia non lo sa più dire. */
+  about?: string;
+  /** Il movimento è stato eliminato da un altro dispositivo: l'eliminazione vale, ma ciò che era scritto qui resta leggibile finché non si toglie. */
+  gone?: boolean }
 
 export function pendingEdits(): PendingEdit[] {
   try { return JSON.parse(localStorage.getItem(EDITS) ?? '[]') as PendingEdit[]; } catch { return []; }
@@ -398,7 +424,7 @@ export function queueEdit(id: string, patch: Record<string, unknown>, base?: Rec
     const old = list.find((e) => e.id === id && (!e.owner || e.owner === owner));
     // Il valore di partenza resta quello della prima modifica: due correzioni di fila senza rete partono dallo stesso
     // testo che c'era sul server.
-    const next = { id, conflicts: old?.conflicts, patch: { ...(old?.patch ?? {}), ...patch }, base: { ...(base ?? {}), ...(old?.base ?? {}) }, owner: old?.owner ?? owner ?? undefined, at: new Date().toISOString() };
+    const next = { id, conflicts: old?.conflicts, patch: { ...(old?.patch ?? {}), ...patch }, base: { ...(base ?? {}), ...(old?.base ?? {}) }, about: describeHere(id) ?? old?.about, owner: old?.owner ?? owner ?? undefined, at: new Date().toISOString() };
     return [...list.filter((e) => e !== old), next];
   });
 }
@@ -452,7 +478,7 @@ export function supersededEdits(path: string, json: unknown): (() => Promise<voi
   };
 }
 
-/** Manda le modifiche in attesa di questo account. Rifiutate (es. movimento tolto): si scartano dicendolo. */
+/** Manda le modifiche in attesa di questo account. Rifiutate: si scartano dicendolo; con il movimento eliminato altrove restano da leggere. */
 export async function flushEdits(onRejected?: (msg: string) => void): Promise<number> {
   if (!owner) return 0;
   let sent = 0;
@@ -469,7 +495,7 @@ export async function flushEdits(onRejected?: (msg: string) => void): Promise<nu
   for (const ref of editsHere()) {
     if (owner !== profile) break;
     const e = pendingEdits().find((x) => x.id === ref.id && x.at === ref.at && x.owner === ref.owner);
-    if (!e || e.conflicts || !Object.keys(e.patch).length) continue;
+    if (!e || e.conflicts || e.gone || !Object.keys(e.patch).length) continue;
     if (dropped.has(e.id)) { await changeEdits((list) => list.filter((x) => x.id !== e.id || x.at !== e.at || x.owner !== e.owner)); continue; }
     // La spesa non è ancora partita: la modifica aspetta lei (caso 235), poi il server la trova dal codice.
     if (waiting.has(e.id)) continue;
@@ -486,6 +512,12 @@ export async function flushEdits(onRejected?: (msg: string) => void): Promise<nu
       receipt(e.id, 'Modifica', profile);
     } catch (err) {
       if (!refused(err)) break;
+      if (err.status === 404) {
+        // Prima il testo scritto qui si perdeva con l'avviso di un momento (27 dic 2026).
+        await changeEdits((list) => list.map((x) => (x.id === e.id && x.at === e.at && x.owner === e.owner ? { ...x, gone: true } : x)));
+        onRejected?.('Avevi modificato un movimento che è stato eliminato da un altro dispositivo: quello che avevi scritto è in Altro › Questo dispositivo');
+        continue;
+      }
       onRejected?.(`Una modifica fatta senza rete non è stata accettata: ${err.message}`);
     }
     await changeEdits((list) => list.filter((x) => x.id !== e.id || x.at !== e.at || x.owner !== e.owner));

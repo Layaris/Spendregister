@@ -1,11 +1,12 @@
 // Copia completa dei dati sul telefono. Il registro `sync_log` (migrazione 0017, scritto dai trigger) dice quali righe
 // sono cambiate dopo un certo numero: l'app chiede solo quelle, così le righe lette su D1 restano poche.
 // La prima volta (o se l'app è rimasta indietro più del registro tenuto) scarica tutto a pagine da /sync/full.
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import { infoOf, type UserRow } from './auth';
 import { drainInbound, pendingHints } from './capture';
 import { getEurRate } from './fx';
-import { bad, getSetting, txAfter, txNext, groupsOf, intBetween, isoInDays, parseJson, placeholders, uid, utcToday, type AppEnv } from './lib';
+import { bad, getSetting, txAfter, txNext, groupsOf, intBetween, isoInDays, parseJson, placeholders, uid, utcToday, type AppEnv, type Env } from './lib';
+import { addWrites, ROWS_PER_TX_DELETE } from './quota';
 import { catalogReady, upgradeCatalog } from './seed';
 
 /** Tabelle copiate sul telefono: come si legge una riga dalla sua chiave del registro. */
@@ -183,20 +184,47 @@ syncApi.get('/full', async (c) => {
   return c.json({ rows: results.map(({ _rowid, ...r }) => { void _rowid; return r; }), next });
 });
 
+/** Per quanto il server ricorda un'eliminazione, con il suo orologio: chiavi nel registro e movimenti con `deleted_at`. */
+export const TRACE_DAYS = 60;
+/** Movimenti eliminati tolti per notte: il resto la notte dopo. */
+const TRACES_PER_NIGHT = 500;
+
 /**
- * Cron: il registro tiene circa 45 giorni. Ogni notte si annota il numero più alto; quello di 45 giorni fa diventa
- * il "pavimento": chi chiede cambi da prima riscarica tutto.
+ * Prima di ogni scrittura dell'app (27 dic 2026). Finché il server non ha tolto nessuna traccia non cambia niente. Poi:
+ * - un'app che non dice a che punto è la sua copia (versione di prima) non sa riallinearsi: 403, che per lei vuol dire
+ *   «riprova più tardi», quindi le spese in coda restano sul telefono e partono dopo l'aggiornamento;
+ * - una copia ferma a prima delle tracce tolte si riallinea per intero prima di scrivere (`resync`: lo fa da sola).
+ * Le iscrizioni alle notifiche non toccano i dati.
  */
-export async function pruneSyncLog(db: D1Database): Promise<void> {
+export const requireAligned: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const floor = c.get('syncFloor');
+  if (!floor || c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.path.startsWith('/api/push/')) return next();
+  const at = c.req.header('x-ledgy-sync');
+  if (at === undefined) return c.json({ error: 'Questa versione di Ledgy è troppo vecchia: chiudi e riapri l’app per aggiornarla. Le spese in attesa restano sul telefono' }, 403);
+  if (!(Number(at) >= floor)) return c.json({ error: 'Il telefono si sta riallineando: riprova fra un momento', resync: true }, 409);
+  return next();
+};
+
+/**
+ * Cron: ogni notte si annota il numero più alto del registro; quello di 60 giorni fa diventa il «pavimento»: chi chiede
+ * cambi da prima riscarica tutto. Le tracce dei movimenti eliminati si tolgono con lo stesso segno, mai per conto loro:
+ * un'eliminazione di prima di quel giorno ha un numero sotto il pavimento, quindi un telefono che non l'ha vista è
+ * sempre riconosciuto. Senza un segno così vecchio non si toglie niente. Restituisce i movimenti tolti.
+ */
+export async function pruneSyncLog(env: Env): Promise<number> {
+  const db = env.DB;
   const top = (await db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM sync_log').first<{ s: number }>())?.s ?? 0;
   const today = utcToday();
+  const before = Number(await getSetting(db, 'sync_floor')) || 0;
   let marks = parseJson<Array<[string, number]>>(await getSetting(db, 'sync_marks'), []);
-  if (!marks.length || marks[marks.length - 1][0] !== today) marks.push([today, top]);
-  const cut = isoInDays(-45).slice(0, 10);
-  const old = marks.filter(([d]) => d < cut);
-  marks = marks.filter(([d]) => d >= cut);
-  const floor = old.length ? old[old.length - 1][1] : 0;
+  // Mai sotto il pavimento: con il registro appena svuotato il massimo tornerebbe 0.
+  if (!marks.length || marks[marks.length - 1][0] !== today) marks.push([today, Math.max(top, before)]);
+  const cut = isoInDays(-TRACE_DAYS).slice(0, 10);
+  const mark = marks.filter(([d]) => d <= cut).pop();
+  // Il segno usato resta: una seconda pulizia nello stesso giorno ritrova lo stesso confine.
+  marks = marks.filter((m) => m[0] > cut || m === mark);
   const stmts = [db.prepare("INSERT INTO settings (key, value) VALUES ('sync_marks', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(JSON.stringify(marks))];
+  const floor = Math.max(before, mark?.[1] ?? 0);
   if (floor) {
     stmts.push(
       db.prepare('DELETE FROM sync_log WHERE seq <= ?').bind(floor),
@@ -204,4 +232,33 @@ export async function pruneSyncLog(db: D1Database): Promise<void> {
     );
   }
   await db.batch(stmts);
+  return mark && floor ? pruneDeleted(env, mark[0]) : 0;
+}
+
+/**
+ * Toglie i movimenti eliminati prima di `day`. Solo tracce: `deleted_at` vuoto non entra mai. Restano quelle che servono
+ * ancora a qualcosa di vivo: l'originale o l'altra quota di una spesa divisa, l'altro lato di un giroconto, il movimento
+ * di cui un altro è la copia. Restano anche quelle importate da Wallet: sono la memoria che impedisce a una nuova
+ * importazione di rimettere ciò che hai eliminato. La riga tolta lascia a sua volta una chiave nel registro.
+ */
+async function pruneDeleted(env: Env, day: string): Promise<number> {
+  const db = env.DB;
+  const live = (col: string, value: string) => `NOT EXISTS (SELECT 1 FROM transactions o WHERE ${col === 'split_group' ? '+' : ''}o.user_id = t.user_id AND o.${col} = ${value} AND o.deleted_at IS NULL)`;
+  const { results } = await db.prepare(`SELECT t.id FROM transactions t INDEXED BY tx_deleted
+      WHERE t.deleted_at IS NOT NULL AND t.deleted_at < ?1 AND (t.external_id IS NULL OR instr(t.external_id, 'wallet:') <> 1)
+        AND (t.split_group IS NULL OR ${live('split_group', 't.split_group')})
+        AND (t.transfer_group IS NULL OR ${live('transfer_group', 't.transfer_group')})
+        AND ${live('duplicate_of', 't.id')}
+      ORDER BY t.deleted_at LIMIT ?2`).bind(day, TRACES_PER_NIGHT).all<{ id: string }>();
+  // La condizione si ripete nella scrittura: fra la lettura e qui un ripristino può aver riportato in vita un movimento.
+  for (const part of groupsOf(results.map((r) => r.id))) {
+    const gone = `SELECT id FROM transactions WHERE id IN (${placeholders(part)}) AND deleted_at IS NOT NULL AND deleted_at < ?`;
+    await db.batch([
+      db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (${gone})`).bind(...part, day),
+      db.prepare(`DELETE FROM trip_items WHERE transaction_id IN (${gone})`).bind(...part, day),
+      db.prepare(`DELETE FROM transactions WHERE id IN (${gone})`).bind(...part, day),
+    ]);
+  }
+  await addWrites(env, results.length * ROWS_PER_TX_DELETE);
+  return results.length;
 }

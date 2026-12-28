@@ -10,7 +10,7 @@ import { evaluateRules, NATURES, usableDefinition, type Nature, type Rule, type 
 import { getEurRate } from './fx';
 import { civilToday, DEFAULT_TIMEZONE, isDay, isInstant, normalizePostedAt } from '../shared/time';
 import { cleanCard, fxFeeEstimate, learnSource, type CardFx } from './cards';
-import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, noChoicesSql, placeholders, newId, notFound, nowIso, optText, parseJson, text, uid, type AppEnv } from './lib';
+import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, intBetween, isoInDays, noChoicesSql, placeholders, newId, notFound, nowIso, optText, parseJson, text, uid, type AppEnv } from './lib';
 import { seedCategory } from './seed';
 import { categoryFromKeywords } from '../shared/keywords';
 import { cardEnding, sourceKey, titleKey } from '../shared/apps';
@@ -506,6 +506,8 @@ transactionsApi.get('/:id', async (c) => {
 });
 
 interface TxInput {
+  /** Solo spese in coda: a che punto era la copia del telefono al primo invio (0 = non si sa, versione di prima). */
+  tried?: number | null;
   type?: TxRow['type'];
   account_id?: string | null;
   amount?: number;
@@ -562,6 +564,15 @@ function checkInput(b: TxInput) {
 
 /** Prefisso della prenotazione (in capture_claims) di una spesa del telefono scartata (svuotamento del bilancio o eliminata dalla riga provvisoria): il suo invio non la crea. */
 export const WIPED_CLIENT = 'app-svuotata|';
+/**
+ * Movimenti tolti davvero (svuotamento, ripristino): non resta la riga con `deleted_at` a riconoscere un reinvio, quindi
+ * il codice delle spese scritte nell'app si segna come scartato. Un altro telefono con quella spesa ancora in coda (la
+ * risposta si era persa) la rimetteva nel bilancio svuotato (27 dic 2026). `which`: solo quelli di un elenco di id.
+ */
+export const forgetApps = (db: D1Database, u: string, which = '', binds: unknown[] = []) =>
+  db.prepare(`INSERT OR IGNORE INTO capture_claims (user_id, hash, created_at)
+    SELECT user_id, ? || substr(external_id, 5), ? FROM transactions WHERE ${which ? '+' : ''}user_id = ? AND instr(external_id, 'app:') = 1 AND created_at > ?${which && ` AND ${which}`}`)
+    .bind(WIPED_CLIENT, nowIso(), u, isoInDays(-90), ...binds);
 
 const testFailed = new Set<string>();
 // Giroconto manuale. Il vincolo univoco (utente, external_id) e il batch proteggono
@@ -661,6 +672,11 @@ transactionsApi.post('/', async (c) => {
   }
   // Spesa che era in coda quando il bilancio è stato svuotato: l'invio arrivato dopo non la rimette (caso 314).
   if (wiped) return c.json({ discarded: true });
+  // Era già partita prima delle tracce tolte dalla pulizia, e qui non c'è: o non era mai arrivata, o era arrivata ed è
+  // stata eliminata altrove. Il server non può più saperlo: non la scrive e lo chiede a chi l'ha in coda (27 dic 2026).
+  if (externalId && typeof b.tried === 'number' && b.tried < c.get('syncFloor')) {
+    return c.json({ error: 'è rimasta sul telefono molto a lungo e forse era già arrivata ed è stata eliminata da un altro dispositivo: se la vuoi, salvala di nuovo', unsure: true }, 409);
+  }
   if (b.category_id && !cat) bad('Categoria non valida');
   if (cat && cat.kind !== type) bad(type === 'income' ? 'Per un’entrata scegli una categoria di entrata' : 'Per una spesa scegli una categoria di spesa');
   if (b.account_id && !acc) bad('Conto non valido');

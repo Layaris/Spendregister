@@ -11,7 +11,7 @@ import type { HomeAppearance } from './api';
 import { deleteTx, type Change } from './optimistic';
 import { deletionsHere, DELETIONS_KEY } from './deletions';
 import { choiceChange, choicesHere, CHOICES_KEY } from './choices';
-import { localDay } from './util';
+import { formatDayShort, localDay } from './util';
 
 const IDB = 'ledgy-copy';
 const STORE = 'copy';
@@ -46,6 +46,8 @@ let gen = 0;
 let appearanceVersion = 0;
 const confirmedAppearance = new Map<string, { value: unknown; version: number }>();
 let started = false;
+/** Finita l'apertura della copia salvata (`startLocal`). */
+let opening: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 const statusListeners = new Set<(ok: boolean, since: string | null) => void>();
 
@@ -430,6 +432,28 @@ async function runSync(): Promise<void> {
   }
 }
 
+/** A che punto è la copia: il numero del registro del server fin dove ha visto tutto (0 = nessuna copia). */
+export const copyCursor = (): number => db?.cursor ?? 0;
+/** Oltre questo tempo senza una sincronizzazione riuscita la copia si riallinea prima di mandare qualcosa. */
+const STALE_MS = 86_400_000;
+const upToDate = () => !!db && !!lastOk && Math.abs(Date.now() - Date.parse(lastOk)) < STALE_MS;
+/**
+ * Un telefono rimasto spento a lungo prima si riallinea, poi manda ciò che aveva in coda: prima le code partivano appena
+ * tornava la rete, con la copia ancora vecchia (27 dic 2026). `false`: non c'è riuscito, le code aspettano. Senza nessuna
+ * copia non c'è niente di vecchio: si prova a scaricarla e poi decide il server (`requireAligned`).
+ */
+export async function realigned(): Promise<boolean> {
+  await opening; // la copia salvata si sta ancora aprendo: senza aspettarla si riscaricherebbe tutto
+  if (upToDate()) return true;
+  await (running ?? sync()).catch(() => {}); // una già partita basta: `sync()` ne metterebbe in fila un'altra
+  return !db || upToDate();
+}
+/** Descrizione breve di un movimento della copia, da ricordare con una modifica in attesa: se intanto viene eliminato altrove resta il suo nome. */
+export function describeHere(id: string): string | undefined {
+  const t = db?.tables.transactions.get(id);
+  return t ? `${t.merchant || t.note || 'Movimento'} · ${formatDayShort(String(t.occurred_at).slice(0, 10))}` : undefined;
+}
+
 /** Chiede i cambi al server. Se è già in corso, ne fa un'altra subito dopo (per le modifiche appena fatte). */
 export function sync(): Promise<void> {
   if (running) { again = true; return running; }
@@ -445,8 +469,10 @@ export async function startLocal(): Promise<void> {
   if (started) return;
   started = true;
   const mine = gen;
-  const saved = await idbLoad();
-  if (mine !== gen) return;
+  let opened!: () => void;
+  opening = new Promise((ok) => { opened = ok; });
+  const saved = await idbLoad().catch(() => null);
+  if (mine !== gen) { opened(); return; }
   if (saved?.base && saved.base.tables && saved.base.extras) {
     const r = restore({ ...saved, base: saved.base });
     db = r.copy;
@@ -455,6 +481,7 @@ export async function startLocal(): Promise<void> {
     rebase = !r.disk;
     emit();
   }
+  opened();
   void sync();
   // Rete tornata: si sincronizza subito. Il passaggio a «raggiungibile» e' anche il segnale che fa rifare le letture
   // fallite (retryWhenOnline in src/api.ts), e arrivava solo col giro del minuto: una schermata aperta senza rete e

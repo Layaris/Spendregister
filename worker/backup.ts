@@ -18,7 +18,7 @@ import { readStages } from '../shared/stages';
 import { stringList } from '../shared/text';
 import { absorbOpening, bad, body, codesOf, groupsOf, otherWallet, sameAccountAs, intBetween, placeholders, nowIso, parseJson, runBatchCount, txAfter, txNext, uid, type AppEnv, type AppContext, type Env } from './lib';
 import { addWrites, checkWrites, dailyBudget, writesToday, ROWS_PER_ROW, ROWS_PER_ROW_CHANGE, ROWS_PER_TX, ROWS_PER_TX_DELETE, ROWS_PER_TX_UPDATE } from './quota';
-import { toUtc, WIPED_CLIENT } from './transactions';
+import { forgetApps, toUtc, WIPED_CLIENT } from './transactions';
 import { isMonth, pastSegments } from '../shared/budget';
 
 /** Riporto e periodo di un budget letti da un file: solo valori validi, il resto diventa un budget semplice. */
@@ -410,6 +410,7 @@ async function removeRows(db: D1Database, table: string, keys: Array<string | [s
       first.push(
         db.prepare(`DELETE FROM transaction_labels WHERE transaction_id IN (SELECT id FROM transactions WHERE +user_id = ? AND id IN (${q}) AND ${still})`).bind(u, ...part, was),
         db.prepare(`DELETE FROM trip_items WHERE user_id = ? AND transaction_id IN (SELECT id FROM transactions WHERE +user_id = ? AND id IN (${q}) AND ${still})`).bind(u, u, ...part, was),
+        forgetApps(db, u, `id IN (${q}) AND ${still}`, [...part, was]),
       );
       const res = await db.batch([...first, db.prepare(`DELETE FROM transactions WHERE +user_id = ? AND id IN (${q}) AND ${still} RETURNING 1`).bind(u, ...part, was)]);
       const n = res[first.length].results?.length ?? 0;

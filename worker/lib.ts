@@ -33,7 +33,7 @@ export async function getTimeZone(db: D1Database, userId: string): Promise<strin
   return row?.timezone ?? DEFAULT_TIMEZONE;
 }
 
-export type AppEnv = { Bindings: Env; Variables: { userId: string } };
+export type AppEnv = { Bindings: Env; Variables: { userId: string; /** Fin dove il registro dei cambi è stato accorciato (`sync_floor`): 0 = mai. */ syncFloor: number } };
 export type AppContext = Context<AppEnv>;
 
 /** L'account della richiesta (impostato dal controllo della sessione). */
