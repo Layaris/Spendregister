@@ -20,9 +20,9 @@ const b64u = (buf: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new 
 
 interface Vapid { pub: string; jwk: JsonWebKey }
 
-/** Chiavi VAPID del server: create alla prima richiesta e tenute nella tabella settings (mai mandate all'app, tranne la pubblica). */
-async function vapid(db: D1Database): Promise<{ pub: string; key: CryptoKey }> {
-  let saved = await getSetting(db, 'vapid');
+/** Chiavi VAPID del server: create alla prima richiesta e tenute nella tabella settings (mai mandate all'app, tranne la pubblica). `saved`: già lette. */
+async function vapid(db: D1Database, saved?: string | null): Promise<{ pub: string; key: CryptoKey }> {
+  saved ??= await getSetting(db, 'vapid');
   if (saved == null) {
     const pair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
     const pub = b64u(await crypto.subtle.exportKey('raw', pair.publicKey) as ArrayBuffer);
@@ -46,12 +46,16 @@ async function vapidHeader({ pub, key }: { pub: string; key: CryptoKey }, endpoi
 /** Manda la spinta a tutti i telefoni dell'utente; toglie le iscrizioni che il servizio dice scadute. */
 async function pushUser(env: Env, userId: string): Promise<number> {
   const db = env.DB;
-  const { results } = await db.prepare('SELECT id, endpoint FROM push_subscriptions WHERE user_id = ?').bind(userId).all<{ id: string; endpoint: string }>();
-  if (!results.length) return 0;
-  const subject = (await getSetting(db, 'app_origin')) ?? 'https://ledgy.app';
-  const keys = await vapid(db);
+  const [subs, saved] = await db.batch<Record<string, string>>([
+    db.prepare('SELECT id, endpoint FROM push_subscriptions WHERE user_id = ?').bind(userId),
+    db.prepare("SELECT key, value FROM settings WHERE key IN ('app_origin', 'vapid')"),
+  ]);
+  if (!subs.results.length) return 0;
+  const setting = (key: string) => saved.results.find((r) => r.key === key)?.value;
+  const subject = setting('app_origin') ?? 'https://ledgy.app';
+  const keys = await vapid(db, setting('vapid'));
   let sent = 0;
-  for (const s of results) {
+  for (const s of subs.results) {
     try {
       const res = await fetch(s.endpoint, {
         method: 'POST',
@@ -66,21 +70,16 @@ async function pushUser(env: Env, userId: string): Promise<number> {
 
 export interface Note { kind: string; dedupe: string; title: string; body: string; url?: string }
 
-/** Mette in coda un avviso, una volta sola per chiave. `false`: già dato. */
-async function queueNote(env: Env, userId: string, n: Note): Promise<boolean> {
-  const r = await env.DB.prepare(`INSERT OR IGNORE INTO notify_queue (id, user_id, kind, dedupe, title, body, url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(newId('ntf'), userId, n.kind, n.dedupe, n.title.slice(0, 120), n.body.slice(0, 300), n.url ?? '/', nowIso()).run();
-  return (r.meta.changes ?? 0) > 0;
-}
-
 /**
  * Avvisi nati insieme: tutti in coda, poi una spinta sola. Con una spinta per avviso il telefono li prendeva tutti alla
  * prima, e a ogni spinta dopo, non trovando più niente, mostrava anche «Ci sono novità sulle tue spese» (22 dic 2026).
  */
-async function notifyAll(env: Env, userId: string, notes: Note[]): Promise<void> {
-  let fresh = false;
-  for (const n of notes) fresh = (await queueNote(env, userId, n)) || fresh;
-  if (fresh) await pushUser(env, userId);
+async function notifyAll(env: Env, userId: string, notes: Note[]): Promise<number> {
+  if (!notes.length) return 0;
+  // Una volta sola per chiave: `RETURNING` dice quali sono davvero nuovi.
+  const wrote = await env.DB.batch(notes.map((n) => env.DB.prepare(`INSERT OR IGNORE INTO notify_queue (id, user_id, kind, dedupe, title, body, url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING 1`)
+    .bind(newId('ntf'), userId, n.kind, n.dedupe, n.title.slice(0, 120), n.body.slice(0, 300), n.url ?? '/', nowIso())));
+  return wrote.some((r) => r.results.length) ? pushUser(env, userId) : 0;
 }
 
 interface PushUser { id: string; features: string | null; display_currency: string | null; timezone: string | null }
@@ -94,11 +93,9 @@ async function money(db: D1Database, eurMilli: number, currency: string | null, 
   return formatMoney(rate ? Math.round(eurMilli / rate.eurPerUnit) : eurMilli, rate ? cur : 'EUR');
 }
 
-async function pushUserRow(db: D1Database, userId: string): Promise<PushUser | null> {
-  const has = await db.prepare('SELECT 1 FROM push_subscriptions WHERE user_id = ? LIMIT 1').bind(userId).first();
-  if (!has) return null;
-  return db.prepare('SELECT id, features, display_currency, timezone FROM users WHERE id = ?').bind(userId).first<PushUser>();
-}
+/** `null` se l'utente non ha notifiche accese su nessun telefono. */
+const pushUserRow = (db: D1Database, userId: string) =>
+  db.prepare('SELECT id, features, display_currency, timezone FROM users WHERE id = ?1 AND EXISTS (SELECT 1 FROM push_subscriptions WHERE user_id = ?1)').bind(userId).first<PushUser>();
 
 /** Dopo una spesa: budget del mese all'80% o superato. Non legge niente se l'utente non ha le notifiche. */
 export async function budgetPush(env: Env, userId: string): Promise<void> {
@@ -142,8 +139,14 @@ export async function dailyPush(env: Env): Promise<void> {
       const notes: Note[] = [];
       const f = featuresOf(u);
       const today = zonedIso(new Date(), u.timezone ?? DEFAULT_TIMEZONE).slice(0, 10);
+      // Insieme: ogni lettura in fila toglie una delle 50 chiamate a D1 concesse al giro della notte (30 dic 2026).
+      const [devices, review, saved] = await db.batch<never>([
+        db.prepare('SELECT name, last_capture_at FROM devices WHERE user_id = ? AND revoked_at IS NULL AND last_capture_at IS NOT NULL').bind(u.id),
+        db.prepare("SELECT COUNT(*) AS n FROM transactions INDEXED BY tx_review WHERE user_id = ? AND status = 'review' AND deleted_at IS NULL").bind(u.id),
+        db.prepare(`SELECT ${SAVED_COLS} FROM recurring WHERE user_id = ? AND status = 'confirmed'`).bind(u.id),
+      ]);
       if (f.push_capture) {
-        const { results: devs } = await db.prepare('SELECT name, last_capture_at FROM devices WHERE user_id = ? AND revoked_at IS NULL AND last_capture_at IS NOT NULL').bind(u.id).all<{ name: string; last_capture_at: string }>();
+        const devs = devices.results as Array<{ name: string; last_capture_at: string }>;
         // Ogni telefono per conto suo: uno che manda spese non nasconde un altro fermo (caso 142).
         for (const a of silentDevices(devs, today)) {
           notes.push({ kind: 'capture_silent', dedupe: a.id, title: 'La cattura delle spese è ferma',
@@ -151,7 +154,7 @@ export async function dailyPush(env: Env): Promise<void> {
         }
       }
       if (f.push_review) {
-        const n = (await db.prepare("SELECT COUNT(*) AS n FROM transactions INDEXED BY tx_review WHERE user_id = ? AND status = 'review' AND deleted_at IS NULL").bind(u.id).first<{ n: number }>())?.n ?? 0;
+        const n = (review.results as Array<{ n: number }>)[0]?.n ?? 0;
         if (n > 0) {
           notes.push({ kind: 'review', dedupe: `review:${today}`, title: n === 1 ? 'Un movimento da rivedere' : `${n} movimenti da rivedere`,
             body: 'Scegli la categoria con un tocco.', url: '/#/rivedere' });
@@ -159,7 +162,7 @@ export async function dailyPush(env: Env): Promise<void> {
       }
       if (f.sub_reminders) {
         const tomorrow = shiftDay(today, 1);
-        const { results: subs } = await db.prepare(`SELECT ${SAVED_COLS} FROM recurring WHERE user_id = ? AND status = 'confirmed'`).bind(u.id).all<SavedRecurring>();
+        const subs = saved.results as SavedRecurring[];
         // Stessa data della pagina Abbonamenti (audit dell'8 dic sera, A8).
         const next = await nextCharges(db, u.id, subs, today);
         for (const [i, s] of subs.entries()) {
@@ -231,8 +234,7 @@ pushApi.post('/unsubscribe', async (c) => {
 // La prova dice se almeno un telefono l'ha davvero ricevuta (caso 144): con l'unica iscrizione scaduta (410) il
 // server la toglie e risponde `sent: 0, subscriptions: 0`, così l'app propone di riattivare.
 pushApi.post('/test', async (c) => {
-  await queueNote(c.env, uid(c), { kind: 'test', dedupe: `test:${Date.now()}`, title: 'Notifiche attive', body: 'Da ora Ledgy ti avvisa qui.', url: '/#/altro/alerts' });
-  const sent = await pushUser(c.env, uid(c));
+  const sent = await notifyAll(c.env, uid(c), [{ kind: 'test', dedupe: `test:${Date.now()}`, title: 'Notifiche attive', body: 'Da ora Ledgy ti avvisa qui.', url: '/#/altro/alerts' }]);
   const left = (await c.env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?').bind(uid(c)).first<{ n: number }>())?.n ?? 0;
   return c.json({ ok: !!sent, sent, subscriptions: left });
 });

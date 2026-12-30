@@ -694,9 +694,10 @@ describe('sincronizzazione: poche query in fila (23 dic 2026, ogni salvataggio l
     }
     const calls: number[] = [];
     let r = await sync(g, 0);
-    for (let i = 0; i < 6 && r.json.waiting; i++) { calls.push(r.calls); r = await sync(g, r.json.cursor); }
-    expect(calls).toHaveLength(3);
-    expect(Math.max(...calls)).toBeLessThanOrEqual(50);
+    for (let i = 0; i < 9 && r.json.waiting; i++) { calls.push(r.calls); r = await sync(g, r.json.cursor); }
+    expect(calls).toHaveLength(6);
+    // Una sola per volta: restano una ventina di chiamate per il budget da controllare e per la categoria chiesta all'AI.
+    expect(Math.max(...calls)).toBeLessThanOrEqual(30);
     expect((await g.get('/transactions?limit=20')).json.items).toHaveLength(6);
   });
   it.each(['0', '-3', 'abc', '1e999', '999999999'])('cursore %s: si riscarica tutto, mai un errore', async (since) => {
@@ -909,6 +910,17 @@ describe('audit del 12 dic 2026, secondo giro: valori ostili nei numeri di pagin
     expect(Number.isSafeInteger(r.json.offset)).toBe(true);
     expect(r.json.offset).toBeGreaterThanOrEqual(0);
   });
+});
+
+// 30 dic 2026, 230.000 richieste con valori a caso su tutte le rotte: due sole rispondevano «Errore interno».
+it('Wallet irraggiungibile e un modello AI che non esiste hanno la loro risposta, mai un errore interno', async () => {
+  const g = await guest();
+  expect((await g.put('/ai', { gemini_model: false })).status).toBe(400);
+  vi.stubGlobal('fetch', async () => { throw new TypeError('fetch failed'); });
+  try {
+    const r = await g.post('/import/wallet/prepare', { token: 'chiave-di-prova' });
+    expect([r.status, r.json.error]).toEqual([424, 'Wallet non risponde. Riprova più tardi.']);
+  } finally { vi.unstubAllGlobals(); }
 });
 
 describe('svuotamento con spese ancora in viaggio (caso 314, audit del 10 dic: D27)', () => {
@@ -1316,7 +1328,7 @@ describe('coda delle notifiche: nessuna spesa persa (audit del 13 dic 2026)', ()
     for (let i = 0; i < 6; i++) await drainInbound(env(g.db), ctx as never);
     expect(await g.coda()).toBe(3);
     await fine(g.db);
-    for (let i = 0; i < 2; i++) await drainInbound(env(g.db), ctx as never);
+    for (let i = 0; i < 3; i++) await drainInbound(env(g.db), ctx as never);
     expect([await g.coda(), await g.soldi()]).toEqual([0, -195_000]);
   });
 
@@ -1341,7 +1353,7 @@ describe('coda delle notifiche: nessuna spesa persa (audit del 13 dic 2026)', ()
     for (let i = 0; i < 6; i++) await metti(`Hai pagato 1${i},00 EUR presso VELENO ${i}`, `2026-12-18T10:0${i}:00.000Z`);
     await metti('Hai pagato 7,00 EUR presso Negozio Buono', '2026-12-18T10:10:00.000Z');
     await metti('Hai pagato 8,00 EUR presso Altro Negozio', '2026-12-18T10:11:00.000Z');
-    for (let i = 0; i < 4; i++) await drainInbound(env(g.db), ctx as never);
+    for (let i = 0; i < 8; i++) await drainInbound(env(g.db), ctx as never);
     expect(await g.soldi()).toBe(-15_000);
     await g.db.prepare('DROP TRIGGER veleno').run();
   });
@@ -2104,6 +2116,7 @@ describe('notifica col solo titolo (verifica B del 13 dic 2026)', () => {
   it.each([
     ['titolo pieno, corpo vuoto', { title: 'Pagamento di 12,50 EUR presso BAR SPORT', text: '' }, 200, -12_500],
     ['titolo pieno, corpo assente', { title: 'Pagamento di 12,50 EUR presso BAR SPORT' }, 200, -12_500],
+    ['titolo di sole cifre e ora che non è un’ora', { title: 12345, text: 'Pagamento di 12,50 EUR presso BAR SPORT', posted_at: {} }, 200, -12_500],
     ['niente titolo e niente testo', { title: '', text: '' }, 400, 0],
   ])('%s', async (_nome, body, atteso, soldi) => {
     const g = await conTelefono();
@@ -2235,6 +2248,9 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
     expect((await g.db.prepare("SELECT merchant FROM transactions WHERE amount > 0 AND type = 'transfer'").first<{ merchant: string }>())!.merchant).toBe('Da Terzo');
     expect([await g.saldo('Primo'), await g.saldo('Terzo'), await netto(g)]).toEqual([850_000, 749_980, 0]);
     expect((await sposta(from)).status).toBe(200);
+    // Uno spostamento non prende una categoria, nemmeno chiesta (audit del 30 dic 2026).
+    await g.put('/transactions/' + a.json.id, { category_id: g.expense[0], note: 'x' });
+    expect((await g.get('/transactions/' + a.json.id)).json).toMatchObject({ category_id: null, note: 'x' });
     expect((await g.del('/transactions/' + a.json.id)).status).toBe(200);
     expect(await vive(g)).toHaveLength(0);
     expect((await send()).status).toBe(409);
@@ -2368,7 +2384,7 @@ describe('abbonamenti e spese divise (audit del 19 dic 2026)', () => {
     let arrivata = false;
     g.db.prepare = (sql: string) => {
       const stmt = prepare(sql);
-      if (arrivata || !sql.includes('SELECT 1 FROM recurring o')) return stmt;
+      if (arrivata || !sql.includes('external_id FROM transactions INDEXED BY tx_user_occurred')) return stmt;
       const bind = stmt.bind.bind(stmt);
       stmt.bind = (...args: unknown[]) => {
         const b = bind(...args), all = b.all.bind(b);
@@ -3218,16 +3234,25 @@ describe('quarto giro di proposte: server e copia sul telefono', () => {
 
 describe('audit del 22 dic 2026, secondo giro', () => {
   // Il piano gratuito concede 50 chiamate a D1 per giro del cron (un batch vale una): oltre, quello che resta non si fa.
-  it('cron con 20 abbonamenti automatici: poche chiamate a D1, rate registrate e pulizia fatta', async () => {
+  it('cron con 20 abbonamenti automatici, 12 in scadenza oggi (il primo del mese): poche chiamate a D1, rate registrate e pulizia fatta', async () => {
     const g = await guest();
     for (let i = 0; i < 20; i++) {
-      const r = await g.post('/recurring', { merchant: `Palestra ${'abcdefghijklmnopqrst'[i].repeat(5)}`, period: 'month', every: 1, amount_eur: -10_000 - i * 1000, status: 'confirmed', auto_add: true, next_date: giorno(i < 2 ? 0 : i) });
+      const r = await g.post('/recurring', { merchant: `Palestra ${'abcdefghijklmnopqrst'[i].repeat(5)}`, period: 'month', every: 1, amount_eur: -10_000 - i * 1000, status: 'confirmed', auto_add: true, next_date: giorno(i < 12 ? 0 : i - 11) });
       expect(r.status).toBe(200);
     }
     await g.db.prepare("INSERT INTO write_quota (day, rows) VALUES ('2020-01-01', 1)").run();
+    // Con le notifiche accese e qualcosa da dire: tre letture, gli avvisi e l'invio.
+    await g.post('/transactions', { type: 'expense', amount: 3, currency: 'EUR', merchant: 'Boh Xyzz' });
+    await g.db.prepare("UPDATE transactions SET status = 'review'").run();
+    await g.put('/settings', { features: { sub_reminders: true } });
+    await g.db.prepare("INSERT INTO push_subscriptions (id, user_id, endpoint, created_at) SELECT 'p', id, 'https://push.test/x', '2026-01-01' FROM users").run();
+    const sent = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 201 }));
     const { db, stats } = countingD1(g.db);
     await worker.scheduled({} as never, env(db), ctx as never);
-    expect((await g.db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE source = 'recurring'").first<{ n: number }>())!.n).toBe(2);
+    expect(sent.mock.calls.filter(([u]) => u === 'https://push.test/x')).toHaveLength(1);
+    sent.mockRestore();
+    expect((await g.db.prepare('SELECT kind FROM notify_queue ORDER BY kind').all<{ kind: string }>()).results.map((x) => x.kind)).toEqual(['review', 'subscription']);
+    expect((await g.db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE source = 'recurring' AND nature IS NULL").first<{ n: number }>())!.n).toBe(12);
     expect((await g.db.prepare('SELECT COUNT(*) AS n FROM write_quota').first<{ n: number }>())!.n).toBe(0);
     expect(stats.queries).toBeLessThanOrEqual(40);
   });

@@ -1275,10 +1275,14 @@ describe('audit Fable medio del 9 dic 2026', () => {
     ['tabulazioni', `Paid €3 at X${'\t'.repeat(20_000)}Y`, 'X Y'],
     ['spazi non separabili', `Bayar Rp 5.000 ke TOKO${'\u00A0'.repeat(20_000)}Z`, 'TOKO Z'],
     ['spazi di più tipi prima di una parentesi', `Paid €3 at X${' \t\u00A0\u2009'.repeat(5_000)}Y(`, 'X Y'],
+    // 30 dic 2026: qui il tempo cresceva col cubo della lunghezza (13 secondi con 4.000 caratteri).
+    ['una parola lunghissima piena di punti', `Hai pagato 5,00 EUR ${'1.1,'.repeat(1_000)} Lidl`, null],
   ])('migliaia di spazi dopo il negozio non rallentano la lettura (%s)', async (_n, text, merchant) => {
     const { parseNotification } = await import('../shared/notification');
     const t = performance.now();
-    expect(parseNotification({ text }, [])?.merchant).toBe(merchant);
+    const read = parseNotification({ text }, []);
+    if (merchant) expect(read?.merchant).toBe(merchant);
+    else expect(read?.amount).toBe(5);
     expect(performance.now() - t).toBeLessThan(1000);
   });
   it('F11 controllo: una bolletta pagata resta un pagamento', () => {

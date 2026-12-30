@@ -7,7 +7,7 @@ import { nocaseKey, stringList } from '../shared/text';
 import { civilToday, daysBetween, DEFAULT_TIMEZONE, isDay, normalizePostedAt, shiftDay, zonedIso } from '../shared/time';
 import { bad, body, fxMissingSql, getTimeZone, groupsOf, HttpError, newId, notFound, nowIso, optText, placeholders, text, uid, type AppEnv, type Env } from './lib';
 import { canonicalMerchant, mergeMerchants } from './merchants';
-import { activeAccount, checkKind, defaultAccountId, defaultNature, FX_MISSING, insertTransaction, liveTx, reasonList, SOLVED_BY_CATEGORY, splitStatements } from './transactions';
+import { activeAccount, checkKind, defaultAccountId, FX_MISSING, liveTx, prepareInsert, reasonList, SOLVED_BY_CATEGORY, splitStatements } from './transactions';
 import { isCurrencyCode, MAX_MILLI, roundMilli } from '../shared/money';
 
 /**
@@ -396,16 +396,42 @@ export const rejectedIds = stringList;
  * Niente LIKE con l'id della ricorrente: dopo due passaggi tra profili («rec_…~usr_…~usr_…») il modello supera i 50 byte
  * che D1 accetta e la rata non si registrava più, in silenzio.
  */
-async function paymentsNear(db: D1Database, userId: string, from: string, to: string, recId: string) {
-  const { results } = await db.prepare(`SELECT ${OCC}, external_id FROM transactions INDEXED BY tx_user_occurred
+const nearStmt = (db: D1Database, userId: string, from: string, to: string, recId: string) =>
+  db.prepare(`SELECT ${OCC}, external_id FROM transactions INDEXED BY tx_user_occurred
       WHERE user_id = ? AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at >= ? AND occurred_at < ?
         AND (external_id IS NULL OR instr(external_id, 'rec:') <> 1 OR instr(external_id, ?) = 1
           OR NOT EXISTS (SELECT 1 FROM recurring o WHERE o.user_id = ?1 AND o.id <> ?5 AND instr(external_id, 'rec:' || o.id || ':') = 1))`)
-    .bind(userId, from, to, `rec:${recId}:`, recId).all<Occurrence & { group: string; external_id: string | null }>();
-  // Il gruppo si completa, ma il pagamento vale nel giorno della sua parte originale: una quota da 21 € spostata a oggi
-  // portava con se' tutti i 45 € della settimana prima, e la rata di oggi risultava gia' pagata (audit del 19 dic 2026,
-  // regressione della correzione del 18: −45 € invece di −90).
-  return groupOccurrences(await withSplitParts(db, userId, results)).filter((o) => o.day >= from && o.day < to);
+    .bind(userId, from, to, `rec:${recId}:`, recId);
+type Near = Occurrence & { group: string; split_group?: string | null; external_id?: string | null };
+// Il gruppo si completa, ma il pagamento vale nel giorno della sua parte originale: una quota da 21 € spostata a oggi
+// portava con se' tutti i 45 € della settimana prima, e la rata di oggi risultava gia' pagata (audit del 19 dic 2026,
+// regressione della correzione del 18: −45 € invece di −90).
+const inDays = (rows: Array<Occurrence & { group: string }>, from: string, to: string) => groupOccurrences(rows).filter((o) => o.day >= from && o.day < to);
+
+/** Quanti giorni indietro e avanti si leggono in una volta: bastano per le rate di oggi e per un mese di arretrati. */
+const NEAR_DAYS = [-40, 8] as const;
+/**
+ * Gli stessi pagamenti di `nearStmt` per tutte le rate di un account, letti una volta sola: ogni rata in scadenza costava
+ * cinque chiamate a D1, e il primo del mese (o a Capodanno) con una decina di rate si superavano le 50 che il piano gratuito
+ * concede a un giro del cron: le ultime rate slittavano al giorno dopo, con gli avvisi e la pulizia della notte (30 dic 2026).
+ */
+async function nearbyOf(db: D1Database, userId: string, today: string, recIds: Set<string>) {
+  const start = shiftDay(today, NEAR_DAYS[0]), end = shiftDay(today, NEAR_DAYS[1]);
+  const rows = (await db.prepare(`SELECT ${OCC}, external_id FROM transactions INDEXED BY tx_user_occurred
+      WHERE user_id = ? AND type = 'expense' AND deleted_at IS NULL AND duplicate_of IS NULL AND occurred_at >= ? AND occurred_at < ?`)
+    .bind(userId, start, end).all<Near>()).results;
+  const all = await withSplitParts(db, userId, rows);
+  return async (from: string, to: string, recId: string) => {
+    if (from < start || to > end) return inDays(await withSplitParts(db, userId, (await nearStmt(db, userId, from, to, recId).all<Near>()).results), from, to);
+    const mine = rows.filter((r) => {
+      if (r.day < from || r.day >= to) return false;
+      const owner = r.external_id?.startsWith('rec:') ? r.external_id.slice(4, r.external_id.lastIndexOf(':')) : null;
+      return owner == null || owner === recId || !recIds.has(owner);
+    });
+    const have = new Set(mine.map((r) => r.id));
+    const groups = new Set(mine.filter((r) => r.split_group).map((r) => r.group));
+    return inDays(groups.size ? [...mine, ...all.filter((r) => groups.has(r.group) && !have.has(r.id))] : mine, from, to);
+  };
 }
 
 /**
@@ -423,13 +449,23 @@ export async function runRecurring(env: Env): Promise<number> {
   // confermate (un pagamento col nome esatto di un altro contratto è di quello, caso 335), i conti attivi nell'ordine di
   // `defaultAccountId` e i pagamenti di ogni abbonamento automatico.
   const load = async (userId: string, today: string) => {
-    const [names, active, paid] = await Promise.all([
-      db.prepare("SELECT merchant FROM recurring WHERE user_id = ? AND status = 'confirmed'").bind(userId).all<{ merchant: string }>(),
-      db.prepare('SELECT id FROM accounts WHERE user_id = ? AND archived = 0 ORDER BY position, created_at').bind(userId).all<{ id: string }>(),
+    const [[recs, active, cats], paid] = await Promise.all([
+      db.batch<never>([
+        db.prepare('SELECT id, merchant, status FROM recurring WHERE user_id = ?').bind(userId),
+        db.prepare('SELECT id FROM accounts WHERE user_id = ? AND archived = 0 ORDER BY position, created_at').bind(userId),
+        db.prepare('SELECT id, nature, parent_id FROM categories WHERE user_id = ?').bind(userId),
+      ]),
       paymentsByMerchant(db, userId, results.filter((x) => x.user_id === userId).map((x) => x.merchant), today),
     ]);
-    const open = active.results.map((x) => x.id);
-    return { names: new Set(names.results.map((x) => lowerKey(x.merchant))), open: new Set(open), main: open[0] ?? null, paid };
+    const all = recs.results as Array<{ id: string; merchant: string; status: string }>;
+    const open = (active.results as Array<{ id: string }>).map((x) => x.id);
+    const byId = new Map((cats.results as Array<{ id: string; nature: string | null; parent_id: string | null }>).map((x) => [x.id, x]));
+    // Come `defaultNature`: quella della categoria o del suo gruppo (due livelli).
+    const nature = (id: string | null) => { const cat = byId.get(id ?? ''); return cat?.nature || byId.get(cat?.parent_id ?? '')?.nature || null; };
+    // Serve solo se una rata scade: gli altri giorni non si legge.
+    let near: ReturnType<typeof nearbyOf> | null = null;
+    return { names: new Set(all.filter((x) => x.status === 'confirmed').map((x) => lowerKey(x.merchant))), open: new Set(open), main: open[0] ?? null, paid, nature,
+      near: async (from: string, to: string, recId: string) => (await (near ??= nearbyOf(db, userId, today, new Set(all.map((x) => x.id)))))(from, to, recId) };
   };
   const loaded = new Map<string, Awaited<ReturnType<typeof load>>>();
   for (const r of results) {
@@ -468,7 +504,8 @@ export async function runRecurring(env: Env): Promise<number> {
       let due = afterSkips(firstDue(r.period, every, lastDay, r.last_date, r.day), r);
       // Al massimo 3 giri arretrati (es. server fermo): non si riempie lo storico di colpo.
       for (let i = 0; i < 3 && due && due <= today; i++) {
-        const near = await paymentsNear(db, r.user_id, shiftDay(due, -w), shiftDay(due, w + 1), r.id);
+        const from = shiftDay(due, -w), to = shiftDay(due, w + 1);
+        const near = await acct.near(from, to, r.id);
         // La data salvata è la scadenza dopo, com'è nel calendario: le rate saltate si tolgono leggendo (`afterSkips`).
         // Salvata già oltre le saltate, ripristinare una rata non la faceva più tornare (audit del 19 dic 2026, C3).
         const plain = nextDate(due, r.period, every, domFor(r.last_date, due, r.period, r.day));
@@ -481,24 +518,29 @@ export async function runRecurring(env: Env): Promise<number> {
           await db.prepare('UPDATE recurring SET last_date = ?, updated_at = ? WHERE id = ?').bind(plain, nowIso(), r.id).run();
         } else {
           const original = r.amount != null && r.currency;
+          const advance = r.last_date && r.last_date <= due ? [db.prepare('UPDATE recurring SET last_date = ?, updated_at = ? WHERE id = ?').bind(plain, nowIso(), r.id)] : [];
           try {
             // Solo test: database «giù» per la sola scrittura della rata, finché non le si sceglie un conto (caso 191).
             if (env.TEST_DB_DOWN && r.merchant.includes(env.TEST_DB_DOWN) && !r.account_id) throw new Error('D1_ERROR: scrittura finta fallita');
             // Senza cambio la rata resta da rivedere (insertTransaction, caso 76). Una rata è sempre una spesa: un importo
             // positivo (backup scritto a mano) non diventa un accredito (audit del 10 dic, D14).
-            const rataId = await insertTransaction(db, r.user_id, {
+            const rata = await prepareInsert(db, r.user_id, {
               // Conto della rata archiviato: va sul conto principale, da rivedere (caso 236).
               type: 'expense', account_id: target, amount: -Math.abs(original ? r.amount! : r.amount_eur), currency: original ? r.currency! : 'EUR',
               // Con la natura della sua categoria, come le spese scritte a mano o catturate (U31).
-              occurred_at: normalizePostedAt(`${due} 09:00`, tz), merchant: r.merchant, merchant_raw: r.merchant, category_id: r.category_id, nature: await defaultNature(db, r.user_id, r.category_id),
+              occurred_at: normalizePostedAt(`${due} 09:00`, tz), merchant: r.merchant, merchant_raw: r.merchant, category_id: r.category_id, nature: acct.nature(r.category_id),
               note: 'Registrata da sola (spesa ricorrente)', source: 'recurring', external_id: code, status: 'confirmed',
               ...(archivedAccount ? { status: 'review' as const, review_reason: 'Il conto della spesa ricorrente è archiviato: controlla il conto' } : {}),
             });
+            // Rata, data e nuovo controllo in un colpo solo, tutti o nessuno.
+            const [wrote, ...rest] = await db.batch<Near>([rata.stmt, ...advance, nearStmt(db, r.user_id, from, to, r.id)]);
+            if (!wrote.results.length) throw new Error('Il profilo non c’è più');
             created++;
             // La notifica della banca può arrivare fra il controllo qui sopra e la scrittura: lei non ha trovato la rata
             // da sostituire e la rata non ha trovato lei. Chi scrive per secondo ricontrolla: qui si toglie la rata,
             // dall'altra parte `replaceAutoTwin` (audit del 19 dic 2026, C2: due uscite da 45 € per la stessa rata).
-            if ((await paymentsNear(db, r.user_id, shiftDay(due, -w), shiftDay(due, w + 1), r.id)).some((t) => t.id !== rataId && paid(t))) {
+            const after = inDays(await withSplitParts(db, r.user_id, rest[rest.length - 1].results), from, to);
+            if (after.some((t) => t.id !== rata.id && paid(t))) {
               const now = nowIso();
               await db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ?, note = ? WHERE user_id = ? AND external_id = ? AND deleted_at IS NULL')
                 .bind(now, now, REPLACED_NOTE, r.user_id, code).run();
@@ -508,8 +550,8 @@ export async function runRecurring(env: Env): Promise<number> {
             // Già registrata (stesso external_id): il giro è fatto. Qualunque altro errore (database non disponibile):
             // la data non avanza, la rata si riprova al prossimo giro invece di saltare il mese (caso 191).
             if (!/UNIQUE constraint failed/i.test(String((e as Error)?.message ?? e))) throw e;
+            if (advance.length) await advance[0].run();
           }
-          if (r.last_date && r.last_date <= due) await db.prepare('UPDATE recurring SET last_date = ?, updated_at = ? WHERE id = ?').bind(plain, nowIso(), r.id).run();
         }
         due = following;
       }

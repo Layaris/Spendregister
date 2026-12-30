@@ -1357,7 +1357,7 @@ describe('import da Wallet (API ufficiale)', () => {
   });
   it('controlla la chiave senza salvarla', async () => {
     expect((await c.post('/api/import/wallet/prepare', { token: 'sbagliata-123' })).json.error).toContain('non è valida');
-    expect((await c.post('/api/import/wallet/prepare', { token: 'wallet-sync' })).status).toBe(503);
+    expect((await c.post('/api/import/wallet/prepare', { token: 'wallet-sync' })).status).toBe(424);
     expect((await c.post('/api/import/wallet/prepare', {})).status).toBe(400);
   });
   it('legge conti, categorie ed etichette e propone dove metterli', async () => {
@@ -2080,7 +2080,7 @@ describe('comando iPhone v3: Apple Intelligence solo quando serve', () => {
     expect((await c.post(fresh, { text: 'Paid 13,000.00 IDR to Circle K' })).status).toBe(200);
     expect((await c.get('/api/capture/devices')).json.items).toHaveLength(1);
     // Le spese già accettate col vecchio indirizzo arrivano tutte (audit del 10 dic, D02: con «Nuovo indirizzo» se ne perdevano).
-    for (let i = 0; i < 4; i++) { await c.get('/api/bootstrap'); await new Promise((ok) => setTimeout(ok, 300)); }
+    for (let i = 0; i < 9; i++) { await c.get('/api/bootstrap'); await new Promise((ok) => setTimeout(ok, 300)); }
     const d02 = (await c.get('/api/transactions?q=Negozio%20D02&limit=50')).json.items as Array<{ amount: number }>;
     expect(d02.map((t) => t.amount).sort((a, b) => a - b)).toEqual([-8000, -7000, -6000, -5000, -4000, -3000, -2000, -1000]);
   });
@@ -2758,13 +2758,13 @@ describe('revisione del 28 novembre: la cattura non si blocca mai', () => {
     const r = await c.req('POST', `${phone}/batch?v=4`, file, { 'content-type': 'text/plain' });
     expect(r.status).toBe(200);
     expect(r.json).toMatchObject({ count: 12, queued: 11 });
-    await openApp(c, 7);
+    await openApp(c, 13);
     const items = (await c.get('/api/transactions?limit=50')).json.items;
     expect(items).toHaveLength(12);
     expect(items.at(-1).occurred_at).toBe('2026-11-20T10:00:00+08:00');
     // Rimandare lo stesso file (risposta persa) non crea doppioni.
     await c.req('POST', `${phone}/batch?v=4`, file, { 'content-type': 'text/plain' });
-    await openApp(c, 7);
+    await openApp(c, 13);
     expect((await c.get('/api/transactions?limit=50')).json.items).toHaveLength(12);
   });
 });

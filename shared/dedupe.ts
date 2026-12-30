@@ -39,11 +39,14 @@ export const COUNTED_ONCE = 'Contata una volta sola';
  * «in corso», non il testo.
  */
 export interface NoticePrint { title: string; body: string }
-export async function noticePrint(title: string | null | undefined, text: string): Promise<NoticePrint> {
+export function noticeText(title: string | null | undefined, text: string): NoticePrint {
   const plain = (v: string) => v.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
   const t = plain(title ?? '');
-  let b = plain(text);
-  if (t && b !== t && b.startsWith(`${t} `)) b = b.slice(t.length + 1);
+  const b = plain(text);
+  return { title: t, body: t && b !== t && b.startsWith(`${t} `) ? b.slice(t.length + 1) : b };
+}
+export async function noticePrint(title: string | null | undefined, text: string): Promise<NoticePrint> {
+  const { title: t, body: b } = noticeText(title, text);
   const print = async (v: string) => (v ? (await sha256Hex(v)).slice(0, 20) : '');
   return { title: await print(t), body: await print(b) };
 }

@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, clearCache, getOffline, knownAccount, onOffline, setUnauthorizedHandler } from './api';
 import { clearLocal, realigned, sync } from './localcopy';
 import { flushChoices } from './choices';
@@ -8,7 +8,7 @@ import { onUpdate } from './update';
 import { lazyPage, preloadPages } from './lazyPage';
 import { showBadge, useShortcuts } from './shortcuts';
 import { TabBar } from './TabBar';
-import { Loading, useWide } from './ui';
+import { useWide } from './ui';
 import { Icon } from './icons';
 import { BrandMark } from './Brand';
 import { Add } from './pages/Add';
@@ -98,7 +98,7 @@ export function App() {
     return (
       <main className="app">
         <div className="card"><p className="muted" style={{ margin: 0 }}>{error}</p></div>
-        <Suspense fallback={<Loading />}><Login initial="login" onDone={() => { clearCache(); void clearLocal().then(() => sync()); enter(); }} /></Suspense>
+        <Login initial="login" onDone={() => { clearCache(); void clearLocal().then(() => sync()); enter(); }} />
       </main>
     );
   }
@@ -227,7 +227,7 @@ function Shell({ onAuthChange }: { onAuthChange: () => void }) {
   return (
     <>
       {wide && <SideNav page={page ?? ''} />}
-      <main className="app"><ConnectionBanner /><Suspense fallback={<Loading />}>{content}</Suspense></main>
+      <main className="app"><ConnectionBanner />{content}</main>
       {!hideTabs && <TabBar current={current} />}
     </>
   );

@@ -115,7 +115,7 @@ export function TopBar({ title, right, backTo = '/', heading = false }: { title?
   return (
     <div className={heading ? 'finance-heading' : 'row between'}>
       <button className="iconbtn" aria-label="Indietro" onClick={() => back(backTo)}><Icon name="back" /></button>
-      {heading ? <h1>{title}</h1> : title && <span style={{ fontFamily: 'var(--f-display)', fontWeight: 600, fontSize: 17 }}>{title}</span>}
+      {heading ? <h1>{title}</h1> : title && <h1 style={{ margin: 0, font: '600 17px var(--f-display)' }}>{title}</h1>}
       <div style={{ minWidth: 44, display: 'flex', justifyContent: 'flex-end' }}>{right}</div>
     </div>
   );

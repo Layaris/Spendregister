@@ -1,6 +1,6 @@
 import { VisualReader } from './VisualReader';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { COUNTED_ONCE } from '../../shared/dedupe';
+import { COUNTED_ONCE, noticeText } from '../../shared/dedupe';
 import { suggestPattern } from '../../shared/notification';
 import { api } from '../api';
 import { Icon } from '../icons';
@@ -13,7 +13,7 @@ interface Device { id: string; name: string; platform: string; method: string; t
 
 /** Versione del comando iPhone servito a /ledgy.shortcut (uguale a VERSION in tools/shortcut/build_shortcut.py). */
 const SHORTCUT_VERSION = 7;
-interface Capture { id: string; received_at: string; app: string | null; title: string | null; text: string; status: string; detail: string | null; transaction_id: string | null; card?: string | null; tx_merchant?: string | null; tx_amount?: number | null; tx_currency?: string | null }
+interface Capture { id: string; device_id?: string | null; received_at: string; app: string | null; title: string | null; text: string; status: string; detail: string | null; transaction_id: string | null; card?: string | null; tx_merchant?: string | null; tx_amount?: number | null; tx_currency?: string | null }
 interface Parser { id: string; name: string; app: string; pattern: string; default_currency: string | null; sample: string | null; enabled: number }
 
 const STATUS: Record<string, string> = { created: 'Salvata', review: 'Da rivedere', duplicate: 'Doppione', ignored: 'Ignorata', unrecognized: 'Non riconosciuta' };
@@ -105,6 +105,8 @@ export function Capture() {
   const dayAgo = new Date(Date.now() - 86400_000).toISOString();
   const todayCaptures = captures.data?.items.filter((c) => c.received_at >= dayAgo) ?? [];
 
+  const notices = withoutTwins(captures.data?.items ?? []).slice(0, 12);
+
   const configured = !!devices.data?.items.length;
   // Finché l'elenco dei telefoni non è arrivato non si sa se ce n'è uno: le guide per collegarlo comparivano e sparivano
   // un attimo dopo, con tutta la pagina che saltava (24 dic 2026).
@@ -161,7 +163,7 @@ export function Capture() {
         <section className="card finance-card">
           <h2 className="h2">Ultime notifiche ricevute</h2>
           {!captures.data ? <Loading error={captures.error} /> : !captures.data.items.length ? <p className="muted">Ancora nessuna notifica.</p> :
-            <div>{captures.data.items.slice(0, 12).map((c) => <NotificationEntry key={c.id} capture={c} discreet={store.discreet}
+            <div>{notices.map((c) => <NotificationEntry key={c.id} capture={c} discreet={store.discreet}
               onCard={() => setCardFor(c)} onRetry={() => retry(c)} onSeparate={() => retry(c, true)} />)}</div>}
         </section>
       </div>
@@ -237,6 +239,19 @@ function DeviceEntry({ device: d, hasShortcut, renewing, onRenew, onRevoke }: {
       </details>
     </div>
   </div>;
+}
+
+/**
+ * Una notifica non riconosciuta arrivata anche da un altro telefono si mostra una volta sola (30 dic 2026): fra le ultime
+ * dodici ogni avviso della banca che non è un pagamento occupava due righe. Gli stessi due minuti delle spese.
+ */
+export function withoutTwins<T extends Pick<Capture, 'device_id' | 'received_at' | 'title' | 'text' | 'status'>>(items: T[]): T[] {
+  const twin = (a: T, b: T) => !!a.device_id && !!b.device_id && a.device_id !== b.device_id
+    && Math.abs(Date.parse(a.received_at) - Date.parse(b.received_at)) <= 120_000 && noticeText(a.title, a.text).body === noticeText(b.title, b.text).body;
+  // Il confronto è solo con quelle che restano: due avvisi uguali dallo stesso telefono continuano a essere due.
+  const kept = items.filter((c) => c.status !== 'unrecognized');
+  for (const c of items) if (c.status === 'unrecognized' && !kept.some((o) => twin(c, o))) kept.push(c);
+  return items.filter((c) => kept.includes(c));
 }
 
 function NotificationEntry({ capture: c, discreet, onCard, onRetry, onSeparate }: { capture: Capture; discreet: boolean; onCard: () => void; onRetry: () => void; onSeparate: () => void }) {

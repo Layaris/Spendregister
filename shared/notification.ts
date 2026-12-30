@@ -406,13 +406,23 @@ const isFiller = (w: string) => FILLER.has(w.toLowerCase()) || FILLER_LOWER.has(
 /** Titoli che sono la banca o il portafoglio, non il negozio. */
 const BANK_TITLE = /\b(?:revolut|wise|jago|seabank|bca|bri|bni|mandiri|n26|paypal|hype|satispay|bank|bank\w+|banca|banco|wallet|pay|card|carta|visa|mastercard)\b/i;
 
+/**
+ * Toglie da una parola un indirizzo senza «https://»: una lettera, poi un punto e più avanti una barra. Con una sola
+ * espressione regolare una parola di 4.000 caratteri piena di punti teneva occupato il server 13 secondi (30 dic 2026).
+ */
+function withoutAddress(word: string): string {
+  const from = word.search(/\w/);
+  const dot = from < 0 ? -1 : word.indexOf('.', from + 1);
+  return dot < 0 || word.lastIndexOf('/') < dot + 2 ? word : `${word.slice(0, from)} `;
+}
+
 /** Ciò che resta sulla riga dell'importo, se sembra un nome: "50 AED restaurant" → "restaurant". */
 function merchantFromLine(text: string, start: number, end: number): string | null {
   const lineStart = text.lastIndexOf('\n', start - 1) + 1;
   const nl = text.indexOf('\n', end);
   const line = `${text.slice(lineStart, start)} ${text.slice(end, nl < 0 ? text.length : nl)}`;
   const wordsOf = (part: string) => part
-    .replace(/\b\S+\.\S+\/\S*/g, ' ') // indirizzi tipo ntfy.sh/argomento
+    .replace(/\S+/g, withoutAddress) // indirizzi tipo ntfy.sh/argomento
     // Solo WeChat e Alipay: nome tagliato dalla banca, "WEIXIN*COFFEEAROUND (H |" diventa "WEIXIN*COFFEEAROUND".
     .replace(/\s\([^)|\n]{0,4}(?=\s*(\||$))/g, (m, _g, off: number, all: string) => (/(weixin|wechat|wxpay|tenpay|alipay|zfb)\s*\*\S*[^|\n]*$/i.test(all.slice(0, off)) ? ' ' : m))
     .split(/[\s|;:,()[\]{}"“”‘’]+/)

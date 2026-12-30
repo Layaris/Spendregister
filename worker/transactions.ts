@@ -313,7 +313,8 @@ export async function insertTransactions(db: D1Database, userId: string, list: N
   return prepared.map((p) => p.id);
 }
 
-async function prepareInsert(db: D1Database, userId: string, t: NewTx, guard?: { sql: string; binds: unknown[] }) {
+/** Il movimento da scrivere e il suo id: per chi lo mette in un batch con altro. Senza righe nella risposta non è stato scritto. */
+export async function prepareInsert(db: D1Database, userId: string, t: NewTx, guard?: { sql: string; binds: unknown[] }) {
   const id = newId('tx');
   const now = nowIso();
   let fx = t.amount_eur != null ? { amount_eur: t.amount_eur, fx_rate: t.fx_rate ?? null, fx_date: t.fx_date ?? null } : null;
@@ -806,6 +807,8 @@ transactionsApi.put('/:id', async (c) => {
   // e sparirebbe da statistiche e budget).
   if (row.type !== 'transfer' && b.type === 'transfer') bad('Una spesa o un’entrata non diventa uno spostamento tra conti');
   if (row.type === 'transfer' && b.type && b.type !== 'transfer') bad('Uno spostamento tra conti non diventa spesa o entrata: eliminalo e registra la spesa');
+  // Uno spostamento non ha una categoria (come nella conferma): si ignora invece di salvarla su un lato solo.
+  if (row.type === 'transfer') b.category_id = undefined;
   const type = row.type === 'transfer' ? 'transfer' : b.type ?? row.type;
   // Categoria nuova, o tipo cambiato tenendo la categoria di prima: devono andare d'accordo (l'app toglie la categoria da sola).
   if (b.category_id !== undefined || type !== row.type) await checkKind(db, userId, b.category_id !== undefined ? b.category_id : row.category_id, type);

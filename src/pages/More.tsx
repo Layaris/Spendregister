@@ -632,18 +632,21 @@ function NotificationsSection() {
 
 function SettingsSection() {
   const store = useStore();
-  const [tz, setTz] = useState(store.settings.timezone);
+  // Finché si salva vale il fuso scelto, poi quello dell'account: fissato all'apertura, su un telefono nuovo (o dopo un
+  // cambio fatto altrove) la tendina mostrava un fuso che non era quello in uso (30 dic 2026).
+  const [choosing, setChoosing] = useState<string | null>(null);
+  const tz = choosing ?? store.settings.timezone;
   const saveTz = async (value: string) => {
-    const before = tz;
-    setTz(value);
+    setChoosing(value);
     try {
       await api('/settings', { method: 'PUT', json: { timezone: value } });
     } catch (e) {
-      setTz(before); // non salvato: la tendina torna al fuso di prima
+      setChoosing(null); // non salvato: la tendina torna al fuso di prima
       store.toast(`Fuso orario non salvato: ${(e as Error).message}`);
       return;
     }
     await store.refresh();
+    setChoosing(null);
     store.toast('Fuso orario salvato');
   };
 

@@ -204,6 +204,7 @@ app.all('/api/*', (c) => c.json({ error: 'Percorso non trovato' }, 404));
 export default {
   fetch: app.fetch,
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    // Una notifica della coda (circa 20 chiamate a D1): il giro ne ha 50 in tutto, e le altre partono all'apertura dell'app.
     await drainInbound(env, ctx).catch(() => 0);
     await pendingHints(env, ctx).catch(() => {});
     await runRecurring(env).catch(() => 0);

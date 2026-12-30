@@ -748,8 +748,10 @@ async function readPayload(type: string, raw: string): Promise<CapturePayload> {
   } else if (type.includes('form')) {
     payload = Object.fromEntries((await new Request('https://x/', { method: 'POST', headers: { 'content-type': type }, body: raw }).formData()).entries()) as unknown as CapturePayload;
   } else payload = (parseMacroBody(raw) as CapturePayload | null) ?? { text: raw };
-  // Titolo e app sono testi: un oggetto al loro posto (automazione configurata male) non ferma la spesa.
-  for (const k of ['title', 'app'] as const) if (payload[k] != null && typeof payload[k] === 'object') payload[k] = null;
+  // Titolo, app, negozio, categoria e valuta sono testi: un oggetto al loro posto (automazione configurata male) non ferma la spesa.
+  // Un titolo fatto di sole cifre può arrivare come numero: resta il titolo (30 dic 2026: la spesa finiva in coda per niente).
+  for (const k of ['title', 'app', 'merchant', 'category', 'currency'] as const) if (payload[k] != null) payload[k] = typeof payload[k] === 'object' ? null : String(payload[k]);
+  if (typeof payload.posted_at !== 'string' && typeof payload.posted_at !== 'number') payload.posted_at = null;
   if (typeof payload.hint === 'string') {
     try { payload.hint = JSON.parse(payload.hint); } catch { payload.hint = null; }
   }
@@ -827,7 +829,7 @@ inboundApi.post('/:token', async (c) => {
   const tokenHash = await sha256Hex(c.req.param('token'));
   try {
     const result = await receive(c.env, c.executionCtx, tokenHash, type, raw);
-    c.executionCtx.waitUntil(drainInbound(c.env, c.executionCtx, 1).catch(() => {}));
+    c.executionCtx.waitUntil(drainInbound(c.env, c.executionCtx).catch(() => {}));
     return c.json(result);
   } catch (e) {
     if (e instanceof HttpError) throw e;
@@ -907,9 +909,10 @@ const BATCH_NOW = 2;
 /**
  * Notifiche della coda registrate per volta. Il piano gratuito concede 50 chiamate a D1 per richiesta e una notifica ne
  * fa circa 20: con cinque insieme dalla terza in poi D1 rifiutava, il tentativo contava lo stesso e dopo cinque giri una
- * spesa buona finiva «non registrata» (23 dic 2026). Chi sta già registrando una notifica ne prende una sola.
+ * spesa buona finiva «non registrata» (23 dic 2026). Anche due erano troppe: con l'avvio dell'app si arrivava a 51, senza
+ * contare budget e AI, e la categoria dell'AI si chiede una volta sola (30 dic 2026). L'app torna subito a chiedere le altre.
  */
-const DRAIN_MAX = 2;
+const DRAIN_MAX = 1;
 
 /**
  * Registra le notifiche rimaste in coda, le più vecchie prima, poche per volta (limite di CPU del piano gratuito).
@@ -917,13 +920,13 @@ const DRAIN_MAX = 2;
  * ricevute come "non registrata" (si può riprovare dall'app) e la coda va avanti. Se il database è ancora giù
  * (non si riesce nemmeno a segnare il tentativo) ci si ferma e si riprova dopo.
  */
-export async function drainInbound(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, max = DRAIN_MAX): Promise<number> {
+export async function drainInbound(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>): Promise<number> {
   // Prima le notifiche mai provate, poi le piu' vecchie: una che fallisce sempre passa in fondo e non tiene ferme
   // quelle dietro di lei (audit del 18 dic 2026: tredici notifiche guaste di un telefono bloccavano per una quindicina
   // di giri quelle buone di un altro, il tempo di esaurire i cinque tentativi di ognuna). La coda e' corta: si svuota
   // appena il server torna, e un indice in piu' costerebbe una riga scritta per ogni notifica messa da parte.
   const { results } = await env.DB.prepare('SELECT id, token_hash, content_type, body, received_at, tries FROM inbound_queue ORDER BY tries, id LIMIT ?')
-    .bind(max).all<{ id: number; token_hash: string; content_type: string | null; body: string; received_at: string; tries: number }>();
+    .bind(DRAIN_MAX).all<{ id: number; token_hash: string; content_type: string | null; body: string; received_at: string; tries: number }>();
   let done = 0;
   // Conti a cui guardare il budget: una volta alla fine, non dopo ogni notifica.
   const spent = new Set<string>();
@@ -1055,7 +1058,7 @@ async function processQueueFile(env: Env, ctx: Pick<ExecutionContext, 'waitUntil
       last = { status: 'queued' };
     }
   }
-  ctx.waitUntil(drainInbound(env, ctx, 1).catch(() => 0));
+  ctx.waitUntil(drainInbound(env, ctx).catch(() => 0));
   const all = taken.size === items.length;
   // I comandi v5-v7 svuotano il file appena vedono «count»: si manda solo se ogni spesa del file è presa in carico, così
   // un file con una consegna ancora in corso resta sul telefono e i reinvii non duplicano (codice). Un pezzo illeggibile

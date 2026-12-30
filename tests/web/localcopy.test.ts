@@ -529,10 +529,10 @@ describe('letture dalla copia e notifiche in registrazione (23 dic 2026)', () =>
     expect(syncs()).toBe(before + 1);
     await vi.advanceTimersByTimeAsync(3000);
     expect(syncs()).toBe(before + 2);
-    // Una coda che non si svuota mai: dieci richieste ravvicinate, poi si torna al giro del minuto.
+    // Una coda che non si svuota mai: venti richieste ravvicinate, poi si torna al giro del minuto.
     for (let i = 0; i < 40; i++) steps.push({ waiting: true });
     await lc.sync();
-    for (let i = 0; i < 14; i++) await vi.advanceTimersByTimeAsync(2600);
-    expect(syncs() - before).toBeLessThan(16);
+    for (let i = 0; i < 28; i++) await vi.advanceTimersByTimeAsync(2600);
+    expect(syncs() - before).toBeLessThan(26);
   });
 });

@@ -1,9 +1,9 @@
-import { lazy, useState, type ComponentType } from 'react';
+import { useEffect, useState, type ComponentType } from 'react';
+import { Loading } from './ui';
 
-// Pagine caricate a parte. Con il solo `lazy` la prima apertura di ogni sezione mostrava «Caricamento…» per circa 300 ms
-// anche con il pezzo già scaricato: React sospende comunque, disegna l'attesa e non la toglie prima di 300 ms (misurato
-// il 23 dic 2026: 330-370 ms per Statistiche, Budget, Abbonamenti, Viaggi, Altro). Qui una pagina già arrivata si
-// disegna subito, senza sospendere.
+// Pagine caricate a parte. Niente `lazy` né `Suspense`: React tiene l'attesa almeno 300 ms anche quando il pezzo arriva in
+// dieci. Dal 23 dic 2026 una pagina già scaricata si disegna subito; dal 30 dic vale anche per la prima (app riaperta su
+// una sezione, avviso toccato, movimento aperto nel primo secondo): da 320 a 20 ms.
 const loads: Array<() => Promise<unknown>> = [];
 
 /**
@@ -14,11 +14,17 @@ export function lazyPage<P extends object>(load: () => Promise<ComponentType<P>>
   let ready: ComponentType<P> | null = null;
   const start = () => load().then((page) => { ready = page; return page; });
   loads.push(start);
-  const Later = lazy(() => start().then((page) => ({ default: page }), () => ({ default: failed as ComponentType<P> }))) as unknown as ComponentType<P>;
   return function Page(props: P) {
-    // Scelta fatta una volta per apertura: cambiando componente a metà la pagina ripartirebbe da capo.
-    const [Shown] = useState(() => ready ?? Later);
-    return <Shown {...props} />;
+    // Una volta scelta, la pagina non cambia più: cambiando componente a metà ripartirebbe da capo.
+    const [Shown, show] = useState(() => ready);
+    useEffect(() => {
+      if (Shown) return;
+      let here = true;
+      const done = (page: ComponentType<P>) => { if (here) show(() => page); };
+      start().then(done, () => done(failed as ComponentType<P>));
+      return () => { here = false; };
+    }, [Shown]);
+    return Shown ? <Shown {...props} /> : <Loading />;
   };
 }
 

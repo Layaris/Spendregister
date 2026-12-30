@@ -1,5 +1,5 @@
 import { countryInfo } from '../../shared/countries';
-import { Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type MouseEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentType, type MouseEvent } from 'react';
 import { displayValue, parseTypedAmount } from '../../shared/money';
 import { api, localNow, type Tx } from '../api';
 import { arrivedSince, lastLook, looked, recentRows, watchVisits } from '../arrivals';
@@ -452,7 +452,7 @@ export function Movements({ category, hash: listKey, Detail }: { category?: stri
         <a className="btn ghost small" data-full href={`#/m/${encodeURIComponent(panel.side.id)}`}>Apri a tutta pagina</a>
         <button className="iconbtn" aria-label="Chiudi il dettaglio" onClick={panel.close}><Icon name="close" size={20} /></button>
       </div>
-      <Suspense fallback={<Loading />}><Detail key={panel.side.key} id={panel.side.id} side={panel} /></Suspense>
+      <Detail key={panel.side.key} id={panel.side.id} side={panel} />
     </aside>}
     </div>
   );
