@@ -1,5 +1,6 @@
 import { VisualReader } from './VisualReader';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { COUNTED_ONCE } from '../../shared/dedupe';
 import { suggestPattern } from '../../shared/notification';
 import { api } from '../api';
 import { Icon } from '../icons';
@@ -90,9 +91,9 @@ export function Capture() {
     devices.reload();
   };
 
-  const retry = async (c: Capture) => {
+  const retry = async (c: Capture, separate = false) => {
     try {
-      const r = await api<{ status: string }>(`/capture/captures/${c.id}/retry`, { method: 'POST' });
+      const r = await api<{ status: string }>(`/capture/captures/${c.id}/retry${separate ? '?separate=1' : ''}`, { method: 'POST' });
       store.toast(STATUS[r.status] ?? r.status);
       captures.reload();
       await store.refresh();
@@ -161,7 +162,7 @@ export function Capture() {
           <h2 className="h2">Ultime notifiche ricevute</h2>
           {!captures.data ? <Loading error={captures.error} /> : !captures.data.items.length ? <p className="muted">Ancora nessuna notifica.</p> :
             <div>{captures.data.items.slice(0, 12).map((c) => <NotificationEntry key={c.id} capture={c} discreet={store.discreet}
-              onCard={() => setCardFor(c)} onRetry={() => retry(c)} />)}</div>}
+              onCard={() => setCardFor(c)} onRetry={() => retry(c)} onSeparate={() => retry(c, true)} />)}</div>}
         </section>
       </div>
       {hasShortcut && (
@@ -238,7 +239,7 @@ function DeviceEntry({ device: d, hasShortcut, renewing, onRenew, onRevoke }: {
   </div>;
 }
 
-function NotificationEntry({ capture: c, discreet, onCard, onRetry }: { capture: Capture; discreet: boolean; onCard: () => void; onRetry: () => void }) {
+function NotificationEntry({ capture: c, discreet, onCard, onRetry, onSeparate }: { capture: Capture; discreet: boolean; onCard: () => void; onRetry: () => void; onSeparate: () => void }) {
   const source = maskAmount(c.title || c.app || 'App sconosciuta');
   const name = c.tx_merchant ? maskAmount(c.tx_merchant) : source;
   return <details className="capture-notification">
@@ -259,6 +260,7 @@ function NotificationEntry({ capture: c, discreet, onCard, onRetry }: { capture:
           <Icon name="card" size={16} />{c.card || 'Scegli la carta'}
         </button>
         {c.transaction_id ? <a className="btn small" href={`#/m/${c.transaction_id}`}>Apri</a> : c.status === 'unrecognized' && <button className="btn small" onClick={onRetry}>Riprova</button>}
+        {c.status === 'duplicate' && c.detail?.startsWith(COUNTED_ONCE) && <button className="btn small" onClick={onSeparate}>È un’altra spesa</button>}
       </div>
     </div>
   </details>;

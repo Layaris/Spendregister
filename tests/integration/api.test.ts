@@ -366,7 +366,7 @@ describe('da rivedere', () => {
     expect(s.spent).toBe(5280);
   });
   it('unire un doppione cancella il secondo', async () => {
-    const r = await capture(device2Url, { app: 'com.revolut.revolut', text: 'Hai pagato Rp55.600 a Grab* A-A359GUFW36UCAV', posted_at: '2026-11-10T14:32:10+08:00' });
+    const r = await capture(device2Url, { app: 'com.revolut.revolut', text: 'You paid Rp55.600 at Grab* A-A359GUFW36UCAV', posted_at: '2026-11-10T14:32:10+08:00' });
     const t = await tx(r.json.transaction_id);
     expect(t.duplicate_of).toBe(ids.grabAsk);
     expect((await me.post(`/api/transactions/${t.id}/merge`)).json.kept).toBe(ids.grabAsk);
@@ -1929,7 +1929,7 @@ describe('righe lette dal database (limite gratuito: 5 milioni al giorno per tut
   it('una notifica nuova cerca la sua ricevuta con l’impronta, senza scorrere le notifiche già salvate (audit del 10 dic, secondo giro)', async () => {
     const g = await newGuest('10.70.0.3');
     const url = await newDevice(g);
-    const send = (i: number) => g.post(url, { title: 'Banca', text: `Pagati ${i + 3},00 EUR a Negozio Fila ${i}`, posted_at: `${today}T09:${String(i).padStart(2, '0')}:00+08:00`, v: '7' });
+    const send = (i: number) => g.post(url, { title: 'Banca', text: `Pagati ${i + 3},00 EUR a Negozio Fila ${i}`, posted_at: `${today}T${String(1 + Math.floor(i / 4)).padStart(2, '0')}:${String((i % 4) * 15).padStart(2, '0')}:00+08:00`, v: '7' });
     const first = await send(0);
     for (let i = 1; i < 40; i++) expect((await send(i)).json.status).not.toBe('duplicate');
     const last = await send(40);

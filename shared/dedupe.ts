@@ -30,6 +30,32 @@ export function isLikelyDuplicate(a: DedupeCandidate, b: DedupeCandidate): boole
   return !ka || !kb || sameShop(ka, kb);
 }
 
+/** Inizio della nota di una notifica contata insieme a un'altra uguale: l'app riconosce da qui che si può separare. */
+export const COUNTED_ONCE = 'Contata una volta sola';
+
+/**
+ * Titolo e corpo di una notifica per riconoscere la stessa arrivata da un altro telefono: il comando iPhone ripete il
+ * titolo in testa al testo, MacroDroid no; spazi e caratteri invisibili non contano. Solo le impronte: finiscono nel segno
+ * «in corso», non il testo.
+ */
+export interface NoticePrint { title: string; body: string }
+export async function noticePrint(title: string | null | undefined, text: string): Promise<NoticePrint> {
+  const plain = (v: string) => v.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const t = plain(title ?? '');
+  let b = plain(text);
+  if (t && b !== t && b.startsWith(`${t} `)) b = b.slice(t.length + 1);
+  const print = async (v: string) => (v ? (await sha256Hex(v)).slice(0, 20) : '');
+  return { title: await print(t), body: await print(b) };
+}
+
+/** Stesso corpo e stesso titolo (o uno senza). Con titoli diversi vale solo se negozio e importo letti sono gli stessi. */
+export function sameNotice(a: NoticePrint, b: NoticePrint, samePayment: boolean): boolean {
+  return a.body === b.body && (!a.title || !b.title || a.title === b.title || samePayment);
+}
+
+/** Lo stesso nome di negozio, non solo l'inizio: serve quando il titolo delle due notifiche è diverso. */
+export const sameShopText = (a: string | null, b: string | null) => !!merchantKey(a) && merchantKey(a) === merchantKey(b);
+
 export async function sha256Hex(input: string): Promise<string> {
   const data = new TextEncoder().encode(input);
   const digest = await crypto.subtle.digest('SHA-256', data);

@@ -3394,3 +3394,128 @@ describe('costi bancari da aprire e correggere (27 dic 2026)', () => {
     expect(await g.db.prepare("SELECT amount, category_id, status FROM transactions").first()).toEqual({ amount: -998_700, category_id: null, status: 'review' });
   });
 });
+
+// 30 dic 2026: con l'app su due telefoni la stessa notifica arrivava da tutti e due. Se arrivavano nello stesso istante
+// nessuna delle due vedeva l'altra e contavano entrambe; altrimenti restava una copia da rivedere.
+describe('la stessa notifica da due telefoni conta una volta sola', () => {
+  const TESTO = 'Hai pagato 12,50 EUR presso Bar Sole';
+  const T0 = Date.UTC(2026, 11, 29, 2, 0, 0);
+  const ora = (s: number) => new Date(T0 + s * 1000).toISOString();
+  const phone = async (g: Guest, name: string, platform = 'ios') =>
+    new URL((await g.post('/capture/devices', { name, platform })).json.url).pathname.replace(/^\/api/, '');
+  const due = async () => { const g = await guest(); return { g, a: await phone(g, 'A'), b: await phone(g, 'B') }; };
+  const live = async (g: Guest) => (await g.db.prepare(`SELECT merchant, amount, status, duplicate_of IS NOT NULL AS dup FROM transactions WHERE deleted_at IS NULL ORDER BY created_at`)
+    .all<{ merchant: string; amount: number; status: string; dup: number }>()).results;
+  /** Come il comando iPhone: titolo ripetuto nel testo. */
+  const ios = (s: number, text = TESTO, title = 'Revolut') => ({ source: 'ios-shortcut', v: '7', title, text: `${title}\n\n${text}`, posted_at: ora(s) });
+  /** Come MacroDroid: pacchetto dell'app, codice proprio e solo il corpo. */
+  const android = (s: number, ref: string, text = TESTO, title = 'Revolut') => ({ app: 'com.revolut.revolut', title, text, ref, posted_at: ora(s) });
+
+  it.each([
+    ['due iPhone a 4 secondi', ios(0), ios(4)],
+    ['due iPhone a 119 secondi', ios(0), ios(119)],
+    ['il secondo ha un’ora precedente', ios(30), ios(0)],
+    ['iPhone e Android', ios(0), android(6, 'x1')],
+    ['due Android, codici diversi', android(0, 'x1'), android(3, 'x2')],
+    ['spazi e caratteri invisibili diversi', ios(0), ios(5, 'Hai pagato 12,50\u00a0EUR  presso Bar Sole\u200e')],
+    ['titolo diverso, stesso negozio e importo', ios(0), android(5, 'x1', TESTO, 'Revolut Bank')],
+    ['prelievo', ios(0, 'Prelievo ATM 100,00 EUR presso ATM BCA'), ios(4, 'Prelievo ATM 100,00 EUR presso ATM BCA')],
+  ])('%s, una dopo l’altra e insieme', async (_n, uno, altro) => {
+    for (const insieme of [false, true]) {
+      const { g, a, b } = await due();
+      const r = insieme ? await Promise.all([g.post(a, uno), g.post(b, altro)]) : [await g.post(a, uno), await g.post(b, altro)];
+      const nuove = r.filter((x) => x.json.status !== 'duplicate');
+      expect(r.map((x) => x.status)).toEqual([200, 200]);
+      expect(nuove).toHaveLength(1);
+      const rows = await live(g);
+      expect(new Set(rows.map((x) => x.amount)).size).toBe(rows.length); // un movimento, o i due lati di un prelievo
+      expect(rows.every((x) => !x.dup)).toBe(true);
+      // La copia resta fra le notifiche ricevute, legata alla spesa, e il telefono risulta attivo.
+      expect((await g.db.prepare("SELECT COUNT(*) AS n FROM captures WHERE status = 'duplicate' AND transaction_id = ?").bind(nuove[0].json.transaction_id).first<{ n: number }>())!.n).toBe(1);
+      expect((await g.db.prepare('SELECT COUNT(*) AS n FROM devices WHERE last_capture_at IS NOT NULL').first<{ n: number }>())!.n).toBe(2);
+      expect((await g.db.prepare("SELECT COUNT(*) AS n FROM capture_claims WHERE hash LIKE 'busy|%'").first<{ n: number }>())!.n).toBe(0);
+    }
+  });
+
+  it('tre telefoni insieme: una spesa sola', async () => {
+    const { g, a, b } = await due();
+    const c = await phone(g, 'C');
+    await Promise.all([g.post(a, ios(0)), g.post(b, ios(1)), g.post(c, ios(2))]);
+    expect(await live(g)).toHaveLength(1);
+  });
+
+  // Ogni telefono manda una copia di ogni acquisto: due caffè uguali restano due, in qualunque ordine arrivino.
+  it.each([
+    ['A1 B1 A2 B2', [['a', 0], ['b', 3], ['a', 60], ['b', 63]]],
+    ['A1 A2 B1 B2', [['a', 0], ['a', 60], ['b', 3], ['b', 63]]],
+    ['A1 B1, poi B2 prima di A2', [['a', 0], ['b', 3], ['b', 60], ['a', 63]]],
+    ['A1 B2 (tardi) A2 B1', [['a', 0], ['b', 100], ['a', 130], ['b', 132]]],
+  ] as Array<[string, Array<['a' | 'b', number]>]>)('due acquisti veri uguali da due telefoni restano due: %s', async (_n, arrivi) => {
+    const { g, a, b } = await due();
+    for (const [chi, s] of arrivi) await g.post(chi === 'a' ? a : b, ios(s));
+    expect(await live(g)).toHaveLength(2);
+  });
+
+  it.each([
+    ['un altro importo', ios(5, 'Hai pagato 13,50 EUR presso Bar Sole'), 'created|review', false],
+    ['un altro negozio', ios(5, 'Hai pagato 12,50 EUR presso Farmacia Miro'), 'created|review', false],
+    ['un altro negozio nel titolo', { ...ios(5), title: 'Farmacia Miro', text: '12,50 EUR con Visa ••1234' }, 'created|review', false],
+    ['stesso pagamento scritto in un altro modo', ios(5, 'Pagamento di 12,50 EUR presso Bar Sole eseguito'), 'review', true],
+    ['identica ma 5 minuti dopo', ios(300), 'review', true],
+    ['identica ma un’ora dopo', ios(3600), 'created|review', false],
+  ])('%s: resta una spesa a sé', async (_n, altra, stato, dup) => {
+    const { g, a, b } = await due();
+    await g.post(a, altra.title === 'Farmacia Miro' ? { ...ios(0), title: 'Bar Sole', text: '12,50 EUR con Visa ••1234' } : ios(0));
+    expect((await g.post(b, altra)).json.status).toMatch(new RegExp(`^(${stato})$`));
+    const rows = await live(g);
+    expect(rows).toHaveLength(2);
+    expect(!!rows[1].dup).toBe(dup);
+  });
+
+  // Il comando iPhone si copia da solo con iCloud: due iPhone possono usare lo stesso indirizzo.
+  it('stesso indirizzo su due telefoni: vale entro 30 secondi, poi si chiede; con un codice proprio si chiede sempre', async () => {
+    for (const [s, n] of [[8, 1], [45, 2]]) {
+      const { g, a } = await due();
+      await Promise.all([g.post(a, ios(0)), g.post(a, ios(s))]);
+      const rows = await live(g);
+      expect(rows).toHaveLength(n);
+      expect(rows.filter((x) => !x.dup)).toHaveLength(1);
+    }
+    const { g, a } = await due();
+    await g.post(a, android(0, 'x1'));
+    await g.post(a, android(8, 'x2'));
+    expect((await live(g)).map((x) => x.dup)).toEqual([0, 1]);
+  });
+
+  it('spesa già corretta o eliminata: la copia arrivata dopo non la rimette', async () => {
+    for (const elimina of [false, true]) {
+      const { g, a, b } = await due();
+      const id = (await g.post(a, ios(0))).json.transaction_id;
+      expect((elimina ? await g.del(`/transactions/${id}`) : await g.put(`/transactions/${id}`, { amount: 11 })).status).toBe(200);
+      expect((await g.post(b, ios(20))).json.status).toBe('duplicate');
+      expect((await live(g)).map((x) => x.amount)).toEqual(elimina ? [] : [-11_000]);
+    }
+  });
+
+  it('se la prima fallisce dopo la copia, la sua ripresa dalla coda registra la spesa una volta', async () => {
+    const { g, a, b } = await due();
+    const id = (await g.post(a, ios(0))).json.transaction_id;
+    await g.post(b, ios(3));
+    // Come l'annullamento di un tentativo fallito: movimento, ricevuta e prenotazione tolti, notifica in coda.
+    await g.db.prepare('DELETE FROM captures WHERE transaction_id = ? AND status <> ?').bind(id, 'duplicate').run();
+    await g.db.prepare('DELETE FROM transactions WHERE id = ?').bind(id).run();
+    await g.db.prepare('DELETE FROM capture_claims').run();
+    expect((await g.post(a, ios(0))).json.status).not.toBe('duplicate');
+    expect(await live(g)).toHaveLength(1);
+  });
+
+  it('«È un’altra spesa» registra la copia come spesa a sé, una volta sola', async () => {
+    const { g, a, b } = await due();
+    await g.post(a, ios(0));
+    const copia = (await g.post(b, ios(3))).json.capture_id;
+    expect((await g.post(`/capture/captures/${copia}/retry`, {})).status).toBe(400);
+    expect((await g.post(`/capture/captures/${copia}/retry?separate=1`, {})).json.status).not.toBe('duplicate');
+    expect((await live(g)).map((x) => x.dup)).toEqual([0, 0]);
+    expect((await g.post(`/capture/captures/${copia}/retry?separate=1`, {})).status).toBe(400);
+  });
+});

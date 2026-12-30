@@ -21,6 +21,18 @@ describe('audit 30 nov · cattura, doppioni e notifiche', () => {
     expect(await items(c)).toHaveLength(6);
     expect(await spent(c)).toBe(75_000);
   });
+  // 30 dic 2026: la stessa notifica da due telefoni nello stesso istante (codici e ore diversi) contava due volte.
+  it('due telefoni mandano insieme la stessa notifica: una sola spesa', async () => {
+    const c = await guest();
+    const phones = [await phone(c), await phone(c)];
+    for (let i = 0; i < 6; i++) {
+      const r = await Promise.all(phones.map((url, k) => send(c, url, { title: 'Revolut', text: `Hai pagato ${10 + i},00 EUR a Bar Due Telefoni`, ref: `tel${k}-${i}`, posted_at: `2026-11-2${i}T10:00:0${k * 3}+08:00` })));
+      expect(r.map((x) => x.status)).toEqual([200, 200]);
+      expect(r.filter((x) => x.json.status === 'duplicate')).toHaveLength(1);
+    }
+    expect(await items(c)).toHaveLength(6);
+    expect(await spent(c)).toBe(75_000);
+  });
 
   it('104 · due pagamenti uguali in ore diverse sono due spese; il reinvio con la stessa ora resta uno', async () => {
     const c = await guest();
@@ -186,7 +198,7 @@ describe('audit 30 nov · importi, cambi, saldi e revisione', () => {
     const p2 = await phone(c);
     const text = 'Hai pagato 10,00 EUR a Bar Doppio';
     await c.post(p1, { title: 'Revolut', text, posted_at: '2026-11-20T10:00:00+08:00' });
-    await c.post(p2, { title: 'Revolut', text, posted_at: '2026-11-20T10:00:30+08:00' });
+    await c.post(p2, { title: 'Revolut', text: `Avviso: ${text}`, posted_at: '2026-11-20T10:00:30+08:00' }); // identica si conterebbe una volta sola
     const dup = (await items(c)).find((t) => t.duplicate_of);
     expect((await c.post(`/api/transactions/${dup.id}/split`, { parts: [{ amount: 4 }, { amount: 6 }] })).status).toBe(400);
     expect(await spent(c)).toBe(10_000);
@@ -205,7 +217,7 @@ describe('audit 30 nov · importi, cambi, saldi e revisione', () => {
     expect((await c.post('/api/transactions/confirm-ready')).json.confirmed).toBe(0);
     const text = 'Hai pagato 10,00 EUR a Bar Gemello';
     await c.post(p1, { title: 'Revolut', text, posted_at: '2026-11-21T10:00:00+08:00' });
-    await c.post(p2, { title: 'Revolut', text, posted_at: '2026-11-21T10:00:20+08:00' });
+    await c.post(p2, { title: 'Revolut', text: `Avviso: ${text}`, posted_at: '2026-11-21T10:00:20+08:00' });
     const dup = (await items(c)).find((t) => t.duplicate_of);
     await c.post(`/api/transactions/${dup.id}/confirm`, { category_id: o.cat_food });
     expect((await tx(c, dup.id)).duplicate_of).toBeTruthy();
@@ -230,7 +242,7 @@ describe('audit 30 nov · importi, cambi, saldi e revisione', () => {
     const p2 = await phone(c);
     const text = 'Hai pagato 10,00 EUR a Bar Unico';
     const first = await c.post(p1, { title: 'Revolut', text, posted_at: '2026-11-20T10:00:00+08:00' });
-    await c.post(p2, { title: 'Revolut', text, posted_at: '2026-11-20T10:00:10+08:00' });
+    await c.post(p2, { title: 'Revolut', text: `Avviso: ${text}`, posted_at: '2026-11-20T10:00:10+08:00' });
     const dup = (await items(c)).find((t) => t.duplicate_of);
     await c.del(`/api/transactions/${first.json.transaction_id}`);
     // L'unico rimasto non è più proposto come doppione e «Unisci» non lo cancella.
@@ -955,7 +967,7 @@ describe('audit 30 nov · negozi e viaggi', () => {
     const t1 = (await c.post('/api/trips', { name: 'Primo viaggio', start_date: '2026-11-27', end_date: '2026-11-29' })).json.id;
     const t2 = (await c.post('/api/trips', { name: 'Secondo viaggio', start_date: '2026-11-27', end_date: '2026-11-29' })).json.id;
     await c.post(p1, { title: 'Revolut', text: 'Hai pagato 30,00 EUR a Taxi Zurigo', posted_at: '2026-11-28T10:00:00+08:00' });
-    await c.post(p2, { title: 'Revolut', text: 'Hai pagato 30,00 EUR a Taxi Zurigo', posted_at: '2026-11-28T10:00:30+08:00' });
+    await c.post(p2, { title: 'Revolut', text: 'Avviso: Hai pagato 30,00 EUR a Taxi Zurigo', posted_at: '2026-11-28T10:00:30+08:00' });
     await c.post('/api/transactions', { amount: 50, currency: 'CHF', merchant: 'Biglietto', occurred_at: '2026-11-28T12:00:00+08:00' });
     const v = (await c.get(`/api/trips/${t1}`)).json;
     expect(v).toMatchObject({ count: 2, duplicates: 1, missing: 1, spent: 30_000 });

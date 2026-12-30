@@ -306,8 +306,8 @@ export async function insertTransaction(db: D1Database, userId: string, t: NewTx
  * Più movimenti senza etichette scritti insieme (un solo batch di D1, quindi tutti o nessuno): i due lati di un prelievo
  * non restano mai a metà (caso 190).
  */
-export async function insertTransactions(db: D1Database, userId: string, list: NewTx[]): Promise<string[]> {
-  const prepared = await Promise.all(list.map((t) => prepareInsert(db, userId, t)));
+export async function insertTransactions(db: D1Database, userId: string, list: NewTx[], guard?: { sql: string; binds: unknown[] }): Promise<string[]> {
+  const prepared = await Promise.all(list.map((t) => prepareInsert(db, userId, t, guard)));
   const done = await db.batch(prepared.map((p) => p.stmt));
   if (done.some((d) => !d.results.length)) throw new HttpError(409, 'I dati sono cambiati nel frattempo: riprova');
   return prepared.map((p) => p.id);
