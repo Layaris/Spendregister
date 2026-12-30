@@ -26,4 +26,22 @@ describe('uscita dal profilo', () => {
     expect(local.getItem('ledgy-c:/bootstrap')).toBeNull();
     vi.unstubAllGlobals();
   });
+
+  it('la risposta arriva anche se la pagina è chiusa, e mai nella conversazione di un altro profilo (30 dic 2026)', async () => {
+    const session = new Mem();
+    vi.stubGlobal('sessionStorage', session);
+    const { changeChat, forgetChat, getChat } = await import('../../src/chat');
+    forgetChat();
+    const { round } = getChat();
+    changeChat(() => ({ msgs: [{ role: 'user', text: 'Quanto ho speso?' }], busy: true }));
+    const answer = () => changeChat((c) => ({ msgs: [...c.msgs, { role: 'assistant', text: '40 EUR' }], busy: false }), round);
+    answer();
+    expect(getChat()).toMatchObject({ busy: false, msgs: [{ role: 'user' }, { text: '40 EUR' }] });
+    expect(session.getItem('ledgy-chat')).toContain('40 EUR');
+    forgetChat();
+    answer();
+    expect(getChat().msgs).toEqual([]);
+    expect(session.getItem('ledgy-chat')).toBeNull();
+    vi.unstubAllGlobals();
+  });
 });

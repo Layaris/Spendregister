@@ -1,5 +1,6 @@
 // Accesso all'API del Worker. In caso di 401 (sessione persa) l'app riparte, come ospite se serve.
 // Le letture che la copia completa sul telefono sa fare (src/localcopy.ts) non vanno al server.
+import { forgetChat } from './chat';
 import type { Theme } from '../shared/themes';
 import { clearLocal, confirmedIdFor, copyCursor, copyOwner, localGet, onSyncStatus, optimistic, readSignal, realigned, sync, touched } from './localcopy';
 // outbox.ts importa a sua volta questo file (come localcopy.ts): la sua funzione si usa solo dentro `api()`, mai al caricamento.
@@ -99,7 +100,8 @@ export function clearCache() {
   clearReads();
   // La conversazione con l'Assistente e le sue bozze sono del profilo che esce (caso 160), come i filtri dei
   // Movimenti: col viaggio o la carta dell'altro profilo il nuovo elenco restava vuoto (22 dic 2026).
-  try { for (const k of ['ledgy-chat', 'ledgy-review-text', 'ledgy-filters']) sessionStorage.removeItem(k); } catch { /* niente */ }
+  forgetChat();
+  try { for (const k of ['ledgy-review-text', 'ledgy-filters']) sessionStorage.removeItem(k); } catch { /* niente */ }
 }
 
 /** Stato della connessione col server: `since` è l'ora dei dati mostrati quando il server non risponde. */
