@@ -1357,7 +1357,7 @@ describe('import da Wallet (API ufficiale)', () => {
   });
   it('controlla la chiave senza salvarla', async () => {
     expect((await c.post('/api/import/wallet/prepare', { token: 'sbagliata-123' })).json.error).toContain('non è valida');
-    expect((await c.post('/api/import/wallet/prepare', { token: 'wallet-sync' })).status).toBe(503);
+    expect((await c.post('/api/import/wallet/prepare', { token: 'wallet-sync' })).status).toBe(424);
     expect((await c.post('/api/import/wallet/prepare', {})).status).toBe(400);
   });
   it('legge conti, categorie ed etichette e propone dove metterli', async () => {

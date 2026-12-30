@@ -16,6 +16,7 @@ import { digitsOf, grouped, pressKey, toPrecision, totalMilli, type Typed } from
 import { placeOf, setOrder } from '../../src/listOrder';
 import { accountFlows } from '../../src/pages/Account';
 import { withoutDraft } from '../../src/pages/Assistant';
+import { withoutTwins } from '../../src/pages/Capture';
 import { feeLines, feeRows } from '../../src/pages/Fees';
 import { feesText } from '../../src/pages/Home';
 import { merchantVisits } from '../../src/pages/Merchant';
@@ -394,5 +395,20 @@ describe('Costi bancari (27 dic 2026)', () => {
     expect(feeLines({ ...c, fx_pct: null, cash_n: 2 })).toEqual(['fees', 'cash']);
     const row = { card: 'Visa', currency: 'IDR', fees: 0, fees_n: 0, cash: 0, cash_n: 0, paid: 5000, paid_missing: 0 };
     expect(feesView([row], [{ card: 'Visa', currency: 'USD', markup_bp: 0, sample_tx_id: null, sample_charged: null, updated_at: '' }], { fees: 'f', cash: 'c' }).cards.length).toBe(1);
+  });
+});
+
+describe('Cattura con due telefoni (30 dic 2026)', () => {
+  it('una notifica non riconosciuta arrivata da entrambi si mostra una volta, due avvisi dello stesso telefono restano due', () => {
+    const riga = (id: string, device_id: string | null, s: number, status = 'unrecognized', text = 'Nuovo accesso al conto') =>
+      ({ id, device_id, status, title: 'Revolut', text: id === 'b1' ? `Revolut\n\n${text}` : text, received_at: new Date(Date.UTC(2026, 11, 30, 2, 0, s)).toISOString() });
+    const viste = (...righe: Array<ReturnType<typeof riga>>) => withoutTwins(righe).map((c) => c.id);
+    expect(viste(riga('a1', 'A', 9), riga('b1', 'B', 4))).toEqual(['a1']);
+    expect(viste(riga('b2', 'B', 63), riga('a2', 'A', 60), riga('b1', 'B', 3), riga('a1', 'A', 0))).toHaveLength(2);
+    expect(viste(riga('b1', 'B', 5), riga('a1', 'A', 0, 'created'))).toEqual(['a1']);
+    // Tardi, dallo stesso telefono, con un altro testo o già registrate: non si nasconde niente.
+    for (const altra of [riga('b1', 'B', 125), riga('a2', 'A', 5), riga('b1', 'B', 5, 'unrecognized', 'Altro'), riga('b1', 'B', 5, 'duplicate')]) {
+      expect(viste(altra, riga('a1', 'A', 0, altra.status === 'duplicate' ? 'created' : undefined))).toHaveLength(2);
+    }
   });
 });

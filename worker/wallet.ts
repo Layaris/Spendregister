@@ -40,14 +40,15 @@ async function wallet<T>(env: Env, token: string, path: string, params: Record<s
   const url = new URL(`${env.WALLET_API ?? DEFAULT_API}${path}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.append(k, String(v));
   // Wallet irraggiungibile, muto o con una risposta tagliata a metà: si dice, invece di «Errore interno» (30 dic 2026).
-  const lost = () => { throw new HttpError(502, 'Wallet non risponde. Riprova più tardi.'); };
+  // Mai un 5xx per colpa di Wallet: l'app lo legge come «Server non raggiungibile» e mostrava l'avviso sopra ogni pagina.
+  const lost = () => { throw new HttpError(424, 'Wallet non risponde. Riprova più tardi.'); };
   const res: Response = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, signal: AbortSignal.timeout(30_000) }).catch(lost);
   if (res.ok) return (await res.json().catch(lost)) as T;
   if (res.status === 429) throw new RetryLater(Math.min(Number(res.headers.get('Retry-After')) || 60, 3600));
   if (res.status === 401 || res.status === 404) throw new HttpError(400, 'La chiave di Wallet non è valida o è scaduta: creane una nuova su web.budgetbakers.com, Impostazioni › REST API.');
   if (res.status === 403) throw new HttpError(400, 'Wallet non dà accesso con questa chiave: l’API è solo per Wallet Premium.');
-  if (res.status === 409) throw new HttpError(503, 'Wallet sta ancora preparando i tuoi dati (prima volta con la chiave): riprova tra qualche minuto.');
-  throw new HttpError(502, `Wallet non risponde come previsto (codice ${res.status}). Riprova più tardi.`);
+  if (res.status === 409) throw new HttpError(424, 'Wallet sta ancora preparando i tuoi dati (prima volta con la chiave): riprova tra qualche minuto.');
+  throw new HttpError(424, `Wallet non risponde come previsto (codice ${res.status}). Riprova più tardi.`);
 }
 
 /** Tutte le pagine di una lista breve (conti, categorie, etichette). */

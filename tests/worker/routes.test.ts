@@ -919,7 +919,7 @@ it('Wallet irraggiungibile e un modello AI che non esiste hanno la loro risposta
   vi.stubGlobal('fetch', async () => { throw new TypeError('fetch failed'); });
   try {
     const r = await g.post('/import/wallet/prepare', { token: 'chiave-di-prova' });
-    expect([r.status, r.json.error]).toEqual([502, 'Wallet non risponde. Riprova più tardi.']);
+    expect([r.status, r.json.error]).toEqual([424, 'Wallet non risponde. Riprova più tardi.']);
   } finally { vi.unstubAllGlobals(); }
 });
 

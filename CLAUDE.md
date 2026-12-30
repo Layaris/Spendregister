@@ -95,15 +95,16 @@ Richiesta del proprietario: con l'app su due telefoni ogni spesa arrivava due vo
 
 ## Audit del 30 dicembre 2026
 
-Due ore sul codice pubblicato `78c4098`, bug e velocità. Ogni causa riprodotta prima di correggere. Nessuna migrazione e nessun cambio all'API. Prove: `tests/worker/routes.test.ts`, `tests/logic.test.ts`, `tests/web/localcopy.test.ts`, `tests/web/router.test.ts`, caso 188 in `tests/integration/audit2.test.ts`.
+Due ore sul codice pubblicato `78c4098`, bug e velocità. Ogni causa riprodotta prima di correggere. Nessuna migrazione e nessun cambio all'API. Prove: `tests/worker/routes.test.ts`, `tests/logic.test.ts`, `tests/web/localcopy.test.ts`, `tests/web/router.test.ts`, `tests/web/quick-views.test.ts`, caso 188 in `tests/integration/audit2.test.ts`.
 
 - **Chiamate a D1 (50 per richiesta e per giro del cron sul piano gratuito)**. Con una ventina di abbonamenti in scadenza lo stesso giorno il cron ne faceva 76: le ultime rate slittavano, con avvisi e pulizia della notte. Ora sono al massimo 40: i pagamenti vicini si leggono una volta per account (`nearbyOf` in `worker/recurring.ts`), rata, data e nuovo controllo stanno in un batch, avvisi e pulizia leggono insieme (`worker/push.ts`, `pruneSyncLog`). **Una query nuova nel cron va in uno di quei batch.** La coda delle notifiche ne registra una per volta (`DRAIN_MAX`): con due e l'avvio dell'app si arrivava a 51.
 - **Pagine caricate a parte**. `lazyPage` non usa più `lazy` e `Suspense` di React, che tengono l'attesa almeno 300 ms: riaprire l'app su una sezione passa da circa 320 a 25 ms. Una pagina nuova si dichiara ancora con `lazyPage(…, Stale)`, senza `Suspense` attorno.
 - **Lettura delle notifiche**. Una parola di migliaia di caratteri piena di punti teneva occupato il server 13 secondi: `withoutAddress` in `shared/notification.ts` al posto dell'espressione regolare (stessi risultati su 1,5 milioni di testi a caso). Titolo, negozio o valuta arrivati come numero diventano testo e un'ora che non è un'ora vale «adesso» (`readPayload`): la spesa finiva in coda.
-- **Risposte giuste al posto di «Errore interno»**. Wallet irraggiungibile o muto (30 secondi) è 502 con il suo messaggio. Un modello AI non valido è 400.
+- **Risposte giuste al posto di «Errore interno»**. Un errore di Wallet (irraggiungibile, muto per 30 secondi, ancora in preparazione) è 424 con il suo messaggio, mai un 5xx: l'app li legge come «Server non raggiungibile». Un modello AI non valido è 400.
+- **Cattura con due telefoni**. Una notifica non riconosciuta arrivata da entrambi si mostra una volta sola (`withoutTwins` in `src/pages/Capture.tsx`, stesso testo entro due minuti). Sul server le righe restano due.
 - **Altro**. Il fuso in Impostazioni segue l'account, non quello letto all'apertura. Un giroconto ignora la categoria mandata da `PUT /transactions/:id`. `TopBar` senza `heading` ha il suo `h1`.
 - **Verificati e NON difetti**. Quasi 300.000 richieste con valori sbagliati su 111 rotte, 1.500 giornate a caso con due o tre telefoni, 920 archivi server contro copia, 470 ripristini, 240 unioni di profili, 600 storie di telefoni rimasti indietro, tocchi a caso con due schede e senza rete, otto temi, capodanno, tre fusi orari.
-- **Lasciati**. Molte rate nello stesso giorno più una notifica in coda possono ancora superare le 50 chiamate (la notte dopo si riprende). Due acquisti davvero identici a pochi minuti, se uno dei telefoni ne perde uno, possono contare come uno. Una notifica non riconosciuta arrivata da due telefoni compare due volte in Cattura. Nomi imperfetti: «cashback da Panificio Rossi», «untuk Shopee».
+- **Lasciati**. Molte rate nello stesso giorno più una notifica in coda possono ancora superare le 50 chiamate (la notte dopo si riprende). Due acquisti davvero identici a pochi minuti, se uno dei telefoni ne perde uno, possono contare come uno. Nomi imperfetti: «cashback da Panificio Rossi», «untuk Shopee».
 
 ## Nove interventi scelti il 20 dicembre 2026
 
