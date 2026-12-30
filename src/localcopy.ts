@@ -369,13 +369,13 @@ async function downloadAll(first: SyncResponse): Promise<LocalDb> {
 
 /**
  * Il server sta registrando notifiche rimaste in coda (`waiting`): si torna a chiedere fra poco invece che fra un minuto,
- * al massimo dieci volte di fila (una notifica che non riesce mai esce dalla coda da sola dopo cinque tentativi).
+ * al massimo venti volte di fila (una notifica che non riesce mai esce dalla coda da sola dopo cinque tentativi).
  */
 let hurried = 0;
 async function askSync(since: number): Promise<SyncResponse> {
   const { waiting, ...r } = await getJson<SyncResponse & { waiting?: boolean }>(`/sync?since=${since}`);
   if (!waiting) hurried = 0;
-  else if (hurried < 10) { hurried++; setTimeout(() => void sync(), 2500); }
+  else if (hurried < 20) { hurried++; setTimeout(() => void sync(), 2500); }
   return r;
 }
 

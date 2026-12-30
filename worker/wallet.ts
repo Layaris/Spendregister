@@ -39,8 +39,10 @@ function checkToken(t: unknown): string {
 async function wallet<T>(env: Env, token: string, path: string, params: Record<string, string | number> = {}): Promise<T> {
   const url = new URL(`${env.WALLET_API ?? DEFAULT_API}${path}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.append(k, String(v));
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
-  if (res.ok) return (await res.json()) as T;
+  // Wallet irraggiungibile, muto o con una risposta tagliata a metà: si dice, invece di «Errore interno» (30 dic 2026).
+  const lost = () => { throw new HttpError(502, 'Wallet non risponde. Riprova più tardi.'); };
+  const res: Response = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, signal: AbortSignal.timeout(30_000) }).catch(lost);
+  if (res.ok) return (await res.json().catch(lost)) as T;
   if (res.status === 429) throw new RetryLater(Math.min(Number(res.headers.get('Retry-After')) || 60, 3600));
   if (res.status === 401 || res.status === 404) throw new HttpError(400, 'La chiave di Wallet non è valida o è scaduta: creane una nuova su web.budgetbakers.com, Impostazioni › REST API.');
   if (res.status === 403) throw new HttpError(400, 'Wallet non dà accesso con questa chiave: l’API è solo per Wallet Premium.');

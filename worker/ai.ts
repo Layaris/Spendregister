@@ -293,8 +293,8 @@ aiApi.put('/', async (c) => {
   const u = uid(c);
   const cur = await aiSettings(db, u);
   const key = (v: unknown, old: string | null | undefined) => (v === undefined ? old ?? null : typeof v === 'string' && v.trim() ? v.trim().slice(0, 300) : null);
-  if (b.gemini_model && !GEMINI_MODELS.includes(b.gemini_model)) bad('Modello Gemini non disponibile');
-  if (b.nanogpt_model && !NANOGPT_MODELS.includes(b.nanogpt_model)) bad('Modello NanoGPT non disponibile');
+  if (b.gemini_model != null && b.gemini_model !== '' && !GEMINI_MODELS.includes(b.gemini_model)) bad('Modello Gemini non disponibile');
+  if (b.nanogpt_model != null && b.nanogpt_model !== '' && !NANOGPT_MODELS.includes(b.nanogpt_model)) bad('Modello NanoGPT non disponibile');
   const geminiKey = key(b.gemini_key, cur?.gemini_key);
   await db.prepare(`INSERT INTO ai_settings (user_id, enabled, gemini_key, nanogpt_key, gemini_model, nanogpt_model, gemini_paused_until, updated_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)

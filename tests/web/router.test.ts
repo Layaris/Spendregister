@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 // 9 dic 2026: eliminata una spesa dal dettaglio, Movimenti tornava in cima invece che al punto dello scorrimento.
-import { createElement, Suspense } from 'react';
+import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lazyPage, preloadPages } from '../../src/lazyPage';
@@ -38,13 +38,15 @@ it('ogni pagina caricata a parte ha la schermata «Ricarica» e si precarica dop
   expect(pages.length).toBeGreaterThan(5);
   expect(pages.filter((l) => !/ = lazyPage\(.*, Stale\);$/.test(l))).toEqual([]);
   expect(app).toContain('setTimeout(preloadPages');
+  // 30 dic 2026: con `Suspense` la prima pagina a parte restava vuota 300 ms anche con il pezzo già arrivato.
+  expect(app).not.toMatch(/Suspense|\blazy\(/);
 });
 
 // 23 dic 2026: con il solo `lazy` la prima apertura di ogni sezione passava da «Caricamento…» (e React lo tiene almeno
 // 300 ms) anche con il pezzo già scaricato.
 it('una pagina già scaricata si disegna subito, senza passare da «Caricamento…»', async () => {
   const Page = lazyPage<{ name: string }>(async () => ({ name }) => createElement('p', null, `Ciao ${name}`), () => null);
-  const html = () => renderToString(createElement(Suspense, { fallback: 'Caricamento…' }, createElement(Page, { name: 'Ledgy' })));
+  const html = () => renderToString(createElement(Page, { name: 'Ledgy' }));
   expect(html()).toContain('Caricamento…');
   await preloadPages();
   expect(html()).toContain('Ciao Ledgy');

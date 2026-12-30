@@ -5,7 +5,7 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { infoOf, type UserRow } from './auth';
 import { drainInbound, pendingHints } from './capture';
 import { getEurRate } from './fx';
-import { bad, getSetting, txAfter, txNext, groupsOf, intBetween, isoInDays, parseJson, placeholders, uid, utcToday, type AppEnv, type Env } from './lib';
+import { bad, txAfter, txNext, groupsOf, intBetween, isoInDays, parseJson, placeholders, uid, utcToday, type AppEnv, type Env } from './lib';
 import { addWrites, ROWS_PER_TX_DELETE } from './quota';
 import { catalogReady, upgradeCatalog } from './seed';
 
@@ -213,10 +213,15 @@ export const requireAligned: MiddlewareHandler<AppEnv> = async (c, next) => {
  */
 export async function pruneSyncLog(env: Env): Promise<number> {
   const db = env.DB;
-  const top = (await db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM sync_log').first<{ s: number }>())?.s ?? 0;
+  const [last, saved] = await db.batch<{ s: number; key: string; value: string }>([
+    db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM sync_log'),
+    db.prepare("SELECT key, value FROM settings WHERE key IN ('sync_floor', 'sync_marks')"),
+  ]);
+  const setting = (key: string) => saved.results.find((r) => r.key === key)?.value ?? null;
+  const top = last.results[0]?.s ?? 0;
   const today = utcToday();
-  const before = Number(await getSetting(db, 'sync_floor')) || 0;
-  let marks = parseJson<Array<[string, number]>>(await getSetting(db, 'sync_marks'), []);
+  const before = Number(setting('sync_floor')) || 0;
+  let marks = parseJson<Array<[string, number]>>(setting('sync_marks'), []);
   // Mai sotto il pavimento: con il registro appena svuotato il massimo tornerebbe 0.
   if (!marks.length || marks[marks.length - 1][0] !== today) marks.push([today, Math.max(top, before)]);
   const cut = isoInDays(-TRACE_DAYS).slice(0, 10);
