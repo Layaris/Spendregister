@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { appLabel, cardEnding, guessAppFromTitle, sourceKey, titleKey } from '../shared/apps';
-import { bankReference, isLikelyDuplicate, sha256Hex } from '../shared/dedupe';
+import { bankReference, COUNTED_ONCE, isLikelyDuplicate, noticePrint, sameNotice, sameShopText, sha256Hex, type NoticePrint } from '../shared/dedupe';
 import { foldSearch } from '../shared/text';
 import { formatMoney, isCurrencyCode, MAX_AMOUNT, roundMilli, toMilli } from '../shared/money';
 import { canonicalMerchant } from './merchants';
@@ -85,10 +85,12 @@ const BUSY_MS = 60_000;
 // Il segno porta anche la prenotazione per cui lavora (`busy|<notifica>|<impronta>`): se il Worker viene interrotto fra
 // la scrittura del movimento e quella della ricevuta, chi riprende quella prenotazione dopo il minuto sa quale tentativo
 // è rimasto a metà e ne toglie il movimento prima di registrarla di nuovo (20 dic 2026: la spesa contava due volte).
-const busyKey = (captureId: string, claimHash = '') => `busy|${captureId}|${claimHash}`;
+// In mezzo stanno telefono e impronte della notifica (`busy|<notifica>|<telefono>,<titolo>,<corpo>|<impronta>`): la stessa
+// notifica da un altro telefono la riconosce anche prima che la ricevuta sia scritta (30 dic 2026).
+const busyKey = (captureId: string, claimHash = '', from = '') => `busy|${captureId}|${from ? `${from}|` : ''}${claimHash}`;
 const busyRange = (captureId: string) => [`busy|${captureId}|`, `busy|${captureId}|~`];
-const setBusy = (db: D1Database, userId: string, captureId: string, now: string, claimHash = '') =>
-  db.prepare('INSERT OR REPLACE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?)').bind(userId, busyKey(captureId, claimHash), now);
+const setBusy = (db: D1Database, userId: string, captureId: string, now: string, claimHash = '', from = '') =>
+  db.prepare('INSERT OR REPLACE INTO capture_claims (user_id, hash, created_at) VALUES (?, ?, ?)').bind(userId, busyKey(captureId, claimHash, from), now);
 /** Fine dell'elaborazione, riuscita o annullata: da qui la ricevuta (se c'è) è definitiva. */
 export const releaseCapture = (db: D1Database, userId: string, captureId: string) =>
   db.prepare('DELETE FROM capture_claims WHERE user_id = ? AND hash >= ? AND hash < ?').bind(userId, ...busyRange(captureId)).run().catch(() => {});
@@ -118,8 +120,23 @@ async function settled(db: D1Database, userId: string, r: CaptureResult): Promis
 const touchDevice = (db: D1Database, deviceId: string) =>
   db.prepare('UPDATE devices SET last_capture_at = ? WHERE id = ?').bind(nowIso(), deviceId);
 
-/** Solo test: `failAfterInsert` fa fallire l'elaborazione dopo aver scritto il movimento (casi 190, 191). */
-export interface CaptureOptions { failAfterInsert?: boolean }
+/**
+ * `separate`: «È un'altra spesa», chiesto dall'utente su una copia: si registra senza confronti con quelle vicine.
+ * Solo test: `failAfterInsert` fa fallire l'elaborazione dopo aver scritto il movimento (casi 190, 191).
+ */
+export interface CaptureOptions { failAfterInsert?: boolean; separate?: boolean }
+
+/**
+ * La stessa notifica arrivata da un altro telefono (30 dic 2026, richiesta del proprietario). Identica entro due minuti si
+ * conta una volta sola, da sé; fino a dieci minuti (notifica consegnata in ritardo) resta un possibile doppione da
+ * decidere. Il comando iPhone passa da un iPhone all'altro con iCloud, indirizzo compreso: con un solo telefono attivo
+ * vale anche lo stesso indirizzo, ma solo entro mezzo minuto, perché lì due pagamenti veri uguali non si distinguono.
+ */
+const COPY_MS = 120_000;
+const COPY_SAME_ADDRESS_MS = 30_000;
+const LATE_COPY_MS = 10 * 60_000;
+/** Riletture se, fra il confronto e la scrittura, un'altra notifica uguale ha registrato la sua spesa. */
+const MAX_REREAD = 2;
 
 /** Dalla notifica al movimento: lettura, cambio, regole, doppioni. */
 export async function processCapture(db: D1Database, userId: string, deviceId: string | null, payload: CapturePayload, existingCaptureId?: string,
@@ -229,7 +246,7 @@ export async function processCapture(db: D1Database, userId: string, deviceId: s
       // suo file finché non è davvero registrata (in_flight).
       if (!got.results.length) return settled(db, userId, { status: 'duplicate', capture_id: seen?.id ?? captureId, transaction_id: seen?.transaction_id ?? undefined, ...(seen ? {} : { in_flight: true }) });
     }
-  } else if (existingCaptureId && bankRef) {
+  } else if (existingCaptureId && bankRef && !opts.separate) {
     // «Riprova» su una notifica rimasta non riconosciuta (di solito dopo aver aggiunto un lettore): non prenota niente,
     // perché la sua riga c'è già, ma la stessa ricevuta può essere già diventata un movimento arrivando da un'altra
     // notifica dello stesso riferimento della banca (audit del 13 dic: −160 € invece di −80). Si guardano l'impronta
@@ -368,8 +385,8 @@ async function undoAttempt(db: D1Database, userId: string, captureId: string, si
 const SKIP_ON_LEG = new Set([NO_CATEGORY, ASK_CATEGORY, LOW_CONFIDENCE]);
 
 async function processClaimed(db: D1Database, userId: string, deviceId: string | null, p: CapturePayload & { title: string | null; app: string | null }, text: string,
-  hint: AiHint | null, ref: string | null, hash: string, captureId: string, received: string, claimHash: string, existingCaptureId?: string, opts: CaptureOptions = {}): Promise<CaptureResult> {
-
+  hint: AiHint | null, ref: string | null, hash: string, captureId: string, received: string, claimHash: string, existingCaptureId?: string, opts: CaptureOptions = {}, reread = 0): Promise<CaptureResult> {
+  const print = await noticePrint(p.title, text);
   const saveSql = (status: string, detail: string | null, txId: string | null = null) => (existingCaptureId
     ? db.prepare('UPDATE captures SET status = ?, detail = ?, transaction_id = ? WHERE id = ? AND user_id = ?').bind(status, detail, txId, captureId, userId)
     : db.prepare('INSERT INTO captures (id, user_id, device_id, received_at, posted_at, app, title, text, hint, hash, status, detail, transaction_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
@@ -387,7 +404,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
     db.prepare('SELECT id, transaction_id FROM captures INDEXED BY captures_hash WHERE user_id = ? AND hash = ? LIMIT 1').bind(userId, hash),
     db.prepare("SELECT id, transaction_id FROM captures INDEXED BY captures_hash WHERE user_id = ? AND hash = ? AND received_at >= ? AND status IN ('created', 'review') LIMIT 1")
       .bind(userId, hash, new Date(Date.now() - 30 * 60_000).toISOString()),
-    ...(existingCaptureId ? [] : [setBusy(db, userId, captureId, received, claimHash)]),
+    ...(existingCaptureId ? [] : [setBusy(db, userId, captureId, received, claimHash, `${deviceId ?? ''},${print.title},${print.body}`)]),
   ]);
   const parsers = parserRows.results as unknown as ParserDef[];
   const timeZone = (zone.results[0]?.timezone as string | null) ?? DEFAULT_TIMEZONE;
@@ -460,26 +477,34 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   const category = rules.category_id;
   const categoryVia = rules.via;
 
-  // Doppioni: stessa spesa arrivata da un altro telefono pochi secondi prima.
-  const windowStart = new Date(Date.parse(occurred) - 3 * 60_000).toISOString();
-  const windowEnd = new Date(Date.parse(occurred) + 3 * 60_000).toISOString();
+  // Doppioni: stessa spesa arrivata da un altro telefono poco prima.
+  const at = Date.parse(occurred);
+  const windowStart = new Date(at - LATE_COPY_MS).toISOString();
+  const windowEnd = new Date(at + LATE_COPY_MS).toISOString();
   // Una spesa divisa vale per il suo totale: la stessa ricevuta da 100 € dopo la divisione 70+30 è un doppione, un
   // acquisto vero da 30 € no (caso 169).
   const bankRef = bankReference(text);
-  type Near = { id: string; amount: number; amount_eur: number; currency: string; merchant_raw: string | null; occurred_at: string; split_group: string | null; card: string | null; capture_id: string | null };
+  type Near = { id: string; amount: number; amount_eur: number; currency: string; merchant_raw: string | null; occurred_at: string; split_group: string | null; card: string | null; capture_id: string | null; deleted_at: string | null };
+  // Tutte le spese da notifica di quei minuti, anche corrette o eliminate: la copia dell'altro telefono non le rimette.
   // Le quote di una spesa divisa si leggono qualunque sia la loro valuta: se la quota rimasta nella valuta della
   // notifica fosse l'unica letta, il gruppo non si troverebbe affatto (audit del 18 dic 2026).
   // Conto imparato (fonte o regola) ma archiviato: la spesa va sul conto principale e si chiede di controllare (caso 236).
   const wantedAccount = rules.account_id ?? source?.account_id ?? null;
-  const [nearby, wanted, main] = await db.batch<Record<string, unknown>>([
-    db.prepare(`SELECT id, amount, amount_eur, currency, merchant_raw, occurred_at, split_group, card, capture_id FROM transactions
-      WHERE user_id = ? AND source = 'capture' AND deleted_at IS NULL AND occurred_utc BETWEEN ? AND ?
-        AND (split_group IS NOT NULL OR (currency = ? AND amount = ?))`)
-      .bind(userId, windowStart, windowEnd, parsed.currency, amount),
+  const [nearby, wanted, main, ...copyRows] = await db.batch<Record<string, unknown>>([
+    db.prepare(`SELECT id, amount, amount_eur, currency, merchant_raw, occurred_at, split_group, card, capture_id, deleted_at FROM transactions INDEXED BY tx_user_time
+      WHERE user_id = ? AND source = 'capture' AND occurred_utc BETWEEN ? AND ?`)
+      .bind(userId, windowStart, windowEnd),
     activeAccountSql(db, userId, wantedAccount ?? ''),
     defaultAccountSql(db, userId),
+    ...(deviceId && !opts.separate ? copySql(db, userId, deviceId, windowStart, windowEnd) : []),
   ]);
-  const nearRows = nearby.results as unknown as Near[];
+  const around = opts.separate ? [] : nearby.results as unknown as Near[];
+  const copy = await copyOf(copyRows.map((x) => x.results), { deviceId, captureId, print, at, ref, samePayment: (n) => n.currency === parsed.currency && n.amount === amount && sameShopText(n.merchant_raw, merchantRaw) }, around);
+  if (copy && !copy.late) {
+    await save('duplicate', `${COUNTED_ONCE}: ${copy.sameAddress ? 'stessa notifica due volte in pochi secondi' : 'stessa notifica da un altro telefono'}`, copy.txId);
+    return { status: 'duplicate', capture_id: captureId, transaction_id: copy.txId };
+  }
+  const nearRows = around.filter((n) => !n.deleted_at);
   const chosenAccount = (wanted.results[0]?.id as string | undefined) ?? null;
   const mainAccount = (main.results[0]?.id as string | undefined) ?? null;
   // Il totale di ogni spesa divisa conta tutte le sue quote, anche quelle spostate a un'altra ora (caso 207).
@@ -523,7 +548,7 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   }
   const distinct = (n: Near) => !!bankRef && !!n.capture_id && !!refs.get(n.capture_id) && refs.get(n.capture_id) !== bankRef;
   const near = [...wholes.values()];
-  const twin = near.find((n) => !distinct(n)
+  const twin = near.find((n) => !!copy && n.capture_id === copy.captureId) ?? near.find((n) => !distinct(n)
     && isLikelyDuplicate(n, { amount: n.eur ? myEur! : amount, currency: n.eur ? 'EUR' : parsed.currency, merchant_raw: merchantRaw, occurred_at: occurred }));
 
   const reasons: string[] = [];
@@ -536,6 +561,18 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
   if (parsed.confidence === 'low') reasons.push(LOW_CONFIDENCE);
   if (rules.review) reasons.push(RULE_REVIEW);
   const status = reasons.length ? 'review' : 'confirmed';
+
+  // Due telefoni mandano la stessa notifica nello stesso istante: ognuno legge prima che l'altro abbia scritto, e la spesa
+  // contava due volte. La scrittura vale solo se nel frattempo non è comparsa un'altra spesa uguale; se c'è si rilegge.
+  const alone = opts.separate || reread >= MAX_REREAD ? undefined : {
+    sql: `NOT EXISTS (SELECT 1 FROM transactions x INDEXED BY tx_user_time WHERE x.user_id = ? AND x.occurred_utc BETWEEN ? AND ? AND x.source = 'capture'
+      AND x.deleted_at IS NULL AND x.currency = ? AND x.amount = ? AND x.capture_id IS NOT ? AND x.id NOT IN (SELECT value FROM json_each(?)))`,
+    binds: [userId, windowStart, windowEnd, parsed.currency, amount, captureId, JSON.stringify(around.map((n) => n.id))],
+  };
+  const readAgain = (e: unknown) => {
+    if (!alone || !(e instanceof HttpError) || e.status !== 409) throw e;
+    return processClaimed(db, userId, deviceId, p, text, hint, ref, hash, captureId, received, claimHash, existingCaptureId, opts, reread + 1);
+  };
 
   // Prelievo al bancomat (o cambio valuta): i soldi passano dal conto principale ai contanti della valuta prelevata.
   // Non è una spesa: la spesa vera arriva quando si pagano i contanti. Si spegne in Funzioni (atm_transfer).
@@ -562,23 +599,27 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
       ...(conv ? { amount_eur: absEur * sign, fx_rate: conv.fx_rate, fx_date: conv.fx_date } : { amount_eur: 0 }),
     });
     // I due lati insieme, in un solo batch: mai l'accredito senza l'addebito (caso 190).
-    const [inId] = await insertTransactions(db, userId, [leg(cash, 1), leg(from, -1)]);
+    let inId: string;
+    try { [inId] = await insertTransactions(db, userId, [leg(cash, 1), leg(from, -1)], alone); } catch (e) { return readAgain(e); }
     if (opts.failAfterInsert) throw new Error('D1_ERROR: scrittura finta fallita');
     await db.batch([saveSql(legReasons.length ? 'review' : 'created', [parsed.via, `prelievo verso ${parsed.currency === 'EUR' ? 'Contanti' : `Contanti ${parsed.currency}`}`].filter(Boolean).join(' · '), inId),
       ...(deviceId ? [touchDevice(db, deviceId)] : [])]);
     return { status: legReasons.length ? 'review' : 'created', capture_id: captureId, transaction_id: inId, summary: `Prelievo ${formatMoney(abs, parsed.currency)}` };
   }
 
-  const txId = await insertTransaction(db, userId, {
-    type: parsed.direction === 'income' ? 'income' : 'expense',
-    account_id: chosenAccount ?? mainAccount,
-    amount, currency: parsed.currency, occurred_at: occurred,
-    merchant_raw: merchantRaw, merchant: finalMerchant, category_id: category,
-    nature: rules.nature ?? null, card, source: 'capture', status,
-    review_reason: reasons.join(' · ') || null, review_choices: rules.ask ?? null,
-    duplicate_of: twin?.id ?? null, capture_id: captureId, rule_ids: rules.matched, labels: rules.labels, phone_tz: phoneTz,
-    ...(conv ?? {}),
-  });
+  let txId: string;
+  try {
+    txId = await insertTransaction(db, userId, {
+      type: parsed.direction === 'income' ? 'income' : 'expense',
+      account_id: chosenAccount ?? mainAccount,
+      amount, currency: parsed.currency, occurred_at: occurred,
+      merchant_raw: merchantRaw, merchant: finalMerchant, category_id: category,
+      nature: rules.nature ?? null, card, source: 'capture', status,
+      review_reason: reasons.join(' · ') || null, review_choices: rules.ask ?? null,
+      duplicate_of: twin?.id ?? null, capture_id: captureId, rule_ids: rules.matched, labels: rules.labels, phone_tz: phoneTz,
+      ...(conv ?? {}),
+    }, alone);
+  } catch (e) { return readAgain(e); }
   if (opts.failAfterInsert) throw new Error('D1_ERROR: scrittura finta fallita');
   // Natura, ricevuta e ora del telefono in una scrittura sola: se fallisce, l'annullamento toglie anche il movimento.
   const detail = [parsed.via, categoryVia ? `categoria da ${categoryVia}` : null].filter(Boolean).join(' · ');
@@ -603,6 +644,49 @@ async function processClaimed(db: D1Database, userId: string, deviceId: string |
     ...(!category && !rules.ask && !isQrMerchant(finalMerchant) ? { needs_ai: true } : {}),
   };
 }
+
+/**
+ * La spesa già registrata di cui questa notifica è la copia. Ogni telefono manda una copia di ogni pagamento, quindi una
+ * spesa accoglie una copia sola per telefono: due caffè uguali di fila restano due, in qualunque ordine arrivino.
+ */
+async function copyOf(read: Array<Array<Record<string, unknown>>>, me: { deviceId: string | null; captureId: string; print: NoticePrint; at: number; ref: string | null; samePayment: (n: CopyNear) => boolean },
+  around: CopyNear[]): Promise<{ txId: string; captureId: string; late: boolean; sameAddress: boolean } | null> {
+  if (!read.length) return null;
+  const [linked, busy, others] = read as [CopyLink[], Array<{ hash: string }>, Array<{ n: number }>];
+  const near = new Map<string, CopyNear>();
+  for (const n of around) if (n.capture_id && n.capture_id !== me.captureId && !near.has(n.capture_id)) near.set(n.capture_id, n);
+  const origin = new Map<string, { device: string | null; print: NoticePrint; txId: string | null }>();
+  // Chi ha già scritto la spesa ma non ancora la ricevuta: telefono e impronte stanno nel segno «in corso».
+  for (const b of busy) {
+    const [, id, from] = b.hash.split('|');
+    const [device, title, body] = (from ?? '').split(',');
+    if (body) origin.set(id, { device: device || null, print: { title, body }, txId: null });
+  }
+  for (const k of linked) if (near.has(k.id)) origin.set(k.id, { device: k.device_id, print: await noticePrint(k.title, k.text), txId: k.transaction_id });
+  let best: { txId: string; captureId: string; late: boolean; sameAddress: boolean; gap: number } | null = null;
+  for (const [id, n] of near) {
+    const o = origin.get(id);
+    if (!o || !sameNotice(o.print, me.print, me.samePayment(n))) continue;
+    const gap = Math.abs(Date.parse(n.occurred_at) - me.at);
+    // Telefono sconosciuto (tolto da un ripristino): come lo stesso indirizzo, con più prudenza.
+    const sameAddress = !o.device || o.device === me.deviceId;
+    if (sameAddress ? gap > COPY_SAME_ADDRESS_MS || !!me.ref || others[0].n > 0 : gap > LATE_COPY_MS) continue;
+    const ids = new Set([o.txId, ...around.filter((x) => x.capture_id === id).map((x) => x.id)]);
+    if (linked.some((k) => k.id !== id && k.device_id === me.deviceId && ids.has(k.transaction_id))) continue;
+    if (!best || gap < best.gap) best = { txId: o.txId ?? n.id, captureId: id, late: gap > COPY_MS, sameAddress, gap };
+  }
+  return best;
+}
+/** Le notifiche legate alle spese di quei minuti, quelle ancora in corso e gli altri telefoni attivi: nel batch delle vicine. */
+const copySql = (db: D1Database, userId: string, deviceId: string, from: string, to: string) => [
+  db.prepare(`SELECT k.id, k.device_id, k.title, k.text, k.transaction_id FROM transactions t INDEXED BY tx_user_time
+      CROSS JOIN captures k INDEXED BY captures_tx ON k.user_id = t.user_id AND k.transaction_id = t.id
+      WHERE t.user_id = ? AND t.source = 'capture' AND t.occurred_utc BETWEEN ? AND ?`).bind(userId, from, to),
+  db.prepare("SELECT hash FROM capture_claims WHERE user_id = ? AND hash >= 'busy|' AND hash < 'busy}'").bind(userId),
+  db.prepare('SELECT COUNT(*) AS n FROM devices WHERE user_id = ? AND id <> ? AND revoked_at IS NULL AND last_seen_at >= ?').bind(userId, deviceId, isoInDays(-2)),
+];
+type CopyLink = { id: string; device_id: string | null; title: string | null; text: string; transaction_id: string };
+type CopyNear = { id: string; amount: number; currency: string; merchant_raw: string | null; occurred_at: string; capture_id: string | null };
 
 /** Il conto contanti di una valuta (tipo "cash"); se manca si crea "Contanti IDR", "Contanti USD"… */
 async function cashAccountFor(db: D1Database, userId: string, currency: string): Promise<string> {
@@ -687,6 +771,8 @@ async function receive(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, token
   // Solo test: «-DOPO» nel testo fa fallire la prima elaborazione dopo aver scritto il movimento (non quella dalla coda).
   const failAfterInsert = !!env.TEST_DB_DOWN && raw.includes(`${env.TEST_DB_DOWN.replace('GIU', 'DOPO')}`) && !receivedAt;
   const captured = await processCapture(env.DB, dev.user_id, dev.id, payload, undefined, { failAfterInsert });
+  // Anche il telefono che arriva sempre secondo sta mandando le spese: senza, dopo due giorni partiva «cattura ferma».
+  if (captured.status === 'duplicate') await touchDevice(env.DB, dev.id).run().catch(() => {});
   try {
     return await afterCapture(env, ctx, dev, payload, raw, receivedAt, captured, spent);
   } finally {
@@ -1175,6 +1261,8 @@ captureAdminApi.post('/captures/:id/retry', async (c) => {
   const db = c.env.DB;
   const u = uid(c);
   const id = c.req.param('id');
+  // «È un'altra spesa»: la copia di un altro telefono contata una volta sola diventa una spesa a sé.
+  const separate = c.req.query('separate') === '1';
   // Una riprova per volta, con lo stesso segno «in corso» delle notifiche che arrivano: due tocchi di fila registravano
   // la spesa due volte (la seconda come possibile doppione, o contata, secondo l'ordine). Audit del 22 dic 2026.
   const now = nowIso();
@@ -1185,13 +1273,13 @@ captureAdminApi.post('/captures/:id/retry', async (c) => {
   try {
     // Si legge dopo aver preso il segno: chi ha finito un attimo prima ha già scritto il suo movimento.
     const cap = await db.prepare('SELECT * FROM captures WHERE id = ? AND user_id = ?').bind(id, u).first<{
-      id: string; device_id: string | null; app: string | null; title: string | null; text: string; hint: string | null; posted_at: string | null; transaction_id: string | null;
+      id: string; device_id: string | null; app: string | null; title: string | null; text: string; hint: string | null; posted_at: string | null; transaction_id: string | null; status: string; detail: string | null;
     }>();
     if (!cap) notFound();
-    if (cap.transaction_id) bad('Questa notifica ha già creato un movimento');
+    if (cap.transaction_id && !(separate && cap.status === 'duplicate' && cap.detail?.startsWith(COUNTED_ONCE))) bad('Questa notifica ha già creato un movimento');
     const result = await processCapture(db, u, cap.device_id, {
       text: cap.text, title: cap.title, app: cap.app, posted_at: cap.posted_at, hint: cap.hint ? JSON.parse(cap.hint) : null,
-    }, cap.id);
+    }, cap.id, { separate });
     return c.json(result);
   } finally {
     await releaseCapture(db, u, id);

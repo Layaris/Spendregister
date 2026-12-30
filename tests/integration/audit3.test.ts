@@ -283,7 +283,7 @@ describe('verifica 1 dic · ricevute, copie e riferimenti della banca', () => {
     const c = await guest();
     const urls = [await phone(c), await phone(c), await phone(c)];
     const ids: string[] = [];
-    for (let i = 0; i < 3; i++) ids.push((await pay(c, urls[i], 'Enoteca Tre', 80, `2026-11-29T18:0${i * 2}:00+08:00`)).json.transaction_id);
+    for (let i = 0; i < 3; i++) ids.push((await pay(c, urls[i], 'Enoteca Tre', 80, `2026-11-29T18:0${i * 3}:00+08:00`)).json.transaction_id);
     expect((await c.post(`/api/transactions/${ids[1]}/merge`)).status).toBe(200);
     expect((await c.post(`/api/transactions/${ids[2]}/merge`)).status).toBe(200);
     expect(await spent(c)).toBe(80_000);

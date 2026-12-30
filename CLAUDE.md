@@ -82,6 +82,17 @@ Richiesta del proprietario: una traccia di eliminazione dura 60 giorni sul serve
 - **Svuota e ripristino** cancellano davvero le righe: `forgetApps` segna come scartati i codici `app:` tolti, se no la spesa in coda su un altro telefono tornava.
 - **Limite**: «Aggiungi» o «Sostituisci» con un file di backup vecchio rimette anche ciò che è stato eliminato dopo quel backup, perché è una scelta esplicita.
 
+## La stessa notifica da due telefoni, 30 dicembre 2026
+
+Richiesta del proprietario: con l'app su due telefoni ogni spesa arrivava due volte. Nessuna migrazione. Prove: «la stessa notifica da due telefoni conta una volta sola» in `tests/worker/routes.test.ts`, «due telefoni mandano insieme» in `tests/integration/audit.test.ts`.
+
+- **Causa**. Arrivate insieme, nessuna delle due notifiche vedeva l'altra e contavano entrambe; a qualche secondo di distanza la seconda restava da rivedere. Ora la scrittura del movimento vale solo se nel frattempo non è comparsa un'altra spesa uguale (`alone` in `processClaimed`, `worker/capture.ts`), altrimenti si rilegge (`MAX_REREAD`).
+- **Copia** (`copyOf`, `noticePrint` e `sameNotice` in `shared/dedupe.ts`): stesso corpo e stesso titolo (il comando iPhone ripete il titolo nel testo, MacroDroid no). Da un altro telefono entro 2 minuti si conta una volta sola, senza chiedere; fra 2 e 10 minuti è un possibile doppione da rivedere. La copia resta in Cattura come «Doppione», con «È un'altra spesa» (`/retry?separate=1`). Vale anche se la spesa è già stata corretta o eliminata.
+- **Una copia sola per telefono e per spesa**: due acquisti veri uguali di fila restano due, in qualunque ordine arrivino. Non sostituire con un semplice confronto di testo e ora.
+- **Stesso indirizzo su due iPhone** (iCloud copia il comando): vale solo entro 30 secondi, senza codice proprio e se nessun altro telefono è attivo da due giorni.
+- Il segno «in corso» in `capture_claims` porta anche telefono e impronte (`busy|<notifica>|<telefono>,<titolo>,<corpo>|<impronta>`), perché la ricevuta si scrive dopo il movimento. Un telefono che arriva sempre secondo aggiorna lo stesso `last_capture_at` (se no «cattura ferma»).
+- **Limiti**: un testo diverso fra i due telefoni (lingua, app diversa) resta un possibile doppione da rivedere; le spese già doppie non si toccano.
+
 ## Nove interventi scelti il 20 dicembre 2026
 
 Il ramo `codex/ledgy-p02-p10-v01-v05` riparte da `claude/audit-50m-pr23` (`15538b8`). Include le quindici proposte precedenti e le relative correzioni. Controllare la base prima dell’integrazione. La migrazione additiva `0033_trip_stages.sql` va applicata prima del nuovo Worker. Un viaggio senza tappe conserva il comportamento precedente. Servono conferme separate del proprietario per merge e pubblicazione.
